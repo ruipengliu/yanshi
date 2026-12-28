@@ -205,6 +205,11 @@ func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v2.Contro
 			if err != nil {
 				return ControlledDecision{}, err
 			}
+		} else if expected.Spec.GetIdempotencyMode() == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
+			decision.Replay, err = g.Deduper.Claim(ctx, b.EffectID, "effect:"+b.SessionID+":"+b.EffectID, v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY)
+			if err != nil {
+				return ControlledDecision{}, err
+			}
 		}
 	}
 	if ctx.Err() != nil || !now().Before(until) {

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -102,5 +103,72 @@ func TestProviderDoesNotRetryAfterStreamDeltaAndDetectsOverflow(t *testing.T) {
 	_, err = p.Generate(t.Context(), &model.Request{Model: "gemini"}, nil)
 	if !errors.Is(err, model.ErrContextOverflow) {
 		t.Fatalf("expected ErrContextOverflow, got %v", err)
+	}
+}
+
+func TestProviderParamsMediaAndThoughtSigFallback(t *testing.T) {
+	p := New("k", "https://example.test/v1beta")
+	stream := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thoughtSignature\":\"sig_a\",\"functionCall\":{\"name\":\"lookup\",\"args\":{}}}]},\"finishReason\":\"STOP\"}]}\n\n"
+	r1, err := p.decodeStream(strings.NewReader(stream), "gemini", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := p.decodeStream(strings.NewReader(stream), "gemini", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.ToolCalls[0].GetCallId() == r2.ToolCalls[0].GetCallId() {
+		t.Fatalf("expected distinct random call IDs across streams, both got %q", r1.ToolCalls[0].GetCallId())
+	}
+	// FIFO 淘汰后，缺失签名的第 0 个函数调用应回退为 skip_thought_signature_validator，第 1 个不附加。
+	for i := range maxThoughtSigs + 1 {
+		p.recordThoughtSig(fmt.Sprintf("evict_%d", i), fmt.Sprintf("sig_%d", i))
+	}
+	if p.lookupThoughtSig(r1.ToolCalls[0].GetCallId()) != "" {
+		t.Fatal("expected oldest thoughtSignature to be evicted")
+	}
+	temp, topP, seed := 0.25, 0.9, int64(7)
+	raw, err := p.encodeRequest(&model.Request{
+		Model:          "gemini",
+		MaxTokens:      256,
+		Temperature:    &temp,
+		TopP:           &topP,
+		Stop:           []string{"END"},
+		Seed:           &seed,
+		ToolChoice:     []byte(`{"type":"function","function":{"name":"lookup"}}`),
+		ResponseFormat: []byte(`{"type":"json_schema","json_schema":{"schema":{"type":"object","properties":{"ok":{"type":"boolean"}}}}}`),
+		Messages: []model.Message{
+			{Role: model.RoleUser, Content: []*v2.ContentBlock{
+				{Kind: &v2.ContentBlock_Media{Media: &v2.Media{MimeType: "audio/wav", Data: []byte("WAV")}}},
+				{Kind: &v2.ContentBlock_Media{Media: &v2.Media{MimeType: "application/pdf", Data: []byte("PDF")}}},
+			}},
+			{Role: model.RoleAssistant, ToolCalls: []*model.ToolCall{
+				{CallId: "missing_0", Capability: "lookup", ArgumentsJson: "{}"},
+				{CallId: "missing_1", Capability: "lookup", ArgumentsJson: "{}"},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	for _, want := range []string{
+		`"temperature":0.25`,
+		`"topP":0.9`,
+		`"stopSequences":["END"]`,
+		`"seed":7`,
+		`"responseMimeType":"application/json"`,
+		`"responseJsonSchema":{"type":"object","properties":{"ok":{"type":"boolean"}}}`,
+		`"allowedFunctionNames":["lookup"]`,
+		`"mimeType":"audio/wav"`,
+		`"mimeType":"application/pdf"`,
+		`"thoughtSignature":"skip_thought_signature_validator"`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("encoded request missing %s: %s", want, got)
+		}
+	}
+	if strings.Count(got, `"thoughtSignature":"skip_thought_signature_validator"`) != 1 {
+		t.Fatalf("expected skip sentinel only on first tool call: %s", got)
 	}
 }

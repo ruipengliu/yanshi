@@ -311,14 +311,21 @@ func (k *Kernel) initDisclosure() {
 		evaluator.ArtifactBlocked = k.Artifacts.Stat
 		evaluator.CheckSnapshotSource = k.Service.CheckSnapshotSource
 	}
+	if k.Grants != nil {
+		evaluator.CheckMemorySource = k.checkMemoryGrantSource
+	}
 	k.Service.Policy = evaluator
 	k.Service.AcceptRelay = opts.Security.AcceptRelay
 	k.Delegator.Policy = evaluator
 	if stores.Revocations != nil {
+		checks := map[string]revocation.SourceCheck{"consent": k.checkConsentSource, "artifact": k.checkSummaryArtifact}
+		if k.Grants != nil {
+			checks["memory"] = k.checkMemoryGrantSource
+		}
 		summaryCheck := revocation.Checker{
 			Store: stores.Revocations, Deletions: stores.Deletions,
 			Additional: opts.Security.Revocations,
-			Checks:     map[string]revocation.SourceCheck{"consent": k.checkConsentSource, "artifact": k.checkSummaryArtifact},
+			Checks:     checks,
 		}
 		disclosureCheck := summaryCheck
 		disclosureCheck.Checks = map[string]revocation.SourceCheck{"artifact": k.checkArtifactDisclosureSource}
@@ -331,6 +338,26 @@ func (k *Kernel) initDisclosure() {
 			evaluator.WatchAuthority = stores.authorityWatcher()
 		}
 	}
+}
+
+func (k *Kernel) checkMemoryGrantSource(ctx context.Context, bl, eu string, src summary.SourceVersion) (bool, string, error) {
+	if src.VersionRef == "" {
+		return true, "memory_grant_missing", nil
+	}
+	if src.VersionRef == bl {
+		return false, "", nil
+	}
+	if k.Grants == nil {
+		return true, "memory_grant_unavailable", nil
+	}
+	active, err := k.Grants.ActiveForReader(ctx, eu, src.VersionRef)
+	if err != nil {
+		return false, "", err
+	}
+	if !slices.ContainsFunc(active, func(g *grant.Grant) bool { return g.From == bl }) {
+		return true, "memory_grant_revoked", nil
+	}
+	return false, "", nil
 }
 
 func (k *Kernel) checkConsentSource(ctx context.Context, bl, eu string, src summary.SourceVersion) (bool, string, error) {

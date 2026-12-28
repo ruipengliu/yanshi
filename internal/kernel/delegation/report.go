@@ -291,6 +291,13 @@ func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, chil
 	}
 	err := d.Service.DelegationResult(ctx, sessionID, execID, effectID, content, isErr, copies, labels...)
 	switch {
+	case err == nil:
+		outcome := tracing.OK
+		if isErr {
+			outcome = tracing.Failed
+		}
+		span.End(outcome)
+		return nil
 	case errors.Is(err, session.ErrInvalid):
 		span.End(tracing.Lost)
 		d.log().Info("delegation result dropped", "session", sessionID, "effect", effectID, "err_code", tracing.ErrorCode(err))

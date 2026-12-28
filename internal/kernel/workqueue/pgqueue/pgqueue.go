@@ -404,12 +404,15 @@ func (q *Queue) Depths(ctx context.Context) ([]workqueue.Depth, error) {
 		SELECT business_line, priority, count(*), min(since) FROM (
 			SELECT business_line, priority, ready_at AS since FROM work_items
 				WHERE NOT leased AND parked_until IS NULL
+				  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 			UNION ALL
 			SELECT business_line, priority, ready_at AS since FROM work_items
 				WHERE NOT leased AND parked_until IS NOT NULL AND parked_until <= $1
+				  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 			UNION ALL
 			SELECT business_line, priority, lease_expires AS since FROM work_items
 				WHERE leased AND lease_expires <= $1
+				  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 		) AS claimable
 		GROUP BY business_line, priority`), now)
 	if err != nil {

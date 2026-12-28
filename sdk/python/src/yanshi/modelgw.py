@@ -9,6 +9,25 @@ import urllib.request
 from typing import Any, AsyncIterator
 
 
+class ModelGatewayError(RuntimeError):
+    """Raised when the model gateway redirects, emits an inline SSE error, or ends prematurely."""
+
+    def __init__(self, status: int, code: str = "", message: str = "") -> None:
+        self.status = status
+        self.code = code
+        self.message = message
+        detail = f"model gateway error (status={status}, code={code}): {message}" if code else f"model gateway HTTP status {status}: {message}"
+        super().__init__(detail)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        raise ModelGatewayError(code, "redirect_not_allowed", "redirects are not allowed")
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 class ModelGatewayClient:
     """Calls ``POST <gateway>/v2/model/chat/completions`` using a short-lived ``step_token``.
 
@@ -68,7 +87,7 @@ class ModelGatewayClient:
             extra=extra,
             stream=False,
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
+        with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
             return json.loads(resp.read().decode("utf-8"))
 
     async def achat_completions(
@@ -117,9 +136,12 @@ class ModelGatewayClient:
             loop.call_soon_threadsafe(queue.put_nowait, (kind, value))
 
         def reader() -> None:
+            saw_done = False
+            status = 0
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
+                with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
                     holder["resp"] = resp
+                    status = int(getattr(resp, "status", 200))
                     while not stop.is_set():
                         raw_line = resp.readline()
                         if not raw_line:
@@ -131,8 +153,26 @@ class ModelGatewayClient:
                             continue
                         data = line[5:].lstrip(" ")
                         if data == "[DONE]":
+                            saw_done = True
                             break
-                        emit("chunk", json.loads(data))
+                        chunk = json.loads(data)
+                        if isinstance(chunk, dict) and chunk.get("error"):
+                            err_body = chunk["error"]
+                            if isinstance(err_body, dict):
+                                emit(
+                                    "error",
+                                    ModelGatewayError(
+                                        status,
+                                        str(err_body.get("code", "")),
+                                        str(err_body.get("message", "")),
+                                    ),
+                                )
+                            else:
+                                emit("error", ModelGatewayError(status, "stream_error", str(err_body)))
+                            return
+                        emit("chunk", chunk)
+                if not stop.is_set() and not saw_done:
+                    emit("error", ModelGatewayError(status, "unexpected_eof", "model stream ended before [DONE]"))
             except Exception as exc:
                 if not stop.is_set():
                     emit("error", exc)

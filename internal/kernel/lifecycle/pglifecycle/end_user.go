@@ -104,7 +104,9 @@ func (d Deletions) CompleteEndUser(ctx context.Context, b *lifecycle.EndUserTomb
 func (d Deletions) PruneEndUsers(ctx context.Context, now time.Time, limit int, cleanup func(context.Context, string, string) error) error {
 	// 离线扫描只列键；逐键事务锁住并复核候选后清理，避免旧候选误删复用 ID 的档位。
 	rows, err := d.Pool.Query(ctx, `SELECT business_line, end_user, request_id FROM end_user_tombstones
-		WHERE completed_at IS NOT NULL AND expires_at <= $1 ORDER BY expires_at, business_line, end_user LIMIT $2`, now, limit)
+		WHERE completed_at IS NOT NULL AND expires_at <= $1
+		  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
+		ORDER BY expires_at, business_line, end_user LIMIT $2`, now, limit)
 	if err != nil {
 		return err
 	}

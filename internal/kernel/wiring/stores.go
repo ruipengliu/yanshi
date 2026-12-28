@@ -238,7 +238,7 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 		Effects:          effects,
 		ProposalReceipts: proposals,
 		JanitorQueue:     pgqueue.New(pool, clk, pgqueue.Janitor).WithNotifier(n),
-		Grants:           pggrant.New(pool),
+		Grants:           &pggrant.Store{Pool: pool, Notifier: n},
 		Snapshots:        pgsnapshot.Store{Pool: pool},
 		Usage:            pgusage.Store{Pool: pool},
 		Tiers:            pgusage.Tiers{Pool: pool},

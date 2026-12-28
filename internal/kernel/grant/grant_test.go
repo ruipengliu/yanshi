@@ -113,3 +113,21 @@ func TestListRechecksDomainAndDeletionWithoutLosingHistory(t *testing.T) {
 	a.Deletions = nil
 	check("a", outgoing, incoming, unrelated)
 }
+
+func TestNilIdentityDomainFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	store := grant.NewMemStore()
+	if err := store.Create(ctx, &grant.Grant{ID: "g1", EndUser: "u", From: "a", To: "b", CreatedAt: time.Unix(1700000000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	a := &grant.Authority{Store: store}
+	if _, err := a.Create(ctx, "u", "a", "b", nil, time.Time{}); !errors.Is(err, grant.ErrDenied) {
+		t.Fatalf("expected ErrDenied on Create with nil IdentityDomain, got %v", err)
+	}
+	if got, err := a.List(ctx, "a", "u"); err != nil || len(got) != 0 {
+		t.Fatalf("expected empty List with nil IdentityDomain, got %v, %v", got, err)
+	}
+	if got, err := a.ActiveForReader(ctx, "u", "b"); err != nil || len(got) != 0 {
+		t.Fatalf("expected empty ActiveForReader with nil IdentityDomain, got %v, %v", got, err)
+	}
+}

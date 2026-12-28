@@ -11,6 +11,7 @@ resources:
   - migrate-job.yaml
   - gateway.yaml
   - worker.yaml
+  - adapter.yaml
   - sandbox-ctl.yaml
   - janitor.yaml
   - network-policy.yaml

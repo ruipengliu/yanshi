@@ -51,12 +51,21 @@ func New(apiKey, baseURL string) *Provider {
 }
 
 type wireRequest struct {
-	Model     string        `json:"model"`
-	MaxTokens int           `json:"max_tokens"`
-	System    string        `json:"system,omitempty"`
-	Messages  []wireMessage `json:"messages"`
-	Tools     []wireTool    `json:"tools,omitempty"`
-	Stream    bool          `json:"stream"`
+	Model         string          `json:"model"`
+	MaxTokens     int             `json:"max_tokens"`
+	System        string          `json:"system,omitempty"`
+	Messages      []wireMessage   `json:"messages"`
+	Tools         []wireTool      `json:"tools,omitempty"`
+	ToolChoice    *wireToolChoice `json:"tool_choice,omitempty"`
+	Temperature   *float64        `json:"temperature,omitempty"`
+	TopP          *float64        `json:"top_p,omitempty"`
+	StopSequences []string        `json:"stop_sequences,omitempty"`
+	Stream        bool            `json:"stream"`
+}
+
+type wireToolChoice struct {
+	Type string `json:"type"`
+	Name string `json:"name,omitempty"`
 }
 
 type wireMessage struct {
@@ -87,16 +96,49 @@ type wireTool struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
+func buildToolChoice(raw json.RawMessage) *wireToolChoice {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	var mode string
+	if json.Unmarshal(raw, &mode) == nil {
+		switch mode {
+		case "auto":
+			return &wireToolChoice{Type: "auto"}
+		case "required":
+			return &wireToolChoice{Type: "any"}
+		case "none":
+			return &wireToolChoice{Type: "none"}
+		}
+		return nil
+	}
+	var obj struct {
+		Type     string `json:"type"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.Type == "function" && obj.Function.Name != "" {
+		return &wireToolChoice{Type: "tool", Name: obj.Function.Name}
+	}
+	return nil
+}
+
 func encodeRequest(req *model.Request) ([]byte, error) {
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens
 	}
 	w := wireRequest{
-		Model:     req.Model,
-		MaxTokens: maxTokens,
-		System:    req.System,
-		Stream:    true,
+		Model:         req.Model,
+		MaxTokens:     maxTokens,
+		System:        req.System,
+		ToolChoice:    buildToolChoice(req.ToolChoice),
+		Temperature:   req.Temperature,
+		TopP:          req.TopP,
+		StopSequences: req.Stop,
+		Stream:        true,
 	}
 	for _, m := range req.Messages {
 		switch m.Role {
@@ -163,16 +205,37 @@ func contentBlocks(blocks []*v2.ContentBlock, allowMedia bool) []wireBlock {
 				out = append(out, wireBlock{Type: "text", Text: t})
 			}
 		case *v2.ContentBlock_Media:
-			if allowMedia && strings.HasPrefix(k.Media.GetMimeType(), "image/") && len(k.Media.GetData()) > 0 {
+			mime := k.Media.GetMimeType()
+			data := k.Media.GetData()
+			switch {
+			case allowMedia && strings.HasPrefix(mime, "image/") && len(data) > 0:
 				out = append(out, wireBlock{
 					Type: "image",
 					Source: &wireSource{
 						Type:      "base64",
-						MediaType: k.Media.GetMimeType(),
-						Data:      base64.StdEncoding.EncodeToString(k.Media.GetData()),
+						MediaType: mime,
+						Data:      base64.StdEncoding.EncodeToString(data),
 					},
 				})
-			} else {
+			case allowMedia && mime == "application/pdf" && len(data) > 0:
+				out = append(out, wireBlock{
+					Type: "document",
+					Source: &wireSource{
+						Type:      "base64",
+						MediaType: mime,
+						Data:      base64.StdEncoding.EncodeToString(data),
+					},
+				})
+			case allowMedia && mime == "text/plain" && len(data) > 0:
+				out = append(out, wireBlock{
+					Type: "document",
+					Source: &wireSource{
+						Type:      "text",
+						MediaType: mime,
+						Data:      string(data),
+					},
+				})
+			default:
 				out = append(out, wireBlock{Type: "text", Text: model.DescribeMedia(k.Media)})
 			}
 		}

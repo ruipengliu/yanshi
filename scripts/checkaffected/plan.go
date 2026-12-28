@@ -35,6 +35,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			p.needLintGo = true
 			p.needBufLint = true
 			p.needWeb = true
+			p.needPython = true
 			if strings.HasPrefix(f, "api/") {
 				if pkg, ok := matchLongestPkg(f, pkgs); ok {
 					prodChanged[pkg.ImportPath] = true
@@ -62,7 +63,11 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			p.needLintGo = true
 			p.needDocker = true
 			testOnlyChanged[prefix+"internal/kernel/sandbox/docker"] = true
-		case strings.HasPrefix(f, "deploy/") || (strings.HasPrefix(f, "scripts/") && strings.HasSuffix(f, ".sh")) || strings.HasPrefix(f, "sdk/python/"):
+		case strings.HasPrefix(f, "sdk/python/"):
+			allNonDoc = true
+			p.needLintGo = true
+			p.needPython = true
+		case strings.HasPrefix(f, "deploy/") || (strings.HasPrefix(f, "scripts/") && strings.HasSuffix(f, ".sh")):
 			allNonDoc = true
 			p.needLintGo = true
 		case f == "Makefile":
@@ -102,6 +107,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 		p.needLintGo = true
 		p.needBufLint = true
 		p.needWeb = true
+		p.needPython = true
 		p.needPG = true
 		p.needS3 = true
 		p.needDocker = true

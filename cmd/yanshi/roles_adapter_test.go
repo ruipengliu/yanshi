@@ -305,3 +305,30 @@ func TestStandaloneAdapterRejectsAmbiguousJWKSURL(t *testing.T) {
 		}
 	}
 }
+
+func TestStandaloneAdapterProductionK8sFlags(t *testing.T) {
+	t.Setenv("YANSHI_SHARDS", "/etc/yanshi/shards/shards.json")
+	t.Setenv("YANSHI_MODERATION_URL", "https://moderation.example.invalid/check")
+	t.Setenv("YANSHI_S3_ACCESS_KEY", "k")
+	t.Setenv("YANSHI_S3_SECRET_KEY", "s")
+	t.Setenv("YANSHI_PEER_TOKEN", "peer")
+	t.Setenv("YANSHI_ADAPTER_TOKEN", "adapter")
+	cfg, err := parseServeConfig([]string{
+		"-production", "-moderation=http", "-s3-ssl", "-roles=adapter",
+		"-adapter-addr=0.0.0.0:8081", "-peer-addr=0.0.0.0:7070",
+		"-peer-advertise=http://10.0.0.2:7070", "-drain-timeout=30s",
+		"-storage=postgres", "-migrate=false", "-auth=jwt",
+		"-targets=/etc/yanshi/targets", "-businesslines=/etc/yanshi/businesslines",
+		"-pricing=/etc/yanshi/pricing/pricing.yaml", "-blob=s3", "-notify-shards=16",
+	})
+	if err != nil {
+		t.Fatalf("parseServeConfig: %v", err)
+	}
+	addr, err := adapterListenAddr(cfg.roles, cfg.adapterAddr, "adapter")
+	if err != nil {
+		t.Fatalf("adapterListenAddr: %v", err)
+	}
+	if addr != "0.0.0.0:8081" {
+		t.Fatalf("adapterListenAddr = %q, want 0.0.0.0:8081", addr)
+	}
+}

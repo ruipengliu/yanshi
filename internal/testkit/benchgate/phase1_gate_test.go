@@ -76,11 +76,11 @@ type gateFeedSink struct {
 	event func(*v2.Event) error
 }
 
-func (s gateFeedSink) Event(e *v2.Event) error      { return s.event(e) }
-func (s gateFeedSink) Delta(d live.Delta) error     { return s.delta(d) }
-func (s gateFeedSink) Presence(*v2.Presence) error  { return nil }
-func (s gateFeedSink) Ping() error                  { return nil }
-func (s gateFeedSink) Flush() error                 { return nil }
+func (s gateFeedSink) Event(e *v2.Event) error     { return s.event(e) }
+func (s gateFeedSink) Delta(d live.Delta) error    { return s.delta(d) }
+func (s gateFeedSink) Presence(*v2.Presence) error { return nil }
+func (s gateFeedSink) Ping() error                 { return nil }
+func (s gateFeedSink) Flush() error                { return nil }
 
 type gateEchoCap struct{}
 

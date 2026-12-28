@@ -128,15 +128,152 @@ def test_memory_deduper_blocks_approval_jti_replay() -> None:
 
 
 def test_adapter_app_endpoints_and_415_protojson_negotiation() -> None:
-    class _StubGuard:
-        def verify_controlled_dispatch(self, req: dict[str, Any], expected: ControlledExpectation) -> Any:
-            return {"verified": True}
+    import base64
+    from yanshi import (
+        JWKSVerifier,
+        canonicalize_json,
+        compute_data_labels_sha256,
+        compute_digest_binding,
+    )
 
+    now = 1767225600.0  # 2026-01-01T00:00:00Z
+    now_sec = int(now)
+    dl_sec = now_sec + 60
+    exec_d, exec_pub = _ed25519_keypair(b"e" * 32)
+    jwks = {
+        "keys": [
+            {
+                "kty": "OKP",
+                "crv": "Ed25519",
+                "alg": "EdDSA",
+                "use": "sig",
+                "kid": "exec-1",
+                "x": _b64u(exec_pub),
+                "yanshi_purpose": "execution_proof",
+                "yanshi_domain": "demo",
+            }
+        ]
+    }
+    params_raw = b'{"to":"a@example.com"}'
+    params_sha = hashlib.sha256(canonicalize_json(params_raw)).hexdigest()
+    proj = {"recipient": "a@example.com", "payloadSha256": params_sha}
+    cmd = {
+        "sessionId": "s1",
+        "execId": "x1",
+        "businessLine": "demo",
+        "endUser": "u1",
+        "adapterId": "py-mail",
+        "receiverId": "rcvr-1",
+        "recipient": "a@example.com",
+        "resource": "mail",
+        "operation": "send",
+        "canonicalizerVersion": "jcs",
+        "json": {"paramsJson": base64.b64encode(params_raw).decode("ascii"), "safetyProjection": proj},
+        "sessionSeq": 1,
+        "dataLabels": [],
+        "policyVersion": "p1",
+    }
+    got_params, proj_sha = compute_digest_binding(
+        cmd, False, session_id="s1", effect_id="eff-1", capability_id="mail.send", recipient="a@example.com"
+    )
+    assert got_params == params_sha
+    cmd["projectionSha256"] = proj_sha
+    labels_sha = compute_data_labels_sha256([])
+
+    def make_dispatch(delivery_no: int) -> dict[str, Any]:
+        exec_tok = _make_jwt(
+            {"alg": "EdDSA", "typ": "JWT", "kid": "exec-1"},
+            {
+                "protocol_version": 1,
+                "jti": f"ejti-{delivery_no}",
+                "aud": "py-mail",
+                "purpose": "execution_proof",
+                "domain": "demo",
+                "business_line": "demo",
+                "end_user": "u1",
+                "session_id": "s1",
+                "exec_id": "x1",
+                "effect_id": "eff-1",
+                "adapter_id": "py-mail",
+                "receiver_id": "rcvr-1",
+                "recipient": "a@example.com",
+                "resource": "mail",
+                "operation": "send",
+                "capability_id": "mail.send",
+                "capability_version": "v1",
+                "canonicalizer_version": "jcs",
+                "params_sha256": params_sha,
+                "projection_sha256": proj_sha,
+                "policy_version": "p1",
+                "data_labels_sha256": labels_sha,
+                "dispatch_epoch": 1,
+                "delivery_no": delivery_no,
+                "session_seq": 1,
+                "revocation_epoch": 1,
+                "deadline_seconds": dl_sec,
+                "deadline_nanos": 0,
+                "approval_required": False,
+                "approval_jti": "",
+                "iat": now_sec,
+                "exp": now_sec + 20,
+            },
+            exec_d,
+            exec_pub,
+        )
+        return {
+            "protocolVersion": 1,
+            "request": {
+                "effectId": "eff-1",
+                "deliveryNo": delivery_no,
+                "dispatchEpoch": 1,
+                "capabilityId": "mail.send",
+                "capabilityVersion": "v1",
+                "paramsSha256": params_sha,
+                "deadline": "2026-01-01T00:01:00Z",
+            },
+            "command": cmd,
+            "authorization": {
+                "executionProof": exec_tok,
+                "revocationEpoch": 1,
+                "exempt": {},
+            },
+        }
+
+    class _Checker:
+        def check_execution(self, req: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "requestId": req["requestId"],
+                "authorized": True,
+                "revocationEpoch": 1,
+                "validUntil": "2026-01-01T00:00:10Z",
+            }
+
+    guard = ProofGuard(
+        JWKSVerifier.from_jwks(jwks, now=lambda: now),
+        _Checker(),
+        now=lambda: now,
+        deduper=MemoryReceiptDeduper(now=lambda: now),
+    )
+    replays: list[bool] = []
     app = AdapterApp(
         descriptors=[{"adapter_id": "py-mail", "receiver_id": "rcvr-1", "recipient": "r", "resource": "mail"}],
-        guard=_StubGuard(),  # type: ignore[arg-type]
-        expectation=lambda req: ControlledExpectation(domain="demo", adapter_id="py-mail", receiver_id="rcvr-1"),
-        on_dispatch=lambda req, dec: {"evidence": {"receiverReceiptId": "rcpt-1", "outcomeKnowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED"}},
+        guard=guard,
+        expectation=lambda req: ControlledExpectation(
+            domain="demo",
+            audience="py-mail",
+            adapter_id="py-mail",
+            receiver_id="rcvr-1",
+            spec={
+                "capabilityId": "mail.send",
+                "capabilityVersion": "v1",
+                "canonicalizerVersion": "jcs",
+                "idempotencyMode": "IDEMPOTENCY_MODE_KEYED_RETRY",
+            },
+        ),
+        on_dispatch=lambda req, dec: (
+            replays.append(dec.replay)
+            or {"evidence": {"receiverReceiptId": "rcpt-1", "outcomeKnowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED"}}
+        ),
         on_reconcile=lambda req: {"evidence": {"receiverReceiptId": "rcpt-1", "outcomeKnowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED"}},
         token="secret-tok",
     )
@@ -151,6 +288,18 @@ def test_adapter_app_endpoints_and_415_protojson_negotiation() -> None:
         _call_asgi(app, "POST", "/v2/adapter/reconcile", b"\x0a\x01x", auth_headers + [(b"content-type", b"application/x-protobuf")])
     )
     assert status == 415
+
+    # End-to-end real ProofGuard /v2/adapter/controlled-dispatch with KEYED_RETRY replay detection.
+    d1 = json.dumps(make_dispatch(1)).encode("utf-8")
+    d2 = json.dumps(make_dispatch(2)).encode("utf-8")
+    status, raw = asyncio.run(_call_asgi(app, "POST", "/v2/adapter/controlled-dispatch", d1, auth_headers + [(b"content-type", b"application/json")]))
+    assert status == 200
+    assert json.loads(raw)["evidence"]["receiverReceiptId"] == "rcpt-1"
+    status, _ = asyncio.run(_call_asgi(app, "POST", "/v2/adapter/controlled-dispatch", d1, auth_headers + [(b"content-type", b"application/json")]))
+    assert status == 409
+    status, _ = asyncio.run(_call_asgi(app, "POST", "/v2/adapter/controlled-dispatch", d2, auth_headers + [(b"content-type", b"application/json")]))
+    assert status == 200
+    assert replays == [False, True]
 
     # Valid ProtoJSON reconcile succeeds.
     body = json.dumps({"effectId": "eff-1", "capabilityId": "mail.send", "capabilityVersion": "v1", "dispatchEpoch": 1}).encode("utf-8")

@@ -33,6 +33,7 @@ spec:
             matchLabels: {app.kubernetes.io/name: yanshi}
       ports:
         - {port: 7070}
+        - {port: 8081}
     # PostgreSQL（PgBouncer 与直连）、对象存储、出口网关与 Kubernetes apiserver（sandbox-ctl/janitor）：overlay 中改为实际网段。
     - to:
         - ipBlock: {cidr: 10.0.0.0/8}
@@ -58,3 +59,18 @@ spec:
             matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
       ports:
         - {port: 8080}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: yanshi-adapter-ingress
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: adapter}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: yanshi}
+      ports:
+        - {port: 8081}

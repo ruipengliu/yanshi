@@ -52,6 +52,11 @@ func executePlan(root string, p plan, dryRun bool) error {
 			return err
 		}
 	}
+	if p.needPython {
+		if err := run(nil, "sh", "-c", "cd sdk/python && uv run pytest"); err != nil {
+			return err
+		}
+	}
 	if p.needObservability {
 		if err := run(nil, "make", "check-observability"); err != nil {
 			return err

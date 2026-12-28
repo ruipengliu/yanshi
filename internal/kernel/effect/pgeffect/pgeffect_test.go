@@ -143,9 +143,16 @@ func TestSlotFenceAndReconcileStats(t *testing.T) {
 	if stats.Pending != 0 || stats.Unknown != 1 || !stats.Oldest.IsZero() {
 		t.Fatalf("unexpected ReconcileStats after unknown: %+v", stats)
 	}
-	// 写入 slot_fences 后，effects 与 proposal_receipts 写入均应返回 shard.ErrSlotFenced。
+	// 写入 slot_fences 后，effects 与 proposal_receipts 写入均应返回 shard.ErrSlotFenced，且 ReconcileStats 应忽略已围栏槽位。
 	if err := pg.SetSlotFences(ctx, pool, []int{slot}, shard.SlotFenced, 1); err != nil {
 		t.Fatal(err)
+	}
+	stats, err = ledger.ReconcileStats(ctx)
+	if err != nil {
+		t.Fatalf("ReconcileStats after fence failed: %v", err)
+	}
+	if stats.Pending != 0 || stats.Unknown != 0 || !stats.Oldest.IsZero() {
+		t.Fatalf("expected fenced slot excluded from ReconcileStats, got %+v", stats)
 	}
 	if _, err := ledger.BumpAuthorizationEpoch(ctx, effect.Key{SessionID: sid, EffectID: effID}); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
 		t.Fatalf("expected fenced unavailable error on effect update, got %v", err)

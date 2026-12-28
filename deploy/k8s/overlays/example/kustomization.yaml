@@ -31,6 +31,7 @@ secretGenerator:
       # 替换为本单元可达且经过验收的审核服务，按需提供 YANSHI_MODERATION_TOKEN。
       - YANSHI_MODERATION_URL=https://moderation.example.invalid/check
       - YANSHI_PEER_TOKEN=CHANGE_ME
+      - YANSHI_ADAPTER_TOKEN=CHANGE_ME
       - YANSHI_S3_ENDPOINT=s3.internal:443
       - YANSHI_S3_ACCESS_KEY=CHANGE_ME
       - YANSHI_S3_SECRET_KEY=CHANGE_ME

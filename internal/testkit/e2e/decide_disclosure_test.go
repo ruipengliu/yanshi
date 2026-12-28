@@ -113,7 +113,9 @@ func TestDecideDisclosureParity(t *testing.T) {
 						}
 						return false, "", nil
 					}),
-					AcceptRelay: func(_ context.Context, bl, dest string) (bool, error) { return bl == "biz" && dest == "biz/companion", nil },
+					AcceptRelay: func(_ context.Context, bl, dest string) (bool, error) {
+						return bl == "biz" && dest == "biz/companion", nil
+					},
 				}})
 			handler := gateway.New(k, gateway.Options{}).Handler()
 			gen := ids.Sequential("disclosure")

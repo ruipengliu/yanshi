@@ -650,11 +650,22 @@ class ReceiptDeduper(Protocol):
     def claim_execution(self, effect_id: str, jti: str) -> bool: ...
 
 
+_KEYED_RETRY_MODE = "IDEMPOTENCY_MODE_KEYED_RETRY"
+
+
+def _normalize_idempotency_mode(value: Any) -> str:
+    if value in (None, "", 0, "IDEMPOTENCY_MODE_UNSPECIFIED", 1, "IDEMPOTENCY_MODE_NONE"):
+        return "IDEMPOTENCY_MODE_NONE"
+    if value in (2, _KEYED_RETRY_MODE):
+        return _KEYED_RETRY_MODE
+    raise InvalidTokenError("unsupported idempotencyMode")
+
+
 class MemoryReceiptDeduper:
     """Bounded, thread-safe in-memory ``ReceiptDeduper`` for single-process runs and tests.
 
-    Tracks both execution proof JTIs and approval proof JTIs independently.
-    Expired entries are evicted on write. If either map reaches ``max_entries`` while all entries
+    Tracks execution proof JTIs, approval proof JTIs, and keyed-retry effect keys independently.
+    Expired entries are evicted on write. If a map reaches ``max_entries`` while all entries
     are still within their active TTL window, claiming fails closed by raising ``ReplayConflictError``.
     """
 
@@ -670,38 +681,55 @@ class MemoryReceiptDeduper:
         self._window = float(window)
         self._max_entries = int(max_entries)
         self._lock = threading.Lock()
-        self._entries: OrderedDict[str, tuple[str, float]] = OrderedDict()
-        self._approvals: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self._entries: OrderedDict[str, tuple[str, float, str]] = OrderedDict()
+        self._approvals: OrderedDict[str, tuple[str, float, str]] = OrderedDict()
+        self._effects: OrderedDict[str, tuple[str, float, str]] = OrderedDict()
 
     def _claim_into(
         self,
-        table: OrderedDict[str, tuple[str, float]],
+        table: OrderedDict[str, tuple[str, float, str]],
         effect_id: str,
-        jti: str,
+        key: str,
         label: str,
+        mode: str = "IDEMPOTENCY_MODE_NONE",
     ) -> bool:
-        if not _valid_text(effect_id, jti):
-            raise InvalidTokenError("effect_id and jti are required")
+        if not _valid_text(effect_id, key):
+            raise InvalidTokenError("effect_id and key are required")
+        norm_mode = _normalize_idempotency_mode(mode)
         now = self._now()
         with self._lock:
             while table:
-                oldest_jti, (_, expires_at) = next(iter(table.items()))
+                oldest_key, (_, expires_at, _) = next(iter(table.items()))
                 if now < expires_at:
                     break
-                table.pop(oldest_jti, None)
-            if jti in table:
+                table.pop(oldest_key, None)
+            prior = table.get(key)
+            if prior is not None:
+                prior_effect, _, prior_mode = prior
+                if prior_effect == effect_id and prior_mode == _KEYED_RETRY_MODE and norm_mode == _KEYED_RETRY_MODE:
+                    return True
                 raise ReplayConflictError(f"{label} proof jti replayed")
             if len(table) >= self._max_entries:
                 raise ReplayConflictError("receipt deduper capacity exceeded")
-            table[jti] = (effect_id, now + self._window)
-            return True
+            table[key] = (effect_id, now + self._window, norm_mode)
+            return False
 
     def claim_execution(self, effect_id: str, jti: str) -> bool:
-        return self._claim_into(self._entries, effect_id, jti, "execution")
+        self._claim_into(self._entries, effect_id, jti, "execution", "IDEMPOTENCY_MODE_NONE")
+        return True
 
     def claim_approval(self, effect_id: str, jti: str) -> bool:
         """Record a consumed approval proof JTI to block approval replay across deliveries."""
-        return self._claim_into(self._approvals, effect_id, jti, "approval")
+        self._claim_into(self._approvals, effect_id, jti, "approval", "IDEMPOTENCY_MODE_NONE")
+        return True
+
+    def claim_approval_mode(self, effect_id: str, jti: str, mode: str) -> bool:
+        """Record an approval proof JTI under ``mode``; returns ``True`` on keyed retry replay."""
+        return self._claim_into(self._approvals, effect_id, jti, "approval", mode)
+
+    def claim_effect_mode(self, effect_id: str, key: str, mode: str) -> bool:
+        """Record an exempt effect key under ``mode``; returns ``True`` on keyed retry replay."""
+        return self._claim_into(self._effects, effect_id, key, "effect", mode)
 
 
 class ExecutionChecker(Protocol):
@@ -767,6 +795,7 @@ class ControlledDecision:
     approval_jti: str
     revocation_epoch: int
     valid_until: float
+    replay: bool = False
 
 
 class ProofGuard:
@@ -786,6 +815,14 @@ class ProofGuard:
         self._max_check_window = max_check_window if max_check_window > 0 else DEFAULT_MAX_CHECK_WINDOW
         self._deduper = deduper
 
+    async def aauthorize_controlled(
+        self, raw_dispatch: dict[str, Any], expected: ControlledExpectation
+    ) -> ControlledDecision:
+        """Async non-blocking wrapper around ``authorize_controlled``."""
+        return await asyncio.to_thread(self.authorize_controlled, raw_dispatch, expected)
+
+    verify_controlled_dispatch = aauthorize_controlled
+
     def authorize_controlled(
         self, raw_dispatch: dict[str, Any], expected: ControlledExpectation
     ) -> ControlledDecision:
@@ -797,6 +834,8 @@ class ProofGuard:
         cmd = dispatch.get("command", {})
         auth = dispatch.get("authorization", {})
         spec = expected.spec
+        raw_mode = spec["idempotencyMode"] if "idempotencyMode" in spec else spec.get("idempotency_mode")
+        idem_mode = _normalize_idempotency_mode(raw_mode)
         if (
             expected.adapter_id != cmd.get("adapterId")
             or expected.receiver_id != cmd.get("receiverId")
@@ -830,7 +869,11 @@ class ProofGuard:
         if self._now() >= deadline:
             raise DispatchDeadlineError("dispatch deadline passed")
 
-        approved = auth.get("approved")
+        has_approved = "approved" in auth and auth.get("approved") is not None
+        has_exempt = "exempt" in auth and auth.get("exempt") is not None
+        if has_approved == has_exempt:
+            raise InvalidTokenError("authorization must specify exactly one of approved or exempt")
+        approved = auth.get("approved") if has_approved else None
         if expected.require_approval and not approved:
             raise InvalidTokenError("approval proof required")
         approval_jti = ""
@@ -911,12 +954,19 @@ class ProofGuard:
         )
         if checked_at >= valid_until:
             raise DispatchDeadlineError("execution check window elapsed")
+        replay = False
         if self._deduper is not None:
-            if approved and approval_jti and hasattr(self._deduper, "claim_approval"):
-                if not self._deduper.claim_approval(req["effectId"], approval_jti):
-                    raise ReplayConflictError("approval proof jti replayed")
             if not self._deduper.claim_execution(req["effectId"], exec_life.jti):
                 raise ReplayConflictError("execution proof jti replayed")
+            if approved and approval_jti:
+                if hasattr(self._deduper, "claim_approval_mode"):
+                    replay = bool(self._deduper.claim_approval_mode(req["effectId"], approval_jti, idem_mode))
+                elif hasattr(self._deduper, "claim_approval"):
+                    if not self._deduper.claim_approval(req["effectId"], approval_jti):
+                        raise ReplayConflictError("approval proof jti replayed")
+            elif idem_mode == _KEYED_RETRY_MODE and hasattr(self._deduper, "claim_effect_mode"):
+                effect_key = f"effect:{cmd['sessionId']}:{req['effectId']}"
+                replay = bool(self._deduper.claim_effect_mode(req["effectId"], effect_key, idem_mode))
             if self._now() >= valid_until:
                 raise DispatchDeadlineError("execution check window elapsed")
         return ControlledDecision(
@@ -924,4 +974,5 @@ class ProofGuard:
             approval_jti=approval_jti,
             revocation_epoch=auth["revocationEpoch"],
             valid_until=valid_until,
+            replay=replay,
         )

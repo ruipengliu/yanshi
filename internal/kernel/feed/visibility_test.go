@@ -160,4 +160,3 @@ func TestStreamLeasesVisibilityWithTrustedWatch(t *testing.T) {
 		t.Fatalf("Deletions.Get called %d times over 200 deltas, want <= 3", counted.checks)
 	}
 }
-

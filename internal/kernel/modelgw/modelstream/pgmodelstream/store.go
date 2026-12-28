@@ -65,15 +65,10 @@ func (s Store) Get(ctx context.Context, key modelstream.Key) (modelstream.Record
 	return r, err
 }
 
-func lockSession(ctx context.Context, tx pgx.Tx, sid string) error {
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':' || $1, 0))`, "model_streams:"+sid)
-	return err
-}
-
 func (s Store) Update(ctx context.Context, key modelstream.Key, change modelstream.Change) (r modelstream.Record, err error) {
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		// 与删除清扫串行。拿锁后用新语句复查墓碑，即使进程在准入后复查前崩溃也不会留下迟到行。
-		if err := lockSession(ctx, tx, key.SessionID); err != nil {
+		if err := pg.LockSession(ctx, s.Pool, tx, key.SessionID); err != nil {
 			return err
 		}
 		args := keyArgs(key)
@@ -151,7 +146,7 @@ func (s Store) Due(ctx context.Context, limit int) ([]modelstream.Record, error)
 
 func (s Store) DeleteSession(ctx context.Context, sid string) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if err := lockSession(ctx, tx, sid); err != nil {
+		if err := pg.LockSession(ctx, s.Pool, tx, sid); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `DELETE FROM model_streams WHERE session_id=$1`, sid)

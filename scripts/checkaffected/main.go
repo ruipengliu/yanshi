@@ -40,6 +40,7 @@ type plan struct {
 	needLintGo        bool
 	needBufLint       bool
 	needWeb           bool
+	needPython        bool
 	needObservability bool
 	needSim           bool
 	simPGOnly         bool

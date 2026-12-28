@@ -289,3 +289,12 @@ func (s Store) Stats(ctx context.Context) (outbox.Stats, error) {
 	st.OldestTransaction = time.Duration(age * float64(time.Second))
 	return st, err
 }
+
+// ShardStats 返回本分片 ID 对应的出站流统计，供 Janitor 按真实分片标签上报指标。
+func (s Store) ShardStats(ctx context.Context) (map[int]outbox.Stats, error) {
+	st, err := s.Stats(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[int]outbox.Stats{s.Shard: st}, nil
+}

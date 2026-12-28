@@ -90,3 +90,45 @@ func TestModelGatewayClientUnaryAndStream(t *testing.T) {
 		t.Fatalf("want unauthorized ModelGatewayError, got %v", err)
 	}
 }
+
+func TestModelGatewayClientRejectsRedirectAndMissingDone(t *testing.T) {
+	var leaked bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			leaked = true
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+
+	rc := ModelGatewayClient{GatewayURL: redirect.URL}
+	if _, err := rc.ChatCompletions(context.Background(), "secret", ChatCompletionRequest{Model: "m"}); err == nil {
+		t.Fatal("expected redirect to fail")
+	}
+	if leaked {
+		t.Fatal("bearer token leaked across redirect")
+	}
+
+	truncated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintln(w, `data: {"id":"cmpl-1","object":"chat.completion.chunk","model":"m","choices":[{"index":0,"delta":{"content":"part"}}]}`)
+	}))
+	defer truncated.Close()
+
+	tc := ModelGatewayClient{GatewayURL: truncated.URL, HTTP: truncated.Client()}
+	var got strings.Builder
+	err := tc.StreamChatCompletions(context.Background(), "secret", ChatCompletionRequest{Model: "m"}, func(c ChatCompletionChunk) error {
+		if len(c.Choices) > 0 && c.Choices[0].Delta != nil && c.Choices[0].Delta.Content != nil {
+			got.WriteString(*c.Choices[0].Delta.Content)
+		}
+		return nil
+	})
+	if err == nil || got.String() != "part" {
+		t.Fatalf("expected error on missing [DONE], got text=%q err=%v", got.String(), err)
+	}
+}

@@ -91,6 +91,7 @@ func (p *Provider) Ensure(ctx context.Context, id string) error {
 		uid := strconv.Itoa(p.UID)
 		if _, err := docker(ctx, nil, "run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN",
 			"-v", volume(id)+":"+sandbox.Workspace, p.Image, "chown", uid+":"+uid, sandbox.Workspace); err != nil {
+			_, _ = docker(context.WithoutCancel(ctx), nil, "volume", "rm", "-f", volume(id))
 			return err
 		}
 	}

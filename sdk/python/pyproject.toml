@@ -9,6 +9,9 @@ dependencies = [
     "uvicorn",
 ]
 
+[project.optional-dependencies]
+crypto = ["cryptography>=43.0"]
+
 [dependency-groups]
 dev = ["pytest>=8.0", "httpx2"]
 

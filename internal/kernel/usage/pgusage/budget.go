@@ -269,6 +269,7 @@ func (s Budgets) ClaimBudgetChecks(ctx context.Context, now time.Time, limit int
 	return collectOpen(s.Pool.Query(ctx, `WITH due AS (
  SELECT business_line,end_user,root_exec_id,effect_id,dimension FROM budget_reservations
  WHERE state IN ('reserved','unknown_held') AND next_check_at <= $1
+  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
  ORDER BY next_check_at,business_line,end_user,root_exec_id,effect_id,dimension
  LIMIT $2 FOR UPDATE SKIP LOCKED
 )

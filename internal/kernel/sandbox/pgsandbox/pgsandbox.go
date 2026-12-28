@@ -282,6 +282,8 @@ func (a Activity) ClaimIdle(ctx context.Context, before time.Time, limit int) ([
 		DELETE FROM sandbox_activity WHERE sandbox_id IN (
 			SELECT sandbox_id FROM sandbox_activity WHERE last_active < $1
             AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=yanshi_session_slot(sandbox_id) AND f.state='fenced')
+            AND NOT EXISTS (SELECT 1 FROM sandbox_items q WHERE q.session_id = sandbox_activity.sandbox_id)
+            AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.node_id = sandbox_activity.sandbox_id)
 			ORDER BY sandbox_id LIMIT $2 FOR UPDATE SKIP LOCKED)
 		RETURNING sandbox_id`, before, limit)
 	if err != nil {
@@ -293,6 +295,14 @@ func (a Activity) ClaimIdle(ctx context.Context, before time.Time, limit int) ([
 func (a Activity) Delete(ctx context.Context, id string) error {
 	_, err := a.Pool.Exec(ctx, `DELETE FROM sandbox_activity WHERE sandbox_id = $1`, id)
 	return err
+}
+
+func (a Activity) DeleteIfIdle(ctx context.Context, id string, notAfter time.Time) (bool, error) {
+	tag, err := a.Pool.Exec(ctx, `DELETE FROM sandbox_activity WHERE sandbox_id = $1 AND last_active <= $2`, id, notAfter)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (a Activity) Contains(ctx context.Context, id string) (bool, error) {

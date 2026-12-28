@@ -228,8 +228,100 @@ test("ProofGuard matches Go kernel cryptography, rejects tampering, and enforces
   assert.equal(dec.executionJti, "ejti");
   assert.equal(dec.approvalJti, "ajti");
   assert.equal(dec.validUntilMs, nowMs + 2000);
+  assert.equal(dec.replay, false);
 
   await assert.rejects(() => guard.authorizeControlled(dispatch, expected), ReplayConflictError);
+
+  const bothOneof = structuredClone(dispatch) as Record<string, unknown>;
+  (bothOneof.authorization as Record<string, unknown>).exempt = {};
+  await assert.rejects(() => guard.authorizeControlled(bothOneof, expected), AdapterAuthError);
+
+  const unknownField = structuredClone(dispatch) as Record<string, unknown>;
+  unknownField.unexpectedExtra = true;
+  await assert.rejects(() => guard.authorizeControlled(unknownField, expected), AdapterAuthError);
+
+  const unknownCheckGuard = new ProofGuard(
+    verifier,
+    {
+      async checkExecution(req) {
+        return {
+          requestId: req.requestId,
+          authorized: true,
+          revocationEpoch: 7,
+          validUntil: "2026-01-01T00:00:10Z",
+          extraField: "nope",
+        } as never;
+      },
+    },
+    () => nowMs,
+    2000,
+  );
+  await assert.rejects(() => unknownCheckGuard.authorizeControlled(dispatch, expected), AdapterAuthError);
+
+  // KEYED_RETRY reuses approval key and returns replay=true on a fresh execution proof delivery.
+  const execTok2 = await signJwt(
+    execPair,
+    { alg: "EdDSA", kid: "exec-1" },
+    {
+      protocol_version: 1,
+      jti: "ejti-2",
+      aud: ["billing"],
+      purpose: "execution_proof",
+      domain: "bl",
+      business_line: "bl",
+      end_user: "u1",
+      session_id: "s1",
+      exec_id: "x1",
+      effect_id: "eff1",
+      adapter_id: "billing",
+      receiver_id: "billing:main",
+      recipient: "svc",
+      resource: "inv",
+      operation: "charge",
+      capability_id: "charge",
+      capability_version: "1",
+      canonicalizer_version: "jcs",
+      params_sha256: paramsSha,
+      projection_sha256: projSha,
+      policy_version: "p1",
+      data_labels_sha256: labelsSha,
+      dispatch_epoch: 1,
+      delivery_no: 2,
+      session_seq: 3,
+      revocation_epoch: 7,
+      deadline_seconds: dlSec,
+      deadline_nanos: 0,
+      approval_required: true,
+      approval_jti: "ajti",
+      iat: nowSec,
+      exp: nowSec + 20,
+    },
+  );
+  const retryDeduper = new MemoryReceiptDeduper({ nowMs: () => nowMs });
+  const retryGuard = new ProofGuard(
+    verifier,
+    {
+      async checkExecution(req) {
+        return {
+          requestId: req.requestId,
+          authorized: true,
+          revocationEpoch: 7,
+          validUntil: "2026-01-01T00:00:10Z",
+        };
+      },
+    },
+    () => nowMs,
+    2000,
+    retryDeduper,
+  );
+  const keyedExpected = { ...expected, spec: { ...expected.spec, idempotencyMode: "IDEMPOTENCY_MODE_KEYED_RETRY" } };
+  const retry1 = await retryGuard.authorizeControlled(dispatch, keyedExpected);
+  assert.equal(retry1.replay, false);
+  const dispatch2 = structuredClone(dispatch);
+  dispatch2.request.deliveryNo = 2;
+  dispatch2.authorization.executionProof = execTok2;
+  const retry2 = await retryGuard.authorizeControlled(dispatch2, keyedExpected);
+  assert.equal(retry2.replay, true);
 
   // Prepared path hashes raw immutableCommand bytes + displayManifestJcs + resourceVersion.
   const rawImmutable = enc.encode('{"z": 2, "a": 1}');
@@ -578,6 +670,7 @@ test("HttpExecutionChecker and ProofGuard normalize protojson uint64 strings and
     authorization: {
       executionProof: execTok,
       revocationEpoch: "1",
+      exempt: {},
     },
   };
   const expected = {

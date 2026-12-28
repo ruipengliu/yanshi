@@ -47,6 +47,9 @@ jobs:
             make lint BUF_BREAKING_AGAINST=".git#ref=HEAD~1"
           fi
       - run: make check-observability
+      - run: |
+          make gen
+          git diff --exit-code
 
   golangci-lint:
     runs-on: ubuntu-latest
@@ -79,8 +82,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: |
-          for target in $(go test -list='^Fuzz' ./internal/kernel/auth | grep '^Fuzz'); do
-            go test ./internal/kernel/auth -run='^$' -fuzz="^${target}$" -fuzztime=3s
+          for pkg in ./internal/kernel/auth ./api/jcs ./internal/platform/shard ./internal/kernel/session ./internal/kernel/outbox ./internal/kernel/policy; do
+            for target in $(go test -list='^Fuzz' "$pkg" | grep '^Fuzz'); do
+              go test "$pkg" -run='^$' -fuzz="^${target}$" -fuzztime=3s
+            done
           done
 
   web:
@@ -124,6 +129,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - working-directory: sdk/python
+        run: uv sync --frozen
       - run: make deps-up && make test-race
       - if: always()
         run: make deps-down

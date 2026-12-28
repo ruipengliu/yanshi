@@ -5,7 +5,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +23,12 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-// DefaultBaseURL 是 Google Gemini Developer API 的默认基础地址。
-const DefaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+const (
+	// DefaultBaseURL 是 Google Gemini Developer API 的默认基础地址。
+	DefaultBaseURL         = "https://generativelanguage.googleapis.com/v1beta"
+	maxThoughtSigs         = 4096
+	skipThoughtSigSentinel = "skip_thought_signature_validator"
+)
 
 // Provider 调用 Gemini streamGenerateContent SSE 接口；已输出增量后绝不在提供商层重试。
 type Provider struct {
@@ -34,6 +40,7 @@ type Provider struct {
 
 	sigMu       sync.Mutex
 	thoughtSigs map[string]string
+	sigOrder    []string
 }
 
 var _ model.Provider = (*Provider)(nil)
@@ -55,8 +62,14 @@ func (p *Provider) recordThoughtSig(callID, sig string) {
 	defer p.sigMu.Unlock()
 	if p.thoughtSigs == nil {
 		p.thoughtSigs = make(map[string]string)
-	} else if len(p.thoughtSigs) >= 2048 {
-		clear(p.thoughtSigs)
+	}
+	if _, exists := p.thoughtSigs[callID]; !exists {
+		p.sigOrder = append(p.sigOrder, callID)
+		for len(p.sigOrder) > maxThoughtSigs {
+			oldest := p.sigOrder[0]
+			p.sigOrder = p.sigOrder[1:]
+			delete(p.thoughtSigs, oldest)
+		}
 	}
 	p.thoughtSigs[callID] = sig
 }
@@ -70,15 +83,37 @@ func (p *Provider) lookupThoughtSig(callID string) string {
 	return p.thoughtSigs[callID]
 }
 
+func newCallID() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "call_" + hex.EncodeToString(b[:])
+}
+
 type wireRequest struct {
-	SystemInstruction *wireContent  `json:"systemInstruction,omitempty"`
-	Contents          []wireContent `json:"contents"`
-	Tools             []wireTool    `json:"tools,omitempty"`
-	GenerationConfig  *wireGenCfg   `json:"generationConfig,omitempty"`
+	SystemInstruction *wireContent    `json:"systemInstruction,omitempty"`
+	Contents          []wireContent   `json:"contents"`
+	Tools             []wireTool      `json:"tools,omitempty"`
+	ToolConfig        *wireToolConfig `json:"toolConfig,omitempty"`
+	GenerationConfig  *wireGenCfg     `json:"generationConfig,omitempty"`
+}
+
+type wireToolConfig struct {
+	FunctionCallingConfig *wireFuncCallingConfig `json:"functionCallingConfig,omitempty"`
+}
+
+type wireFuncCallingConfig struct {
+	Mode                 string   `json:"mode,omitempty"`
+	AllowedFunctionNames []string `json:"allowedFunctionNames,omitempty"`
 }
 
 type wireGenCfg struct {
-	MaxOutputTokens int `json:"maxOutputTokens,omitempty"`
+	MaxOutputTokens    int             `json:"maxOutputTokens,omitempty"`
+	Temperature        *float64        `json:"temperature,omitempty"`
+	TopP               *float64        `json:"topP,omitempty"`
+	StopSequences      []string        `json:"stopSequences,omitempty"`
+	Seed               *int64          `json:"seed,omitempty"`
+	ResponseMIMEType   string          `json:"responseMimeType,omitempty"`
+	ResponseJSONSchema json.RawMessage `json:"responseJsonSchema,omitempty"`
 }
 
 type wireContent struct {
@@ -91,6 +126,7 @@ type wirePart struct {
 	Thought          bool              `json:"thought,omitempty"`
 	ThoughtSignature string            `json:"thoughtSignature,omitempty"`
 	InlineData       *wireBlob         `json:"inlineData,omitempty"`
+	FileData         *wireFileData     `json:"fileData,omitempty"`
 	FunctionCall     *wireFuncCall     `json:"functionCall,omitempty"`
 	FunctionResponse *wireFuncResponse `json:"functionResponse,omitempty"`
 }
@@ -98,6 +134,11 @@ type wirePart struct {
 type wireBlob struct {
 	MimeType string `json:"mimeType"`
 	Data     string `json:"data"`
+}
+
+type wireFileData struct {
+	MimeType string `json:"mimeType,omitempty"`
+	FileURI  string `json:"fileUri"`
 }
 
 type wireFuncCall struct {
@@ -122,27 +163,99 @@ type wireFuncDecl struct {
 	ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema,omitempty"`
 }
 
+func buildGenCfg(req *model.Request) *wireGenCfg {
+	cfg := &wireGenCfg{
+		MaxOutputTokens: req.MaxTokens,
+		Temperature:     req.Temperature,
+		TopP:            req.TopP,
+		StopSequences:   req.Stop,
+		Seed:            req.Seed,
+	}
+	has := req.MaxTokens > 0 || req.Temperature != nil || req.TopP != nil || len(req.Stop) > 0 || req.Seed != nil
+	if raw := bytes.TrimSpace(req.ResponseFormat); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		var rf struct {
+			Type       string `json:"type"`
+			JSONSchema struct {
+				Schema json.RawMessage `json:"schema"`
+			} `json:"json_schema"`
+		}
+		if json.Unmarshal(raw, &rf) == nil {
+			switch rf.Type {
+			case "json_object":
+				cfg.ResponseMIMEType = "application/json"
+				has = true
+			case "json_schema":
+				cfg.ResponseMIMEType = "application/json"
+				if schema := bytes.TrimSpace(rf.JSONSchema.Schema); len(schema) > 0 && !bytes.Equal(schema, []byte("null")) {
+					cfg.ResponseJSONSchema = schema
+				}
+				has = true
+			}
+		}
+	}
+	if !has {
+		return nil
+	}
+	return cfg
+}
+
+func buildToolConfig(raw json.RawMessage) *wireToolConfig {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	var mode string
+	if json.Unmarshal(raw, &mode) == nil {
+		switch mode {
+		case "none":
+			return &wireToolConfig{FunctionCallingConfig: &wireFuncCallingConfig{Mode: "NONE"}}
+		case "auto":
+			return &wireToolConfig{FunctionCallingConfig: &wireFuncCallingConfig{Mode: "AUTO"}}
+		case "required":
+			return &wireToolConfig{FunctionCallingConfig: &wireFuncCallingConfig{Mode: "ANY"}}
+		}
+		return nil
+	}
+	var obj struct {
+		Type     string `json:"type"`
+		Function struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.Type == "function" && obj.Function.Name != "" {
+		return &wireToolConfig{FunctionCallingConfig: &wireFuncCallingConfig{
+			Mode:                 "ANY",
+			AllowedFunctionNames: []string{obj.Function.Name},
+		}}
+	}
+	return nil
+}
+
 func (p *Provider) encodeRequest(req *model.Request) ([]byte, error) {
 	w := wireRequest{}
 	if req.System != "" {
 		w.SystemInstruction = &wireContent{Parts: []wirePart{{Text: req.System}}}
 	}
-	if req.MaxTokens > 0 {
-		w.GenerationConfig = &wireGenCfg{MaxOutputTokens: req.MaxTokens}
-	}
+	w.GenerationConfig = buildGenCfg(req)
+	w.ToolConfig = buildToolConfig(req.ToolChoice)
 	callNames := map[string]string{}
 	for _, m := range req.Messages {
 		switch m.Role {
 		case model.RoleAssistant:
 			parts := contentParts(m.Content, false)
-			for _, tc := range m.ToolCalls {
+			for i, tc := range m.ToolCalls {
 				callNames[tc.GetCallId()] = tc.GetCapability()
 				args := map[string]any{}
 				if raw := strings.TrimSpace(tc.GetArgumentsJson()); raw != "" {
 					_ = json.Unmarshal([]byte(raw), &args)
 				}
+				sig := p.lookupThoughtSig(tc.GetCallId())
+				if sig == "" && i == 0 {
+					// 跨实例或缓存淘汰后缺少原始签名时，仅在首个函数调用附带占位哨兵，避免 HTTP 400。
+					sig = skipThoughtSigSentinel
+				}
 				parts = append(parts, wirePart{
-					ThoughtSignature: p.lookupThoughtSig(tc.GetCallId()),
+					ThoughtSignature: sig,
 					FunctionCall:     &wireFuncCall{ID: tc.GetCallId(), Name: tc.GetCapability(), Args: args},
 				})
 			}
@@ -185,6 +298,10 @@ func (p *Provider) encodeRequest(req *model.Request) ([]byte, error) {
 	return json.Marshal(w)
 }
 
+func supportsInlineMedia(mime string) bool {
+	return strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "audio/") || mime == "application/pdf"
+}
+
 func contentParts(blocks []*v2.ContentBlock, allowMedia bool) []wirePart {
 	var out []wirePart
 	for _, b := range blocks {
@@ -198,12 +315,17 @@ func contentParts(blocks []*v2.ContentBlock, allowMedia bool) []wirePart {
 				out = append(out, wirePart{Text: t})
 			}
 		case *v2.ContentBlock_Media:
-			if allowMedia && strings.HasPrefix(k.Media.GetMimeType(), "image/") && len(k.Media.GetData()) > 0 {
+			mime := k.Media.GetMimeType()
+			if allowMedia && supportsInlineMedia(mime) && len(k.Media.GetData()) > 0 {
 				out = append(out, wirePart{
 					InlineData: &wireBlob{
-						MimeType: k.Media.GetMimeType(),
+						MimeType: mime,
 						Data:     base64.StdEncoding.EncodeToString(k.Media.GetData()),
 					},
+				})
+			} else if allowMedia && strings.HasPrefix(mime, "audio/") && (strings.HasPrefix(k.Media.GetUri(), "https://") || strings.HasPrefix(k.Media.GetUri(), "http://")) {
+				out = append(out, wirePart{
+					FileData: &wireFileData{MimeType: mime, FileURI: k.Media.GetUri()},
 				})
 			} else {
 				out = append(out, wirePart{Text: model.DescribeMedia(k.Media)})
@@ -290,7 +412,6 @@ func (p *Provider) Generate(ctx context.Context, req *model.Request, onDelta fun
 func (p *Provider) decodeStream(r io.Reader, modelID string, onDelta func(model.Delta)) (*model.Response, error) {
 	out := &model.Response{Model: modelID, Usage: &v2.Usage{}}
 	var text, reasoning strings.Builder
-	callSeq := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -334,10 +455,9 @@ func (p *Provider) decodeStream(r io.Reader, modelID string, onDelta func(model.
 			}
 			for _, part := range cand.Content.Parts {
 				if part.FunctionCall != nil {
-					callSeq++
 					id := part.FunctionCall.ID
 					if id == "" {
-						id = fmt.Sprintf("call_%d", callSeq)
+						id = newCallID()
 					}
 					if part.ThoughtSignature != "" {
 						p.recordThoughtSig(id, part.ThoughtSignature)

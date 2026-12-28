@@ -200,6 +200,12 @@ func (x routedActivity) Delete(ctx context.Context, sessionID string) error {
 	})
 }
 
+func (x routedActivity) DeleteIfIdle(ctx context.Context, sessionID string, notAfter time.Time) (bool, error) {
+	return routeValue(ctx, x.r, shard.SessionData, sandbox.SessionOf(sessionID), func(ctx context.Context, s *Stores) (bool, error) {
+		return s.Activity.DeleteIfIdle(ctx, sessionID, notAfter)
+	})
+}
+
 type routedArtifactMeta struct{ r *storeRouter }
 
 var _ artifact.MetaStore = routedArtifactMeta{}

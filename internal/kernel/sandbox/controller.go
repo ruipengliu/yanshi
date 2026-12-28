@@ -58,6 +58,32 @@ type Controller struct {
 	lease       *workqueue.Lease
 	lastRenewed time.Time
 	lastReap    time.Time
+	activeMu    sync.Mutex
+	active      map[string]int
+}
+
+func (c *Controller) enterActive(id string) func() {
+	c.activeMu.Lock()
+	if c.active == nil {
+		c.active = map[string]int{}
+	}
+	c.active[id]++
+	c.activeMu.Unlock()
+	return func() {
+		c.activeMu.Lock()
+		if c.active[id] <= 1 {
+			delete(c.active, id)
+		} else {
+			c.active[id]--
+		}
+		c.activeMu.Unlock()
+	}
+}
+
+func (c *Controller) isActive(id string) bool {
+	c.activeMu.Lock()
+	defer c.activeMu.Unlock()
+	return c.active[id] > 0
 }
 
 // reapDue 报告是否到了回收空闲沙箱的时间：持有门控等待时也要定期离开，执行回收。
@@ -217,6 +243,8 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		return true, c.Hub.Inbox.Remove(ctx, endUser, id, callID)
 	}
 
+	unlockActive := c.enterActive(id)
+	defer unlockActive()
 	span := c.Tracer.StartAt(tracing.SandboxExec, claimed, tracing.Session(sid),
 		tracing.Exec(execID), tracing.Call(callID), tracing.Kind(tracing.Sandbox))
 	defer span.End(tracing.Error)
@@ -369,6 +397,9 @@ func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn 
 						cancel(err)
 						return
 					}
+					if c.Activity != nil {
+						_ = c.Activity.Touch(opCtx, id, c.Clock.Now())
+					}
 				}
 			}
 		})
@@ -390,7 +421,23 @@ func (c *Controller) Reap(ctx context.Context) error {
 	return result
 }
 
+func (c *Controller) hasPendingWork(ctx context.Context, id string) bool {
+	if c.Hub == nil || c.Hub.Store == nil || c.Hub.Inbox == nil {
+		return false
+	}
+	st, err := c.Hub.Store.Load(ctx, SessionOf(id))
+	if err != nil || st.Created == nil {
+		return false
+	}
+	items, _, err := c.Hub.Inbox.PendingItems(ctx, st.Created.GetEndUser(), id)
+	return err == nil && len(items) > 0
+}
+
 func (c *Controller) reapWorkspace(ctx context.Context, id string) error {
+	// 正在本进程执行或仍有待处理调用时跳过回收，仅推迟下次空闲检查，避免打断在途执行或覆盖队列优先级。
+	if c.isActive(id) || c.hasPendingWork(ctx, id) {
+		return c.retryReap(ctx, id)
+	}
 	// ClaimIdle 已移除原活跃行；先写入短重试租约，避免控制器在 Stop 期间崩溃造成孤儿沙箱。
 	retryTTL := min(time.Minute, c.IdleTTL)
 	leaseAt := c.Clock.Now().Add(-c.IdleTTL + retryTTL)
@@ -405,6 +452,9 @@ func (c *Controller) reapWorkspace(ctx context.Context, id string) error {
 			return errors.Join(leaseErr, err)
 		}
 		return errors.Join(leaseErr, err, c.retryReap(ctx, id))
+	}
+	if c.isActive(id) || c.hasPendingWork(ctx, id) {
+		return errors.Join(leaseErr, c.retryReap(ctx, id))
 	}
 	stopErr := c.Provider.Stop(ctx, id)
 	// 即使 Stop 报错，归档也可能已经提交，晚于 Janitor 最后一轮销毁。
@@ -422,7 +472,7 @@ func (c *Controller) reapWorkspace(ctx context.Context, id string) error {
 		return errors.Join(leaseErr, stopErr, c.retryReap(ctx, id))
 	default:
 		delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		delErr := c.Activity.Delete(delCtx, id)
+		_, delErr := c.Activity.DeleteIfIdle(delCtx, id, leaseAt)
 		delCancel()
 		c.Logger.Info("sandbox stopped (idle)", "sandbox", id)
 		return errors.Join(leaseErr, delErr)

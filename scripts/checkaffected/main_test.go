@@ -80,6 +80,13 @@ func TestBuildPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("python sdk edit", func(t *testing.T) {
+		p := buildPlan([]string{"sdk/python/src/yanshi/adapter.py"}, pkgs, testMod)
+		if !p.needPython || !p.needLintGo || p.needPG || p.needS3 || p.needDocker || p.needSim || p.needWeb {
+			t.Fatalf("unexpected python plan: %+v", p)
+		}
+	})
+
 	t.Run("kernel edit propagates to wiring e2e and sim", func(t *testing.T) {
 		p := buildPlan([]string{"internal/kernel/session/reduce.go"}, pkgs, testMod)
 		if !p.needPG || !p.needS3 || !p.needDocker || !p.needSim || !p.e2eFull || !p.needWeb || !p.needNode {

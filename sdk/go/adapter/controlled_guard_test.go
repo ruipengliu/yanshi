@@ -174,7 +174,7 @@ func TestControlledDispatch(t *testing.T) {
 			}
 			f.issue(t, 2)
 			got, err = f.authorize(t)
-			if err != nil || got.Replay != tc.approved || f.checks != 3 {
+			if err != nil || !got.Replay || f.checks != 3 {
 				t.Fatal(got, err)
 			}
 		})

@@ -354,6 +354,26 @@ func (x routedOutbox) Stats(ctx context.Context) (outbox.Stats, error) {
 	return total, nil
 }
 
+func (x routedOutbox) ShardStats(ctx context.Context) (map[int]outbox.Stats, error) {
+	parts := fanout(ctx, x.r, "Outbox.ShardStats", func(ctx context.Context, s *Stores, cursor string) (outbox.Stats, string, error) {
+		st, err := s.Outbox.Stats(ctx)
+		return st, cursor, err
+	})
+	out := make(map[int]outbox.Stats, len(parts))
+	var errs []error
+	for _, part := range parts {
+		if part.Err != nil {
+			errs = append(errs, part.Err)
+			continue
+		}
+		out[part.ID] = part.Value
+	}
+	if len(out) > 0 {
+		return out, independentError(errs)
+	}
+	return nil, errors.Join(errs...)
+}
+
 func (x routedOutbox) Read(ctx context.Context, req outbox.Request) (outbox.Page, error) {
 	if _, ok := x.r.stores[req.Shard]; !ok {
 		return outbox.Page{}, outbox.ErrShard

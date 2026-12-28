@@ -17,7 +17,8 @@ import (
 var _ grant.Store = (*Store)(nil)
 
 type Store struct {
-	Pool *pgxpool.Pool
+	Pool     *pgxpool.Pool
+	Notifier *pg.Notifier
 }
 
 func New(pool *pgxpool.Pool) *Store { return &Store{Pool: pool} }
@@ -75,21 +76,25 @@ func (s *Store) Get(ctx context.Context, endUser, id string) (*grant.Grant, erro
 
 func (s *Store) List(ctx context.Context, endUser, businessLine string) ([]*grant.Grant, error) {
 	return pg.UserRows(ctx, s.Pool, endUser, scanGrant, `SELECT `+grantColumns+` FROM data_grants
-        WHERE end_user=$1 AND (from_line=$2 OR to_line=$2) ORDER BY created_at,id`, endUser, businessLine)
+        WHERE end_user=$1 AND (from_line=$2 OR to_line=$2) ORDER BY created_at DESC, id DESC`, endUser, businessLine)
 }
 
 func (s *Store) ToReader(ctx context.Context, endUser, to string) ([]*grant.Grant, error) {
 	return pg.UserRows(ctx, s.Pool, endUser, scanGrant, `SELECT `+grantColumns+` FROM data_grants
-        WHERE end_user=$1 AND to_line=$2 ORDER BY created_at,id`, endUser, to)
+        WHERE end_user=$1 AND to_line=$2 ORDER BY created_at DESC, id DESC`, endUser, to)
 }
 
 func (s *Store) Revoke(ctx context.Context, endUser, id string, at time.Time) error {
-	tag, err := pg.Exec(ctx, s.Pool, `
+	key := "eu:" + endUser
+	tag, err := pg.Exec(ctx, s.Pool, `WITH rev AS (
 UPDATE data_grants
 SET revoked_at = COALESCE(revoked_at, $3)
-WHERE end_user = $1 AND id = $2`, endUser, id, at.UTC())
+WHERE end_user = $1 AND id = $2
+RETURNING 1)
+SELECT pg_notify($4, $5) FROM rev`,
+		endUser, id, at.UTC(), s.Notifier.Channel(pg.TopicAuthority, key), key)
 	if err != nil {
-		return err
+		return pg.SlotError(err)
 	}
 	if tag.RowsAffected() == 0 {
 		return grant.ErrNotFound
@@ -98,10 +103,14 @@ WHERE end_user = $1 AND id = $2`, endUser, id, at.UTC())
 }
 
 func (s *Store) DeleteBusinessLine(ctx context.Context, endUser, businessLine string) error {
-	_, err := pg.Exec(ctx, s.Pool, `
+	key := "eu:" + endUser
+	_, err := pg.Exec(ctx, s.Pool, `WITH del AS (
 DELETE FROM data_grants
-WHERE end_user = $1 AND (from_line = $2 OR to_line = $2)`, endUser, businessLine)
-	return err
+WHERE end_user = $1 AND (from_line = $2 OR to_line = $2)
+RETURNING 1)
+SELECT CASE WHEN count(*) > 0 THEN pg_notify($3, $4) END FROM del`,
+		endUser, businessLine, s.Notifier.Channel(pg.TopicAuthority, key), key)
+	return pg.SlotError(err)
 }
 
 func toScopes(raw []string) []grant.Scope {

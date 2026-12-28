@@ -215,7 +215,10 @@ func TestApprovalModesAndRelayIsolation(t *testing.T) {
 		reg.ApprovalMode = tc.mode
 		reg.Spec.AllowedDataLabels = nil
 		k, st, in := testResolver(t, mustCatalog(t, reg))
-		k.AcceptRelay = func(context.Context, string, string) (bool, error) { t.Fatal("目录适配器不应请求转发许可"); return true, nil }
+		k.AcceptRelay = func(context.Context, string, string) (bool, error) {
+			t.Fatal("目录适配器不应请求转发许可")
+			return true, nil
+		}
 		got, err := k.ResolveEffect(t.Context(), st, in)
 		adapterMust(t, err)
 		if got.AllowWithoutApproval != tc.automatic || got.AllowUntrusted != tc.untrusted || len(got.Capability.AllowedDataLabels) != 0 {
@@ -546,4 +549,3 @@ type failingEffects struct {
 func (f failingEffects) Get(context.Context, effect.Key) (effect.Effect, error) {
 	return effect.Effect{}, f.err
 }
-

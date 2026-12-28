@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -89,5 +90,39 @@ func TestProviderDoesNotRetryAfterStreamDeltaAndDetectsOverflow(t *testing.T) {
 	_, err = p.Generate(t.Context(), &model.Request{Model: "claude"}, nil)
 	if !errors.Is(err, model.ErrContextOverflow) {
 		t.Fatalf("expected ErrContextOverflow, got %v", err)
+	}
+}
+
+func TestEncodeRequestParamsAndDocuments(t *testing.T) {
+	temp, topP := 0.3, 0.85
+	raw, err := encodeRequest(&model.Request{
+		Model:       "claude-sonnet-4",
+		MaxTokens:   512,
+		Temperature: &temp,
+		TopP:        &topP,
+		Stop:        []string{"STOP"},
+		ToolChoice:  []byte(`{"type":"function","function":{"name":"lookup"}}`),
+		Messages: []model.Message{
+			{Role: model.RoleUser, Content: []*v2.ContentBlock{
+				{Kind: &v2.ContentBlock_Media{Media: &v2.Media{MimeType: "application/pdf", Data: []byte("PDF")}}},
+				{Kind: &v2.ContentBlock_Media{Media: &v2.Media{MimeType: "text/plain", Data: []byte("hello doc")}}},
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(raw)
+	for _, want := range []string{
+		`"temperature":0.3`,
+		`"top_p":0.85`,
+		`"stop_sequences":["STOP"]`,
+		`"tool_choice":{"type":"tool","name":"lookup"}`,
+		`"type":"document","source":{"type":"base64","media_type":"application/pdf"`,
+		`"type":"document","source":{"type":"text","media_type":"text/plain","data":"hello doc"}`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("encoded request missing %s: %s", want, got)
+		}
 	}
 }

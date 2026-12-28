@@ -388,3 +388,55 @@ def test_proposal_builder_default_barrier_upgrades() -> None:
         == "COMMIT_BARRIER_STATE_ONLY"
     )
 
+
+def test_model_gateway_rejects_redirect_inline_error_and_missing_done() -> None:
+    import asyncio
+
+    from yanshi.modelgw import ModelGatewayError
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path.startswith("/redirect"):
+                self.send_response(307)
+                self.send_header("Location", "http://127.0.0.1:1/leak")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if self.path.startswith("/inline-err"):
+                self.wfile.write(b'data: {"error":{"code":"upstream","message":"boom"}}\n\n')
+            else:
+                self.wfile.write(b'data: {"choices":[{"delta":{"content":"part"}}]}\n\n')
+            self.wfile.flush()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        with pytest.raises(ModelGatewayError, match="redirect"):
+            ModelGatewayClient(f"{base}/redirect").chat_completions(
+                step_token="secret", model="m", messages=[{"role": "user", "content": "hi"}]
+            )
+
+        async def collect(prefix: str) -> None:
+            gw = ModelGatewayClient(f"{base}/{prefix}")
+            async for _ in gw.astream_chat_completions(
+                step_token="secret", model="m", messages=[{"role": "user", "content": "hi"}]
+            ):
+                pass
+
+        with pytest.raises(ModelGatewayError, match="boom"):
+            asyncio.run(collect("inline-err"))
+        with pytest.raises(ModelGatewayError, match="DONE"):
+            asyncio.run(collect("truncated"))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        t.join()
+
+

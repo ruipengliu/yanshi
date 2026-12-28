@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -153,11 +155,24 @@ func (j *Janitor) queues() [3]namedQueue {
 // sampleDepths 统计 Session、沙箱与清理队列的积压，写入指标。
 func (j *Janitor) sampleDepths(ctx context.Context) {
 	if j.Outbox != nil {
-		if st, err := j.Outbox.Stats(ctx); err == nil {
-			metrics.OutboxWatermarkLag.WithLabelValues("0").Set(float64(st.WatermarkLag))
-			metrics.OutboxOldestTransaction.WithLabelValues("0").Set(st.OldestTransaction.Seconds())
-			metrics.OutboxRows.WithLabelValues("0").Set(float64(st.Rows))
-			metrics.OutboxBytes.WithLabelValues("0").Set(float64(st.Bytes))
+		emit := func(label string, st outbox.Stats) {
+			metrics.OutboxWatermarkLag.WithLabelValues(label).Set(float64(st.WatermarkLag))
+			metrics.OutboxOldestTransaction.WithLabelValues(label).Set(st.OldestTransaction.Seconds())
+			metrics.OutboxRows.WithLabelValues(label).Set(float64(st.Rows))
+			metrics.OutboxBytes.WithLabelValues(label).Set(float64(st.Bytes))
+		}
+		if ss, ok := j.Outbox.(interface {
+			ShardStats(context.Context) (map[int]outbox.Stats, error)
+		}); ok {
+			byShard, err := ss.ShardStats(ctx)
+			for _, shardID := range slices.Sorted(maps.Keys(byShard)) {
+				emit(strconv.Itoa(shardID), byShard[shardID])
+			}
+			if err != nil {
+				j.Logger.Warn("outbox stats unavailable")
+			}
+		} else if st, err := j.Outbox.Stats(ctx); err == nil {
+			emit("0", st)
 		} else {
 			j.Logger.Warn("outbox stats unavailable")
 		}

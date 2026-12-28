@@ -89,6 +89,8 @@ type Activity interface {
 	ClaimIdle(ctx context.Context, before time.Time, limit int) ([]string, error)
 	// Delete 删除活跃记录（沙箱销毁时）。
 	Delete(ctx context.Context, id string) error
+	// DeleteIfIdle 仅在最近活跃时间不晚于 notAfter 时删除记录，避免回收过程抹除并发续租。
+	DeleteIfIdle(ctx context.Context, id string, notAfter time.Time) (bool, error)
 }
 
 // LimitedBuffer 只保留前 Max 个字节，其余丢弃并标记截断。

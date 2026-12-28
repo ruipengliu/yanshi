@@ -41,6 +41,7 @@ type deploymentObject struct {
 					} `yaml:"seccompProfile"`
 				} `yaml:"securityContext"`
 				Containers []struct {
+					Args            []string `yaml:"args"`
 					SecurityContext *struct {
 						AllowPrivilegeEscalation *bool `yaml:"allowPrivilegeEscalation"`
 						ReadOnlyRootFilesystem   *bool `yaml:"readOnlyRootFilesystem"`
@@ -100,6 +101,18 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 					sc.Capabilities == nil || !slices.Contains(sc.Capabilities.Drop, "ALL") {
 					t.Errorf("%s 容器缺少 PodSecurity restricted 安全上下文", name)
 				}
+				hasModelConc := slices.ContainsFunc(c.Args, func(a string) bool { return len(a) >= 18 && a[:18] == "-model-concurrency" })
+				hasModelRPS := slices.ContainsFunc(c.Args, func(a string) bool { return len(a) >= 10 && a[:10] == "-model-rps" })
+				switch name {
+				case "yanshi-gateway":
+					if !hasModelConc || !hasModelRPS {
+						t.Errorf("yanshi-gateway 缺少模型限流参数: %v", c.Args)
+					}
+				case "yanshi-worker", "yanshi-worker-bg":
+					if hasModelConc || hasModelRPS {
+						t.Errorf("%s 不应配置模型限流参数: %v", name, c.Args)
+					}
+				}
 			}
 		case "NetworkPolicy":
 			target := obj.Spec.PodSelector.Labels
@@ -126,7 +139,7 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 		}
 	}
 	slices.Sort(inbound)
-	if workloads != 6 || !slices.Equal(inbound, []string{"ingress-nginx->gateway:8080", "monitoring->:7070", "same-cell->:7070"}) {
+	if workloads != 7 || !slices.Equal(inbound, []string{"ingress-nginx->gateway:8080", "monitoring->:7070", "same-cell->:7070", "same-cell->adapter:8081"}) {
 		t.Errorf("工作负载数 %d，入站规则 %v", workloads, inbound)
 	}
 }

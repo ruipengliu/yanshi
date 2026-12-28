@@ -13,6 +13,7 @@ Requests carrying ``application/x-protobuf`` receive ``415 Unsupported Media Typ
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import inspect
 import json
@@ -132,7 +133,12 @@ class AdapterApp:
             if endpoint == "controlled-dispatch":
                 req = decode_message(payload, "ControlledDispatch")
                 expected = self._expectation(req)
-                decision = self._guard.verify_controlled_dispatch(req, expected)
+                if hasattr(self._guard, "aauthorize_controlled"):
+                    decision = await _maybe_await(self._guard.aauthorize_controlled(req, expected))
+                elif hasattr(self._guard, "verify_controlled_dispatch"):
+                    decision = await _maybe_await(self._guard.verify_controlled_dispatch(req, expected))
+                else:
+                    decision = await asyncio.to_thread(self._guard.authorize_controlled, req, expected)
                 resp = await _maybe_await(self._on_dispatch(req, decision))
                 await _send_json(send, 200, resp)
                 return

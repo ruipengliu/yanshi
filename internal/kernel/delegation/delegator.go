@@ -172,7 +172,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), "the delegated session was deleted", true)
 		}
 		if errors.Is(err, service.ErrInvalid) || errors.Is(err, service.ErrConflict) {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), "cannot delegate: "+err.Error(), true)
+			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
 		}
 		return err
 	}
@@ -205,7 +205,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 	input, copies, err := d.handOver(ctx, parent.SessionID, child, inv.GetCallId(), args)
 	if err != nil {
 		if errors.Is(err, artifact.ErrNotFound) {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), "cannot delegate: "+err.Error(), true)
+			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
 		}
 		return err
 	}
@@ -215,9 +215,28 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 		return nil
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrConflict), errors.Is(err, service.ErrInvalid),
 		errors.Is(err, usage.ErrExceeded), errors.Is(err, moderation.ErrRejected):
-		return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), "cannot delegate: "+err.Error(), true)
+		return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
 	default:
 		return err
+	}
+}
+
+func delegationFailureText(err error) string {
+	switch {
+	case errors.Is(err, artifact.ErrNotFound):
+		return "cannot delegate: artifact not found"
+	case errors.Is(err, usage.ErrExceeded):
+		return "cannot delegate: quota exceeded"
+	case errors.Is(err, moderation.ErrRejected):
+		return "cannot delegate: content rejected"
+	case errors.Is(err, service.ErrNotFound):
+		return "the delegated session was deleted"
+	case errors.Is(err, service.ErrConflict):
+		return "cannot delegate: conflicting delegation state"
+	case errors.Is(err, service.ErrInvalid):
+		return "cannot delegate: invalid delegation request"
+	default:
+		return "cannot delegate: unavailable"
 	}
 }
 

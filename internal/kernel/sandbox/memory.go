@@ -164,6 +164,17 @@ func (a *MemActivity) Delete(_ context.Context, id string) error {
 	return nil
 }
 
+func (a *MemActivity) DeleteIfIdle(_ context.Context, id string, notAfter time.Time) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	last, ok := a.last[id]
+	if !ok || last.After(notAfter) {
+		return false, nil
+	}
+	delete(a.last, id)
+	return true, nil
+}
+
 // Exists 报告沙箱的工作区是否仍存在（Destroy 之后为 false）。
 func (f *Fake) Exists(id string) bool {
 	f.mu.Lock()

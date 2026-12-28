@@ -95,8 +95,9 @@ func TestGatewayAssemblyEndToEnd(t *testing.T) {
 		Clock:   clk,
 		Targets: targets,
 		Security: wiring.SecurityOptions{
-			KernelKeys: keyring,
-			NodeAuth:   node.InsecureDevAuth{},
+			KernelKeys:     keyring,
+			NodeAuth:       node.InsecureDevAuth{},
+			IdentityDomain: func(string) (string, bool) { return "acme-corp", true },
 		},
 		Models: wiring.ModelOptions{
 			Model:    echo.Provider{},

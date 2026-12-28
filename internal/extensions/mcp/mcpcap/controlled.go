@@ -105,21 +105,23 @@ func (c *Connector) resolveControlled(ctx context.Context, d *v2.ControlledDispa
 	if server == nil {
 		return controlledTarget{}, ErrControlledDispatchRejected
 	}
-	st, err := c.state(ctx, *server, false)
+	st, err := c.state(ctx, *server, false, true)
 	if err != nil {
 		return controlledTarget{}, err
 	}
 	var found *mcp.Tool
-	for _, tool := range st.tools {
+	for _, tool := range c.snapshotTools(st) {
 		if ToolName(name, tool.Name) != d.Request.CapabilityId || (len(server.Tools.Allow) > 0 && !matchAny(server.Tools.Allow, tool.Name)) {
 			continue
 		}
 		if found != nil {
+			c.release(st)
 			return controlledTarget{}, ErrControlledDispatchRejected
 		}
 		found = tool
 	}
 	if found == nil {
+		c.release(st)
 		return controlledTarget{}, ErrControlledDispatchRejected
 	}
 	return controlledTarget{server: *server, tool: found, conn: st}, nil
@@ -154,6 +156,7 @@ func (c *Connector) InvokeControlled(ctx context.Context, d *v2.ControlledDispat
 		}
 		return capability.Result{}, err
 	}
+	defer c.release(target.conn)
 	s, t := target.server, target.tool
 	spec, gated := toolSpec(s, t)
 	if cmd.Recipient != s.Name && cmd.Recipient != spec.Name {

@@ -31,10 +31,10 @@ type ModelCallOptions struct {
 
 // ChatMessage represents a single OpenAI-compatible chat message sent to /v2/model/chat/completions.
 type ChatMessage struct {
-	Role       string          `json:"role"`
-	Content    any             `json:"content,omitempty"`
-	ToolCalls  []ChatToolCall  `json:"tool_calls,omitempty"`
-	ToolCallID string          `json:"tool_call_id,omitempty"`
+	Role       string         `json:"role"`
+	Content    any            `json:"content,omitempty"`
+	ToolCalls  []ChatToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
 
 // ChatToolCall represents a function tool call emitted by an assistant message.
@@ -151,10 +151,18 @@ func (e *ModelGatewayError) Error() string {
 }
 
 func (c ModelGatewayClient) httpClient() *http.Client {
-	if c.HTTP != nil {
-		return c.HTTP
+	base := c.HTTP
+	if base == nil {
+		base = http.DefaultClient
 	}
-	return http.DefaultClient
+	if base.CheckRedirect != nil {
+		return base
+	}
+	cp := *base
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cp
 }
 
 func (c ModelGatewayClient) buildRequest(ctx context.Context, stepToken string, req ChatCompletionRequest, stream bool, opts ModelCallOptions) (*http.Request, error) {
@@ -279,5 +287,8 @@ func (c ModelGatewayClient) StreamChatCompletions(ctx context.Context, stepToken
 			}
 		}
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("orchestrator: model stream ended before [DONE]: %w", io.ErrUnexpectedEOF)
 }

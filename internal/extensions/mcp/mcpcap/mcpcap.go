@@ -163,14 +163,54 @@ type Connector struct {
 	// CacheTTL 是工具列表的缓存时长，默认 5 分钟。
 	CacheTTL time.Duration
 
-	mu    sync.Mutex
-	conns map[serverKey]*conn
+	mu       sync.Mutex
+	conns    map[serverKey]*conn
+	inflight map[serverKey]*connectCall
+	closed   bool
+}
+
+type connectCall struct {
+	done chan struct{}
+	st   *conn
+	err  error
 }
 
 type conn struct {
 	session *mcp.ClientSession
 	tools   []*mcp.Tool
 	listed  time.Time
+	refs    int
+	retired bool
+}
+
+func (c *Connector) release(st *conn) {
+	if st == nil {
+		return
+	}
+	c.mu.Lock()
+	st.refs--
+	var toClose *mcp.ClientSession
+	if st.retired && st.refs == 0 && st.session != nil {
+		toClose = st.session
+		st.session = nil
+	}
+	c.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.Close()
+	}
+}
+
+func (c *Connector) retireLocked(st *conn) *mcp.ClientSession {
+	if st == nil || st.retired {
+		return nil
+	}
+	st.retired = true
+	if st.refs == 0 && st.session != nil {
+		sess := st.session
+		st.session = nil
+		return sess
+	}
+	return nil
 }
 
 var _ capability.MCPSource = (*Connector)(nil)
@@ -220,57 +260,178 @@ func (c *Connector) connect(ctx context.Context, s Server) (*mcp.ClientSession, 
 }
 
 // state 返回 Server 的连接与工具列表；refresh 为 true 时强制重新列出工具。
-func (c *Connector) state(ctx context.Context, s Server, refresh bool) (*conn, error) {
+// retain 为 true 时返回已增加引用计数的 conn，调用方须调用 c.release。
+func (c *Connector) state(ctx context.Context, s Server, refresh, retain bool) (*conn, error) {
 	key := s.key()
 	ttl := c.CacheTTL
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
-	c.mu.Lock()
-	if c.conns == nil {
-		c.conns = map[serverKey]*conn{}
-	}
-	cur := c.conns[key]
-	c.mu.Unlock()
-	if cur != nil && !refresh && time.Since(cur.listed) < ttl {
-		return cur, nil
-	}
-	session := (*mcp.ClientSession)(nil)
-	if cur != nil {
-		session = cur.session
-	}
-	var tools []*mcp.Tool
-	list := func() error {
-		tools = tools[:0]
-		lctx, cancel := context.WithTimeout(ctx, s.Timeout)
-		defer cancel()
-		for t, err := range session.Tools(lctx, nil) {
-			if err != nil {
-				return err
-			}
-			tools = append(tools, t)
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, fmt.Errorf("MCP connector closed")
 		}
+		if c.conns == nil {
+			c.conns = map[serverKey]*conn{}
+		}
+		if c.inflight == nil {
+			c.inflight = map[serverKey]*connectCall{}
+		}
+		if cur := c.conns[key]; cur != nil && !cur.retired && !refresh && time.Since(cur.listed) < ttl {
+			if retain {
+				cur.refs++
+			}
+			c.mu.Unlock()
+			return cur, nil
+		}
+		if call := c.inflight[key]; call != nil {
+			c.mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					return nil, call.err
+				}
+				if !retain {
+					return call.st, nil
+				}
+				c.mu.Lock()
+				if !c.closed && call.st != nil && !call.st.retired {
+					call.st.refs++
+					c.mu.Unlock()
+					return call.st, nil
+				}
+				c.mu.Unlock()
+				refresh = false
+				continue
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		cur := c.conns[key]
+		if cur != nil {
+			cur.refs++
+		}
+		call := &connectCall{done: make(chan struct{})}
+		c.inflight[key] = call
+		c.mu.Unlock()
+
+		// 使用脱离单请求取消的超时上下文完成共享连接/列举，避免单个调用方取消连带中断等待者。
+		opCtx := context.WithoutCancel(ctx)
+		session := (*mcp.ClientSession)(nil)
+		if cur != nil {
+			session = cur.session
+		}
+		var tools []*mcp.Tool
+		list := func(sess *mcp.ClientSession) error {
+			tools = tools[:0]
+			lctx, cancel := context.WithTimeout(opCtx, s.Timeout)
+			defer cancel()
+			for t, err := range sess.Tools(lctx, nil) {
+				if err != nil {
+					return err
+				}
+				tools = append(tools, t)
+			}
+			return nil
+		}
+		var nextSess *mcp.ClientSession
+		var err error
+		reused := false
+		if session != nil && list(session) == nil {
+			nextSess = session
+			reused = true
+		} else {
+			nextSess, err = c.connect(opCtx, s)
+			if err == nil {
+				if err = list(nextSess); err != nil {
+					_ = nextSess.Close()
+					nextSess = nil
+				}
+			}
+		}
+
+		var toClose []*mcp.ClientSession
+		var result *conn
+		c.mu.Lock()
+		delete(c.inflight, key)
+		if cur != nil {
+			cur.refs--
+		}
+		switch {
+		case err != nil:
+			if cur != nil && !reused {
+				if c.conns[key] == cur {
+					delete(c.conns, key)
+				}
+				if s := c.retireLocked(cur); s != nil {
+					toClose = append(toClose, s)
+				}
+			} else if cur != nil && cur.retired && cur.refs == 0 && cur.session != nil {
+				toClose = append(toClose, cur.session)
+				cur.session = nil
+			}
+		case c.closed:
+			if cur != nil {
+				if s := c.retireLocked(cur); s != nil {
+					toClose = append(toClose, s)
+				}
+			}
+			if nextSess != nil && !reused {
+				toClose = append(toClose, nextSess)
+			}
+			err = fmt.Errorf("MCP connector closed")
+		case reused:
+			if cur.retired {
+				err = fmt.Errorf("MCP session retired")
+				break
+			}
+			// 复用了现有 session，持锁更新工具快照并保持旧引用有效。
+			cur.tools = tools
+			cur.listed = time.Now()
+			result = cur
+			if retain {
+				result.refs++
+			}
+		default:
+			if old := c.conns[key]; old != nil {
+				if s := c.retireLocked(old); s != nil {
+					toClose = append(toClose, s)
+				}
+			}
+			if cur != nil && cur.retired && cur.refs == 0 && cur.session != nil {
+				toClose = append(toClose, cur.session)
+				cur.session = nil
+			}
+			result = &conn{session: nextSess, tools: tools, listed: time.Now()}
+			if retain {
+				result.refs = 1
+			}
+			c.conns[key] = result
+		}
+		call.st, call.err = result, err
+		close(call.done)
+		c.mu.Unlock()
+		for _, sess := range toClose {
+			_ = sess.Close()
+		}
+		if err != nil {
+			return nil, err
+		}
+		return result, nil
+	}
+}
+
+func (c *Connector) snapshotTools(st *conn) []*mcp.Tool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if st == nil {
 		return nil
 	}
-	if session == nil || list() != nil {
-		// 首次连接，或连接已失效：重连一次。
-		if session != nil {
-			_ = session.Close()
-		}
-		var err error
-		if session, err = c.connect(ctx, s); err != nil {
-			return nil, err
-		}
-		if err := list(); err != nil {
-			_ = session.Close()
-			return nil, err
-		}
-	}
-	next := &conn{session: session, tools: tools, listed: time.Now()}
-	c.mu.Lock()
-	c.conns[key] = next
-	c.mu.Unlock()
-	return next, nil
+	cp := make([]*mcp.Tool, len(st.tools))
+	copy(cp, st.tools)
+	return cp
 }
 
 // Tools 返回业务线 businessLine 可用、且匹配 patterns（"<server>/<glob>"，已去掉 "mcp:" 前缀）的工具。
@@ -288,12 +449,12 @@ func (c *Connector) Tools(ctx context.Context, businessLine string, patterns []s
 		if len(globs) == 0 {
 			continue
 		}
-		st, err := c.state(ctx, s, false)
+		st, err := c.state(ctx, s, false, false)
 		if err != nil {
 			c.log().Warn("MCP server unavailable", "server", s.Name, "err_code", tracing.ErrorCode(err))
 			continue
 		}
-		for _, t := range st.tools {
+		for _, t := range c.snapshotTools(st) {
 			if !matchAny(globs, t.Name) || (len(s.Tools.Allow) > 0 && !matchAny(s.Tools.Allow, t.Name)) {
 				continue
 			}
@@ -361,10 +522,11 @@ func (t remoteTool) InvokeResult(ctx context.Context, inv capability.Invocation)
 		metrics.RecordControlledRejection("mcp", "uncontrolled_blocked")
 		return capability.Result{}, ErrControlledDispatchRequired
 	}
-	st, err := t.connector.state(ctx, t.server, false)
+	st, err := t.connector.state(ctx, t.server, false, true)
 	if err != nil {
 		return capability.Result{}, fmt.Errorf("MCP server %s unavailable: %w", t.server.Name, err)
 	}
+	defer t.connector.release(st)
 	return t.connector.call(ctx, st, t.server, t.name, inv, nil)
 }
 
@@ -383,10 +545,17 @@ func (c *Connector) call(ctx context.Context, st *conn, s Server, tool string, i
 	res, err := st.session.CallTool(cctx, &mcp.CallToolParams{Name: tool, Arguments: args, Meta: meta})
 	if err != nil {
 		if ctx.Err() == nil && cctx.Err() == nil {
-			// 连接或协议错误：下次调用前重新连接并刷新工具列表。
+			// 连接或协议错误：仅淘汰当前失效连接，引用归零后再关闭底层会话。
 			c.mu.Lock()
-			delete(c.conns, s.key())
+			var toClose *mcp.ClientSession
+			if c.conns[s.key()] == st {
+				delete(c.conns, s.key())
+				toClose = c.retireLocked(st)
+			}
 			c.mu.Unlock()
+			if toClose != nil {
+				_ = toClose.Close()
+			}
 		}
 		return capability.Result{}, fmt.Errorf("MCP %s/%s: %w", s.Name, tool, err)
 	}
@@ -421,11 +590,18 @@ func (c *Connector) call(ctx context.Context, st *conn, s Server, tool string, i
 // Close 关闭全部连接。
 func (c *Connector) Close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.closed = true
+	var toClose []*mcp.ClientSession
 	for _, x := range c.conns {
-		_ = x.session.Close()
+		if sess := c.retireLocked(x); sess != nil {
+			toClose = append(toClose, sess)
+		}
 	}
 	c.conns = nil
+	c.mu.Unlock()
+	for _, sess := range toClose {
+		_ = sess.Close()
+	}
 }
 
 func serverGlobs(server string, patterns []string) ([]string, error) {

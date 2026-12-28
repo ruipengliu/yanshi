@@ -86,7 +86,7 @@ func TestMoveSlotsOnlinePreCopyDeltaAndAbort(t *testing.T) {
 				Id:      "dst-blocked",
 				Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "demo", EndUser: user}},
 			}); !pg.IsUnavailable(werr) {
-				return fmt.Errorf("destination accepted write during precopy fenced state: %v", werr)
+				return fmt.Errorf("destination accepted write during precopy fenced state: %w", werr)
 			}
 			// 源库在 Pre-Copy 期间与之后保持 active，可无阻塞继续写入增量、新建会话与删除会话。
 			for seq := uint64(21); seq <= 23; seq++ {

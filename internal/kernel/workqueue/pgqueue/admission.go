@@ -85,5 +85,6 @@ const atCapacitySQL = `
 		SELECT 1 FROM work_items
 		WHERE business_line = $1 AND priority = $2
 		  AND CASE WHEN leased THEN lease_expires ELSE coalesce(parked_until, '-infinity'::timestamptz) END <= $3
+		  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state = 'fenced')
 		LIMIT 1 OFFSET $4
 	)`

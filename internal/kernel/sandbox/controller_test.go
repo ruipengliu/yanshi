@@ -331,3 +331,73 @@ func TestControlledSandboxRejectsLegacyAndWrongScope(t *testing.T) {
 		t.Fatal("rejected call opened workspace or remained pending", err)
 	}
 }
+
+func TestReapDoesNotKillActiveStepOrEraseNewerTouch(t *testing.T) {
+	ctx := t.Context()
+	const sid, eu = "ses_v1_000_000_race", "user"
+	id := sandbox.NodeID(sid)
+	clk := clock.NewFake(time.Unix(1000, 0))
+	stores := wiring.Memory(clk)
+	core := wiring.New(stores, wiring.Options{Clock: clk})
+	if err := core.Store.Commit(ctx, &session.State{SessionID: sid}, &v2.Event{Payload: &v2.Event_SessionCreated{
+		SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: eu, Target: &v2.TargetRef{TargetId: "a", Version: "1"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	router := &sandbox.Router{Hub: core.Hub, Queue: stores.SandboxQueue}
+	inv := &v2.Invoke{SessionId: sid, ExecId: "r", CallId: "c1", Capability: "run_python", ArgumentsJson: `{"code":"pass"}`}
+	if err := router.Dispatch(ctx, eu, id, inv, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	execStarted := make(chan struct{})
+	releaseExec := make(chan struct{})
+	provider := sandbox.NewFake()
+	provider.ExecFunc = func(context.Context, string, sandbox.ExecRequest) (*sandbox.ExecResult, error) {
+		close(execStarted)
+		<-releaseExec
+		return &sandbox.ExecResult{Stdout: []byte("done")}, nil
+	}
+	c := &sandbox.Controller{
+		ID: "c", Hub: core.Hub, Provider: provider, Queue: stores.SandboxQueue,
+		Activity: stores.Activity, Ledger: stores.Ledger, Clock: clk, IdleTTL: time.Minute,
+	}
+	stepDone := make(chan error, 1)
+	go func() {
+		_, err := c.Step(ctx)
+		stepDone <- err
+	}()
+	<-execStarted
+	// 执行耗时超过 IdleTTL 时触发 Reap，不能杀掉运行中的沙箱。
+	clk.Advance(5 * time.Minute)
+	if err := c.Reap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !provider.Running(id) {
+		t.Fatal("Reap stopped an actively executing sandbox")
+	}
+	close(releaseExec)
+	if err := <-stepDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证 Stop 期间若其他节点写入更新的 Touch，DeleteIfIdle 不会抹掉新活跃记录。
+	act := sandbox.NewMemActivity()
+	_ = act.Touch(ctx, "sbx_touched", clk.Now())
+	c2 := &sandbox.Controller{
+		Provider: inspectStopProvider{
+			Fake: provider,
+			onStop: func(ctx context.Context, target string) error {
+				return act.Touch(ctx, target, clk.Now().Add(time.Minute))
+			},
+		},
+		Activity: act, Clock: clk, IdleTTL: time.Minute,
+	}
+	_ = provider.Ensure(ctx, "sbx_touched")
+	clk.Advance(2 * time.Minute)
+	if err := c2.Reap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := act.Contains(ctx, "sbx_touched"); err != nil || !has {
+		t.Fatalf("concurrent Touch was erased by Reap: has=%v err=%v", has, err)
+	}
+}

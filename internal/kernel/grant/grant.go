@@ -105,7 +105,7 @@ func (a *Authority) now() time.Time {
 
 func (a *Authority) sameIdentityDomain(from, to string) error {
 	if a.IdentityDomain == nil {
-		return nil
+		return fmt.Errorf("%w: identity domain resolver not configured", ErrDenied)
 	}
 	dFrom, okFrom := a.IdentityDomain(from)
 	dTo, okTo := a.IdentityDomain(to)

@@ -29,7 +29,7 @@ func initCmd(args []string) error {
 	}
 	root := filepath.Clean(*dir)
 	files := map[string]string{
-		"yanshi.yaml": fmt.Sprintf(`# Yanshi 最小本地开发配置（命令行参数优先级高于本文件）
+		"yanshi.yaml": `# Yanshi 最小本地开发配置（命令行参数优先级高于本文件）
 addr: "127.0.0.1:8080"
 roles: [gateway, worker, sandbox, janitor, adapter]
 targets: "targets"
@@ -44,7 +44,7 @@ security:
 workers:
   count: 4
   pool: "mixed"
-`, ),
+`,
 		filepath.Join("targets", "starter.yaml"): fmt.Sprintf(`targets:
   - business_line: %s
     id: starter

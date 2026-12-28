@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/grant"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -343,5 +344,42 @@ func TestConsentEnabledNilFailsClosed(t *testing.T) {
 	at, err := k.Service.GetAuthoritativeConsent(ctx, "biz", "u1", "health")
 	if err != nil || !at.IsZero() {
 		t.Fatalf("expected zero consent when ConsentEnabled is nil, got %v, %v", at, err)
+	}
+}
+
+func TestMemoryGrantSourceRevocationEnforcement(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	k := wiring.New(wiring.Memory(clk), wiring.Options{
+		Clock: clk,
+		Security: wiring.SecurityOptions{
+			IdentityDomain: func(bl string) (string, bool) {
+				return "shared-domain", bl == "owner" || bl == "reader"
+			},
+		},
+	})
+	req := policy.DisclosureRequest{
+		Exit: policy.ExitReplyArtifact, Local: true,
+		BusinessLine: "reader", EndUser: "u1", Destination: "u1",
+		TaintContext: policy.TaintContext{
+			Labels:  []string{"origin:bl:owner"},
+			Sources: []policy.SourceRef{{BusinessLine: "owner", Kind: "memory", ID: "m1", VersionRef: "reader"}},
+		},
+	}
+	if _, err := k.Service.Policy.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrWithdrawn) {
+		t.Fatalf("expected ErrWithdrawn without grant, got %v", err)
+	}
+	g, err := k.Grants.Create(ctx, "u1", "owner", "reader", []grant.Scope{"memory"}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := k.Service.Policy.AuthorizeDisclosure(ctx, req); err != nil || d.Decision != policy.Allow {
+		t.Fatalf("expected Allow with active grant, got %+v, %v", d, err)
+	}
+	if err := k.Grants.Revoke(ctx, "owner", "u1", g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Service.Policy.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrWithdrawn) {
+		t.Fatalf("expected ErrWithdrawn after grant revoke, got %v", err)
 	}
 }

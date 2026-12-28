@@ -293,4 +293,3 @@ func (s Stores) watchSessionEvents(ctx context.Context, sid string, throughSeq u
 	}
 	return untrustedWatch()
 }
-

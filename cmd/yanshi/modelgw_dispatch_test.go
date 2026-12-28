@@ -231,4 +231,3 @@ func TestModelGatewayLeasesStreamingDeltasAndPreDBRateLimit(t *testing.T) {
 		t.Fatalf("rate-limited request invoked AuthorizeExecution %d times, want 0", authCalls-beforeLimit)
 	}
 }
-

@@ -229,7 +229,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	nc, err := g.Hub.Connect(ctx, first.GetHello())
 	if err != nil {
 		g.log().Warn("node rejected", "err_code", tracing.ErrorCode(err))
-		_ = ws.Close(websocket.StatusPolicyViolation, err.Error())
+		_ = ws.Close(websocket.StatusPolicyViolation, nodeCloseReason(err))
 		return
 	}
 	if g.AcquireStream != nil && nc.EndUser != "" {
@@ -460,5 +460,16 @@ func (g *Gateway) keepalive(ctx context.Context, ws *websocket.Conn) error {
 				return err
 			}
 		}
+	}
+}
+
+func nodeCloseReason(err error) string {
+	switch tracing.ErrorCode(err) {
+	case "unauthorized":
+		return "unauthorized"
+	case "invalid":
+		return "invalid_hello"
+	default:
+		return "node_rejected"
 	}
 }

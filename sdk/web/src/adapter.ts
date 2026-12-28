@@ -1,6 +1,8 @@
 // Effect adapter verifier SDK for Yanshi v2 controlled dispatch.
 // Uses standard Web Crypto (Ed25519) and Fetch APIs so it bundles cleanly for browsers and Node 22+.
 
+import { fromJson, type JsonValue } from "@bufbuild/protobuf";
+import { ControlledDispatchSchema, ExecutionCheckResponseSchema, IdempotencyMode } from "./gen/yanshi/v2/adapter_pb.js";
 import { canonicalizeJSON } from "./jcs.js";
 
 export const DEFAULT_MAX_CHECK_WINDOW_MS = 2000;
@@ -96,6 +98,7 @@ export interface ControlledExpectation {
     capabilityVersion: string;
     canonicalizerVersion: string;
     requiresPrepare?: boolean;
+    idempotencyMode?: IdempotencyMode | string;
   };
   policyVersion?: string;
   expectedOperation?: string;
@@ -110,6 +113,7 @@ export interface ControlledDecision {
   approvalJti: string;
   revocationEpoch: number;
   validUntilMs: number;
+  replay: boolean;
 }
 
 export interface ExecutionCheckRequest {
@@ -139,17 +143,39 @@ export interface ExecutionChecker {
  */
 export interface ReceiptDeduper {
   claimExecution(effectId: string, jti: string): boolean | Promise<boolean>;
+  claimApprovalMode?(effectId: string, jti: string, mode: IdempotencyMode): boolean | Promise<boolean>;
+  claimEffectMode?(effectId: string, key: string, mode: IdempotencyMode): boolean | Promise<boolean>;
+}
+
+function normalizeIdempotencyMode(raw: unknown): IdempotencyMode {
+  if (
+    raw === undefined ||
+    raw === null ||
+    raw === "" ||
+    raw === 0 ||
+    raw === "IDEMPOTENCY_MODE_UNSPECIFIED" ||
+    raw === 1 ||
+    raw === "IDEMPOTENCY_MODE_NONE"
+  ) {
+    return IdempotencyMode.NONE;
+  }
+  if (raw === 2 || raw === "IDEMPOTENCY_MODE_KEYED_RETRY") {
+    return IdempotencyMode.KEYED_RETRY;
+  }
+  throw new AdapterAuthError("unsupported idempotencyMode");
 }
 
 /**
  * Bounded in-memory `ReceiptDeduper` for single-process runs and tests.
- * Fails closed with `ReplayConflictError` if the map is saturated with unexpired entries.
+ * Fails closed with `ReplayConflictError` if a map is saturated with unexpired entries.
  */
 export class MemoryReceiptDeduper implements ReceiptDeduper {
   readonly #nowMs: () => number;
   readonly #windowMs: number;
   readonly #maxEntries: number;
-  readonly #entries = new Map<string, { effectId: string; expiresAtMs: number }>();
+  readonly #entries = new Map<string, { effectId: string; mode: IdempotencyMode; expiresAtMs: number }>();
+  readonly #approvals = new Map<string, { effectId: string; mode: IdempotencyMode; expiresAtMs: number }>();
+  readonly #effects = new Map<string, { effectId: string; mode: IdempotencyMode; expiresAtMs: number }>();
 
   constructor(opts?: { nowMs?: () => number; windowMs?: number; maxEntries?: number }) {
     const windowMs = opts?.windowMs ?? (DEFAULT_APPROVAL_PROOF_MAX_TTL_SEC + CLOCK_SKEW_SEC) * 1000;
@@ -162,21 +188,44 @@ export class MemoryReceiptDeduper implements ReceiptDeduper {
     this.#maxEntries = maxEntries;
   }
 
-  claimExecution(effectId: string, jti: string): boolean {
-    if (!validText(effectId, jti)) throw new AdapterAuthError("effectId and jti are required");
+  #claimInto(
+    table: Map<string, { effectId: string; mode: IdempotencyMode; expiresAtMs: number }>,
+    effectId: string,
+    key: string,
+    mode: IdempotencyMode,
+    label: string,
+  ): boolean {
+    if (!validText(effectId, key)) throw new AdapterAuthError("effectId and key are required");
     const now = this.#nowMs();
-    for (const [key, entry] of this.#entries) {
+    for (const [entryKey, entry] of table) {
       if (now < entry.expiresAtMs) break;
-      this.#entries.delete(key);
+      table.delete(entryKey);
     }
-    if (this.#entries.has(jti)) {
-      throw new ReplayConflictError();
+    const prior = table.get(key);
+    if (prior) {
+      if (prior.effectId === effectId && prior.mode === IdempotencyMode.KEYED_RETRY && mode === IdempotencyMode.KEYED_RETRY) {
+        return true;
+      }
+      throw new ReplayConflictError(`${label} proof jti replayed`);
     }
-    if (this.#entries.size >= this.#maxEntries) {
+    if (table.size >= this.#maxEntries) {
       throw new ReplayConflictError("receipt deduper capacity exceeded");
     }
-    this.#entries.set(jti, { effectId, expiresAtMs: now + this.#windowMs });
+    table.set(key, { effectId, mode, expiresAtMs: now + this.#windowMs });
+    return false;
+  }
+
+  claimExecution(effectId: string, jti: string): boolean {
+    this.#claimInto(this.#entries, effectId, jti, IdempotencyMode.NONE, "execution");
     return true;
+  }
+
+  claimApprovalMode(effectId: string, jti: string, mode: IdempotencyMode): boolean {
+    return this.#claimInto(this.#approvals, effectId, jti, mode, "approval");
+  }
+
+  claimEffectMode(effectId: string, key: string, mode: IdempotencyMode): boolean {
+    return this.#claimInto(this.#effects, effectId, key, mode, "effect");
   }
 }
 
@@ -216,11 +265,11 @@ function parseUint64Safe(value: unknown, field: string): number {
     if (!UINT64_DECIMAL_RE.test(value)) {
       throw new AdapterAuthError(`invalid ${field}`);
     }
-    const parsed = Number(value);
-    if (!Number.isSafeInteger(parsed) || String(parsed) !== value) {
-      throw new AdapterAuthError(`invalid ${field}`);
+    const big = BigInt(value);
+    if (big > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new AdapterAuthError(`invalid ${field}: exceeds safe integer range`);
     }
-    return parsed;
+    return Number(big);
   }
   throw new AdapterAuthError(`invalid ${field}`);
 }
@@ -230,6 +279,11 @@ function normalizeExecutionCheckResponse(raw: unknown): ExecutionCheckResponse {
     throw new AdapterAuthError("malformed execution check response");
   }
   const rec = raw as Record<string, unknown>;
+  try {
+    fromJson(ExecutionCheckResponseSchema, rec as JsonValue, { ignoreUnknownFields: false });
+  } catch (err) {
+    throw new AdapterAuthError(`invalid execution check response: ${err instanceof Error ? err.message : String(err)}`);
+  }
   const rawRequestId = pickAlias(rec, "requestId", "request_id");
   const requestId = rawRequestId === undefined ? "" : rawRequestId;
   if (typeof requestId !== "string") {
@@ -702,6 +756,11 @@ export class ProofGuard {
   }
 
   async authorizeControlled(dispatch: Record<string, unknown>, expected: ControlledExpectation): Promise<ControlledDecision> {
+    try {
+      fromJson(ControlledDispatchSchema, dispatch as JsonValue, { ignoreUnknownFields: false });
+    } catch (err) {
+      throw new AdapterAuthError(`invalid controlled dispatch: ${err instanceof Error ? err.message : String(err)}`);
+    }
     if (dispatch.protocolVersion !== 1) {
       throw new AdapterAuthError("expected controlled dispatch protocolVersion 1");
     }
@@ -709,6 +768,7 @@ export class ProofGuard {
     const cmd = dispatch.command as Record<string, unknown>;
     const auth = dispatch.authorization as Record<string, unknown>;
     if (!req || !cmd || !auth) throw new AdapterAuthError("malformed controlled dispatch");
+    const idemMode = normalizeIdempotencyMode(expected.spec.idempotencyMode);
     if (
       expected.adapterId !== cmd.adapterId ||
       expected.receiverId !== cmd.receiverId ||
@@ -736,7 +796,12 @@ export class ProofGuard {
     if (!Number.isFinite(deadlineMs) || this.#nowMs() >= dlParts.seconds * 1000 + dlParts.nanos / 1_000_000) {
       throw new AdapterAuthError("dispatch deadline passed");
     }
-    const approved = auth.approved as { approvalProof: string; approver: string } | undefined;
+    const hasApproved = Object.prototype.hasOwnProperty.call(auth, "approved") && auth.approved !== undefined && auth.approved !== null;
+    const hasExempt = Object.prototype.hasOwnProperty.call(auth, "exempt") && auth.exempt !== undefined && auth.exempt !== null;
+    if (hasApproved === hasExempt) {
+      throw new AdapterAuthError("authorization must specify exactly one of approved or exempt");
+    }
+    const approved = hasApproved ? (auth.approved as { approvalProof: string; approver: string }) : undefined;
     if (expected.requireApproval && !approved) throw new AdapterAuthError("approval proof required");
     const revEpoch = parseUint64Safe(auth.revocationEpoch, "revocationEpoch");
     const dispatchEpoch = parseUint64Safe(req.dispatchEpoch, "dispatchEpoch");
@@ -811,11 +876,21 @@ export class ProofGuard {
     if (!Number.isFinite(validUntilMs) || checkedAtMs >= validUntilMs) {
       throw new AdapterAuthError("execution check window elapsed");
     }
+    let replay = false;
     if (this.#deduper) {
       const claimed = await this.#deduper.claimExecution(String(req.effectId), execLife.jti);
       if (!claimed) throw new ReplayConflictError();
+      if (approved && approvalJti && this.#deduper.claimApprovalMode) {
+        replay = await this.#deduper.claimApprovalMode(String(req.effectId), approvalJti, idemMode);
+      } else if (!approved && idemMode === IdempotencyMode.KEYED_RETRY && this.#deduper.claimEffectMode) {
+        replay = await this.#deduper.claimEffectMode(
+          String(req.effectId),
+          `effect:${String(cmd.sessionId)}:${String(req.effectId)}`,
+          idemMode,
+        );
+      }
       if (this.#nowMs() >= validUntilMs) throw new AdapterAuthError("execution check window elapsed");
     }
-    return { executionJti: execLife.jti, approvalJti, revocationEpoch: revEpoch, validUntilMs };
+    return { executionJti: execLife.jti, approvalJti, revocationEpoch: revEpoch, validUntilMs, replay };
   }
 }
