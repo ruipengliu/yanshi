@@ -355,3 +355,50 @@ func TestMigrationPlanHasUniqueNumericOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestExpandContractForwardCompatiblePending(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := pgtest.Fresh(t)
+	base, err := pg.LoadMigrations(pg.MigrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxBase := base[len(base)-1].Version
+
+	oldFS := fstest.MapFS{}
+	newFS := fstest.MapFS{}
+	for _, m := range base {
+		oldFS[m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
+		newFS[m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
+	}
+	expandName := "migrations/0010_expand_rolling.sql"
+	expandSQL := "-- yanshi:min-compatible-version=9\nCREATE TABLE expand_rolling_test (id int PRIMARY KEY);\n"
+	newFS[expandName] = &fstest.MapFile{Data: []byte(expandSQL)}
+
+	if err := pg.MigrateFS(ctx, pool, newFS); err != nil {
+		t.Fatalf("MigrateFS(expand): %v", err)
+	}
+	// 1. 旧进程只读/就绪检查允许连续且声明兼容 <= maxBase 的 Expand 迁移。
+	if pending, err := pg.PendingFS(ctx, pool, oldFS); err != nil || len(pending) != 0 {
+		t.Fatalf("old binary PendingFS rejected forward-compatible expand migration (maxBase=%d): pending=%v err=%v", maxBase, pending, err)
+	}
+	// 2. 旧进程仍严格禁止对领先版本的数据库执行 Migrate。
+	if err := pg.MigrateFS(ctx, pool, oldFS); err == nil {
+		t.Fatal("old binary MigrateFS accepted newer schema")
+	}
+
+	// 3. 当后续应用 Contract 迁移（未声明或声明 min-compatible-version > maxBase）时，旧进程立即 Fail-Closed。
+	contractName := "migrations/0011_contract_breaking.sql"
+	contractSQL := "-- yanshi:min-compatible-version=10\nALTER TABLE expand_rolling_test ADD COLUMN tag text;\n"
+	newFS[contractName] = &fstest.MapFile{Data: []byte(contractSQL)}
+	if err := pg.MigrateFS(ctx, pool, newFS); err != nil {
+		t.Fatalf("MigrateFS(contract): %v", err)
+	}
+	if _, err := pg.PendingFS(ctx, pool, oldFS); err == nil {
+		t.Fatal("old binary PendingFS accepted breaking contract migration")
+	}
+	// 4. 新进程自身（含 0010 与 0011）仍通过校验。
+	if pending, err := pg.PendingFS(ctx, pool, newFS); err != nil || len(pending) != 0 {
+		t.Fatalf("new binary PendingFS = %v, %v", pending, err)
+	}
+}

@@ -13,6 +13,8 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: worker}
     spec:
+      # 大于 preStop(5s) + -drain-timeout(30s)，确保交互单步落盘并优雅移交租约。
+      terminationGracePeriodSeconds: 60
       automountServiceAccountToken: false
       topologySpreadConstraints:
         - maxSkew: 1
@@ -23,7 +25,7 @@ spec:
       containers:
         - name: yanshi
           image: yanshi
-          args: [serve, -production, -moderation=http, -s3-ssl, -roles=worker, -worker-pool=interactive, -workers=16, -peer-addr=0.0.0.0:7070,
+          args: [serve, -production, -moderation=http, -s3-ssl, -roles=worker, -worker-pool=interactive, -workers=16, -drain-timeout=30s, -peer-addr=0.0.0.0:7070,
             -peer-advertise=http://$(POD_IP):7070, -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
             -kernel-approval-keys=/etc/yanshi/keys/approval-pub, -kernel-execution-keys=/etc/yanshi/keys/execution,
             -kernel-step-keys=/etc/yanshi/keys/step,
@@ -56,6 +58,8 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: worker-bg}
     spec:
+      # 后台长任务池：大于 preStop(5s) + -drain-timeout(60s)，降低长步中途被 SIGKILL 的重放开销。
+      terminationGracePeriodSeconds: 90
       automountServiceAccountToken: false
       topologySpreadConstraints:
         - maxSkew: 1
@@ -66,7 +70,7 @@ spec:
       containers:
         - name: yanshi
           image: yanshi
-          args: [serve, -production, -moderation=http, -s3-ssl, -roles=worker, -worker-pool=any, -workers=64, -peer-addr=0.0.0.0:7070,
+          args: [serve, -production, -moderation=http, -s3-ssl, -roles=worker, -worker-pool=any, -workers=64, -drain-timeout=60s, -peer-addr=0.0.0.0:7070,
             -peer-advertise=http://$(POD_IP):7070, -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
             -kernel-approval-keys=/etc/yanshi/keys/approval-pub, -kernel-execution-keys=/etc/yanshi/keys/execution,
             -kernel-step-keys=/etc/yanshi/keys/step,

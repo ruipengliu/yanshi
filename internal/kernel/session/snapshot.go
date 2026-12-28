@@ -17,8 +17,13 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 )
 
-// ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增。
-const ProjectionVersion = 62
+// ProjectionVersion 是投影语义的当前写入版本。改动 Apply 或 State 的字段时必须递增。
+// MinCompatibleProjectionVersion 是允许直接读取（免全量日志重放）的最低兼容快照版本；
+// 仅当新版本快照格式向后兼容（N-1 可由新代码无损恢复）时保持为 N-1，破坏性变更时与 ProjectionVersion 对齐。
+const (
+	ProjectionVersion              = 62
+	MinCompatibleProjectionVersion = 62
+)
 
 // ErrSnapshotCorrupt 表示快照缓存字节损坏或与当前协议不兼容，读取方可按缓存未命中退回完整日志重放。
 var ErrSnapshotCorrupt = snapshotcodec.ErrCorrupt
@@ -31,7 +36,7 @@ type Snapshots interface {
 	Delete(ctx context.Context, sessionID string) error
 }
 
-// CanRepairSnapshot 仅用于同序号冲突。旧进程不能覆盖新版本，重放结果也必须能再次恢复。
+// CanRepairSnapshot 仅用于同序号冲突。旧进程不能覆盖新版本，兼容旧版（N-1）可原地升级到新版，重放结果也必须能再次恢复。
 func CanRepairSnapshot(data []byte, next *v2.SessionSnapshot) bool {
 	if next.GetVersion() != ProjectionVersion || next.GetCreated().GetBusinessLine() == "" || next.GetCreated().GetEndUser() == "" {
 		return false
@@ -41,7 +46,7 @@ func CanRepairSnapshot(data []byte, next *v2.SessionSnapshot) bool {
 		if old.GetVersion() > ProjectionVersion {
 			return false
 		}
-		if old.GetCreated() != nil {
+		if old.GetVersion() == ProjectionVersion && old.GetCreated() != nil {
 			if _, err := FromSnapshot(old); err == nil {
 				return false
 			}
@@ -169,10 +174,14 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 	return snap
 }
 
-// FromSnapshot 由纯 v2 快照恢复投影；版本不符时返回错误，调用方退回完整回放。
+// FromSnapshot 由纯 v2 快照恢复投影；版本超出兼容窗口时返回错误，调用方退回完整回放。
 func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
-	if snap.GetVersion() != ProjectionVersion {
-		return nil, fmt.Errorf("snapshot version %d, projection version %d", snap.GetVersion(), ProjectionVersion)
+	return fromSnapshotInRange(snap, MinCompatibleProjectionVersion, ProjectionVersion)
+}
+
+func fromSnapshotInRange(snap *v2.SessionSnapshot, minVersion, maxVersion uint32) (*State, error) {
+	if v := snap.GetVersion(); v < minVersion || v > maxVersion {
+		return nil, fmt.Errorf("snapshot version %d, compatible range [%d,%d]", v, minVersion, maxVersion)
 	}
 	if len(snap.GetInputs()) > MaxRecentInputs {
 		return nil, errors.New("snapshot exceeds recent input window")

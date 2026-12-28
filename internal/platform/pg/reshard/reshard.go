@@ -33,6 +33,10 @@ type Options struct {
 	DryRun              bool
 	// PurgeSource 在一致性校验通过、序列推进与世代轮换后，按外键逆序清理源分片已迁出槽位。
 	PurgeSource bool
+	// PreCopy 为 true 时在进入 draining 之前，先通过源库 REPEATABLE READ READ ONLY 快照将历史数据在线预拷贝到仍处于 fenced 状态的目标库，再进入排空与增量切换，将写入停顿窗口压缩到仅覆盖增量提交。
+	PreCopy bool
+	// AfterPreCopy 在线 Pre-Copy 完成且目标库提交后、进入 draining 之前的可选钩子；返回错误将中止迁移并保持源槽位 active。
+	AfterPreCopy func(ctx context.Context) error
 }
 
 // Report 汇总迁槽过程中各阶段搬运与清理的行数及校验结果。

@@ -20,7 +20,7 @@
 
 业务与直连池建立连接时核验主库可写、`fsync` 与 `full_page_writes` 已开启，并要求 `synchronous_commit` 等待本地 WAL 刷盘。经事务代理时，须保证所有后端、账号和事务的设置都满足同一条件。建连检查无法覆盖后续配置变化。涉及副本容灾时，按 [PostgreSQL 的提交语义](https://www.postgresql.org/docs/16/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT) 另行核对提交模式、同步副本与故障域，参见[主备演练](../deploy/failover/README.md)。
 
-1. 升级前用原版工具完成所有排空或接收中的迁槽，停掉旧写者与调度任务。用目标版本的 `yanshi migrate -shards "$YANSHI_SHARDS"` 初始化或校验所有分片，确认每个分片都已应用 `0002_receipt_metadata.sql`、`0003_session_barrier.sql`、`0004_queue_fences.sql`、`0005_event_notifications.sql`、`0006_creation_replays.sql`、`0007_user_read_fences.sql` 和 `0008_slot_guard_advisory.sql`。正在迁槽时切换会被拒绝。先在同规模副本上测并发写延迟和 WAL，安排发布窗口。迁移器和启动检查要求版本记录依次匹配目标程序内置的迁移，未知版本、历史缺口、同号文件都会被拒绝。分片迁移先核对全部 SQL 与直连路径指向同一可写主库和 schema，迁移本身逐库提交。运行账号需要访问新增表并可执行锁定读。使用可写主库和读已提交隔离级别，确认运行账号可对 `slot_fences` 取得 `ROW EXCLUSIVE` 表锁。预检两侧的 `slot_change` 触发器和共享锁容量，按最大并发迁槽批次以及首次绑定的 1,024 个槽位留出余量。迁槽使用可建临时表和调整序列的直连账号。
+1. 升级前用原版工具完成所有排空或接收中的迁槽，停掉旧写者与调度任务。用目标版本的 `yanshi migrate -shards "$YANSHI_SHARDS"` 初始化或校验所有分片，确认每个分片都已应用 `0002_receipt_metadata.sql`、`0003_session_barrier.sql`、`0004_queue_fences.sql`、`0005_event_notifications.sql`、`0006_creation_replays.sql`、`0007_user_read_fences.sql`、`0008_slot_guard_advisory.sql` 和 `0009_expand_contract_migrations.sql`。正在迁槽时切换会被拒绝。先在同规模副本上测并发写延迟和 WAL，安排发布窗口。迁移器和启动检查要求版本记录依次匹配目标程序内置的迁移，未知版本、历史缺口、同号文件都会被拒绝。分片迁移先核对全部 SQL 与直连路径指向同一可写主库和 schema，迁移本身逐库提交。运行账号需要访问新增表并可执行锁定读。使用可写主库和读已提交隔离级别，确认运行账号可对 `slot_fences` 取得 `ROW EXCLUSIVE` 表锁。预检两侧的 `slot_change` 触发器和共享锁容量，按最大并发迁槽批次以及首次绑定的 1,024 个槽位留出余量。迁槽使用可建临时表和调整序列的直连账号。
 2. 升级全部写者和后台任务并确认目标槽位已在目标库封写，再启动迁槽。核对当前路由确实将该批槽位交给源库，目标尚未服务这些槽位。确认没有旧版未完成的迁槽和预复制残留。命令会检查两个数据库的身份、目标分片号、表结构和新批次目标数据。它无法替代对部署路由的核对。
 3. 预检并选择能在停写预算内处理的一小批槽位。会话与用户索引可能属于不同槽位。确认对象存储仍可访问。数据库直连参数可使用独立的 PostgreSQL service 配置，避免在进程列表中暴露密码。服务启动亦支持声明式 `-config yanshi.yaml`（严格校验未知字段，显式命令行参数优先）。
 
@@ -29,7 +29,7 @@ yanshi reshard -from-dsn "$SOURCE" -to-dsn "$DESTINATION" \
   -target-shard 1 -slots 0-3 -generation 0 -dry-run
 ```
 
-预检的 `PreCopyRows` 是源端候选行数。用源库对应槽位的当前世代填写 `-generation`，不同世代分批执行。实际迁移时去掉 `-dry-run`（可按需加上 `-abort-on-drain-timeout` 在排空超时时自动回滚源端 `draining` 并清除目标预留）。先让相关业务停止接收新请求，保留旧租约的结清通道。排空期（`draining`）禁止新建会话（`events.seq=1`）及新租约/续租，允许在途会话收尾并归还租约；普通写入在复制锁生效后等待，源端封写（`fenced`）后拒绝。其他槽位仍可运行，但共享数据库资源。按实际数据量预留临时表、排序、WAL 和副本追赶空间。没有匹配表达式索引的大表可能发生全表扫描。`-drain-timeout` 控制租约轮询和行锁等待，运维任务还应设置整体超时。
+预检的 `PreCopyRows` 是源端候选行数。用源库对应槽位的当前世代填写 `-generation`，不同世代分批执行。实际迁移时去掉 `-dry-run`（默认开启 `-pre-copy=true`，先在源库 `REPEATABLE READ READ ONLY` 快照上在线预拷贝历史数据到仍处于 `fenced` 的目标库，再进入排空与增量切换，将写入停顿压缩到仅覆盖增量提交；可按需加上 `-abort-on-drain-timeout` 在排空超时时自动回滚源端 `draining` 并清理目标预留）。排空期（`draining`）禁止新建会话（`events.seq=1`）及新租约/续租，允许在途会话收尾并归还租约；普通写入在复制锁生效后等待，源端封写（`fenced`）后拒绝。其他槽位仍可运行，但共享数据库资源。按实际数据量预留临时表、排序、WAL 和副本追赶空间。没有匹配表达式索引的大表可能发生全表扫描。`-drain-timeout` 控制租约轮询和行锁等待，运维任务还应设置整体超时。
 
 ## 切换与恢复
 
@@ -40,7 +40,12 @@ yanshi reshard -from-dsn "$SOURCE" -to-dsn "$DESTINATION" \
 | 目标状态为空且世代已递增 | 对照两端 `slot_fences.move_id`。目标数据和新 Outbox 世代已提交。相同参数重试返回 `AlreadyApplied`，不会再复制。 |
 | 返回成功但个别进程仍用旧路由 | 发布新的 `shards.json`（支持 Kubernetes ConfigMap `..data` 软链原子轮询自动热加载，或发送 `SIGHUP` 立即触发），逐个核对加载日志的版本与摘要。在确认前保持相关入口停流。旧路由的源端写入会失败，旧读仍可能读到历史数据。 |
 
-实际复制行数见 `DeltaRows`。校验覆盖迁移表的全部列。Outbox 历史依赖库内事务号，不跨库搬运。目标世代轮换后，旧游标使用方须按过期恢复流程重建进度。命令行保留源端数据和围栏。保护这些历史副本，按删除及保留政策另行回收。
+在线预拷贝行数见 `PreCopyRows`，排空切换阶段实际增量传输行数见 `DeltaRows`。校验覆盖迁移表的全部列。Outbox 历史依赖库内事务号，不跨库搬运。目标世代轮换后，旧游标使用方须按过期恢复流程重建进度。默认（`-purge-source=false`）保留源端数据和 `fenced` 围栏；待路由切换观察期结束后，可使用 `yanshi reshard purge-fenced`（支持 `-to-dsn` 无锁核对目标槽位已激活、`-move-id`/`-min-generation` 校验与 `-dry-run`）按外键逆序回收源分片空间并消除 GDPR 留存副本，同时保持源端围栏状态不被破坏：
+
+```sh
+yanshi reshard purge-fenced -from-dsn "$SOURCE" -to-dsn "$DESTINATION" \
+  -slots 0-3 -min-generation 1 -dry-run
+```
 
 若响应丢失，使用同一源、目标、分片号、原始世代和完整槽位集合重试。不要改写控制表、手工解除源围栏、把旧数据复制回已接管的目标，或只回滚路由。命令行要求新目标没有该批槽位的数据，不能直接反向覆盖有历史数据的库。跨库备份恢复后先隔离写流量，核对两端迁移记录与已确认的业务写入，再决定恢复方式。
 

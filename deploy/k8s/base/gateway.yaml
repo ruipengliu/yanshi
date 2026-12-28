@@ -12,6 +12,8 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: gateway}
     spec:
+      # 大于 preStop(5s) + -drain-timeout(30s)，留足 SSE/WebSocket/Call 优雅关闭余量。
+      terminationGracePeriodSeconds: 60
       automountServiceAccountToken: false
       topologySpreadConstraints:
         - maxSkew: 1
@@ -24,6 +26,7 @@ spec:
           image: yanshi
           # 可通过 YANSHI_OUTBOX_V2_KEYS 或 -outbox-v2-keys 指定出站流 v2 共享密钥环。
           args: [serve, -production, -moderation=http, -s3-ssl, -roles=gateway, -addr=0.0.0.0:8080, -peer-addr=0.0.0.0:7070, -peer-advertise=http://$(POD_IP):7070,
+            -drain-timeout=30s, -admission-cluster-max-ready=2000, -admission-cluster-max-active-per-user=32, -admission-max-wait=30s, -gateway-max-user-streams=32,
             -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
             -kernel-approval-keys=/etc/yanshi/keys/approval, -kernel-execution-keys=/etc/yanshi/keys/execution-pub,
             -kernel-step-keys=/etc/yanshi/keys/step, -outbox-v2-keys=/etc/yanshi/outbox/keys.json,

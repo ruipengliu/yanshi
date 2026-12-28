@@ -182,7 +182,8 @@ func TestProductionDeploymentArgs(t *testing.T) {
 				Spec     struct {
 					Template struct {
 						Spec struct {
-							Containers []struct {
+							TerminationGracePeriodSeconds int `yaml:"terminationGracePeriodSeconds"`
+							Containers                    []struct {
 								Name string
 								Args []string
 							}
@@ -198,6 +199,7 @@ func TestProductionDeploymentArgs(t *testing.T) {
 			if object.Kind != "Deployment" {
 				continue
 			}
+			grace := object.Spec.Template.Spec.TerminationGracePeriodSeconds
 			for _, container := range object.Spec.Template.Spec.Containers {
 				if container.Name != "yanshi" {
 					continue
@@ -210,6 +212,15 @@ func TestProductionDeploymentArgs(t *testing.T) {
 				cfg, err := parseServeConfig(args[1:])
 				if err != nil {
 					t.Fatalf("%s 启动参数错误: %v", object.Metadata.Name, err)
+				}
+				if minGrace := int(cfg.drainTimeout.Seconds()) + 15; grace < minGrace {
+					t.Errorf("%s terminationGracePeriodSeconds=%d 须至少大于 -drain-timeout(%s)+15s", object.Metadata.Name, grace, cfg.drainTimeout)
+				}
+				if cfg.roles["gateway"] {
+					if cfg.admissionClusterMaxReady <= 0 || cfg.admissionClusterMaxActivePerUser <= 0 || cfg.admissionMaxWait <= 0 || cfg.gatewayMaxUserStreams <= 0 {
+						t.Errorf("%s 网关缺少生产过载保护参数: ready=%d active=%d wait=%s streams=%d",
+							object.Metadata.Name, cfg.admissionClusterMaxReady, cfg.admissionClusterMaxActivePerUser, cfg.admissionMaxWait, cfg.gatewayMaxUserStreams)
+					}
 				}
 				if !cfg.roles["janitor"] {
 					approval, execution := "approval-pub", "execution-pub"
@@ -231,6 +242,49 @@ func TestProductionDeploymentArgs(t *testing.T) {
 	}
 	if count != 5 {
 		t.Fatalf("仅检查了 %d 个部署", count)
+	}
+}
+
+func TestProductionDefaultAdmissionLimits(t *testing.T) {
+	productionEnvironment(t)
+	base := []string{
+		"-production", "-roles=gateway",
+		"-kernel-execution-keys=execution", "-kernel-approval-keys=approval",
+		"-auth=jwt", "-storage=postgres", "-migrate=false",
+		"-blob=s3", "-s3-ssl=true", "-moderation=http", "-sandbox=k8s", "-peer-addr=0.0.0.0:7070",
+	}
+	cfg, err := parseServeConfig(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.admissionClusterMaxReady != defaultProdAdmissionClusterMaxReady ||
+		cfg.admissionClusterMaxActivePerUser != defaultProdAdmissionClusterMaxActivePerUser ||
+		cfg.admissionMaxWait != defaultProdAdmissionMaxWait ||
+		cfg.gatewayMaxUserStreams != defaultProdGatewayMaxUserStreams {
+		t.Fatalf("生产模式未自动应用默认过载保护: %+v", cfg)
+	}
+	// 显式传 0 允许运维有意识地关闭单项默认限制。
+	optOut, err := parseServeConfig(append(base,
+		"-admission-cluster-max-ready=0",
+		"-admission-cluster-max-active-per-user=0",
+		"-admission-max-wait=0s",
+		"-gateway-max-user-streams=0",
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if optOut.admissionClusterMaxReady != 0 || optOut.admissionClusterMaxActivePerUser != 0 ||
+		optOut.admissionMaxWait != 0 || optOut.gatewayMaxUserStreams != 0 {
+		t.Fatalf("显式置零未覆盖生产默认值: %+v", optOut)
+	}
+	// 显式使用分片级限制时不得同时注入集群级默认值，避免触发互斥校验错误。
+	perShard, err := parseServeConfig(append(base, "-admission-max-ready=100", "-admission-max-active-per-user=8"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perShard.admissionMaxReady != 100 || perShard.admissionClusterMaxReady != 0 ||
+		perShard.admissionMaxActivePerUser != 8 || perShard.admissionClusterMaxActivePerUser != 0 {
+		t.Fatalf("分片级限制与集群默认值冲突: %+v", perShard)
 	}
 }
 

@@ -6,8 +6,7 @@ metadata:
 spec:
   template:
     spec:
-      # 大于 -drain-timeout（默认 20 秒）：进行中的这一步写完日志、移交 Run 之后再退出。
-      terminationGracePeriodSeconds: 40
+      # 各 Deployment 自行声明匹配 -drain-timeout + preStop 的 terminationGracePeriodSeconds。
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -18,6 +17,11 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+          # distroless 镜像不含 shell，所有角色统一使用 Kubernetes 原生 preStop.sleep 等待 Endpoints/peer 摘流。
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           env:
             - name: POD_IP
               valueFrom: {fieldRef: {fieldPath: status.podIP}}

@@ -18,7 +18,7 @@ const usageText = `usage: yanshi <command> [flags]
 
 数据与运维:
   migrate [flags]            应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
-  reshard [flags]            暂停所选槽位写入，排空后复制并校验
+  reshard [purge-fenced]     在线 Pre-Copy + 排空迁槽；purge-fenced 清理已封写源槽位
   outbox <subcommand>        出站事件流运维（例如 rotate-epoch）
 
 身份与密钥:

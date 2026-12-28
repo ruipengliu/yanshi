@@ -23,13 +23,16 @@ const (
 	DurableControl     = "durable_control"
 )
 
-// Profile describes a single endpoint. Both sides must implement the same set of
-// mandatory kinds. Each side can require a subset of the supported semantics.
+// Profile describes a single endpoint. Mandatory kinds are required on every handshake;
+// OptionalMandatory lists additional mandatory kinds this endpoint can validate without
+// requiring peers to declare them (enabling Expand/Contract zero-downtime rollouts).
+// Each side can require a subset of the supported semantics.
 type Profile struct {
-	Tier      string
-	Mandatory []string
-	Semantics []string
-	Required  []string
+	Tier              string
+	Mandatory         []string
+	OptionalMandatory []string
+	Semantics         []string
+	Required          []string
 }
 
 // StandardProfile supports the standard v2 semantics without custom constraints.
@@ -60,7 +63,29 @@ func supports(have, needed []string) bool {
 	return true
 }
 
-func sameKinds(a, b []string) bool { return len(a) == len(b) && supports(a, b) }
+func (p Profile) acceptedMandatory() ([]string, bool) {
+	all := make([]string, 0, len(p.Mandatory)+len(p.OptionalMandatory))
+	seen := make(map[string]bool, len(p.Mandatory)+len(p.OptionalMandatory))
+	for _, list := range [][]string{p.Mandatory, p.OptionalMandatory} {
+		for _, name := range list {
+			if name == "" || seen[name] {
+				return nil, false
+			}
+			seen[name] = true
+			all = append(all, name)
+		}
+	}
+	return all, true
+}
+
+func (p Profile) compatibleKinds(peer []string) bool {
+	all, ok := p.acceptedMandatory()
+	if !ok {
+		return false
+	}
+	// peer 必须覆盖本端全部 Mandatory，且不得包含本端（Mandatory ∪ OptionalMandatory）之外的未知或重复约束。
+	return supports(peer, p.Mandatory) && supports(all, peer)
+}
 
 // Negotiate returns a binding handshake or a machine-readable rejection.
 func (p Profile) Negotiate(req *v2.NegotiateRequest) *v2.NegotiateResponse {
@@ -72,11 +97,21 @@ func (p Profile) Negotiate(req *v2.NegotiateRequest) *v2.NegotiateResponse {
 		out.RejectionCode = "unsupported_guarantee_tier"
 	case !supports(p.Semantics, req.GetRequiredSemantics()) || !supports(p.Semantics, p.Required):
 		out.RejectionCode = "unsupported_required_semantics"
-	case !sameKinds(p.Mandatory, req.GetSupportedMandatoryKinds()):
+	case !p.compatibleKinds(req.GetSupportedMandatoryKinds()):
 		out.RejectionCode = "unsupported_mandatory_kinds"
 	default:
 		out.ProtocolMinor = min(req.GetProtocolMinor(), ProtocolMinor)
-		out.SupportedMandatoryKinds = slices.Clone(p.Mandatory)
+		peerSet := make(map[string]bool, len(req.GetSupportedMandatoryKinds()))
+		for _, k := range req.GetSupportedMandatoryKinds() {
+			peerSet[k] = true
+		}
+		if all, ok := p.acceptedMandatory(); ok {
+			for _, k := range all {
+				if peerSet[k] {
+					out.SupportedMandatoryKinds = append(out.SupportedMandatoryKinds, k)
+				}
+			}
+		}
 		out.RequiredSemantics = slices.Clone(req.GetRequiredSemantics())
 		if len(p.Required) > 0 {
 			seen := make(map[string]bool, len(out.RequiredSemantics))
@@ -111,7 +146,7 @@ func (p Profile) CheckResponse(req *v2.NegotiateRequest, resp *v2.NegotiateRespo
 	if !supports(p.Semantics, resp.GetRequiredSemantics()) || !supports(resp.GetRequiredSemantics(), expected.GetRequiredSemantics()) {
 		return errors.New("peer returned unsupported required semantics")
 	}
-	if !sameKinds(expected.GetSupportedMandatoryKinds(), resp.GetSupportedMandatoryKinds()) {
+	if !p.compatibleKinds(resp.GetSupportedMandatoryKinds()) || !supports(resp.GetSupportedMandatoryKinds(), req.GetSupportedMandatoryKinds()) {
 		return errors.New("peer returned unsupported mandatory kinds")
 	}
 	return nil
@@ -119,12 +154,12 @@ func (p Profile) CheckResponse(req *v2.NegotiateRequest, resp *v2.NegotiateRespo
 
 // Validator restricts a validator to the kinds declared by this endpoint.
 func (p Profile) Validator(validate v2.MandatoryValidator) v2.MandatoryValidator {
-	if validate == nil || len(p.Mandatory) == 0 {
+	all, ok := p.acceptedMandatory()
+	if validate == nil || !ok || len(all) == 0 {
 		return nil
 	}
-	kinds := slices.Clone(p.Mandatory)
 	return func(rule *v2.MandatoryConstraint) bool {
-		return slices.Contains(kinds, rule.GetKind()) && validate(rule)
+		return slices.Contains(all, rule.GetKind()) && validate(rule)
 	}
 }
 

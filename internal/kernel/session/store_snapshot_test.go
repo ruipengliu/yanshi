@@ -109,3 +109,41 @@ func TestMemSnapshotRejectsPlausibleCorruption(t *testing.T) {
 		t.Error("valid protobuf with altered ownership escaped detection")
 	}
 }
+
+func TestDualVersionSnapshotRangeAndRepair(t *testing.T) {
+	_, st := updateFixture(t, memlog.New())
+	snap := st.Snapshot()
+	prev := proto.CloneOf(snap)
+	prev.Version = ProjectionVersion - 1
+
+	// 当允许 N-1/N 窗口时，N-1 快照可无损恢复，N-2 与 N+1 仍拒绝。
+	if got, err := fromSnapshotInRange(prev, ProjectionVersion-1, ProjectionVersion); err != nil || !Equal(got, st) {
+		t.Fatalf("fromSnapshotInRange(N-1) = %v, err=%v", got, err)
+	}
+	tooOld := proto.CloneOf(snap)
+	tooOld.Version = ProjectionVersion - 2
+	if _, err := fromSnapshotInRange(tooOld, ProjectionVersion-1, ProjectionVersion); err == nil {
+		t.Fatal("accepted N-2 snapshot outside compatible window")
+	}
+	future := proto.CloneOf(snap)
+	future.Version = ProjectionVersion + 1
+	if _, err := fromSnapshotInRange(future, ProjectionVersion-1, ProjectionVersion); err == nil {
+		t.Fatal("accepted N+1 snapshot outside compatible window")
+	}
+
+	// CanRepairSnapshot 允许 N 原地升级 N-1，但禁止旧进程覆盖 N+1。
+	prevBytes, err := snapshotcodec.Encode(prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !CanRepairSnapshot(prevBytes, snap) {
+		t.Fatal("CanRepairSnapshot rejected N-1 -> N upgrade")
+	}
+	futureBytes, err := snapshotcodec.Encode(future)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if CanRepairSnapshot(futureBytes, snap) {
+		t.Fatal("CanRepairSnapshot allowed N+1 -> N downgrade")
+	}
+}

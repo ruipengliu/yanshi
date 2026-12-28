@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -48,11 +49,33 @@ func lockMigrations(ctx context.Context, conn *pgxpool.Conn) error {
 // 下次会再执行一遍。
 const NoTransaction = "-- yanshi:no-transaction"
 
+// MinCompatibleVersionPrefix 标记迁移向前兼容的最低内置版本号（Expand 迁移用于零停机滚动升级），
+// 写法：-- yanshi:min-compatible-version=<N>。未声明或为 0 时默认不向前兼容旧进程（Fail-Closed）。
+const MinCompatibleVersionPrefix = "-- yanshi:min-compatible-version="
+
 // Migration 是已经校验版本号并按数值排序的一项迁移。
 type Migration struct {
-	Version int32
-	Name    string
-	SQL     string
+	Version              int32
+	MinCompatibleVersion int32
+	Name                 string
+	SQL                  string
+}
+
+func parseMinCompatibleVersion(sql string) (int32, error) {
+	for line := range strings.SplitSeq(sql, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "--") {
+			break
+		}
+		if raw, ok := strings.CutPrefix(trimmed, MinCompatibleVersionPrefix); ok {
+			v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
+			if err != nil || v <= 0 {
+				return 0, fmt.Errorf("bad min-compatible-version %q", raw)
+			}
+			return int32(v), nil
+		}
+	}
+	return 0, nil
 }
 
 // LoadMigrations 供实际迁移和测试库快速建表共用，避免两种方式对顺序和重复版本有不同解释。
@@ -75,7 +98,15 @@ func LoadMigrations(fsys fs.FS) ([]Migration, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Migration{Version: int32(v), Name: f, SQL: string(b)})
+		sql := string(b)
+		minCompat, err := parseMinCompatibleVersion(sql)
+		if err != nil {
+			return nil, fmt.Errorf("migration %s: %w", f, err)
+		}
+		if minCompat > int32(v) {
+			return nil, fmt.Errorf("migration %s: min-compatible-version %d exceeds version %d", f, minCompat, v)
+		}
+		out = append(out, Migration{Version: int32(v), MinCompatibleVersion: minCompat, Name: f, SQL: sql})
 	}
 	slices.SortFunc(out, func(a, b Migration) int { return cmp.Compare(a.Version, b.Version) })
 	for i := 1; i < len(out); i++ {
@@ -95,19 +126,79 @@ type rowQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-// 已落库的版本必须恰好构成当前程序迁移序列的前缀。未知版本和历史缺口
-// 都可能表示部署错版或数据库恢复不完整，不能靠补跑旧 DDL 推测修复。
-func remaining(ctx context.Context, db rowQuerier, all []Migration) ([]Migration, error) {
-	var versions []int32
-	if err := db.QueryRow(ctx, "SELECT ARRAY(SELECT version FROM schema_migrations ORDER BY version)").Scan(&versions); err != nil {
+func hasMinCompatColumn(ctx context.Context, db rowQuerier) (bool, error) {
+	var has bool
+	err := db.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = 'schema_migrations'
+			  AND column_name = 'min_compatible_version'
+		)`).Scan(&has)
+	return has, err
+}
+
+// 已落库的版本必须严格匹配当前程序迁移序列的前缀；
+// 仅在 allowForwardCompatible=true（运行态/就绪检查）时，允许数据库领先若干连续且显式声明
+// min_compatible_version <= 当前程序最高版本的 Expand 迁移，以支持零停机滚动升级。
+// 未知跳跃版本、历史缺口、未声明向前兼容的未来版本，以及旧程序执行 Migrate，均严格拒绝。
+func remaining(ctx context.Context, db rowQuerier, all []Migration, allowForwardCompatible bool) ([]Migration, error) {
+	hasCol, err := hasMinCompatColumn(ctx, db)
+	if err != nil {
 		return nil, err
 	}
-	for i, v := range versions {
-		if i >= len(all) || all[i].Version != v {
-			return nil, fmt.Errorf("pg: incompatible migration history at version %d", v)
+	var versions []int32
+	var minCompats []int32
+	if hasCol {
+		if err := db.QueryRow(ctx, `
+			SELECT coalesce(array_agg(version ORDER BY version), '{}'::int[]),
+			       coalesce(array_agg(min_compatible_version ORDER BY version), '{}'::int[])
+			FROM schema_migrations`).Scan(&versions, &minCompats); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := db.QueryRow(ctx, "SELECT ARRAY(SELECT version FROM schema_migrations ORDER BY version)").Scan(&versions); err != nil {
+			return nil, err
 		}
 	}
+	common := min(len(versions), len(all))
+	for i := range common {
+		if all[i].Version != versions[i] {
+			return nil, fmt.Errorf("pg: incompatible migration history at version %d", versions[i])
+		}
+	}
+	if len(versions) > len(all) {
+		if !allowForwardCompatible || !hasCol || len(all) == 0 {
+			return nil, fmt.Errorf("pg: incompatible migration history at version %d", versions[len(all)])
+		}
+		maxLocal := all[len(all)-1].Version
+		prev := maxLocal
+		for i := len(all); i < len(versions); i++ {
+			v := versions[i]
+			compat := minCompats[i]
+			if v != prev+1 || compat <= 0 || compat > maxLocal {
+				return nil, fmt.Errorf("pg: incompatible migration history at version %d", v)
+			}
+			prev = v
+		}
+		return nil, nil
+	}
 	return all[len(versions):], nil
+}
+
+func recordMigration(ctx context.Context, exec interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, db rowQuerier, m Migration) error {
+	hasCol, err := hasMinCompatColumn(ctx, db)
+	if err != nil {
+		return err
+	}
+	if hasCol {
+		_, err = exec.Exec(ctx, `INSERT INTO schema_migrations (version, min_compatible_version) VALUES ($1, $2)`, m.Version, m.MinCompatibleVersion)
+		return err
+	}
+	_, err = exec.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, m.Version)
+	return err
 }
 
 // Migrate 在持有全库迁移锁时校验历史并依次应用缺失版本。
@@ -145,7 +236,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, plan func() ([]Migration, 
 	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY)`); err != nil {
 		return err
 	}
-	todo, err := remaining(ctx, conn, all)
+	todo, err := remaining(ctx, conn, all, false)
 	if err != nil {
 		return err
 	}
@@ -154,7 +245,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, plan func() ([]Migration, 
 			if _, err := conn.Exec(ctx, m.SQL); err != nil {
 				return fmt.Errorf("migration %s: %w", m.Name, err)
 			}
-			if _, err := conn.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, m.Version); err != nil {
+			if err := recordMigration(ctx, conn, conn, m); err != nil {
 				return err
 			}
 			continue
@@ -163,8 +254,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, plan func() ([]Migration, 
 			if _, err := tx.Exec(ctx, m.SQL); err != nil {
 				return fmt.Errorf("migration %s: %w", m.Name, err)
 			}
-			_, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, m.Version)
-			return err
+			return recordMigration(ctx, tx, tx, m)
 		})
 		if err != nil {
 			return err
@@ -173,7 +263,8 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, plan func() ([]Migration, 
 	return nil
 }
 
-// Pending 返回当前 schema 待应用的迁移，拒绝未知或不连续的数据库历史。
+// Pending 返回当前 schema 待应用的迁移；支持识别连续且显式声明向前兼容的 Expand 迁移，
+// 仍严格拒绝未知跳跃版本、破坏性未来版本与历史缺口。
 func Pending(ctx context.Context, pool rowQuerier) ([]string, error) {
 	return pending(ctx, pool, builtinPlan)
 }
@@ -192,7 +283,7 @@ func pending(ctx context.Context, pool rowQuerier, plan func() ([]Migration, err
 		return nil, err
 	}
 	if exists {
-		todo, err = remaining(ctx, pool, todo)
+		todo, err = remaining(ctx, pool, todo, true)
 		if err != nil {
 			return nil, err
 		}

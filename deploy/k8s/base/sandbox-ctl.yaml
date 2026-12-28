@@ -19,6 +19,8 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: sandbox-ctl}
     spec:
+      # 大于 preStop(5s) + -drain-timeout(30s)，留足沙箱工作区打包与租约释放窗口。
+      terminationGracePeriodSeconds: 60
       serviceAccountName: yanshi-sandbox-ctl
       topologySpreadConstraints:
         - maxSkew: 1
@@ -30,7 +32,7 @@ spec:
         - name: yanshi
           image: yanshi
           args: [serve, -production, -moderation=http, -s3-ssl, -roles=sandbox, -sandbox=k8s, -sandbox-k8s-namespace=yanshi-sandbox, -sandbox-runtime-class=gvisor,
-            -sandbox-image=registry.example.com/yanshi-sandbox:0.0.0, -sandbox-controllers=4, -peer-addr=0.0.0.0:7070,
+            -sandbox-image=registry.example.com/yanshi-sandbox:0.0.0, -sandbox-controllers=4, -drain-timeout=30s, -peer-addr=0.0.0.0:7070,
             -peer-advertise=http://$(POD_IP):7070, -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
             -kernel-approval-keys=/etc/yanshi/keys/approval-pub, -kernel-execution-keys=/etc/yanshi/keys/execution-pub,
             -businesslines=/etc/yanshi/businesslines, -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16]

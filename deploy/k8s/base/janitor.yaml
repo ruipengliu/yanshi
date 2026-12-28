@@ -16,6 +16,8 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: janitor}
     spec:
+      # 大于 preStop(5s) + -drain-timeout(20s)，留足清理与统计租约释放窗口。
+      terminationGracePeriodSeconds: 45
       # 销毁已关闭 Session 的沙箱：独立最小权限 ServiceAccount（仅 delete/get/list Pods，无 exec）。
       serviceAccountName: yanshi-janitor
       topologySpreadConstraints:
@@ -27,7 +29,7 @@ spec:
       containers:
         - name: yanshi
           image: yanshi
-          args: [serve, -production, -moderation=http, -s3-ssl, -roles=janitor, -peer-addr=0.0.0.0:7070, -peer-advertise=http://$(POD_IP):7070, -storage=postgres,
+          args: [serve, -production, -moderation=http, -s3-ssl, -roles=janitor, -drain-timeout=20s, -peer-addr=0.0.0.0:7070, -peer-advertise=http://$(POD_IP):7070, -storage=postgres,
             -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
             -businesslines=/etc/yanshi/businesslines,
             -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16, -sandbox=k8s,

@@ -18,6 +18,14 @@ import (
 // allRoles 是纯 L0 serve 的全部角色；单进程部署承担全部角色。
 var allRoles = []string{"gateway", "worker", "sandbox", "janitor", "adapter"}
 
+// -production 网关未显式配置准入保护时的默认过载上限；显式传 0 可关闭单项保护。
+const (
+	defaultProdAdmissionClusterMaxReady         = 2000
+	defaultProdAdmissionClusterMaxActivePerUser = 32
+	defaultProdAdmissionMaxWait                 = 30 * time.Second
+	defaultProdGatewayMaxUserStreams            = 32
+)
+
 // parseRoles 解析 -roles；all 展开为同一进程上的全部角色。
 func parseRoles(list string) (map[string]bool, error) {
 	roles := map[string]bool{}
@@ -208,7 +216,9 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 			return nil, err
 		}
 	}
+	configured := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {
+		configured[f.Name] = true
 		switch f.Name {
 		case "model-min-background":
 			cfg.minBackgroundSet = true
@@ -216,6 +226,25 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 			cfg.targetsExplicit = true
 		}
 	})
+	var err error
+	cfg.roles, err = parseRoles(cfg.rolesFlag)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.production && cfg.roles["gateway"] {
+		if !configured["admission-max-ready"] && !configured["admission-cluster-max-ready"] {
+			cfg.admissionClusterMaxReady = defaultProdAdmissionClusterMaxReady
+		}
+		if !configured["admission-max-active-per-user"] && !configured["admission-cluster-max-active-per-user"] {
+			cfg.admissionClusterMaxActivePerUser = defaultProdAdmissionClusterMaxActivePerUser
+		}
+		if !configured["admission-max-wait"] && !configured["admission-resume-wait"] {
+			cfg.admissionMaxWait = defaultProdAdmissionMaxWait
+		}
+		if !configured["gateway-max-user-streams"] {
+			cfg.gatewayMaxUserStreams = defaultProdGatewayMaxUserStreams
+		}
+	}
 	if cfg.admissionMaxActivePerUser < 0 || cfg.admissionClusterMaxActivePerUser < 0 {
 		return nil, errors.New("-admission-max-active-per-user and -admission-cluster-max-active-per-user must be non-negative")
 	}
@@ -241,11 +270,6 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 		if _, err := parseAllowRelay(cfg.allowRelay); err != nil {
 			return nil, err
 		}
-	}
-	var err error
-	cfg.roles, err = parseRoles(cfg.rolesFlag)
-	if err != nil {
-		return nil, err
 	}
 	if cfg.roles["adapter"] && len(cfg.roles) == 1 && (cfg.kernelApprovalKeys != "" || cfg.kernelExecutionKeys != "" || cfg.kernelStepKeys != "") {
 		return nil, errors.New("standalone adapter forbids -kernel-approval-keys, -kernel-execution-keys and -kernel-step-keys")

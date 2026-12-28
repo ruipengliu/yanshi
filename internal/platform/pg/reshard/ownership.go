@@ -26,6 +26,30 @@ type owner struct {
 	size           int
 }
 
+// readOwners 以无锁只读方式查询槽位围栏元数据，供在线 Pre-Copy 预检与 PurgeFenced 目标核对使用。
+func readOwners(ctx context.Context, q interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}, slots []int) ([]owner, error) {
+	rows, err := q.Query(ctx, `SELECT slot,state,generation,slot_id::text,coalesce(peer_id::text,''),target_shard,
+        coalesce(move_id::text,''),coalesce(incoming_id::text,''),coalesce(move_size,0)
+        FROM slot_fences WHERE slot=ANY($1::int[]) ORDER BY slot`, slots)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owner, error) {
+		var r owner
+		err := row.Scan(&r.slot, &r.state, &r.gen, &r.id, &r.peer, &r.target, &r.move, &r.incoming, &r.size)
+		return r, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) != len(slots) {
+		return nil, ErrOwnership
+	}
+	return out, nil
+}
+
 // 两边都按槽号递增锁定。每个库只占用一条连接，跨库反向争用由锁超时安全中止。
 func lockOwners(ctx context.Context, tx pgx.Tx, slots []int, timeout time.Duration) ([]owner, error) {
 	if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout',$1,true)`, fmt.Sprintf("%dms", max(timeout.Milliseconds(), 1))); err != nil {
@@ -143,6 +167,14 @@ func AbortDrain(ctx context.Context, src, dst *pgxpool.Pool, slots []int, opts O
 	if opts.DrainTimeout <= 0 {
 		opts.DrainTimeout = 15 * time.Second
 	}
+	var tables []tableMeta
+	if opts.PreCopy && opts.RequireEmpty {
+		var err error
+		tables, err = loadTableMetas(ctx, dst)
+		if err != nil {
+			return err
+		}
+	}
 	from, err := src.Begin(ctx)
 	if err != nil {
 		return err
@@ -174,6 +206,14 @@ func AbortDrain(ctx context.Context, src, dst *pgxpool.Pool, slots []int, opts O
 	if opts.moveID != "" && opts.moveID != moveID {
 		return ErrOwnership
 	}
+	if opts.PreCopy && opts.RequireEmpty {
+		if err := checkGuards(ctx, to, tables); err != nil {
+			return fmt.Errorf("destination: %w", err)
+		}
+		if err := purgeSlotsLocked(ctx, to, tables, sorted, nil); err != nil {
+			return fmt.Errorf("cleanup destination precopy: %w", err)
+		}
+	}
 	if _, err := to.Exec(ctx, `UPDATE slot_fences SET incoming_id=NULL, updated_at=clock_timestamp()
 		WHERE slot=ANY($1::int[]) AND (incoming_id IS NULL OR incoming_id=$2::uuid)`, sorted, moveID); err != nil {
 		return err
@@ -194,6 +234,72 @@ func AbortDrain(ctx context.Context, src, dst *pgxpool.Pool, slots []int, opts O
 		return fmt.Errorf("reopen source slots: %w", err)
 	}
 	return nil
+}
+
+// preCopyOnline 在不阻塞源库任何读写的前提下，通过 REPEATABLE READ READ ONLY 快照
+// 将历史数据在线预拷贝到仍处于 fenced 状态的目标库。非 start 阶段直接跳过，交由 moveLocked 处理重试或报错。
+func preCopyOnline(ctx context.Context, src, dst *pgxpool.Pool, tables []tableMeta, opts Options, rep *Report) (*preCopyState, error) {
+	slots := rep.Slots
+	to, err := dst.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = to.Rollback(context.Background()) }()
+	b, err := lockOwners(ctx, to, slots, opts.DrainTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("lock destination: %w", err)
+	}
+	a, err := readOwners(ctx, src, slots)
+	if err != nil {
+		return nil, nil
+	}
+	p, ownershipErr := handoff(a, b, opts)
+	if ownershipErr != nil || p != start {
+		return nil, nil
+	}
+	if opts.RequireEmpty {
+		if err := checkEmpty(ctx, to, tables, slots); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkGuards(ctx, to, tables); err != nil {
+		return nil, fmt.Errorf("destination: %w", err)
+	}
+	snap, err := src.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("begin source snapshot: %w", err)
+	}
+	defer func() { _ = snap.Rollback(context.Background()) }()
+	snapOwners, err := readOwners(ctx, snap, slots)
+	if err != nil {
+		return nil, fmt.Errorf("read source snapshot owners: %w", err)
+	}
+	if pSnap, err := handoff(snapOwners, b, opts); err != nil || pSnap != start {
+		return nil, nil
+	}
+	// 目标槽位仅在本事务内临时放开写入，提交前必须恢复为 fenced，确保对外始终不可见、不可写。
+	tag, err := to.Exec(ctx, `UPDATE slot_fences SET state='' WHERE slot=ANY($1::int[]) AND state='fenced'`, slots)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != int64(len(slots)) {
+		return nil, ErrOwnership
+	}
+	state, err := preCopyTransfer(ctx, snap, to, tables, slots, opts.RequireEmpty, rep)
+	if err != nil {
+		return nil, err
+	}
+	tag, err = to.Exec(ctx, `UPDATE slot_fences SET state='fenced', bound=true, updated_at=clock_timestamp() WHERE slot=ANY($1::int[])`, slots)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != int64(len(slots)) {
+		return nil, ErrOwnership
+	}
+	if err := to.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit destination precopy: %w", err)
+	}
+	return state, nil
 }
 
 // MoveSlots 在目标库事务中完成复制、删除同步、逐行核对和开放写入。
@@ -230,7 +336,19 @@ func MoveSlots(ctx context.Context, src, dst *pgxpool.Pool, slots []int, opts Op
 	}) {
 		return rep, errors.New("reshard: source and destination table layouts differ")
 	}
-	rep, err = moveLocked(ctx, src, dst, tables, opts, rep)
+	var pre *preCopyState
+	if opts.PreCopy && !opts.DryRun {
+		pre, err = preCopyOnline(ctx, src, dst, tables, opts, &rep)
+		if err != nil {
+			return rep, err
+		}
+		if pre != nil && opts.AfterPreCopy != nil {
+			if err := opts.AfterPreCopy(ctx); err != nil {
+				return rep, err
+			}
+		}
+	}
+	rep, err = moveLocked(ctx, src, dst, tables, opts, rep, pre)
 	if !errors.Is(err, errDrain) {
 		return rep, err
 	}
@@ -244,12 +362,12 @@ func MoveSlots(ctx context.Context, src, dst *pgxpool.Pool, slots []int, opts Op
 		return rep, err
 	}
 	opts.moveID = rep.MoveID
-	return moveLocked(ctx, src, dst, tables, opts, rep)
+	return moveLocked(ctx, src, dst, tables, opts, rep, pre)
 }
 
 var errDrain = errors.New("reshard: waiting for lease drain")
 
-func moveLocked(ctx context.Context, src, dst *pgxpool.Pool, tables []tableMeta, opts Options, rep Report) (Report, error) {
+func moveLocked(ctx context.Context, src, dst *pgxpool.Pool, tables []tableMeta, opts Options, rep Report, pre *preCopyState) (Report, error) {
 	slots := rep.Slots
 	from, err := src.Begin(ctx)
 	if err != nil {
@@ -270,7 +388,8 @@ func moveLocked(ctx context.Context, src, dst *pgxpool.Pool, tables []tableMeta,
 		return rep, fmt.Errorf("lock destination: %w", err)
 	}
 	p, ownershipErr := handoff(a, b, opts)
-	if opts.RequireEmpty && p != complete {
+	skipEmptyCheck := pre != nil || (opts.PreCopy && (p == draining || p == resume))
+	if opts.RequireEmpty && p != complete && !skipEmptyCheck {
 		if err := checkEmpty(ctx, to, tables, slots); err != nil {
 			return rep, err
 		}
@@ -354,7 +473,7 @@ func moveLocked(ctx context.Context, src, dst *pgxpool.Pool, tables []tableMeta,
 	if err := transition(ctx, to, a, opts, shard.SlotActive); err != nil {
 		return rep, err
 	}
-	if err := transfer(ctx, from, to, tables, &rep); err != nil {
+	if err := transfer(ctx, from, to, tables, &rep, pre); err != nil {
 		return rep, err
 	}
 	if p == draining {
