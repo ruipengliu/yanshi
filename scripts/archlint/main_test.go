@@ -44,6 +44,10 @@ func TestForbiddenImports(t *testing.T) {
 		{"cmd/yanshi/main.go", []string{"internal/testkit/sim"}, "生产命令 cmd 不得导入 testkit"},
 		{"api/jcs/jcs.go", []string{"internal/platform/clock"}, "公开契约模块 api 不得导入仓库内其他包"},
 		{"sdk/go/adapter/proof.go", []string{"internal/kernel/auth"}, "公开 SDK 不得导入 internal 或 cmd"},
+		{"spi/config/bad.go", []string{"internal/platform/clock", "server/app"}, "公开契约包 spi 仅允许导入 spi 或 api"},
+		{"server/app/bad.go", []string{"cmd/yanshi"}, "装配层 server 不得导入 cmd"},
+		{"server/app/bad_testkit.go", []string{"internal/testkit/sim"}, "装配层 server 不得导入 testkit"},
+		{"internal/kernel/service/rev.go", []string{"server/app"}, "L1 (kernel) 不得反向导入上层"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {
@@ -65,11 +69,13 @@ func TestAllowedImports(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root, "go.mod", "module "+fixtureModule+"\n")
 	for p, imports := range map[string][]string{
-		"internal/kernel/service/svc.go":     {fixtureModule + "/internal/platform/clock", fixtureModule + "/api/yanshi/v2"},
+		"spi/config/source.go":               {fixtureModule + "/spi", fixtureModule + "/api/yanshi/v2"},
+		"internal/kernel/service/svc.go":     {fixtureModule + "/spi/config", fixtureModule + "/internal/platform/clock", fixtureModule + "/api/yanshi/v2"},
 		"internal/gateway/httpapi/server.go": {fixtureModule + "/internal/platform/metrics", fixtureModule + "/internal/kernel/service"},
 		"internal/extensions/a2a/http.go":    {fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/sdk/go/adapter"},
 		"internal/testkit/sim/sim.go":        {fixtureModule + "/internal/extensions/a2a", fixtureModule + "/internal/kernel/wiring"},
-		"cmd/yanshi/main.go":                 {fixtureModule + "/internal/extensions/console", fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/internal/testkit/conformance"},
+		"server/app.go":                      {fixtureModule + "/spi/config", fixtureModule + "/internal/kernel/wiring", fixtureModule + "/internal/testkit/conformance"},
+		"cmd/yanshi/main.go":                 {fixtureModule + "/server", fixtureModule + "/internal/extensions/console", fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/internal/testkit/conformance"},
 	} {
 		writeImportFixture(t, root, p, imports...)
 	}
@@ -259,5 +265,23 @@ func TestCmdLogFieldsRejected(t *testing.T) {
 	got := fixture(t, "cmd/yanshi/bad.go", body)
 	if len(got) != 1 || !strings.HasPrefix(got[0], "cmd/yanshi/bad.go:") || !strings.Contains(got[0], "err") {
 		t.Fatalf("expected cmd/ zero-PII violation, got %v", got)
+	}
+}
+
+func TestServerLogFieldsRejected(t *testing.T) {
+	const body = "import \"log/slog\"\nfunc bad(err error){ slog.Warn(\"boom\", \"err\", err) }"
+	got := fixture(t, "server/bad.go", body)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "server/bad.go:") || !strings.Contains(got[0], "err") {
+		t.Fatalf("expected server/ zero-PII violation, got %v", got)
+	}
+}
+
+func TestSPIThirdPartyImportRejected(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "go.mod", "module "+fixtureModule+"\n")
+	writeImportFixture(t, root, "spi/bad.go", "github.com/jackc/pgx/v5")
+	got, err := checkArchitecture(root)
+	if err != nil || len(got) != 1 || !strings.Contains(got[0], "公开契约包 spi 仅允许依赖标准库与 api") {
+		t.Fatalf("expected spi third-party import rejection, got %v, %v", got, err)
 	}
 }

@@ -24,15 +24,8 @@ spec:
       containers:
         - name: yanshi
           image: yanshi
-          # 可通过 YANSHI_OUTBOX_V2_KEYS 或 -outbox-v2-keys 指定出站流 v2 共享密钥环。
-          args: [serve, -production, -moderation=http, -s3-ssl, -roles=gateway, -addr=0.0.0.0:8080, -peer-addr=0.0.0.0:7070, -peer-advertise=http://$(POD_IP):7070,
-            -drain-timeout=30s, -admission-cluster-max-ready=2000, -admission-cluster-max-active-per-user=32, -admission-max-wait=30s, -gateway-max-user-streams=32,
-            -model-concurrency=64, -model-rps=50,
-            -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
-            -kernel-approval-keys=/etc/yanshi/keys/approval, -kernel-execution-keys=/etc/yanshi/keys/execution-pub,
-            -kernel-step-keys=/etc/yanshi/keys/step, -outbox-v2-keys=/etc/yanshi/outbox/keys.json,
-            -businesslines=/etc/yanshi/businesslines,
-            -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16, -sandbox=k8s]
+          # 角色与策略配置集中声明在 yanshi-config ConfigMap 的 YAML v2 清单中。
+          args: [serve, -config=/etc/yanshi/config/gateway.yaml]
           env:
             - name: YANSHI_SESSION_KEY_SECRET
               valueFrom:

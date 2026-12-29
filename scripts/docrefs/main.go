@@ -184,7 +184,7 @@ var (
 	// Type.Member，可带 "()"。
 	typeRef = regexp.MustCompile(`^([A-Z]\w*)\.([A-Z]\w*)(?:\(\))?$`)
 	// 仓库路径，可带 ":行号" 或 ":起-止"。
-	pathRef  = regexp.MustCompile(`^((?:internal|cmd|sdk|proto|docs|deploy|scripts|examples)/[\w./-]*?)/?(?::\d+(?:-\d+)?)?$`)
+	pathRef  = regexp.MustCompile(`^((?:spi|server|internal|cmd|sdk|proto|docs|deploy|scripts|examples)/[\w./-]*?)/?(?::\d+(?:-\d+)?)?$`)
 	mdLink   = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 	fenceTag = "```"
 )

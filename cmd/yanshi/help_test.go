@@ -19,20 +19,17 @@ func TestHelpOmitsEnvironmentValues(t *testing.T) {
 		args, flag string
 		invalid    bool
 	}{
-		{"serve -h", "-pg-dsn", false},
-		{"migrate -h", "-pg-dsn", false},
-		{"outbox rotate-epoch -h", "-pg-dsn", false},
+		{"serve -h", "-config", false},
+		{"migrate -h", "-config", false},
+		{"outbox rotate-epoch -h", "-config", false},
 		{"chat -h", "-token", false},
 		{"node -h", "-token", false},
 		{"bench -h", "-key", false},
 		{"token -h", "-key", false},
 		{"chat -unknown-flag", "-token", true},
-		{"serve -workers=" + marker, "-workers", true},
-		{"serve -roles=" + marker, "-roles", true},
-		{"serve -blob=" + marker, "-blob", true},
-		{"serve -worker-pool=" + marker + " -shards=", "-worker-pool", true},
-		{"serve -sandbox=" + marker, "sandbox", true},
-		{"serve -log-format=" + marker + " -shards=", "-log-format", true},
+		{"serve -unknown=" + marker, "-config", true},
+		{"serve -roles=" + marker, "yanshi:", true},
+		{"serve -profile=" + marker, "yanshi:", true},
 		{"chat --" + marker, "-token", true},
 		{"token", "yanshi:", true},
 		{"node", "yanshi:", true},
@@ -58,23 +55,12 @@ func TestHelpOmitsEnvironmentValues(t *testing.T) {
 			}
 			out, err := c.CombinedOutput()
 			if (err != nil) != tc.invalid || !bytes.Contains(out, []byte(tc.flag)) {
-				t.Fatalf("expected usage including %s, error=%v", tc.flag, err)
+				t.Fatalf("expected usage including %s, error=%v, out=%q", tc.flag, err, string(out))
 			}
 			if bytes.Contains(out, []byte(marker)) {
 				t.Fatal("CLI diagnostics included a private value")
 			}
 		})
-	}
-}
-
-func TestPrivateFlagValidation(t *testing.T) {
-	const marker = "private-endpoint-fixture"
-	_, endpointErr := parseAdapterEndpoints("adapter=https://user:" + marker + "@example.invalid")
-	_, relayErr := parseAllowRelay(marker)
-	for name, err := range map[string]error{"adapter-endpoints": endpointErr, "allow-relay": relayErr} {
-		if err == nil || !strings.Contains(err.Error(), name) || strings.Contains(err.Error(), marker) {
-			t.Errorf("missing or unsafe diagnostic for %s", name)
-		}
 	}
 }
 
@@ -106,59 +92,5 @@ func TestChatUploadOmitsPrivatePath(t *testing.T) {
 		if err := c.command(t.Context(), "/upload "+path); err == nil || strings.Contains(err.Error(), marker) || errors.Is(err, kernel.ErrInvalidRequest) {
 			t.Error("upload exposed the private path or attempted to submit an invalid file")
 		}
-	}
-}
-
-func TestServeOmitsConfigPaths(t *testing.T) {
-	const marker = "private-serve-fixture"
-	t.Setenv("YANSHI_SHARDS", "")
-	t.Setenv("YANSHI_SESSION_KEY_SECRET", strings.Repeat("s", 32))
-	t.Setenv("YANSHI_OUTBOX_V2_KEYS", "")
-	d := t.TempDir()
-	path := filepath.Join(d, marker)
-	for _, flag := range []string{"-providers", "-targets", "-businesslines", "-kernel-approval-keys", "-kernel-step-keys", "-kernel-execution-keys", "-outbox-v2-keys", "-session-key-secret-file", "-moderation-terms", "-auth", "-storage", "-moderation"} {
-		t.Run(flag, func(t *testing.T) {
-			args := []string{"-roles=gateway", "-targets=" + d, "-storage=invalid", "-moderation=mock"}
-			if flag == "-businesslines" {
-				args = append(args, "-auth=jwt")
-			}
-			if flag == "-auth" || flag == "-storage" || flag == "-moderation" {
-				args = append(args, flag+"="+marker)
-			} else {
-				args = append(args, flag+"="+path)
-			}
-			if err := serve(args); err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), strings.TrimPrefix(flag, "-")) {
-				t.Error("unsafe or imprecise serve diagnostic")
-			}
-		})
-	}
-}
-
-func TestServeOmitsLimitAndPricingValues(t *testing.T) {
-	const marker = "private-serve-fixture"
-	t.Setenv("YANSHI_SHARDS", "")
-	t.Setenv("YANSHI_SESSION_KEY_SECRET", strings.Repeat("s", 32))
-	t.Setenv("YANSHI_OUTBOX_V2_KEYS", "")
-	d := t.TempDir()
-	privateDir := filepath.Join(d, marker)
-	if err := os.Mkdir(privateDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	badPrice := filepath.Join(d, "prices.yaml")
-	writeProviderTestConfig(t, badPrice, "models:\n  provider/model: {input: "+marker+"}\n")
-	for _, tc := range []struct{ name, flag, value string }{
-		{"spec", "model-limit", marker},
-		{"provider", "model-limit", marker + ":rps=1"},
-		{"key", "model-limit", "openai:" + marker + "=1"},
-		{"number", "model-limit", "openai:rps=" + marker},
-		{"directory", "pricing", privateDir},
-		{"price", "pricing", badPrice},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"-roles=gateway", "-targets=" + t.TempDir(), "-storage=invalid", "-moderation=mock", "-" + tc.flag + "=" + tc.value}
-			if err := serve(args); err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "-"+tc.flag) {
-				t.Error("unsafe or imprecise serve diagnostic")
-			}
-		})
 	}
 }

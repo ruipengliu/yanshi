@@ -41,12 +41,15 @@ spec:
             httpGet: {path: /readyz, port: peer}
             periodSeconds: 5
           volumeMounts:
+            - {name: config, mountPath: /etc/yanshi/config, readOnly: true}
             - {name: targets, mountPath: /etc/yanshi/targets, readOnly: true}
             - {name: businesslines, mountPath: /etc/yanshi/businesslines, readOnly: true}
             - {name: pricing, mountPath: /etc/yanshi/pricing, readOnly: true}
             - {name: shards, mountPath: /etc/yanshi/shards, readOnly: true}
       volumes:
-        # 所有进程同一版本的配置（Execution Target 清单、业务线公钥、价格表）。
+        # 所有进程同一版本的配置（YAML v2 角色配置、Execution Target 清单、业务线公钥、价格表）。
+        - name: config
+          configMap: {name: yanshi-config}
         - name: targets
           configMap: {name: yanshi-targets}
         - name: businesslines

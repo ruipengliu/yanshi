@@ -27,6 +27,7 @@ type inboundRule struct {
 type deploymentObject struct {
 	Kind     string
 	Metadata struct{ Name string }
+	Data     map[string]string `yaml:"data"`
 	Spec     struct {
 		PodSelector labelSelector `yaml:"podSelector"`
 		Ingress     []inboundRule
@@ -67,6 +68,7 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	var workloads int
 	var inbound []string
+	var configFiles map[string]string
 	for {
 		var obj deploymentObject
 		if err := dec.Decode(&obj); errors.Is(err, io.EOF) {
@@ -75,6 +77,10 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		switch obj.Kind {
+		case "ConfigMap":
+			if len(obj.Metadata.Name) >= 13 && obj.Metadata.Name[:13] == "yanshi-config" {
+				configFiles = obj.Data
+			}
 		case "Job", "Deployment":
 			workloads++
 			name := obj.Metadata.Name
@@ -101,17 +107,9 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 					sc.Capabilities == nil || !slices.Contains(sc.Capabilities.Drop, "ALL") {
 					t.Errorf("%s 容器缺少 PodSecurity restricted 安全上下文", name)
 				}
-				hasModelConc := slices.ContainsFunc(c.Args, func(a string) bool { return len(a) >= 18 && a[:18] == "-model-concurrency" })
-				hasModelRPS := slices.ContainsFunc(c.Args, func(a string) bool { return len(a) >= 10 && a[:10] == "-model-rps" })
-				switch name {
-				case "yanshi-gateway":
-					if !hasModelConc || !hasModelRPS {
-						t.Errorf("yanshi-gateway 缺少模型限流参数: %v", c.Args)
-					}
-				case "yanshi-worker", "yanshi-worker-bg":
-					if hasModelConc || hasModelRPS {
-						t.Errorf("%s 不应配置模型限流参数: %v", name, c.Args)
-					}
+				hasConfig := slices.ContainsFunc(c.Args, func(a string) bool { return len(a) >= 8 && a[:8] == "-config=" })
+				if !hasConfig {
+					t.Errorf("%s 缺少 YAML v2 -config 参数: %v", name, c.Args)
 				}
 			}
 		case "NetworkPolicy":
@@ -136,6 +134,41 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+	if len(configFiles) == 0 {
+		t.Fatal("缺少 yanshi-config ConfigMap")
+	}
+	type v2ModelCheck struct {
+		Version    int    `yaml:"version"`
+		Profile    string `yaml:"profile"`
+		Strategies struct {
+			Model struct {
+				Config struct {
+					Concurrency int     `yaml:"concurrency"`
+					RPS         float64 `yaml:"rps"`
+				} `yaml:"config"`
+			} `yaml:"model"`
+		} `yaml:"strategies"`
+	}
+	for _, roleFile := range []string{"gateway.yaml", "worker.yaml", "worker-bg.yaml"} {
+		body, ok := configFiles[roleFile]
+		if !ok {
+			t.Fatalf("yanshi-config 缺少 %s", roleFile)
+		}
+		var doc v2ModelCheck
+		if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatalf("解析 %s 失败: %v", roleFile, err)
+		}
+		if doc.Version != 2 || doc.Profile != "selfhost" {
+			t.Errorf("%s 应声明 version=2 且 profile=selfhost，实际 (%d, %q)", roleFile, doc.Version, doc.Profile)
+		}
+		hasLimits := doc.Strategies.Model.Config.Concurrency > 0 && doc.Strategies.Model.Config.RPS > 0
+		if roleFile == "gateway.yaml" && !hasLimits {
+			t.Errorf("gateway.yaml 缺少模型限流参数")
+		}
+		if roleFile != "gateway.yaml" && hasLimits {
+			t.Errorf("%s 不应配置模型限流参数", roleFile)
 		}
 	}
 	slices.Sort(inbound)

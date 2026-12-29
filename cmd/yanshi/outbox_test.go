@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -37,29 +36,20 @@ func TestCLIHelpExitsZeroOnStdout(t *testing.T) {
 	}
 }
 
-func TestOutboxRotateEpochValidation(t *testing.T) {
-	var out bytes.Buffer
-	if err := rotateOutboxEpoch(context.Background(), "", "postgres://invalid", false, &out); err == nil || !strings.Contains(err.Error(), "-yes") {
-		t.Fatalf("expected -yes requirement, got %v", err)
-	}
-	if err := rotateOutboxEpoch(context.Background(), "", "", true, &out); err == nil || !strings.Contains(err.Error(), "-pg-dsn or -shards") {
-		t.Fatalf("expected missing target error, got %v", err)
-	}
-	if err := rotateOutboxEpoch(context.Background(), "shards.json", "postgres://invalid", true, &out); err == nil || !strings.Contains(err.Error(), "not both") {
-		t.Fatalf("expected mutual exclusivity error, got %v", err)
-	}
-	if err := outboxCmd([]string{"-h"}); err != nil {
+func TestOutboxSubcommandCLIValidation(t *testing.T) {
+	app := newApp()
+	var stdout, stderr bytes.Buffer
+	app.SetOutput(&stdout, &stderr)
+	if err := app.Outbox(context.Background(), []string{"-h"}); err != nil {
 		t.Fatalf("outbox -h failed: %v", err)
 	}
-	if err := outboxCmd([]string{"rotate-epoch", "-h"}); err != nil {
+	if err := app.Outbox(context.Background(), []string{"rotate-epoch", "-h"}); err != nil {
 		t.Fatalf("outbox rotate-epoch -h failed: %v", err)
 	}
-	if err := outboxCmd([]string{"unknown"}); err == nil || !strings.Contains(err.Error(), "unknown outbox subcommand") {
-		t.Fatalf("expected unknown subcommand error, got %v", err)
+	if err := app.Outbox(context.Background(), []string{"rotate-epoch"}); err == nil || !strings.Contains(err.Error(), "-yes") {
+		t.Fatalf("expected -yes requirement, got %v", err)
 	}
-	// 确认环境变量 YANSHI_TEST_PG 不存在时跳过真实数据库轮转测试。
-	dsn := os.Getenv("YANSHI_TEST_PG")
-	if dsn == "" {
-		return
+	if err := app.Outbox(context.Background(), []string{"unknown"}); err == nil || !strings.Contains(err.Error(), "unknown outbox subcommand") {
+		t.Fatalf("expected unknown subcommand error, got %v", err)
 	}
 }

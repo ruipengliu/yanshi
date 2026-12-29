@@ -175,7 +175,7 @@ func (q *Quotas) EffectiveTier(ctx context.Context, bl, eu string) (string, floa
 	if q == nil {
 		return "", 0, nil
 	}
-	l := q.Limits[bl]
+	l := q.limitFor(bl)
 	if eu != "" && q.Tiers != nil {
 		tier, err := q.Tiers.Get(ctx, bl, eu)
 		if err != nil {

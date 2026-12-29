@@ -3,6 +3,7 @@ package auth
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 )
 
 // 端侧可达路由的能力组标签常量。
@@ -79,32 +80,51 @@ type clientPolicy struct {
 
 // ClientAccess 控制端侧用户令牌的建会话限制与默认拒绝路由白名单；服务令牌与开发模式不受其收紧影响。
 type ClientAccess struct {
-	lines map[string]clientPolicy
+	lines atomic.Pointer[map[string]clientPolicy]
 }
 
 // NewClientAccess 根据业务线配置构建端侧访问策略并严格校验各业务线配置。
 func NewClientAccess(lines []BusinessLine) (*ClientAccess, error) {
-	access := &ClientAccess{lines: make(map[string]clientPolicy, len(lines))}
+	access := &ClientAccess{}
+	if err := access.Reload(lines); err != nil {
+		return nil, err
+	}
+	return access, nil
+}
+
+// Reload 原子替换各业务线的端侧访问策略；任一校验失败时保留旧快照（Fail-Closed）。
+func (a *ClientAccess) Reload(lines []BusinessLine) error {
+	next := make(map[string]clientPolicy, len(lines))
 	seen := make(map[string]bool, len(lines))
 	for _, line := range lines {
 		if line.Name == "" || seen[line.Name] {
-			return nil, fmt.Errorf("auth: business line name %q missing or duplicated", line.Name)
+			return fmt.Errorf("auth: business line name %q missing or duplicated", line.Name)
 		}
 		seen[line.Name] = true
 		if err := line.ClientRoutes.Validate(); err != nil {
-			return nil, fmt.Errorf("auth: business line %q: %w", line.Name, err)
+			return fmt.Errorf("auth: business line %q: %w", line.Name, err)
 		}
 		allowed := make(map[string]bool, len(line.ClientRoutes.Allow))
 		for _, g := range slices.Clone(line.ClientRoutes.Allow) {
 			allowed[g] = true
 		}
-		access.lines[line.Name] = clientPolicy{
+		next[line.Name] = clientPolicy{
 			sessionCreationServiceOnly: line.SessionCreationServiceOnly,
 			hasWhitelist:               line.ClientRoutes.Allow != nil,
 			allowed:                    allowed,
 		}
 	}
-	return access, nil
+	a.lines.Store(&next)
+	return nil
+}
+
+func (a *ClientAccess) policy(businessLine string) (clientPolicy, bool) {
+	m := a.lines.Load()
+	if m == nil {
+		return clientPolicy{}, false
+	}
+	pol, ok := (*m)[businessLine]
+	return pol, ok
 }
 
 // AllowsSessionCreation 报告身份 p 是否被允许通过端侧/外部创建会话入口新建 Session。
@@ -112,7 +132,7 @@ func (a *ClientAccess) AllowsSessionCreation(p Principal) bool {
 	if a == nil || p.Unrestricted || p.Service() {
 		return true
 	}
-	pol, ok := a.lines[p.BusinessLine]
+	pol, ok := a.policy(p.BusinessLine)
 	if !ok {
 		return false
 	}
@@ -130,7 +150,7 @@ func (a *ClientAccess) AllowsRoute(p Principal, group string) bool {
 	if a == nil || p.Unrestricted || p.Service() {
 		return true
 	}
-	pol, ok := a.lines[p.BusinessLine]
+	pol, ok := a.policy(p.BusinessLine)
 	if !ok {
 		return false
 	}

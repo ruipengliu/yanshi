@@ -44,7 +44,7 @@ Build the single binary and start the zero-config local runtime (in-memory stora
 go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi --help
 
-# Terminal 1: start the local runtime (add -console to inspect via /console)
+# Terminal 1: start the local runtime (zero-config defaults to the local Profile)
 ./bin/yanshi serve
 
 # Terminal 2: chat over the v2 streaming protocol
@@ -55,15 +55,17 @@ go build -o bin/yanshi ./cmd/yanshi
 
 Configure the final HTTP endpoints for chat, embeddings, transcription, and speech synthesis. These clients reject redirects. A stream can end with an authorization error after a visible prefix. Treat that reply as incomplete.
 
-For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` (or pass declarative `-config yanshi.yaml`) with PostgreSQL, object storage, JWT auth (static PEM or per-line `jwks_url`), role-scoped keys, declarative `-providers` (including `realtime_url`), optional zero-PII OTLP HTTP trace export (`YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT`), optional HTTP policy/sandbox extensions (`-sandbox=http`), and hardened manifests in `deploy/k8s/`. Send `SIGHUP` to atomically hot-reload `-shards` and `-targets` without dropping in-flight sessions. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
+Production and custom cloud deployments use the layered **YAML v2** schema (`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`). Run `yanshi migrate -config yanshi.yaml` ahead of rollout, configure `sources` (local files or custom cloud config centers) and `strategies` (storage, blob, sandbox, auth, KMS, secrets, moderation, disclosure, relay, rate limits, admission, model gateway, notify, observability), and deploy with the hardened manifests in `deploy/k8s/`. Dynamic `spi/config` sources atomically hot-reload `targets`, `shards` routing, `businesslines`, `pricing`, and `providers` without dropping in-flight sessions. Run `yanshi outbox rotate-epoch -config yanshi.yaml -yes` after PITR recovery before reopening traffic.
+
+Private cloud distributions can keep this repository open-source and neutral by importing `spi/` and `server/` in an external Go module, registering cloud strategies and a custom `Profile` onto `server.Registry`, and invoking `server.Main`.
 
 ### Limiting the backlog during traffic spikes
 
-Set the same `-admission-max-ready=N` (or cluster-wide `-admission-cluster-max-ready=N`, scaled per shard as `ceil(N / N_shards)`) on all gateways that accept input. Each database shard checks the number of ready interactive sessions per business line. At N, new executions and redos receive HTTP 503 with `overloaded` and `Retry-After`. Retry with the original `input_id` after the suggested delay. Receipts for accepted inputs, steering and approvals remain available. Timers and expiring leases can still make work ready, so N only governs admission of new executions.
+Configure the same `strategies.admission.config.max_ready` (or cluster-wide `cluster_max_ready`, scaled per shard as `ceil(N / N_shards)`) on all gateways that accept input. Each database shard checks the number of ready interactive sessions per business line. At N, new executions and redos receive HTTP 503 with `overloaded` and `Retry-After`. Retry with the original `input_id` after the suggested delay. Receipts for accepted inputs, steering and approvals remain available. Timers and expiring leases can still make work ready, so N only governs admission of new executions.
 
-If one user fills the queue, set `-admission-max-active-per-user=M` (or `-admission-cluster-max-active-per-user=M`). Each user can hold up to M sessions admitted under this check per shard, business line and priority. Claimed work still counts. Completion, removal or parking frees a slot. Timers and internal work for existing executions bypass this check. Choose M below N to leave space for others. This limits one user's share without guaranteeing round-robin execution.
+If one user fills the queue, set `strategies.admission.config.max_active_per_user` (or `cluster_max_active_per_user`). Each user can hold up to M sessions admitted under this check per shard, business line and priority. Claimed work still counts. Completion, removal or parking frees a slot. Timers and internal work for existing executions bypass this check. Choose M below N to leave space for others. This limits one user's share without guaranteeing round-robin execution.
 
-Both count limits default to zero (off). Use either or both and optionally set `-admission-max-wait` for the oldest waiting session. Measure queue times under your workload before choosing limits. PostgreSQL uses the squashed `0001_init.sql` baseline and the default read committed isolation level. Use the same limits and session key on all gateways. The queue identifies users by a tag derived from the key. Drain existing work before enabling the user limit or rotating the key because older work will not count against the new limit.
+Both count limits default to zero (off) in `local` mode and enable safe production defaults under `production: true`. Optionally set `max_wait` for the oldest waiting session. Measure queue times under your workload before choosing limits. PostgreSQL uses the squashed `0001_init.sql` baseline and the default read committed isolation level. Use the same limits and session key on all gateways. The queue identifies users by a tag derived from the key. Drain existing work before enabling the user limit or rotating the key because older work will not count against the new limit.
 
 ### Recovering a missing receipt
 
@@ -79,12 +81,14 @@ Explore the repository directly — code, protocol definitions, and tests are th
 | --- | --- |
 | `proto/` | Wire protocol definitions (source of truth for v2 execution, events, and adapters) |
 | `api/` | Generated Go contract types and RFC 8785 JCS canonicalization helpers |
+| `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib-only) |
+| `server/` | Embeddable `Registry`, `Profile`, YAML v2 loader, dual-layer Fail-Closed preflight, and CLI runner |
 | `sdk/go/` | Go SDK for v2 Deciders, full control-plane clients, guarded adapters (`adapter.NewProtectedHandler`), model gateway with `>64 KiB` snapshot spillover, and outbox consumers |
 | `sdk/python/` | Python SDK for async Deciders, full v2 control-plane clients, speech/streaming model gateway, guarded adapters, and outbox consumers |
 | `sdk/web/` | TypeScript SDK for browsers/Node.js v2 clients, speech/streaming model gateway, guarded adapters, and outbox consumers |
 | `sdk/nodesdk/` | Go SDK for connecting desktop/device HostApps as Nodes |
 | `sdk/mobile/` | Mobile bindings for iOS and Android |
-| `deploy/` | Dockerfile, Kubernetes manifests, failover compose stack, and observability rules |
+| `deploy/` | Dockerfile, Kubernetes manifests (YAML v2), failover compose stack, and observability rules |
 
 **Recovering an outbox subscription.** Keep a separate checkpoint for each subscriber, business line, and event filter. Use [Go’s transactional store](sdk/go/outbox/checkpoint.go) or supply `OutboxRecovery` in [Python](sdk/python/src/yanshi/outbox.py) or [TypeScript](sdk/web/src/outbox.ts). Include retired accounts and previously known sessions in recovery. A missing listing alone cannot confirm deletion. Deduplicate live events by envelope ID. Complete handlers, recovery writes, and checkpoint saves before returning. Return `None` in Python or `undefined` in TypeScript. Signal failures by raising or rejecting. See the [shared recovery cases](testdata/outbox/recovery.json) for gaps, retries, and deletion.
 

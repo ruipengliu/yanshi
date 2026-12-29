@@ -1,0 +1,49 @@
+version: 2
+profile: selfhost
+roles: [janitor]
+
+runtime:
+  peer_addr: "0.0.0.0:7070"
+  peer_advertise: "http://${POD_IP}:7070"
+  drain_timeout: 20s
+
+sources:
+  default_provider: file
+  targets:
+    provider: file
+    config: { dirs: ["/etc/yanshi/targets"], extensions: [".yaml", ".yml"], watch: sighup }
+  businesslines:
+    provider: file
+    config: { dir: "/etc/yanshi/businesslines", extensions: [".yaml", ".yml"] }
+  pricing:
+    provider: file
+    config: { path: "/etc/yanshi/pricing/pricing.yaml" }
+  shards:
+    provider: file
+    config: { path: "/etc/yanshi/shards/shards.json", watch: sighup+poll, poll_interval: 5s }
+
+strategies:
+  storage:
+    provider: postgres
+    config:
+      migrate_on_start: false
+      notify_shards: 16
+  blob:
+    provider: s3
+    config:
+      use_ssl: true
+  sandbox:
+    provider: k8s
+    config:
+      namespace: yanshi-sandbox
+      runtime_class: gvisor
+  auth:
+    provider: jwt
+    config:
+      audience: yanshi
+  kms:
+    provider: dev-ephemeral
+  moderation:
+    provider: http
+    config:
+      timeout: 3s

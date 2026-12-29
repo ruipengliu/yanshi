@@ -12,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -154,9 +155,18 @@ func LoadPriceList(path string) (*PriceList, error) {
 	if err != nil {
 		return nil, err
 	}
+	p, err := ParsePriceList(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return p, nil
+}
+
+// ParsePriceList 从 YAML 字节解析并校验价格表，供通用 ConfigSource 与热更新使用。
+func ParsePriceList(b []byte) (*PriceList, error) {
 	p := &PriceList{}
 	if err := yaml.Unmarshal(b, p); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, err
 	}
 	valid := func(price float64) bool { return price >= 0 && !math.IsInf(price, 0) }
 	optional := func(price *float64) bool { return price == nil || valid(*price) }
@@ -371,11 +381,35 @@ type Quotas struct {
 	Tiers  TierStore
 	Store  Store
 	Limits map[string]Limits
+
+	dynamicLimits atomic.Pointer[map[string]Limits]
+}
+
+// SetLimits 原子替换各业务线配额快照，供动态配置热更新使用。
+func (q *Quotas) SetLimits(limits map[string]Limits) {
+	if q == nil {
+		return
+	}
+	cp := make(map[string]Limits, len(limits))
+	for k, v := range limits {
+		cp[k] = v
+	}
+	q.dynamicLimits.Store(&cp)
+}
+
+func (q *Quotas) limitFor(businessLine string) Limits {
+	if q == nil {
+		return Limits{}
+	}
+	if m := q.dynamicLimits.Load(); m != nil {
+		return (*m)[businessLine]
+	}
+	return q.Limits[businessLine]
 }
 
 // Enabled 报告业务线是否配置了配额；nil 的 Quotas 不限制任何业务线。
 func (q *Quotas) Enabled(businessLine string) bool {
-	return q != nil && q.Limits[businessLine].Enabled()
+	return q != nil && q.limitFor(businessLine).Enabled()
 }
 
 // Location 返回业务线配额周期与用量报表所用的时区；未配置时为 Asia/Shanghai。
@@ -383,7 +417,7 @@ func (q *Quotas) Location(businessLine string) *time.Location {
 	if q == nil {
 		return Limits{}.Location()
 	}
-	return q.Limits[businessLine].Location()
+	return q.limitFor(businessLine).Location()
 }
 
 // Status 返回当前周期的各层配额（业务线、EndUser；endUser 为空时只有业务线）。
@@ -391,7 +425,7 @@ func (q *Quotas) Status(ctx context.Context, businessLine, endUser string, now t
 	if !q.Enabled(businessLine) {
 		return nil, nil
 	}
-	l := q.Limits[businessLine]
+	l := q.limitFor(businessLine)
 	var out []*Period
 	if l.Monthly > 0 {
 		from, to := monthOf(now, l.Location())

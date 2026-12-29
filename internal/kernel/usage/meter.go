@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -27,6 +28,26 @@ type Meter struct {
 	// 之后才注销账号，删除记录仍是原来的原因，而持有它的 Worker 可能在注销之后才写入（模拟测试发现）。
 	Deletions lifecycle.Deletions
 	Logger    *slog.Logger
+
+	dynamicPrices atomic.Pointer[PriceList]
+}
+
+// SetPrices 原子替换价格表快照，供动态配置热更新使用。
+func (m *Meter) SetPrices(p *PriceList) {
+	if m == nil {
+		return
+	}
+	m.dynamicPrices.Store(p)
+}
+
+func (m *Meter) currentPrices() *PriceList {
+	if m == nil {
+		return nil
+	}
+	if p := m.dynamicPrices.Load(); p != nil {
+		return p
+	}
+	return m.Prices
 }
 
 // Scope 是用量的归属。SessionID 只用于删除检查，不随用量保存。
@@ -43,7 +64,7 @@ func (m *Meter) Model(ctx context.Context, s Scope, id, agent, model string, u *
 	}
 	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Model, Model: model, TargetID: agent,
 		InputTokens: u.GetInputTokens(), CachedInputTokens: u.GetCachedInputTokens(), OutputTokens: u.GetOutputTokens(),
-		Cost: m.Prices.ModelCost(model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens()), At: at})
+		Cost: m.currentPrices().ModelCost(model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens()), At: at})
 }
 
 // Loop 记录外部循环的一步。key 是登记的 "<业务线>/<名称>"，agent 是 name@version。
@@ -52,7 +73,7 @@ func (m *Meter) Loop(ctx context.Context, s Scope, id, agent, key string, at tim
 		return
 	}
 	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Loop, Model: key, TargetID: agent,
-		Cost: m.Prices.LoopCost(key), At: at})
+		Cost: m.currentPrices().LoopCost(key), At: at})
 }
 
 // Call 记录 Call 中实时语音模型的一轮交互。id 是该轮的唯一 ID（Call ID 加轮次），agent 是 name@version。
@@ -62,7 +83,7 @@ func (m *Meter) Call(ctx context.Context, s Scope, id, agent, model string, t Ca
 	}
 	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Call, Model: model, TargetID: agent,
 		InputTokens: t.InputText + t.InputAudio, CachedInputTokens: min(t.CachedInput, t.InputText+t.InputAudio),
-		OutputTokens: t.OutputText + t.OutputAudio, Cost: m.Prices.CallCost(model, t), At: at})
+		OutputTokens: t.OutputText + t.OutputAudio, Cost: m.currentPrices().CallCost(model, t), At: at})
 }
 
 // Speech 记录一次语音识别（input 为音频秒数）或播报（output 为字数）。id 由调用方生成，每次请求一个。
@@ -71,7 +92,7 @@ func (m *Meter) Speech(ctx context.Context, s Scope, id, agent, model string, in
 		return
 	}
 	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Speech, Model: model, TargetID: agent,
-		InputTokens: input, OutputTokens: output, Cost: m.Prices.ModelCost(model, input, 0, output), At: at})
+		InputTokens: input, OutputTokens: output, Cost: m.currentPrices().ModelCost(model, input, 0, output), At: at})
 }
 
 // Sandbox 记录一次沙箱执行。id 取自调用的 call_id：同一调用被重新投递时不重复计费。
@@ -84,7 +105,7 @@ func (m *Meter) Sandbox(ctx context.Context, s Scope, id string, d time.Duration
 		ms = uint64(raw)
 	}
 	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Sandbox, Model: string(Sandbox),
-		SandboxMillis: ms, Cost: m.Prices.SandboxCost(d), At: at})
+		SandboxMillis: ms, Cost: m.currentPrices().SandboxCost(d), At: at})
 }
 
 // RecordManaged 结清已持久化的用量回执，沿用现有用量幂等和删除复查。调用方可用原回执重试。

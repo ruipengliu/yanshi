@@ -15,6 +15,16 @@ resources:
   - sandbox-ctl.yaml
   - janitor.yaml
   - network-policy.yaml
+configMapGenerator:
+  - name: yanshi-config
+    files:
+      - configs/gateway.yaml
+      - configs/worker.yaml
+      - configs/worker-bg.yaml
+      - configs/sandbox-ctl.yaml
+      - configs/janitor.yaml
+      - configs/adapter.yaml
+      - configs/migrate.yaml
 patches:
   - path: common.yaml
     target:

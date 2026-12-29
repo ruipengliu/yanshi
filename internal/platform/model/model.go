@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -143,12 +146,57 @@ type Embedder interface {
 
 // Gateway 按 "provider/model" 形式的模型引用把请求路由到对应 Provider。
 type Gateway struct {
-	providers map[string]Provider
+	mu        sync.Mutex
+	providers atomic.Pointer[map[string]Provider]
 }
 
-func NewGateway() *Gateway { return &Gateway{providers: map[string]Provider{}} }
+func NewGateway() *Gateway {
+	g := &Gateway{}
+	empty := map[string]Provider{}
+	g.providers.Store(&empty)
+	return g
+}
 
-func (g *Gateway) Register(name string, p Provider) { g.providers[name] = p }
+func (g *Gateway) lookup(name string) (Provider, bool) {
+	if g == nil {
+		return nil, false
+	}
+	m := g.providers.Load()
+	if m == nil {
+		return nil, false
+	}
+	p, ok := (*m)[name]
+	return p, ok
+}
+
+func (g *Gateway) Register(name string, p Provider) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var next map[string]Provider
+	if cur := g.providers.Load(); cur != nil {
+		next = maps.Clone(*cur)
+	} else {
+		next = make(map[string]Provider)
+	}
+	next[name] = p
+	g.providers.Store(&next)
+}
+
+// Swap 原子替换全部模型提供商映射，供动态配置热更新使用。
+func (g *Gateway) Swap(next *Gateway) {
+	if g == nil || next == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var cloned map[string]Provider
+	if m := next.providers.Load(); m != nil {
+		cloned = maps.Clone(*m)
+	} else {
+		cloned = make(map[string]Provider)
+	}
+	g.providers.Store(&cloned)
+}
 
 // SplitRef 把 "provider/model" 拆开；model 部分可以包含 "/"。
 func SplitRef(ref string) (provider, model string, err error) {
@@ -169,7 +217,7 @@ func (g *Gateway) GenerateChecked(ctx context.Context, req *Request, onDelta fun
 	if err != nil {
 		return nil, err
 	}
-	p, ok := g.providers[provider]
+	p, ok := g.lookup(provider)
 	if !ok {
 		return nil, fmt.Errorf("model provider %q not configured", provider)
 	}
@@ -250,7 +298,7 @@ func (g *Gateway) Embed(ctx context.Context, model string, texts []string) ([][]
 	if err != nil {
 		return nil, err
 	}
-	p, ok := g.providers[provider]
+	p, ok := g.lookup(provider)
 	if !ok {
 		return nil, fmt.Errorf("model provider %q not configured", provider)
 	}

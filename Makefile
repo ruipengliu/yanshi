@@ -62,7 +62,7 @@ gen: web-deps
 	go run ./scripts/loopwire
 
 lint-go: check-docs
-	test -z "$$(gofmt -l api internal cmd sdk scripts)" || (gofmt -l api internal cmd sdk scripts; exit 1)
+	test -z "$$(gofmt -l api spi server internal cmd sdk scripts)" || (gofmt -l api spi server internal cmd sdk scripts; exit 1)
 	go vet ./...
 	@for mod in api sdk/go sdk/nodesdk sdk/mobile; do \
 		(cd $$mod && GOWORK=off go vet ./...) || exit 1; \

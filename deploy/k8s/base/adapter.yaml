@@ -22,10 +22,7 @@ spec:
       containers:
         - name: yanshi
           image: yanshi
-          args: [serve, -production, -moderation=http, -s3-ssl, -roles=adapter, -adapter-addr=0.0.0.0:8081, -peer-addr=0.0.0.0:7070,
-            -peer-advertise=http://$(POD_IP):7070, -drain-timeout=30s, -storage=postgres, -migrate=false, -auth=jwt,
-            -targets=/etc/yanshi/targets, -businesslines=/etc/yanshi/businesslines, -pricing=/etc/yanshi/pricing/pricing.yaml,
-            -blob=s3, -notify-shards=16]
+          args: [serve, -config=/etc/yanshi/config/adapter.yaml]
           ports:
             - {name: adapter, containerPort: 8081}
           resources:

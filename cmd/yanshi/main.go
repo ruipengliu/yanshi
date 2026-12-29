@@ -1,39 +1,21 @@
 // Command yanshi 是纯 L0 分布式 Agent 运行时单二进制入口。
+// 开源默认构建通过 server.NewRegistry + builtins.RegisterAll 装配全部内置策略；
+// 私有云部署仓库只需复用同一模式在独立 main.go 中注册云策略与自定义 Profile。
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"io"
+	"net"
 	"os"
+
+	"github.com/ruipengliu/yanshi/server"
+	"github.com/ruipengliu/yanshi/server/builtins"
 )
 
-const usageText = `usage: yanshi <command> [flags]
-
-运行与交互:
-  init [flags]               生成最小可运行的声明式开发脚手架（yanshi.yaml、targets/、businesslines/）
-  serve [flags]              启动服务（gateway / worker / sandbox / janitor / adapter，默认全角色）
-  chat [flags]               命令行对话客户端（v2 协议）
-  node [flags]               模拟电脑上的 HostApp，把共享目录作为 Node 接入
-
-数据与运维:
-  migrate [flags]            应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
-  reshard [purge-fenced]     在线 Pre-Copy + 排空迁槽；purge-fenced 清理已封写源槽位
-  outbox <subcommand>        出站事件流运维（例如 rotate-epoch）
-
-身份与密钥:
-  keygen [flags]             生成开发用的业务线密钥对（serve -auth jwt）
-  token [flags]              用业务线私钥签发令牌
-
-验证与压测:
-  conformance [flags]        运行 v2 Decider 协议一致性套件
-  bench echo                 启动回环压测决策器并打印临时目标配置
-  bench [flags]              按执行终态或首条公开回复统计压测结果
-
-运行 yanshi <command> -h 查看参数。`
-
-var errInvalidFlags = errors.New("invalid command flags")
+var errInvalidFlags = server.ErrInvalidFlags
 
 // flag 默认向 stderr 写入解析失败的原始参数和值。只打印注册过的选项及帮助。
 func parseFlags(fs *flag.FlagSet, args []string) error {
@@ -53,48 +35,32 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	return errInvalidFlags
 }
 
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func newApp() *server.App {
+	reg := server.NewRegistry()
+	builtins.RegisterAll(reg)
+	app := server.NewApp(reg)
+	app.RegisterCommand("chat", "命令行对话客户端（v2 协议）", func(_ context.Context, args []string) error { return chat(args) })
+	app.RegisterCommand("node", "模拟电脑上的 HostApp，把共享目录作为 Node 接入", func(_ context.Context, args []string) error { return nodeCmd(args) })
+	app.RegisterCommand("keygen", "生成开发用的业务线密钥对（auth=jwt）", func(_ context.Context, args []string) error { return keygen(args) })
+	app.RegisterCommand("token", "用业务线私钥签发令牌", func(_ context.Context, args []string) error { return tokenCmd(args) })
+	app.RegisterCommand("conformance", "运行 v2 Decider 协议一致性套件", func(_ context.Context, args []string) error { return conformanceCmd(args) })
+	app.RegisterCommand("bench", "启动回环压测决策器或按执行终态统计压测结果", func(_ context.Context, args []string) error { return benchCmd(args) })
+	return app
+}
+
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, usageText)
-		os.Exit(2)
-	}
-	var err error
-	switch os.Args[1] {
-	case "-h", "--help", "help":
-		_, _ = fmt.Fprintln(os.Stdout, usageText)
-		os.Exit(0)
-	case "init":
-		err = initCmd(os.Args[2:])
-	case "serve":
-		err = serve(os.Args[2:])
-	case "migrate":
-		err = migrateCmd(os.Args[2:])
-	case "reshard":
-		err = reshardCmd(os.Args[2:])
-	case "outbox":
-		err = outboxCmd(os.Args[2:])
-	case "keygen":
-		err = keygen(os.Args[2:])
-	case "token":
-		err = tokenCmd(os.Args[2:])
-	case "node":
-		err = nodeCmd(os.Args[2:])
-	case "chat":
-		err = chat(os.Args[2:])
-	case "conformance":
-		err = conformanceCmd(os.Args[2:])
-	case "bench":
-		err = benchCmd(os.Args[2:])
-	default:
-		fmt.Fprintln(os.Stderr, usageText)
-		os.Exit(2)
-	}
-	if err == nil || errors.Is(err, flag.ErrHelp) {
-		return
-	}
-	fmt.Fprintln(os.Stderr, "yanshi:", err)
-	if errors.Is(err, errInvalidFlags) {
-		os.Exit(2)
-	}
-	os.Exit(1)
+	app := newApp()
+	os.Exit(server.ExitCode(app, app.Run(context.Background(), os.Args[1:])))
 }

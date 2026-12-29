@@ -124,9 +124,37 @@ YANSHI_PEER_TOKEN=$(openssl rand -hex 32)
 YANSHI_SESSION_KEY_SECRET=$(openssl rand -hex 32)
 export YANSHI_PEER_TOKEN YANSHI_SESSION_KEY_SECRET
 for i in $(seq 0 $((P - 1))); do
-  "$BIN" serve -storage postgres -pg-dsn "$DSN" -auth jwt -businesslines "$KEYDIR/businesslines" \
-    -targets "$TARGETS" \
-    -addr 127.0.0.1:$((18300 + i)) -peer-addr 127.0.0.1:$((18400 + i)) -workers "$W" -admission-max-ready "$ADMIT" >"$OUT/serve-$i.log" 2>&1 &
+  cfg="$OUT/serve-$i.yaml"
+  cat >"$cfg" <<EOF
+version: 2
+profile: local
+runtime:
+  addr: "127.0.0.1:$((18300 + i))"
+  peer_addr: "127.0.0.1:$((18400 + i))"
+  workers:
+    count: $W
+sources:
+  targets:
+    provider: file
+    config:
+      dirs: ["$TARGETS"]
+  businesslines:
+    provider: file
+    config:
+      dir: "$KEYDIR/businesslines"
+strategies:
+  storage:
+    provider: postgres
+    config:
+      dsn: "$DSN"
+  auth:
+    provider: jwt
+  admission:
+    provider: queue
+    config:
+      max_ready: $ADMIT
+EOF
+  "$BIN" serve -config "$cfg" >"$OUT/serve-$i.log" 2>&1 &
   pids+=($!)
   if [ "$i" -lt "$API" ]; then servers+=("http://127.0.0.1:$((18300 + i))"); fi
 done

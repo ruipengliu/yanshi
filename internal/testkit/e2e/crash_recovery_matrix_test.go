@@ -1441,7 +1441,10 @@ func TestPlugPull20StepCmdRole(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("构建 yanshi: %v\n%s", err, out)
 	}
-	cmd := exec.CommandContext(ctx, binary, "serve", "-roles", "gateway", "-addr", addr, "-storage", "memory", "-auth", "none")
+	cfgPath := filepath.Join(dir, "serve.yaml")
+	serveYAML := fmt.Sprintf("version: 2\nprofile: local\nroles: [gateway]\nruntime:\n  addr: %q\n", addr)
+	goldenMust(t, os.WriteFile(cfgPath, []byte(serveYAML), 0o600))
+	cmd := exec.CommandContext(ctx, binary, "serve", "-config", cfgPath)
 	cmd.Env = []string{"YANSHI_SESSION_KEY_SECRET=plugpull-cmd-role-session-secret"}
 	cmd.Stderr = os.Stderr
 	goldenMust(t, cmd.Start())

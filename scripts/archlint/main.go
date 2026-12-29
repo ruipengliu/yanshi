@@ -176,7 +176,7 @@ func checkArchitecture(root string) ([]string, error) {
 			return err
 		}
 		if !isTest {
-			if (inTree(source, "internal") && !inTree(source, "internal/testkit")) || inTree(source, "cmd") {
+			if (inTree(source, "internal") && !inTree(source, "internal/testkit")) || inTree(source, "cmd", "server") {
 				checkLogFields(file, rootModule, func(key ast.Expr, reason string) {
 					line := fset.PositionFor(key.Pos(), false).Line
 					violations = append(violations, fmt.Sprintf("%s:%d: %s", rel, line, reason))
@@ -195,6 +195,9 @@ func checkArchitecture(root string) ([]string, error) {
 			}
 			target, ok := resolveRepoTarget(mods, importPath)
 			if !ok {
+				if inTree(source, "spi") && !isTest && strings.Contains(strings.Split(importPath, "/")[0], ".") {
+					violations = append(violations, fmt.Sprintf("%s:%d: 公开契约包 spi 仅允许依赖标准库与 api（%s/%s 导入 %s）", rel, line, rootModule, source, importPath))
+				}
 				continue
 			}
 			if reason := forbiddenImport(source, target, isTest); reason != "" {
@@ -245,8 +248,17 @@ func forbiddenImport(source, target string, isTest bool) string {
 	if inTree(source, "api") && !inTree(target, "api") {
 		return "公开契约模块 api 不得导入仓库内其他包"
 	}
-	if inTree(source, "sdk") && inTree(target, "internal", "cmd") {
+	if inTree(source, "spi") && !inTree(target, "spi", "api") {
+		return "公开契约包 spi 仅允许导入 spi 或 api"
+	}
+	if inTree(source, "sdk") && inTree(target, "internal", "cmd", "server") {
 		return "公开 SDK 不得导入 internal 或 cmd"
+	}
+	if inTree(source, "server") && inTree(target, "cmd") {
+		return "装配层 server 不得导入 cmd"
+	}
+	if inTree(source, "server") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit") {
+		return "装配层 server 不得导入 testkit"
 	}
 	if inTree(source, "cmd") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit") {
 		return "生产命令 cmd 不得导入 testkit"
@@ -255,6 +267,9 @@ func forbiddenImport(source, target string, isTest bool) string {
 	srcLayer, srcRank, srcInternal := internalLayerOf(source)
 	tgtLayer, tgtRank, tgtInternal := internalLayerOf(target)
 	if srcInternal {
+		if inTree(target, "server", "cmd") {
+			return fmt.Sprintf("L%d (%s) 不得反向导入上层", srcRank, srcLayer)
+		}
 		if srcRank <= 1 && inTree(target, "internal/gateway", "internal/extensions", "internal/testkit") {
 			return fmt.Sprintf("L%d (%s) 不得反向导入上层", srcRank, srcLayer)
 		}
@@ -312,7 +327,7 @@ func checkOwnership(source string, file *ast.File, report func(*ast.Ident, strin
 			if id.Name == "EffectAdapters" && inTree(source, "internal/testkit") {
 				return
 			}
-			if source != wiring && source != "cmd/yanshi" {
+			if source != wiring && source != "cmd/yanshi" && !inTree(source, "server") {
 				report(id, "只能由装配入口设置")
 			}
 		}

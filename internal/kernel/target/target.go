@@ -401,6 +401,35 @@ func LoadDir(dir string) (*MemRegistry, error) {
 	return reg, nil
 }
 
+// LoadEntries 从内存条目映射（文件名 → YAML 内容）加载目标注册表，供通用 ConfigSource 使用。
+func LoadEntries(entries map[string][]byte) (*MemRegistry, error) {
+	reg, err := NewRegistry()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".yaml" && ext != ".yml" {
+			continue
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		items, err := parseYAML(entries[name])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, item := range items {
+			if err := reg.Register(item); err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+		}
+	}
+	return reg, nil
+}
+
 func parseYAML(data []byte) ([]*Target, error) {
 	var wrapper struct {
 		Targets []*Target `yaml:"targets"`

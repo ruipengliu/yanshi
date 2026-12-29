@@ -128,36 +128,66 @@ func LoadDir(dir string) ([]BusinessLine, error) {
 		if err != nil {
 			return nil, err
 		}
-		var bl BusinessLine
-		dec := yaml.NewDecoder(bytes.NewReader(b))
-		dec.KnownFields(true)
-		if err := dec.Decode(&bl); err != nil && !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		if err := bl.ClientRoutes.Validate(); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		if err := validateIssuer(bl.Issuer); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		if err := validateIdentityDomain(bl.IdentityDomain); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		if err := validateJWKSURL(bl.JWKSURL); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		if bl.ManagedCallLimit != nil && *bl.ManagedCallLimit < 0 {
-			return nil, fmt.Errorf("%s: managed_call_limit must be nonnegative", f)
-		}
-		if err := bl.Quota.Prepare(); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
-		}
-		if err := bl.Retention.Validate(); err != nil {
-			return nil, fmt.Errorf("%s: %w", f, err)
+		bl, err := parseBusinessLine(f, b)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, bl)
 	}
 	return out, nil
+}
+
+// LoadEntries 从内存条目映射（文件名 → YAML 内容）加载业务线配置，供通用 ConfigSource 使用。
+func LoadEntries(entries map[string][]byte) ([]BusinessLine, error) {
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".yaml" && ext != ".yml" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]BusinessLine, 0, len(names))
+	for _, name := range names {
+		bl, err := parseBusinessLine(name, entries[name])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, bl)
+	}
+	return out, nil
+}
+
+func parseBusinessLine(label string, b []byte) (BusinessLine, error) {
+	var bl BusinessLine
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&bl); err != nil && !errors.Is(err, io.EOF) {
+		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
+	}
+	if err := bl.ClientRoutes.Validate(); err != nil {
+		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
+	}
+	if err := validateIssuer(bl.Issuer); err != nil {
+		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
+	}
+	if err := validateIdentityDomain(bl.IdentityDomain); err != nil {
+		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
+	}
+	if err := validateJWKSURL(bl.JWKSURL); err != nil {
+		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
+	}
+	if bl.ManagedCallLimit != nil && *bl.ManagedCallLimit < 0 {
+		return BusinessLine{}, fmt.Errorf("%s: managed_call_limit must be nonnegative", label)
+	}
+	if err := bl.Quota.Prepare(); err != nil {
+		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
+	}
+	if err := bl.Retention.Validate(); err != nil {
+		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
+	}
+	return bl, nil
 }
 
 // validateIdentityDomain 校验业务线的身份域声明：为空表示独占身份域；

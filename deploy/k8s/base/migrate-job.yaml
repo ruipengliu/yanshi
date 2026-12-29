@@ -25,18 +25,19 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           image: yanshi
-          args: ["migrate"]
+          args: ["migrate", "-config=/etc/yanshi/config/migrate.yaml"]
           # 与各角色同一份分片配置：逐片迁移并初始化 shard_identity，全部片成功才算完成。
-          env:
-            - {name: YANSHI_SHARDS, value: /etc/yanshi/shards/shards.json}
           envFrom:
             - secretRef:
                 name: yanshi-secrets
           volumeMounts:
+            - {name: config, mountPath: /etc/yanshi/config, readOnly: true}
             - {name: shards, mountPath: /etc/yanshi/shards, readOnly: true}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
             limits: {cpu: 500m, memory: 256Mi}
       volumes:
+        - name: config
+          configMap: {name: yanshi-config}
         - name: shards
           secret: {secretName: yanshi-shards}

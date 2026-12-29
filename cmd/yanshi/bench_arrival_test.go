@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
 )
 
 func TestBenchArrivalPlanBoundsResources(t *testing.T) {
@@ -70,7 +72,7 @@ func TestBenchEchoProducesLoadableLocalTarget(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := loadServeTargets(dir, true)
+	reg, err := target.LoadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

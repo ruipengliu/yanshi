@@ -86,6 +86,34 @@ func LoadDir(dir string) ([]Server, error) {
 	return out, nil
 }
 
+// LoadEntries 从内存条目映射（文件名 → YAML 内容）加载远程 MCP Server 登记，供通用 ConfigSource 使用。
+func LoadEntries(entries map[string][]byte) ([]Server, error) {
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".yaml" && ext != ".yml" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []Server
+	seen := map[serverKey]bool{}
+	for _, name := range names {
+		s, err := ParseServer(entries[name])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		key := s.key()
+		if seen[key] {
+			return nil, fmt.Errorf("%s: MCP server %q registered twice", name, s.Name)
+		}
+		seen[key] = true
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 // ParseServer 与目录登记共用校验，使外部进程的就绪登记遵守同一个契约。
 func ParseServer(b []byte) (Server, error) {
 	var s Server

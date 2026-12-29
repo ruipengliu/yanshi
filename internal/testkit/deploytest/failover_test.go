@@ -652,7 +652,36 @@ func (e *environment) verifyServeIdentity() {
 	if output, err := build.CombinedOutput(); err != nil {
 		e.t.Fatalf("build drill gateway: %v\n%s", err, output)
 	}
-	cmd := exec.CommandContext(ctx, binary, "serve", "-storage", "postgres", "-shards", path, "-migrate=false", "-roles", "gateway", "-addr", address, "-auth", "none", "-targets", targetDir, "-mcp", filepath.Join(e.t.TempDir(), "absent"))
+	cfgPath := filepath.Join(e.t.TempDir(), "serve.yaml")
+	serveYAML := fmt.Sprintf(`version: 2
+profile: local
+roles: [gateway]
+runtime:
+  addr: %q
+sources:
+  targets:
+    provider: file
+    config:
+      dirs: [%q]
+  shards:
+    provider: file
+    config:
+      path: %q
+  mcp:
+    provider: file
+    config:
+      dir: %q
+      optional: true
+strategies:
+  storage:
+    provider: postgres
+    config:
+      migrate_on_start: false
+  auth:
+    provider: none
+`, address, targetDir, path, filepath.Join(e.t.TempDir(), "absent"))
+	must(e.t, os.WriteFile(cfgPath, []byte(serveYAML), 0600))
+	cmd := exec.CommandContext(ctx, binary, "serve", "-config", cfgPath)
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	must(e.t, cmd.Start())
 	done := make(chan struct{})

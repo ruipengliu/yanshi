@@ -44,7 +44,7 @@ flowchart LR
 go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi --help
 
-# 终端 1：启动本地运行时（添加 -console 可打开 /console 检查界面）
+# 终端 1：启动本地运行时（零参数默认激活 local Profile）
 ./bin/yanshi serve
 
 # 终端 2：通过 v2 流式协议对话
@@ -55,15 +55,17 @@ go build -o bin/yanshi ./cmd/yanshi
 
 对话、嵌入、转写与语音合成请直接配置最终 HTTP 地址，客户端将拒绝重定向。流式回复在部分内容可见后仍可能因撤权中断。此时应将回复标记为未完成。
 
-生产部署请先独立执行 `yanshi migrate`，再以 `-production`（或声明式 `-config yanshi.yaml`）配合 PostgreSQL、对象存储、JWT 鉴权（静态公钥或业务线级 `jwks_url`）、按角色隔离的密钥、声明式 `-providers`（含 `realtime_url`）、可选零敏感信息 OTLP HTTP 追踪导出（`YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT`）、可选 HTTP 策略/沙箱扩展（`-sandbox=http`）与 `deploy/k8s/` 加固清单运行。发送 `SIGHUP` 可原子热重载 `-shards` 与 `-targets`，保留退役版本供在途会话收尾。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -yes` 轮转出站流世代。
+生产与公司云部署统一采用分层 **YAML v2** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或云配置中心）与 `strategies`（存储、对象存储、沙箱、鉴权、KMS、凭据、审核、披露、转发、限流、准入、模型网关、通知与可观测性），并配合 `deploy/k8s/` 加固清单运行。通过统一 `spi/config` 动态源，`targets`、`shards` 路由、`businesslines`、`pricing` 与 `providers` 均支持原子快照热更新（失败自动保留旧版本）。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。
+
+公司私有云分发可保持本仓开源中立：在独立内部 Go Module 中引入 `spi/` 与 `server/`，向 `server.Registry` 注册云策略与自定义 `Profile` 后调用 `server.Main` 即可编译专属二进制。
 
 ### 高峰时限制排队
 
-在所有接收输入的网关上设置相同的 `-admission-max-ready=N`（或集群级 `-admission-cluster-max-ready=N`，按 `ceil(N / N_shards)` 自动缩放到各分片）。每个数据库分片为每条业务线分别检查可领取的交互会话数。达到 N 时，新执行和重答收到 HTTP 503、`overloaded` 和 `Retry-After`。按提示用原 `input_id` 重试。已接收输入的回执、插话和审批仍可处理。定时恢复和租约过期也能使任务就绪，因此 N 只约束新执行的接收。
+在所有接收输入的网关上配置相同的 `strategies.admission.config.max_ready`（或集群级 `cluster_max_ready`，按 `ceil(N / N_shards)` 自动缩放到各分片）。每个数据库分片为每条业务线分别检查可领取的交互会话数。达到 N 时，新执行和重答收到 HTTP 503、`overloaded` 和 `Retry-After`。按提示用原 `input_id` 重试。已接收输入的回执、插话和审批仍可处理。定时恢复和租约过期也能使任务就绪，因此 N 只约束新执行的接收。
 
-如果一个人常常占满队列，可以加上 `-admission-max-active-per-user=M`（或集群级 `-admission-cluster-max-active-per-user=M`）。同一分片、业务线和优先级内，每位用户通过这项检查接收的会话最多占 M 个位置。工作进程领走后仍占用，办结、移除或真正停放后释放。定时恢复和已有执行的内部工作不受这项检查限制。若希望给其他人留空间，选取小于 N 的 M。这能限制单人占用，无法保证所有用户轮流执行。
+如果一个人常常占满队列，可以加上 `strategies.admission.config.max_active_per_user`（或集群级 `cluster_max_active_per_user`）。同一分片、业务线和优先级内，每位用户通过这项检查接收的会话最多占 M 个位置。工作进程领走后仍占用，办结、移除或真正停放后释放。定时恢复和已有执行的内部工作不受这项检查限制。若希望给其他人留空间，选取小于 N 的 M。这能限制单人占用，无法保证所有用户轮流执行。
 
-两项数量限制均默认关闭，可单独开启，也可叠加 `-admission-max-wait` 限制最久等待时间。先用实际负载测量再选值。PostgreSQL 基于合并后的 `0001_init.sql` 基线和默认的读已提交隔离级别。所有网关须保持相同的限额与会话密钥。队列用密钥派生的标记区分用户。首次启用或更换密钥前先排空已有工作，旧任务不会自动计入新额度。
+两项数量限制在 `local` Profile 下默认关闭，在 `production: true` 时自动启用安全默认值，也可叠加 `max_wait` 限制最久等待时间。先用实际负载测量再选值。PostgreSQL 基于合并后的 `0001_init.sql` 基线和默认的读已提交隔离级别。所有网关须保持相同的限额与会话密钥。队列用密钥派生的标记区分用户。首次启用或更换密钥前先排空已有工作，旧任务不会自动计入新额度。
 
 ### 外部动作丢失回执时
 
@@ -79,12 +81,14 @@ go build -o bin/yanshi ./cmd/yanshi
 | --- | --- |
 | `proto/` | 协议定义（v2 执行、事件与适配器契约的事实源） |
 | `api/` | 生成的 Go 契约类型与 RFC 8785 JCS 规范化工具 |
+| `spi/` | 中立的公开策略与动态配置源契约（纯标准库依赖） |
+| `server/` | 可嵌入的 `Registry`、`Profile`、YAML v2 配置加载、双层 Fail-Closed 预检与 CLI 入口 |
 | `sdk/go/` | 面向 v2 Decider、完整控制面客户端、受保护适配器（`adapter.NewProtectedHandler`）、支持 `>64 KiB` 快照溢出的模型网关与出站流消费的 Go SDK |
 | `sdk/python/` | 面向异步 Decider、完整 v2 控制面客户端、语音/流式模型网关、受保护适配器与出站流消费的 Python SDK |
 | `sdk/web/` | 面向浏览器/Node.js v2 客户端、语音/流式模型网关、受保护适配器与出站流消费的 TypeScript SDK |
 | `sdk/nodesdk/` | 将桌面/设备 HostApp 接入为 Node 的 Go SDK |
 | `sdk/mobile/` | 面向 iOS 与 Android 的移动端绑定 |
-| `deploy/` | Dockerfile、Kubernetes 清单、故障演练编排与可观测性规则 |
+| `deploy/` | Dockerfile、Kubernetes 清单（YAML v2）、故障演练编排与可观测性规则 |
 
 **恢复出站订阅。** 按订阅者、业务线和事件过滤条件隔离检查点。使用 [Go 事务存储接口](sdk/go/outbox/checkpoint.go)，或在 [Python](sdk/python/src/yanshi/outbox.py) 和 [TypeScript](sdk/web/src/outbox.ts) 中实现 `OutboxRecovery`。恢复目录应包含已注销账户和历史已知会话。仅凭列表里缺少某条记录无法确认删除。实时事件按信封 ID 去重。事件处理、恢复写入和检查点保存须在完成后再返回。Python 返回 `None`，TypeScript 返回 `undefined`，失败时抛出异常或拒绝 Promise。缺口、重试和删除的示例见[跨语言恢复用例](testdata/outbox/recovery.json)。
 

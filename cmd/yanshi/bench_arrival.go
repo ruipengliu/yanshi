@@ -8,6 +8,8 @@ import (
 	"math"
 	"sync"
 	"time"
+
+	"github.com/ruipengliu/yanshi/server"
 )
 
 type benchLoad struct {
@@ -125,7 +127,7 @@ func (p benchArrivalPlan) run(users []*benchUser, start time.Time, rec *benchRec
 // runBenchEcho 只在独立压测子命令中运行，输出给临时目录加载的本地目标。
 // 复用开发回显的请求校验和流式回复，不改变服务端的外部目标配置。
 func runBenchEcho(ctx context.Context, out io.Writer) error {
-	t, stop, err := startDevDecider()
+	t, stop, err := server.StartDevDecider()
 	if err != nil {
 		return err
 	}

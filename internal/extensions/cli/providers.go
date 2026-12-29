@@ -59,6 +59,18 @@ func LoadProviders(path string) (Providers, error) {
 	return Providers{path: path, entries: providers}, nil
 }
 
+// ParseProviders 严格解码内存中的 YAML 提供商定义，供通用 ConfigSource 与热更新使用。
+func ParseProviders(content []byte) (Providers, error) {
+	if len(bytes.TrimSpace(content)) == 0 {
+		return Providers{}, nil
+	}
+	providers, err := decodeProviders(content)
+	if err != nil {
+		return Providers{}, err
+	}
+	return Providers{entries: providers}, nil
+}
+
 func decodeProviders(content []byte) ([]providerConfig, error) {
 	// 先分出每条登记，使严格解码的错误可以带上提供商名。
 	var file struct {
