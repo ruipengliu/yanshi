@@ -52,6 +52,10 @@ func scheduleActor(r *http.Request) string {
 }
 
 func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
+	if s.DisableSchedules {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "schedules are disabled", Code: codeNotImplemented})
+		return
+	}
 	var req struct {
 		ScheduleID string    `json:"schedule_id"`
 		Input      string    `json:"input"`
@@ -73,6 +77,10 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
+	if s.DisableSchedules {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "schedules are disabled", Code: codeNotImplemented})
+		return
+	}
 	items, err := s.Service.ListSchedules(owned(r), r.PathValue("id"))
 	if err != nil {
 		s.fail(w, err)
@@ -86,6 +94,10 @@ func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cancelSchedule(w http.ResponseWriter, r *http.Request) {
+	if s.DisableSchedules {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "schedules are disabled", Code: codeNotImplemented})
+		return
+	}
 	if err := s.Service.CancelSchedule(owned(r), r.PathValue("id"), r.PathValue("schedule_id"), scheduleActor(r)); err != nil {
 		s.fail(w, err)
 		return

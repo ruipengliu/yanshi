@@ -2,13 +2,18 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -17,84 +22,172 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // bridgeExternalStorage adapts any third-party spi/storage.Backend (which cannot
-// import internal/kernel/*) into a complete wiring.Stores object graph.
-// Built-in backends implement WiringStores() directly for zero-overhead fast paths.
-func bridgeExternalStorage(backend storage.Backend, clk clock.Clock) wiring.Stores {
+// import internal/kernel/*) into a wiring.Stores object graph with ZERO silent
+// in-memory fallback.
+//
+// Required durable core stores (Log, Waking, Queue, Deletions, Outbox, Effects,
+// SessionTx, Index, ArtifactMeta) must be supplied by backend.CoreStores().
+// Optional domain stores (Dir, Inbox, Grants, Consents, Revocations, Usage,
+// Tiers, Presence, Push, etc.) remain nil when not provided by the backend so
+// unconfigured endpoints return 501 Not Implemented rather than silently
+// degrading to single-process memory in multi-instance clusters.
+func bridgeExternalStorage(backend storage.Backend, clk clock.Clock, prod spi.ProductionMode, roles map[spi.Role]bool, sandboxEnabled bool) (wiring.Stores, error) {
+	if backend == nil {
+		return wiring.Stores{}, errors.New("server: storage backend is nil")
+	}
 	if clk == nil {
 		clk = clock.Real{}
 	}
-	base := wiring.Memory(clk)
 	core := backend.CoreStores()
-	bus := backend.EventBus()
-	if bus == nil {
-		bus = base.EventBus
-	}
-	base.EventBus = bus
-	base.IsUnavailable = backend.IsUnavailable
-
-	var delStore lifecycle.Deletions = base.Deletions
-	if core.Deletions != nil {
-		delStore = &spiDeletionBridge{
-			fallback: base.Deletions,
-			core:     core.Deletions,
-			bus:      bus,
+	for _, req := range []struct {
+		name string
+		ok   bool
+	}{
+		{"Log", core.Log != nil},
+		{"Waking", core.Waking != nil},
+		{"Queue", core.Queue != nil},
+		{"Deletions", core.Deletions != nil},
+		{"Outbox", core.Outbox != nil},
+		{"Effects", core.Effects != nil},
+		{"SessionTx", core.SessionTx != nil},
+		{"Index", core.Index != nil},
+		{"ArtifactMeta", core.ArtifactMeta != nil},
+	} {
+		if !req.ok {
+			return wiring.Stores{}, fmt.Errorf("server: storage backend missing required CoreStores.%s (silent in-memory fallback is disabled)", req.name)
 		}
-		base.Deletions = delStore
 	}
-	if core.Log != nil {
-		base.Log = spiEventLogBridge{core: core.Log}
-	}
-	if core.Waking != nil {
-		base.Waking = spiWakingLogBridge{core: core.Waking}
-	}
-	if core.Queue != nil {
-		base.Queue = spiWorkQueueBridge{core: core.Queue}
-	}
-	if core.Outbox != nil {
-		base.Outbox = spiOutboxBridge{core: core.Outbox, fallback: base.Outbox}
-	}
-	if core.SessionTx != nil {
-		base.ExecutionTxFactory = func(sessBase *session.Store) service.ExecutionTransaction {
-			return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-				return core.SessionTx.RunSessionTx(ctx, toSPIScope(scope), func(txCtx context.Context, tx storage.TxStores) error {
-					st := *sessBase.TransactionView()
-					if tx.Log != nil {
-						st.Log = spiEventLogBridge{core: tx.Log}
-					} else {
-						st.Log = base.Log
-					}
-					if tx.Waking != nil {
-						st.Waking = spiWakingLogBridge{core: tx.Waking}
-					} else {
-						st.Waking = base.Waking
-					}
-					st.Deletions = delStore
-					if sessBase.Snapshots != nil {
-						st.Snapshots = base.Snapshots
-					} else {
-						st.Snapshots = nil
-					}
-					exec := service.ExecutionStores{
-						Store:        &st,
-						Proposals:    base.ProposalReceipts,
-						Effects:      base.Effects,
-						Summaries:    base.Summaries,
-						Interactions: base.Interactions,
-					}
-					if err := fn(txCtx, exec); err != nil {
-						return err
-					}
-					return wiring.CheckTombstone(txCtx, delStore, scope.SessionID)
-				})
+
+	delLifecycle, hasDelLifecycle := core.Deletions.(storage.DeletionLifecycle)
+	effLedger, hasEffLedger := core.Effects.(storage.EffectLedgerStore)
+	if bool(prod) {
+		if !hasEffLedger {
+			return wiring.Stores{}, errors.New("server: production storage backend CoreStores.Effects must implement spi/storage.EffectLedgerStore")
+		}
+		if core.InputIndex == nil {
+			return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.InputIndex required for idempotent input submission")
+		}
+		if core.Interactions == nil {
+			return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.Interactions required for interaction responses")
+		}
+		if roles[spi.RoleJanitor] {
+			if core.JanitorQueue == nil {
+				return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.JanitorQueue required by janitor role")
+			}
+			if !hasDelLifecycle {
+				return wiring.Stores{}, errors.New("server: production storage backend CoreStores.Deletions must implement spi/storage.DeletionLifecycle for janitor role")
 			}
 		}
+		if roles[spi.RoleSandbox] && sandboxEnabled && core.SandboxQueue == nil {
+			return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.SandboxQueue required by sandbox role")
+		}
 	}
-	return base
+
+	bus := backend.EventBus()
+	delStore := &spiDeletionBridge{
+		core:      core.Deletions,
+		lifecycle: delLifecycle,
+		bus:       bus,
+		clk:       clk,
+	}
+	outMaint, _ := core.Outbox.(storage.OutboxMaintainer)
+
+	var (
+		effectsStore   effect.Effects
+		proposalsStore effect.ProposalReceipts
+	)
+	if hasEffLedger {
+		effectsStore = effect.NewLedger(spiEffectLedgerBridge{ledger: effLedger}, clk, delStore)
+		proposalsStore = effect.NewProposals(spiProposalBridge{core: core.Effects, ledger: effLedger}, clk, delStore)
+	} else {
+		proposalsStore = effect.NewProposals(spiProposalBridge{core: core.Effects}, clk, delStore)
+	}
+
+	stores := wiring.Stores{
+		EventBus:         bus,
+		IsUnavailable:    backend.IsUnavailable,
+		Log:              spiEventLogBridge{core: core.Log},
+		Waking:           spiWakingLogBridge{core: core.Waking},
+		Queue:            spiWorkQueueBridge{core: core.Queue},
+		Deletions:        delStore,
+		Outbox:           spiOutboxBridge{core: core.Outbox, maintainer: outMaint, bus: bus},
+		Effects:          effectsStore,
+		ProposalReceipts: proposalsStore,
+		Index:            spiSessionIndexBridge{core: core.Index},
+		ArtifactMeta:     spiArtifactMetaBridge{core: core.ArtifactMeta},
+	}
+	if core.Snapshots != nil {
+		stores.Snapshots = spiSnapshotBridge{core: core.Snapshots}
+	}
+	if core.InputIndex != nil {
+		stores.InputAcceptances = spiInputIndexBridge{core: core.InputIndex}
+	}
+	if core.Interactions != nil {
+		stores.Interactions = spiInteractionIndexBridge{core: core.Interactions}
+	}
+	if core.JanitorQueue != nil {
+		stores.JanitorQueue = spiWorkQueueBridge{core: core.JanitorQueue}
+	}
+	if core.SandboxQueue != nil {
+		stores.SandboxQueue = spiWorkQueueBridge{core: core.SandboxQueue}
+	}
+
+	stores.ExecutionTxFactory = func(sessBase *session.Store) service.ExecutionTransaction {
+		return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+			return core.SessionTx.RunSessionTx(ctx, toSPIScope(scope), func(txCtx context.Context, tx storage.TxStores) error {
+				st := *sessBase.TransactionView()
+				if tx.Log != nil {
+					st.Log = spiEventLogBridge{core: tx.Log}
+				} else {
+					st.Log = stores.Log
+				}
+				if tx.Waking != nil {
+					st.Waking = spiWakingLogBridge{core: tx.Waking}
+				} else {
+					st.Waking = stores.Waking
+				}
+				txDel := lifecycle.Deletions(delStore)
+				if tx.Deletions != nil {
+					txDL, _ := tx.Deletions.(storage.DeletionLifecycle)
+					txDel = &spiDeletionBridge{core: tx.Deletions, lifecycle: txDL, bus: bus, clk: clk}
+				}
+				st.Deletions = txDel
+				if sessBase.Snapshots != nil {
+					st.Snapshots = stores.Snapshots
+				} else {
+					st.Snapshots = nil
+				}
+				txEffects := stores.Effects
+				txProposals := stores.ProposalReceipts
+				if tx.Effects != nil {
+					if txLedger, ok := tx.Effects.(storage.EffectLedgerStore); ok {
+						txEffects = effect.NewLedger(spiEffectLedgerBridge{ledger: txLedger}, clk, txDel)
+						txProposals = effect.NewProposals(spiProposalBridge{core: tx.Effects, ledger: txLedger}, clk, txDel)
+					} else {
+						txProposals = effect.NewProposals(spiProposalBridge{core: tx.Effects}, clk, txDel)
+					}
+				}
+				exec := service.ExecutionStores{
+					Store:        &st,
+					Proposals:    txProposals,
+					Effects:      txEffects,
+					Summaries:    stores.Summaries,
+					Interactions: stores.Interactions,
+				}
+				if err := fn(txCtx, exec); err != nil {
+					return err
+				}
+				return wiring.CheckTombstone(txCtx, txDel, scope.SessionID)
+			})
+		}
+	}
+	return stores, nil
 }
 
 func mapSPIStorageErr(err error) error {
@@ -103,11 +196,15 @@ func mapSPIStorageErr(err error) error {
 	}
 	switch {
 	case errors.Is(err, storage.ErrConflict):
-		return errors.Join(eventlog.ErrConflict, err)
+		return errors.Join(eventlog.ErrConflict, effect.ErrConflict, err)
 	case errors.Is(err, storage.ErrGone):
 		return errors.Join(lifecycle.ErrGone, effect.ErrDeleted, err)
 	case errors.Is(err, storage.ErrNotFound):
-		return errors.Join(lifecycle.ErrNotFound, effect.ErrNotFound, err)
+		return errors.Join(lifecycle.ErrNotFound, effect.ErrNotFound, artifact.ErrNotFound, err)
+	case errors.Is(err, storage.ErrNotReady):
+		return errors.Join(inputindex.ErrNotReady, interaction.ErrNotReady, err)
+	case errors.Is(err, storage.ErrGap):
+		return errors.Join(inputindex.ErrGap, interaction.ErrGap, err)
 	case errors.Is(err, storage.ErrEmpty):
 		return errors.Join(workqueue.ErrEmpty, err)
 	case errors.Is(err, storage.ErrFull):
@@ -302,40 +399,125 @@ func toSPIWorkLease(l *workqueue.Lease) *storage.WorkLease {
 	}
 }
 
+// --- Zero-fallback DeletionStore bridge ---
+
 type spiDeletionBridge struct {
-	fallback lifecycle.Deletions
-	core     storage.DeletionStore
-	bus      eventbus.Bus
+	core      storage.DeletionStore
+	lifecycle storage.DeletionLifecycle
+	bus       eventbus.Bus
+	clk       clock.Clock
+}
+
+func toSPITombstone(t *lifecycle.Tombstone) storage.SessionTombstone {
+	if t == nil {
+		return storage.SessionTombstone{}
+	}
+	return storage.SessionTombstone{
+		SessionID:    t.SessionID,
+		BusinessLine: t.BusinessLine,
+		Reason:       t.Reason,
+		RequestID:    t.RequestID,
+		RequestedAt:  t.RequestedAt,
+		CompletedAt:  t.CompletedAt,
+	}
+}
+
+func fromSPITombstone(t storage.SessionTombstone) *lifecycle.Tombstone {
+	return &lifecycle.Tombstone{
+		SessionID:    t.SessionID,
+		BusinessLine: t.BusinessLine,
+		Reason:       t.Reason,
+		RequestID:    t.RequestID,
+		RequestedAt:  t.RequestedAt,
+		CompletedAt:  t.CompletedAt,
+	}
+}
+
+func toSPIEndUser(b *lifecycle.EndUserTombstone) storage.EndUserTombstone {
+	if b == nil {
+		return storage.EndUserTombstone{}
+	}
+	return storage.EndUserTombstone{
+		BusinessLine: b.BusinessLine,
+		EndUser:      b.EndUser,
+		RequestID:    b.RequestID,
+		RequestedAt:  b.RequestedAt,
+		Sealed:       b.Sealed,
+		Sessions:     slices.Clone(b.Sessions),
+		Revision:     b.Revision,
+		CompletedAt:  b.CompletedAt,
+		ExpiresAt:    b.ExpiresAt,
+	}
+}
+
+func fromSPIEndUser(b storage.EndUserTombstone) *lifecycle.EndUserTombstone {
+	return &lifecycle.EndUserTombstone{
+		BusinessLine: b.BusinessLine,
+		EndUser:      b.EndUser,
+		RequestID:    b.RequestID,
+		RequestedAt:  b.RequestedAt,
+		Sealed:       b.Sealed,
+		Sessions:     slices.Clone(b.Sessions),
+		Revision:     b.Revision,
+		CompletedAt:  b.CompletedAt,
+		ExpiresAt:    b.ExpiresAt,
+	}
 }
 
 func (d *spiDeletionBridge) ConfirmCreationReplay(ctx context.Context, sessionID string) error {
-	if gone, err := d.core.Deleted(ctx, sessionID); err != nil {
+	if d.lifecycle != nil {
+		return mapSPIStorageErr(d.lifecycle.ConfirmCreationReplay(ctx, sessionID))
+	}
+	gone, err := d.core.Deleted(ctx, sessionID)
+	if err != nil {
 		return mapSPIStorageErr(err)
-	} else if gone {
+	}
+	if gone {
 		return lifecycle.ErrGone
 	}
-	return d.fallback.ConfirmCreationReplay(ctx, sessionID)
+	return nil
 }
 
 func (d *spiDeletionBridge) WithdrawCreation(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
+	if d.lifecycle != nil {
+		ok, err := d.lifecycle.WithdrawCreation(ctx, toSPITombstone(t))
+		return ok, mapSPIStorageErr(err)
+	}
 	if err := d.core.MarkDeleted(ctx, t.SessionID, t.BusinessLine, t.Reason, t.RequestID); err != nil {
 		return false, mapSPIStorageErr(err)
 	}
-	return d.fallback.WithdrawCreation(ctx, t)
+	return true, nil
 }
 
 func (d *spiDeletionBridge) Mark(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
-	if err := d.core.MarkDeleted(ctx, t.SessionID, t.BusinessLine, t.Reason, t.RequestID); err != nil {
+	var (
+		marked bool
+		err    error
+	)
+	if d.lifecycle != nil {
+		marked, err = d.lifecycle.MarkTombstone(ctx, toSPITombstone(t))
+	} else {
+		err = d.core.MarkDeleted(ctx, t.SessionID, t.BusinessLine, t.Reason, t.RequestID)
+		marked = err == nil
+	}
+	if err != nil {
 		return false, mapSPIStorageErr(err)
 	}
-	if d.bus != nil {
+	if marked && d.bus != nil {
 		_ = d.bus.Publish(ctx, eventbus.TopicDeletions, t.SessionID)
 		_ = d.bus.Publish(ctx, eventbus.TopicAuthority, "ses:"+t.SessionID)
 	}
-	return d.fallback.Mark(ctx, t)
+	return marked, nil
 }
 
 func (d *spiDeletionBridge) Get(ctx context.Context, sessionID string) (*lifecycle.Tombstone, error) {
+	if d.lifecycle != nil {
+		t, err := d.lifecycle.GetTombstone(ctx, sessionID)
+		if err != nil {
+			return nil, mapSPIStorageErr(err)
+		}
+		return fromSPITombstone(t), nil
+	}
 	gone, err := d.core.Deleted(ctx, sessionID)
 	if err != nil {
 		return nil, mapSPIStorageErr(err)
@@ -343,40 +525,82 @@ func (d *spiDeletionBridge) Get(ctx context.Context, sessionID string) (*lifecyc
 	if !gone {
 		return nil, lifecycle.ErrNotFound
 	}
-	t, err := d.fallback.Get(ctx, sessionID)
-	if err == nil {
-		return t, nil
-	}
 	return &lifecycle.Tombstone{SessionID: sessionID}, nil
 }
 
 func (d *spiDeletionBridge) Complete(ctx context.Context, sessionID string, at time.Time) error {
-	return d.fallback.Complete(ctx, sessionID, at)
+	if d.lifecycle == nil {
+		return storage.ErrUnsupported
+	}
+	return mapSPIStorageErr(d.lifecycle.CompleteDeletion(ctx, sessionID, at))
 }
 
 func (d *spiDeletionBridge) Pending(ctx context.Context, limit int) ([]string, error) {
-	return d.fallback.Pending(ctx, limit)
+	if d.lifecycle == nil {
+		return nil, nil
+	}
+	ids, err := d.lifecycle.PendingDeletions(ctx, limit)
+	return ids, mapSPIStorageErr(err)
 }
 
 func (d *spiDeletionBridge) CreateRequest(ctx context.Context, r *lifecycle.Request) error {
-	return d.fallback.CreateRequest(ctx, r)
+	if d.lifecycle == nil {
+		return storage.ErrUnsupported
+	}
+	return mapSPIStorageErr(d.lifecycle.CreateDeletionRequest(ctx, storage.DeletionRequest{
+		ID:           r.ID,
+		BusinessLine: r.BusinessLine,
+		CreatedAt:    r.CreatedAt,
+		Sessions:     r.Sessions,
+		Completed:    r.Completed,
+	}))
 }
 
 func (d *spiDeletionBridge) Request(ctx context.Context, id string) (*lifecycle.Request, error) {
-	return d.fallback.Request(ctx, id)
+	if d.lifecycle == nil {
+		return nil, storage.ErrUnsupported
+	}
+	r, err := d.lifecycle.GetDeletionRequest(ctx, id)
+	if err != nil {
+		return nil, mapSPIStorageErr(err)
+	}
+	return &lifecycle.Request{
+		ID:           r.ID,
+		BusinessLine: r.BusinessLine,
+		CreatedAt:    r.CreatedAt,
+		Sessions:     r.Sessions,
+		Completed:    r.Completed,
+	}, nil
 }
 
 func (d *spiDeletionBridge) MarkEndUser(ctx context.Context, b *lifecycle.EndUserTombstone) (*lifecycle.EndUserTombstone, error) {
+	if d.lifecycle != nil {
+		out, err := d.lifecycle.MarkEndUser(ctx, toSPIEndUser(b))
+		if err != nil {
+			return nil, mapSPIStorageErr(err)
+		}
+		if d.bus != nil && b.EndUser != "" {
+			_ = d.bus.Publish(ctx, eventbus.TopicAuthority, "eu:"+b.EndUser)
+		}
+		return fromSPIEndUser(out), nil
+	}
 	if err := d.core.MarkEndUserDeleted(ctx, b.BusinessLine, b.EndUser, "", b.RequestID); err != nil {
 		return nil, mapSPIStorageErr(err)
 	}
 	if d.bus != nil && b.EndUser != "" {
 		_ = d.bus.Publish(ctx, eventbus.TopicAuthority, "eu:"+b.EndUser)
 	}
-	return d.fallback.MarkEndUser(ctx, b)
+	return b, nil
 }
 
 func (d *spiDeletionBridge) GetEndUser(ctx context.Context, businessLine, endUser string) (*lifecycle.EndUserTombstone, error) {
+	if d.lifecycle != nil {
+		out, err := d.lifecycle.GetEndUser(ctx, businessLine, endUser)
+		if err != nil {
+			return nil, mapSPIStorageErr(err)
+		}
+		return fromSPIEndUser(out), nil
+	}
 	gone, err := d.core.EndUserDeleted(ctx, businessLine, endUser)
 	if err != nil {
 		return nil, mapSPIStorageErr(err)
@@ -384,36 +608,58 @@ func (d *spiDeletionBridge) GetEndUser(ctx context.Context, businessLine, endUse
 	if !gone {
 		return nil, lifecycle.ErrNotFound
 	}
-	b, err := d.fallback.GetEndUser(ctx, businessLine, endUser)
-	if err == nil {
-		return b, nil
-	}
 	return &lifecycle.EndUserTombstone{BusinessLine: businessLine, EndUser: endUser}, nil
 }
 
 func (d *spiDeletionBridge) AddEndUserSessions(ctx context.Context, b *lifecycle.EndUserTombstone, sids []string) error {
-	return d.fallback.AddEndUserSessions(ctx, b, sids)
+	if d.lifecycle == nil {
+		return storage.ErrUnsupported
+	}
+	return mapSPIStorageErr(d.lifecycle.AddEndUserSessions(ctx, toSPIEndUser(b), sids))
 }
 
 func (d *spiDeletionBridge) SealEndUser(ctx context.Context, b *lifecycle.EndUserTombstone) error {
-	return d.fallback.SealEndUser(ctx, b)
+	if d.lifecycle == nil {
+		return storage.ErrUnsupported
+	}
+	return mapSPIStorageErr(d.lifecycle.SealEndUser(ctx, toSPIEndUser(b)))
 }
 
 func (d *spiDeletionBridge) PendingEndUsers(ctx context.Context, limit int) ([]*lifecycle.EndUserTombstone, error) {
-	return d.fallback.PendingEndUsers(ctx, limit)
+	if d.lifecycle == nil {
+		return nil, nil
+	}
+	rows, err := d.lifecycle.PendingEndUsers(ctx, limit)
+	if err != nil {
+		return nil, mapSPIStorageErr(err)
+	}
+	out := make([]*lifecycle.EndUserTombstone, len(rows))
+	for i, r := range rows {
+		out[i] = fromSPIEndUser(r)
+	}
+	return out, nil
 }
 
 func (d *spiDeletionBridge) CompleteEndUser(ctx context.Context, b *lifecycle.EndUserTombstone, at, expires time.Time) error {
-	return d.fallback.CompleteEndUser(ctx, b, at, expires)
+	if d.lifecycle == nil {
+		return storage.ErrUnsupported
+	}
+	return mapSPIStorageErr(d.lifecycle.CompleteEndUser(ctx, toSPIEndUser(b), at, expires))
 }
 
 func (d *spiDeletionBridge) PruneEndUsers(ctx context.Context, now time.Time, limit int, cleanup func(context.Context, string, string) error) error {
-	return d.fallback.PruneEndUsers(ctx, now, limit, cleanup)
+	if d.lifecycle == nil {
+		return nil
+	}
+	return mapSPIStorageErr(d.lifecycle.PruneEndUsers(ctx, now, limit, cleanup))
 }
 
+// --- Zero-fallback OutboxStore bridge ---
+
 type spiOutboxBridge struct {
-	core     storage.OutboxStore
-	fallback outbox.Store
+	core       storage.OutboxStore
+	maintainer storage.OutboxMaintainer
+	bus        eventbus.Bus
 }
 
 func (o spiOutboxBridge) List(ctx context.Context, businessLine string) ([]outbox.Envelope, error) {
@@ -459,14 +705,39 @@ func (o spiOutboxBridge) Head(ctx context.Context, req outbox.Request) (string, 
 	return page.Next, nil
 }
 
-func (o spiOutboxBridge) Subscribe(businessLine string) (<-chan struct{}, func()) {
-	return o.fallback.Subscribe(businessLine)
+func (o spiOutboxBridge) Subscribe(_ string) (<-chan struct{}, func()) {
+	// External backends rely on EventBus wakeups or httpapi's OutboxRecheck
+	// timer for liveness; never maintain a hidden in-process memoutbox mirror.
+	ch := make(chan struct{})
+	return ch, func() {}
 }
 
 func (o spiOutboxBridge) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
-	return o.fallback.Maintain(ctx, clk, batch)
+	if o.maintainer == nil {
+		return nil
+	}
+	now := time.Now()
+	if clk != nil {
+		now = clk.Now()
+	}
+	return mapSPIStorageErr(o.maintainer.Maintain(ctx, now, batch))
 }
 
 func (o spiOutboxBridge) Stats(ctx context.Context) (outbox.Stats, error) {
-	return o.fallback.Stats(ctx)
+	if o.maintainer == nil {
+		return outbox.Stats{}, nil
+	}
+	st, err := o.maintainer.Stats(ctx)
+	if err != nil {
+		return outbox.Stats{}, mapSPIStorageErr(err)
+	}
+	return outbox.Stats{
+		WatermarkLag:      st.WatermarkLag,
+		OldestTransaction: st.OldestTransaction,
+		Rows:              st.Rows,
+		Bytes:             st.Bytes,
+	}, nil
 }
+
+// Keep json import used in companion bridge file if refactored; verify compiler satisfaction.
+var _ = json.Valid

@@ -55,9 +55,9 @@ go build -o bin/yanshi ./cmd/yanshi
 
 对话、嵌入、转写与语音合成请直接配置最终 HTTP 地址，客户端将拒绝重定向。流式回复在部分内容可见后仍可能因撤权中断。此时应将回复标记为未完成。
 
-生产与公司云部署统一采用分层 **YAML v2** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或云配置中心）与 `strategies`（存储、对象存储、沙箱、鉴权、KMS、凭据、审核、披露、转发、限流、准入、模型网关、通知与可观测性），并配合 `deploy/k8s/` 加固清单运行。通过统一 `spi/config` 动态源，`targets`、`shards` 路由、`businesslines`、`pricing` 与 `providers` 均支持原子快照热更新（失败自动保留旧版本）。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。
+生产与公司云部署统一采用分层 **YAML v2** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或云配置中心）、`strategies`（存储、对象存储、沙箱、鉴权、KMS、凭据、审核、披露、转发、限流、准入、模型网关、可选 `speech`/`realtime`、通知与可观测性）及 `runtime.features`（`schedules`、`realtime`），并配合 `deploy/k8s/` 加固清单运行。外部 `spi/storage` 后端绝不静默回退到内存实现：未提供的可选存储对应端点诚实返回 HTTP `501 Not Implemented`；自定义 `spi/model` 网关可直接接入中立 `UsageReporter`/`QuotaChecker`，无需本地 `PriceList` 或 Tier 表。通过统一 `spi/config` 动态源，`targets`、`shards` 路由、`businesslines`、`pricing` 与 `providers` 均支持原子快照热更新（失败自动保留旧版本）。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。
 
-公司私有云分发可保持本仓开源中立：在独立内部 Go Module 中引入 `spi/` 与 `server/`，向 `server.Registry` 注册云策略与自定义 `Profile` 后调用 `server.Main` 即可编译专属二进制。
+公司私有云分发可保持本仓开源中立：在独立内部 Go Module 中引入 `spi/` 与 `server/`，向 `server.Registry` 注册云策略与自定义 `Profile`（并按需排除 `dev-console` 或内置驱动等可选扩展），随后调用 `server.Main` 即可编译专属二进制。
 
 ### 高峰时限制排队
 

@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/extensions/sandbox/docker"
+	sandboxk8s "github.com/ruipengliu/yanshi/internal/extensions/sandbox/k8s"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/fsblob"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
-	sandboxk8s "github.com/ruipengliu/yanshi/internal/kernel/sandbox/k8s"
 )
 
 // workload 是一种典型的代码解释器负载：Argv 在工作区中执行，期望退出码 0 且 stdout 含 Want。

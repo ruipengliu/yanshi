@@ -67,6 +67,8 @@ type Server struct {
 	Faults *faults.Injector
 	// Speech 为 nil 或未配置提供商时，语音识别与播报接口返回 501。
 	Speech Speech
+	// DisableSchedules 为 true 时禁用内置定时调度接口，返回 501（供云定时中台外置场景使用）。
+	DisableSchedules bool
 	// RateLimiter 非 nil 时对已鉴权的业务请求施加每用户/每业务线令牌桶与并发流上限。
 	RateLimiter Limiter
 	Logger      *slog.Logger
@@ -122,11 +124,9 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 	if s.Targets != nil {
 		routes["GET /v2/targets"] = s.listTargets
 	}
-	if s.Grants != nil {
-		routes["GET /v2/grants"] = s.listDataGrants
-		routes["POST /v2/grants"] = s.createDataGrant
-		routes["DELETE /v2/grants/{id}"] = s.revokeDataGrant
-	}
+	routes["GET /v2/grants"] = s.listDataGrants
+	routes["POST /v2/grants"] = s.createDataGrant
+	routes["DELETE /v2/grants/{id}"] = s.revokeDataGrant
 	for p, h := range s.debugRoutes() {
 		routes[p] = h
 	}

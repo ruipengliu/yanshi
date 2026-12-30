@@ -8,8 +8,11 @@ import (
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -37,8 +40,12 @@ func mapKernelStorageError(err error) error {
 		return errors.Join(storage.ErrFull, err)
 	case errors.Is(err, workqueue.ErrLeaseLost):
 		return errors.Join(storage.ErrLeaseLost, err)
-	case errors.Is(err, effect.ErrNotFound), errors.Is(err, lifecycle.ErrNotFound):
+	case errors.Is(err, effect.ErrNotFound), errors.Is(err, lifecycle.ErrNotFound), errors.Is(err, artifact.ErrNotFound):
 		return errors.Join(storage.ErrNotFound, err)
+	case errors.Is(err, inputindex.ErrNotReady), errors.Is(err, interaction.ErrNotReady):
+		return errors.Join(storage.ErrNotReady, err)
+	case errors.Is(err, inputindex.ErrGap), errors.Is(err, interaction.ErrGap):
+		return errors.Join(storage.ErrGap, err)
 	case errors.Is(err, effect.ErrInvalid), errors.Is(err, outbox.ErrInvalid):
 		return errors.Join(storage.ErrInvalid, err)
 	case errors.Is(err, outbox.ErrEpoch):
@@ -161,7 +168,7 @@ func wrapCoreStores(s wiring.Stores, clk clock.Clock, fencer storage.ShardFencer
 	if clk == nil {
 		clk = clock.Real{}
 	}
-	return storage.CoreStores{
+	out := storage.CoreStores{
 		Log:        coreEventLog{log: s.Log},
 		Waking:     coreWakingLog{waking: s.Waking},
 		Queue:      coreWorkQueue{q: s.Queue},
@@ -172,6 +179,28 @@ func wrapCoreStores(s wiring.Stores, clk clock.Clock, fencer storage.ShardFencer
 		ShardFence: fencer,
 		Claims:     claims,
 	}
+	if s.Index != nil {
+		out.Index = coreSessionIndex{idx: s.Index}
+	}
+	if s.ArtifactMeta != nil {
+		out.ArtifactMeta = coreArtifactMeta{meta: s.ArtifactMeta}
+	}
+	if s.Snapshots != nil {
+		out.Snapshots = coreSnapshots{snaps: s.Snapshots}
+	}
+	if s.InputAcceptances != nil {
+		out.InputIndex = coreInputIndex{idx: s.InputAcceptances}
+	}
+	if s.Interactions != nil {
+		out.Interactions = coreInteractionIndex{idx: s.Interactions}
+	}
+	if s.JanitorQueue != nil {
+		out.JanitorQueue = coreWorkQueue{q: s.JanitorQueue}
+	}
+	if s.SandboxQueue != nil {
+		out.SandboxQueue = coreWorkQueue{q: s.SandboxQueue}
+	}
+	return out
 }
 
 type coreEventLog struct{ log eventlog.Log }

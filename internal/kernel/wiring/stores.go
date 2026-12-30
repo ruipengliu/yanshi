@@ -244,30 +244,63 @@ func MemoryShard(clk clock.Clock, locator shard.Locator) Stores {
 
 // SessionData 登记纯 L0 内核除日志与索引外的全部 Session 数据存放点，供 Janitor 按序清除。
 func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Service) []lifecycle.Holder {
-	holders := []lifecycle.Holder{
-		{Name: "inbox", DeleteSessionForEndUser: s.Inbox.RemoveSession, DeleteSession: func(ctx context.Context, sid string) error {
-			entry, err := s.Index.LookupSession(ctx, sid)
-			if errors.Is(err, lifecycle.ErrNotFound) {
-				return s.Inbox.RemoveSession(ctx, "", sid)
-			}
-			if err != nil {
-				return err
-			}
-			return s.Inbox.RemoveSession(ctx, entry.EndUser, sid)
-		}},
-		{Name: "work_queue", DeleteSession: s.Queue.Remove},
-		{Name: "model_streams", DeleteSession: s.ModelStreams.DeleteSession},
-		{Name: "sandbox", DeleteSession: workspaces.DeleteSession},
-		{Name: "sandbox_ledger", DeleteSession: func(ctx context.Context, sid string) error { return sandbox.ForgetWithContext(ctx, s.Ledger, sid) }},
-		{Name: "snapshots", DeleteSession: s.Snapshots.Delete},
-		{Name: "outbox", DeleteSession: s.Outbox.DeleteSession},
-		{Name: "proposal_receipts", DeleteSession: s.ProposalReceipts.DeleteSession},
-		{Name: "effects", DeleteSession: s.Effects.DeleteSession},
-		{Name: "input_acceptances", DeleteSession: s.InputAcceptances.DeleteSession},
-		{Name: "interactions", DeleteSession: s.Interactions.DeleteSession},
-		{Name: "summaries", DeleteSession: s.Summaries.DeleteSession},
-		{Name: "presence", DeleteSession: s.Presence.DeleteSession},
-		{Name: "artifacts", DeleteSession: artifacts.DeleteSession},
+	var holders []lifecycle.Holder
+	if s.Inbox != nil {
+		holders = append(holders, lifecycle.Holder{
+			Name: "inbox", DeleteSessionForEndUser: s.Inbox.RemoveSession,
+			DeleteSession: func(ctx context.Context, sid string) error {
+				if s.Index == nil {
+					return s.Inbox.RemoveSession(ctx, "", sid)
+				}
+				entry, err := s.Index.LookupSession(ctx, sid)
+				if errors.Is(err, lifecycle.ErrNotFound) {
+					return s.Inbox.RemoveSession(ctx, "", sid)
+				}
+				if err != nil {
+					return err
+				}
+				return s.Inbox.RemoveSession(ctx, entry.EndUser, sid)
+			},
+		})
+	}
+	if s.Queue != nil {
+		holders = append(holders, lifecycle.Holder{Name: "work_queue", DeleteSession: s.Queue.Remove})
+	}
+	if s.ModelStreams != nil {
+		holders = append(holders, lifecycle.Holder{Name: "model_streams", DeleteSession: s.ModelStreams.DeleteSession})
+	}
+	if workspaces.Queue != nil || workspaces.Provider != nil || workspaces.Activity != nil {
+		holders = append(holders, lifecycle.Holder{Name: "sandbox", DeleteSession: workspaces.DeleteSession})
+	}
+	if s.Ledger != nil {
+		holders = append(holders, lifecycle.Holder{Name: "sandbox_ledger", DeleteSession: func(ctx context.Context, sid string) error { return sandbox.ForgetWithContext(ctx, s.Ledger, sid) }})
+	}
+	if s.Snapshots != nil {
+		holders = append(holders, lifecycle.Holder{Name: "snapshots", DeleteSession: s.Snapshots.Delete})
+	}
+	if s.Outbox != nil {
+		holders = append(holders, lifecycle.Holder{Name: "outbox", DeleteSession: s.Outbox.DeleteSession})
+	}
+	if s.ProposalReceipts != nil {
+		holders = append(holders, lifecycle.Holder{Name: "proposal_receipts", DeleteSession: s.ProposalReceipts.DeleteSession})
+	}
+	if s.Effects != nil {
+		holders = append(holders, lifecycle.Holder{Name: "effects", DeleteSession: s.Effects.DeleteSession})
+	}
+	if s.InputAcceptances != nil {
+		holders = append(holders, lifecycle.Holder{Name: "input_acceptances", DeleteSession: s.InputAcceptances.DeleteSession})
+	}
+	if s.Interactions != nil {
+		holders = append(holders, lifecycle.Holder{Name: "interactions", DeleteSession: s.Interactions.DeleteSession})
+	}
+	if s.Summaries != nil {
+		holders = append(holders, lifecycle.Holder{Name: "summaries", DeleteSession: s.Summaries.DeleteSession})
+	}
+	if s.Presence != nil {
+		holders = append(holders, lifecycle.Holder{Name: "presence", DeleteSession: s.Presence.DeleteSession})
+	}
+	if artifacts != nil && artifacts.Meta != nil {
+		holders = append(holders, lifecycle.Holder{Name: "artifacts", DeleteSession: artifacts.DeleteSession})
 	}
 	for _, h := range []struct {
 		name  string
@@ -281,6 +314,9 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 		holders = append(holders, lifecycle.Holder{
 			Name: h.name, DeleteSessionForEndUser: h.store.DeleteSessionForEndUser,
 			DeleteSession: func(ctx context.Context, sid string) error {
+				if s.Index == nil {
+					return nil
+				}
 				entry, err := s.Index.LookupSession(ctx, sid)
 				if errors.Is(err, lifecycle.ErrNotFound) {
 					return nil

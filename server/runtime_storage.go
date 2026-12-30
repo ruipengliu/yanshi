@@ -9,10 +9,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact/fsblob"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact/s3blob"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -30,6 +27,9 @@ type storageRuntime struct {
 }
 
 func (s *storageRuntime) metering(prices *usage.PriceList, limits map[string]usage.Limits, logger *slog.Logger) (*usage.Meter, *usage.Quotas) {
+	if s == nil || s.Usage == nil {
+		return nil, nil
+	}
 	spent := usage.NewSpentCache(s.Usage, 5*time.Second, clock.Real{})
 	if len(limits) == 0 {
 		return &usage.Meter{Store: s.Usage, Prices: prices, Deletions: s.Deletions, Logger: logger}, &usage.Quotas{Store: spent, Limits: limits}
@@ -37,7 +37,7 @@ func (s *storageRuntime) metering(prices *usage.PriceList, limits map[string]usa
 	return &usage.Meter{Store: spent, Prices: prices, Deletions: s.Deletions, Logger: logger}, &usage.Quotas{Store: spent, Limits: limits}
 }
 
-func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, cs *catalogSources, clk clock.Clock, logger *slog.Logger) (*storageRuntime, func(), error) {
+func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, cs *catalogSources, clk clock.Clock, logger *slog.Logger) (*storageRuntime, func(), error) {
 	provider, ok := reg.StorageProvider(cfg.Strategies.Storage.Provider)
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown strategies.storage provider %q", cfg.Strategies.Storage.Provider)
@@ -73,11 +73,16 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, cs *cat
 	if err != nil {
 		return nil, nil, err
 	}
+	sandboxEnabled := cfg.Strategies.Sandbox.Provider != "" && cfg.Strategies.Sandbox.Provider != "none"
 	var stores wiring.Stores
 	if fast, ok := backend.(interface{ WiringStores() wiring.Stores }); ok {
 		stores = fast.WiringStores()
 	} else {
-		stores = bridgeExternalStorage(backend, clk)
+		stores, err = bridgeExternalStorage(backend, clk, spi.ProductionMode(cfg.IsProduction()), roles, sandboxEnabled)
+		if err != nil {
+			_ = backend.Close()
+			return nil, nil, err
+		}
 	}
 	if customBus != nil && stores.EventBus == nil {
 		stores.EventBus = customBus
@@ -91,75 +96,24 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, cs *cat
 }
 
 func openArtifactsAndSandbox(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, logger *slog.Logger) (artifact.BlobStore, sandbox.Provider, []any, error) {
-	var blobs artifact.BlobStore
-	if reg != nil {
-		if blobFactory, ok := reg.BlobFactory(cfg.Strategies.Blob.Provider); ok {
-			st, err := blobFactory(ctx, cfg.Strategies.Blob.Config.AsRawConfig(), spiblob.BuildOptions{
-				Production: spi.ProductionMode(cfg.IsProduction()),
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("strategies.blob %q: %w", cfg.Strategies.Blob.Provider, err)
-			}
-			blobs = adaptSPIBlobStore(st)
-		}
+	blobFactory, ok := reg.BlobFactory(cfg.Strategies.Blob.Provider)
+	if !ok {
+		return nil, nil, nil, fmt.Errorf("unknown strategies.blob provider %q", cfg.Strategies.Blob.Provider)
 	}
-	if blobs == nil {
-		switch cfg.Strategies.Blob.Provider {
-		case "fs":
-			var fc struct {
-				Dir string `yaml:"dir"`
-			}
-			if err := cfg.Strategies.Blob.Config.AsRawConfig().Decode(&fc); err != nil {
-				return nil, nil, nil, err
-			}
-			dir := fc.Dir
-			if dir == "" {
-				dir = "data/artifacts"
-			}
-			blobs = fsblob.Store{Dir: dir}
-		case "s3":
-			var sc struct {
-				Endpoint string `yaml:"endpoint"`
-				Bucket   string `yaml:"bucket"`
-				UseSSL   bool   `yaml:"use_ssl"`
-				IAMAuth  bool   `yaml:"iam_auth"`
-			}
-			if err := cfg.Strategies.Blob.Config.AsRawConfig().Decode(&sc); err != nil {
-				return nil, nil, nil, err
-			}
-			endpoint := sc.Endpoint
-			if endpoint == "" {
-				endpoint = cli.EnvOr("YANSHI_S3_ENDPOINT", "127.0.0.1:58333")
-			}
-			bucket := sc.Bucket
-			if bucket == "" {
-				bucket = cli.EnvOr("YANSHI_S3_BUCKET", "yanshi-artifacts")
-			}
-			var ak, sk string
-			if !sc.IAMAuth {
-				ak = cli.EnvOr("YANSHI_S3_ACCESS_KEY", "yanshi")
-				sk = cli.EnvOr("YANSHI_S3_SECRET_KEY", "yanshi-dev-secret")
-			}
-			s3, err := s3blob.New(ctx, s3blob.Config{
-				Endpoint: endpoint, Bucket: bucket, UseSSL: sc.UseSSL,
-				AccessKey: ak, SecretKey: sk,
-			})
-			if err != nil {
-				return nil, nil, nil, fmt.Errorf("connect s3: %w", err)
-			}
-			blobs = s3
-		default:
-			return nil, nil, nil, fmt.Errorf("unknown strategies.blob provider %q", cfg.Strategies.Blob.Provider)
-		}
+	st, err := blobFactory(ctx, cfg.Strategies.Blob.Config.AsRawConfig(), spiblob.BuildOptions{
+		Production: spi.ProductionMode(cfg.IsProduction()),
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("strategies.blob %q: %w", cfg.Strategies.Blob.Provider, err)
 	}
+	blobs := adaptSPIBlobStore(st)
 
 	var (
 		provider sandbox.Provider
 		sbxDesc  []any
 	)
 	if cfg.Strategies.Sandbox.Provider != "" && cfg.Strategies.Sandbox.Provider != "none" && (roles[spi.RoleSandbox] || roles[spi.RoleJanitor]) {
-		var err error
 		if provider, sbxDesc, err = buildSandboxProvider(ctx, reg, cfg.Strategies.Sandbox, spi.ProductionMode(cfg.IsProduction()), blobs, logger); err != nil {
 			return nil, nil, nil, fmt.Errorf("sandbox: %w", err)
 		}

@@ -3,16 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +19,6 @@ import (
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/cli"
-	"github.com/ruipengliu/yanshi/internal/extensions/httpadapter"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
@@ -33,14 +28,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox/httpsandbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox/k8s"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/spi"
 	spikms "github.com/ruipengliu/yanshi/spi/kms"
 	spinotify "github.com/ruipengliu/yanshi/spi/notify"
@@ -53,74 +44,6 @@ const devSessionKeySecret = "yanshi-dev-session-key-secret-v1" //nolint:gosec //
 
 type authSpecConfig struct {
 	Audience string `yaml:"audience"`
-}
-
-type pemKMSConfig struct {
-	ApprovalDir  string `yaml:"approval_dir"`
-	ExecutionDir string `yaml:"execution_dir"`
-	StepDir      string `yaml:"step_dir"`
-}
-
-type fileEnvSecretsConfig struct {
-	SessionKeyFile string `yaml:"session_key_file"`
-	OutboxKeysFile string `yaml:"outbox_keys_file"`
-}
-
-type modNoneConfig struct {
-	AllowUnmoderatedProduction bool `yaml:"allow_unmoderated_production"`
-}
-
-type modMockConfig struct {
-	TermsPath string `yaml:"terms_path"`
-	Timeout   string `yaml:"timeout"`
-}
-
-type modHTTPConfig struct {
-	URL      string   `yaml:"url"`
-	URLs     []string `yaml:"urls"`
-	Timeout  string   `yaml:"timeout"`
-	TokenEnv string   `yaml:"token_env"`
-}
-
-type modFailoverConfig struct {
-	Timeout string         `yaml:"timeout"`
-	Chain   []StrategySpec `yaml:"chain"`
-}
-
-type disclosureHTTPConfig struct {
-	URLs     []string `yaml:"urls"`
-	Timeout  string   `yaml:"timeout"`
-	TokenEnv string   `yaml:"token_env"`
-}
-
-type relayStaticConfig struct {
-	Allow []string `yaml:"allow"`
-}
-
-type relayHTTPConfig struct {
-	URL      string `yaml:"url"`
-	Timeout  string `yaml:"timeout"`
-	TokenEnv string `yaml:"token_env"`
-}
-
-type webhookNotifyConfig struct {
-	URL       string `yaml:"url"`
-	SecretEnv string `yaml:"secret_env"`
-}
-
-type otlpTracingConfig struct {
-	Endpoint    string            `yaml:"endpoint"`
-	ServiceName string            `yaml:"service_name"`
-	InstanceID  string            `yaml:"instance_id"`
-	Headers     map[string]string `yaml:"headers"`
-}
-
-type memoryRateLimitConfig struct {
-	UserRPS        float64 `yaml:"user_rps"`
-	UserBurst      int     `yaml:"user_burst"`
-	LineRPS        float64 `yaml:"line_rps"`
-	LineBurst      int     `yaml:"line_burst"`
-	MaxUserStreams *int    `yaml:"max_user_streams"`
 }
 
 type queueAdmissionConfig struct {
@@ -149,11 +72,15 @@ type builtinModelConfig struct {
 }
 
 func buildLogger(ctx context.Context, reg *Registry, out io.Writer, spec StrategySpec) (*slog.Logger, error) {
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" {
+		provider = "slog-text"
+	}
 	if reg != nil {
-		if factory, ok := reg.LoggingFactory(spec.Provider); ok {
+		if factory, ok := reg.LoggingFactory(provider); ok {
 			h, err := factory(ctx, spec.Config.AsRawConfig(), out)
 			if err != nil {
-				return nil, fmt.Errorf("observability.logging %q: %w", spec.Provider, err)
+				return nil, fmt.Errorf("observability.logging %q: %w", provider, err)
 			}
 			if h == nil {
 				return slog.New(slog.DiscardHandler), nil
@@ -161,14 +88,10 @@ func buildLogger(ctx context.Context, reg *Registry, out io.Writer, spec Strateg
 			return slog.New(h), nil
 		}
 	}
-	switch spec.Provider {
-	case "", "slog-text":
+	if spec.Provider == "" {
 		return slog.New(slog.NewTextHandler(out, nil)), nil
-	case "slog-json":
-		return slog.New(slog.NewJSONHandler(out, nil)), nil
-	default:
-		return nil, fmt.Errorf("unknown observability.logging provider %q", spec.Provider)
 	}
+	return nil, fmt.Errorf("unknown observability.logging provider %q", spec.Provider)
 }
 
 func buildAuthenticator(cfg *Config, lines []auth.BusinessLine, clk clock.Clock) (auth.Verifier, node.Authenticator, *auth.JWT, string, error) {
@@ -202,540 +125,203 @@ func buildAuthenticator(cfg *Config, lines []auth.BusinessLine, clk clock.Clock)
 }
 
 func buildModerator(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (moderation.Moderator, error) {
-	if reg != nil {
-		if factory, ok := reg.ModerationFactory(spec.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			m, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
-				Production: prod,
-				Now:        nowFn,
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("strategies.moderation %q: %w", spec.Provider, err)
-			}
-			return adaptSPIModerator(m), nil
-		}
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" {
+		provider = "none"
 	}
-	switch spec.Provider {
-	case "", "none":
-		if logger != nil {
-			logger.Warn("content moderation is disabled (provider=none): not allowed in production")
+	factory, ok := reg.ModerationFactory(provider)
+	if !ok {
+		if spec.Provider == "" {
+			return nil, nil
 		}
-		return nil, nil
-	case "mock":
-		var mc modMockConfig
-		if err := spec.Config.AsRawConfig().Decode(&mc); err != nil {
-			return nil, err
-		}
-		m := moderation.Mock{Terms: moderation.MockTerms}
-		if strings.TrimSpace(mc.TermsPath) != "" {
-			terms, err := moderation.LoadTerms(mc.TermsPath)
-			if err != nil {
-				return nil, errors.New("cannot load moderation mock terms_path")
-			}
-			m.Terms = terms
-		}
-		metrics.ModerationMock.Set(1)
-		if logger != nil {
-			logger.Warn("content moderation uses the MOCK provider (keyword list): replace it with a real provider before launch", "terms", len(m.Terms))
-		}
-		return m, nil
-	case "http":
-		var hc modHTTPConfig
-		if err := spec.Config.AsRawConfig().Decode(&hc); err != nil {
-			return nil, err
-		}
-		timeout, err := ParseDuration(hc.Timeout, 3*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		urls := collectModerationHTTPURLs(hc)
-		if len(urls) == 0 {
-			return nil, errors.New("moderation http requires url/urls or YANSHI_MODERATION_URL")
-		}
-		tokEnv := hc.TokenEnv
-		if tokEnv == "" {
-			tokEnv = "YANSHI_MODERATION_TOKEN"
-		}
-		tok := os.Getenv(tokEnv)
-		if len(urls) == 1 {
-			return makeHTTPModerator(urls[0], tok, timeout, logger)
-		}
-		f := moderation.Failover{Timeout: timeout}
-		for i, u := range urls {
-			m, err := makeHTTPModerator(u, tok, timeout, logger)
-			if err != nil {
-				return nil, err
-			}
-			f.Names = append(f.Names, fmt.Sprintf("http-%d", i+1))
-			f.Providers = append(f.Providers, m)
-		}
-		if logger != nil {
-			logger.Info("content moderation failover", "providers", f.Names, "timeout", timeout)
-		}
-		return f, nil
-	case "failover":
-		var fc modFailoverConfig
-		if err := spec.Config.AsRawConfig().Decode(&fc); err != nil {
-			return nil, err
-		}
-		timeout, err := ParseDuration(fc.Timeout, 3*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		if len(fc.Chain) == 0 {
-			return nil, errors.New("moderation failover requires a non-empty chain")
-		}
-		f := moderation.Failover{Timeout: timeout}
-		for _, item := range fc.Chain {
-			if item.Provider == "none" {
-				return nil, errors.New("moderation failover chain cannot include none")
-			}
-			m, err := buildModerator(ctx, reg, item, prod, clk, logger)
-			if err != nil {
-				return nil, err
-			}
-			f.Names = append(f.Names, item.Provider)
-			f.Providers = append(f.Providers, m)
-		}
-		if logger != nil {
-			logger.Info("content moderation failover", "providers", f.Names, "timeout", timeout)
-		}
-		return f, nil
-	default:
 		return nil, fmt.Errorf("unknown strategies.moderation provider %q", spec.Provider)
 	}
-}
-
-func collectModerationHTTPURLs(hc modHTTPConfig) []string {
-	var urls []string
-	if u := strings.TrimSpace(hc.URL); u != "" {
-		urls = append(urls, u)
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
 	}
-	for _, u := range hc.URLs {
-		if u = strings.TrimSpace(u); u != "" {
-			urls = append(urls, u)
-		}
+	m, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
+		Production: prod,
+		Now:        nowFn,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("strategies.moderation %q: %w", provider, err)
 	}
-	if len(urls) == 0 {
-		for _, u := range strings.Split(os.Getenv("YANSHI_MODERATION_URL"), ",") {
-			if u = strings.TrimSpace(u); u != "" {
-				urls = append(urls, u)
-			}
-		}
-	}
-	return urls
-}
-
-func makeHTTPModerator(endpointURL, token string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
-	u, err := url.Parse(endpointURL)
-	if err != nil || endpointURL == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return nil, errors.New("moderation http requires an http(s) url")
-	}
-	var headers map[string]string
-	if token != "" {
-		headers = map[string]string{"Authorization": "Bearer " + token}
-	}
-	if logger != nil {
-		logger.Info("content moderation uses HTTP webhook", "timeout", timeout)
-	}
-	return moderation.HTTP{URL: endpointURL, Headers: headers, Timeout: timeout}, nil
+	return adaptSPIModerator(m), nil
 }
 
 func buildDisclosureHooks(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) ([]policy.RiskHook, error) {
-	if reg != nil {
-		if factory, ok := reg.DisclosureFactory(spec.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			hooks, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
-				Production: prod,
-				Now:        nowFn,
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("strategies.disclosure %q: %w", spec.Provider, err)
-			}
-			return adaptSPIDisclosureHooks(hooks), nil
-		}
-	}
-	switch spec.Provider {
-	case "", "none":
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" {
 		return nil, nil
-	case "http":
-		var dc disclosureHTTPConfig
-		if err := spec.Config.AsRawConfig().Decode(&dc); err != nil {
-			return nil, err
-		}
-		timeout, err := ParseDuration(dc.Timeout, 3*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		tokEnv := dc.TokenEnv
-		if tokEnv == "" {
-			tokEnv = "YANSHI_DISCLOSURE_HOOK_TOKEN"
-		}
-		tok := os.Getenv(tokEnv)
-		var hooks []policy.RiskHook
-		for _, rawURL := range dc.URLs {
-			h, err := httpadapter.NewDisclosureHookClient(strings.TrimSpace(rawURL), tok, timeout, nil)
-			if err != nil {
-				return nil, fmt.Errorf("strategies.disclosure: %w", err)
-			}
-			hooks = append(hooks, h)
-		}
-		return hooks, nil
-	default:
+	}
+	factory, ok := reg.DisclosureFactory(provider)
+	if !ok {
 		return nil, fmt.Errorf("unknown strategies.disclosure provider %q", spec.Provider)
 	}
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
+	}
+	hooks, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
+		Production: prod,
+		Now:        nowFn,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("strategies.disclosure %q: %w", provider, err)
+	}
+	return adaptSPIDisclosureHooks(hooks), nil
 }
 
 func buildRelayPolicy(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (policy.RelayPolicy, error) {
-	if reg != nil {
-		if factory, ok := reg.RelayFactory(spec.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			rp, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
-				Production: prod,
-				Now:        nowFn,
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("strategies.relay %q: %w", spec.Provider, err)
-			}
-			return adaptSPIRelayPolicy(rp), nil
-		}
-	}
-	switch spec.Provider {
-	case "", "deny-all":
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" {
 		return nil, nil
-	case "static":
-		var rc relayStaticConfig
-		if err := spec.Config.AsRawConfig().Decode(&rc); err != nil {
-			return nil, err
-		}
-		allowed := make(map[string]map[string]bool)
-		for i, entry := range rc.Allow {
-			bl, dest, ok := strings.Cut(entry, "=")
-			bl, dest = strings.TrimSpace(bl), strings.TrimSpace(dest)
-			if !ok || bl == "" || dest == "" {
-				return nil, fmt.Errorf("invalid static relay entry #%d (want business_line=destination or *)", i+1)
-			}
-			if allowed[bl] == nil {
-				allowed[bl] = make(map[string]bool)
-			}
-			allowed[bl][dest] = true
-		}
-		return func(_ context.Context, businessLine, destination string) (bool, error) {
-			m := allowed[businessLine]
-			return m != nil && (m["*"] || m[destination]), nil
-		}, nil
-	case "http":
-		var hc relayHTTPConfig
-		if err := spec.Config.AsRawConfig().Decode(&hc); err != nil {
-			return nil, err
-		}
-		timeout, err := ParseDuration(hc.Timeout, 2*time.Second)
-		if err != nil {
-			return nil, err
-		}
-		tokEnv := hc.TokenEnv
-		if tokEnv == "" {
-			tokEnv = "YANSHI_RELAY_POLICY_TOKEN"
-		}
-		rc, err := httpadapter.NewRelayPolicyClient(hc.URL, os.Getenv(tokEnv), timeout, nil)
-		if err != nil {
-			return nil, fmt.Errorf("strategies.relay: %w", err)
-		}
-		return rc.AcceptRelay, nil
-	default:
+	}
+	factory, ok := reg.RelayFactory(provider)
+	if !ok {
 		return nil, fmt.Errorf("unknown strategies.relay provider %q", spec.Provider)
 	}
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
+	}
+	rp, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
+		Production: prod,
+		Now:        nowFn,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("strategies.relay %q: %w", provider, err)
+	}
+	return adaptSPIRelayPolicy(rp), nil
 }
 
 func buildNotifyPusher(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (notify.Pusher, error) {
-	if reg != nil {
-		if factory, ok := reg.NotifyPusherFactory(spec.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			p, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
-				Production: prod,
-				Now:        nowFn,
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("strategies.notify.pusher %q: %w", spec.Provider, err)
-			}
-			return adaptSPINotifyPusher(p), nil
-		}
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" {
+		return nil, nil
 	}
-	switch spec.Provider {
-	case "", "log":
-		return notify.LogPusher{Logger: logger}, nil
-	case "webhook":
-		var wc webhookNotifyConfig
-		if err := spec.Config.AsRawConfig().Decode(&wc); err != nil {
-			return nil, err
-		}
-		envName := wc.SecretEnv
-		if envName == "" {
-			envName = "YANSHI_PUSH_WEBHOOK_SECRET"
-		}
-		return &notify.WebhookPusher{URL: wc.URL, Secret: os.Getenv(envName), Clock: clk}, nil
-	default:
+	factory, ok := reg.NotifyPusherFactory(provider)
+	if !ok {
 		return nil, fmt.Errorf("unknown strategies.notify.pusher provider %q", spec.Provider)
 	}
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
+	}
+	p, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
+		Production: prod,
+		Now:        nowFn,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("strategies.notify.pusher %q: %w", provider, err)
+	}
+	return adaptSPINotifyPusher(p), nil
 }
 
 func buildNotifyWaker(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (node.Waker, error) {
-	if reg != nil {
-		if factory, ok := reg.NotifyWakerFactory(spec.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			w, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
-				Production: prod,
-				Now:        nowFn,
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("strategies.notify.waker %q: %w", spec.Provider, err)
-			}
-			return adaptSPINotifyWaker(w, logger), nil
-		}
-	}
-	switch spec.Provider {
-	case "", "none":
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" {
 		return nil, nil
-	case "webhook":
-		var wc webhookNotifyConfig
-		if err := spec.Config.AsRawConfig().Decode(&wc); err != nil {
-			return nil, err
-		}
-		envName := wc.SecretEnv
-		if envName == "" {
-			envName = "YANSHI_WAKE_WEBHOOK_SECRET"
-		}
-		return &node.WebhookWaker{URL: wc.URL, Secret: os.Getenv(envName), Clock: clk, Logger: logger}, nil
-	default:
+	}
+	factory, ok := reg.NotifyWakerFactory(provider)
+	if !ok {
 		return nil, fmt.Errorf("unknown strategies.notify.waker provider %q", spec.Provider)
 	}
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
+	}
+	w, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
+		Production: prod,
+		Now:        nowFn,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("strategies.notify.waker %q: %w", provider, err)
+	}
+	return adaptSPINotifyWaker(w, logger), nil
 }
 
 func loadRoleKeysFromKMS(ctx context.Context, reg *Registry, spec StrategySpec, roles map[spi.Role]bool, prod spi.ProductionMode, clk clock.Clock) (*auth.KernelKeyring, error) {
-	if reg != nil {
-		if factory, ok := reg.KMSFactory(spec.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			km, err := factory(ctx, spec.Config.AsRawConfig(), spikms.BuildOptions{
-				Roles:      roles,
-				Production: prod,
-				Now:        nowFn,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("strategies.kms %q: %w", spec.Provider, err)
-			}
-			if km == nil {
-				return nil, nil
-			}
-			return auth.NewKernelKeyringFromKMS(clk, 0, km)
-		}
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" {
+		return nil, nil
 	}
-	switch spec.Provider {
-	case "", "dev-ephemeral":
-		return nil, nil
-	case "pem-files":
-		var kc pemKMSConfig
-		if err := spec.Config.AsRawConfig().Decode(&kc); err != nil {
-			return nil, err
-		}
-		if kc.StepDir == "" && kc.ApprovalDir == "" && kc.ExecutionDir == "" {
-			return nil, nil
-		}
-		if roles[spi.RoleGateway] || roles[spi.RoleWorker] {
-			return loadRoleKeys(kc.StepDir, kc.ApprovalDir, kc.ExecutionDir, roles[spi.RoleGateway], roles[spi.RoleWorker], clk)
-		}
-		if roles[spi.RoleSandbox] && kc.ExecutionDir != "" {
-			return loadRoleKeys("", kc.ApprovalDir, kc.ExecutionDir, false, false, clk)
-		}
-		return nil, nil
-	default:
+	factory, ok := reg.KMSFactory(provider)
+	if !ok {
 		return nil, fmt.Errorf("unknown strategies.kms provider %q", spec.Provider)
 	}
-}
-
-func loadRoleKeys(stepDir, approvalDir, executionDir string, gateway, worker bool, clk clock.Clock) (*auth.KernelKeyring, error) {
-	keys, err := auth.NewKernelKeyring(clk, 0)
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
+	}
+	km, err := factory(ctx, spec.Config.AsRawConfig(), spikms.BuildOptions{
+		Roles:      roles,
+		Production: prod,
+		Now:        nowFn,
+	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("strategies.kms %q: %w", provider, err)
 	}
-	for _, cfg := range []struct {
-		dir, name  string
-		purpose    auth.Purpose
-		verifyOnly bool
-	}{
-		{stepDir, "step", auth.PurposeStepToken, false},
-		{approvalDir, "approval", auth.PurposeApprovalProof, !gateway},
-		{executionDir, "execution", auth.PurposeExecutionProof, !worker},
-	} {
-		if cfg.dir == "" {
-			continue
-		}
-		entries, err := os.ReadDir(cfg.dir)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read kms %s key directory", cfg.name)
-		}
-		signers := make(map[string]string)
-		for _, entry := range entries {
-			stem, ok := strings.CutSuffix(entry.Name(), ".pem")
-			if !ok {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(cfg.dir, entry.Name())) //nolint:gosec // G703: operator-configured key directory
-			if err != nil {
-				return nil, fmt.Errorf("cannot read a PEM file in kms %s keys", cfg.name)
-			}
-			domain, kid, explicit := strings.Cut(stem, "@")
-			if !explicit {
-				kid = cfg.name + "-" + domain
-			} else if strings.Contains(kid, "@") {
-				return nil, fmt.Errorf("invalid key filename in kms %s keys", cfg.name)
-			}
-			block, _ := pem.Decode(data)
-			if cfg.verifyOnly || (block != nil && block.Type == "PUBLIC KEY") {
-				err = keys.LoadPublicPEM(cfg.purpose, domain, kid, data)
-			} else {
-				if signers[domain] != "" {
-					return nil, fmt.Errorf("multiple signers for the same domain in kms %s keys", cfg.name)
-				}
-				err = keys.LoadPEM(cfg.purpose, domain, kid, data)
-				signers[domain] = kid
-			}
-			if err != nil {
-				return nil, fmt.Errorf("invalid PEM or key role in kms %s keys", cfg.name)
-			}
-			if _, ok := signers[domain]; !ok {
-				signers[domain] = ""
-			}
-		}
-		if len(signers) == 0 {
-			return nil, fmt.Errorf("kms %s keys requires at least one business line PEM file", cfg.name)
-		}
-		if !cfg.verifyOnly {
-			for domain, kid := range signers {
-				if kid == "" {
-					return nil, fmt.Errorf("missing signer in kms %s keys", cfg.name)
-				}
-				if err := keys.PromoteKey(cfg.purpose, domain, kid); err != nil {
-					return nil, err
-				}
-			}
-		}
+	if km == nil {
+		return nil, nil
 	}
-	return keys, nil
+	return auth.NewKernelKeyringFromKMS(clk, 0, km)
 }
 
 func loadGatewaySecrets(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, logger *slog.Logger) ([]byte, *outbox.TokenCodec, error) {
 	if !roles[spi.RoleGateway] {
 		return nil, nil, nil
 	}
-	if reg != nil {
-		if factory, ok := reg.SecretsFactory(cfg.Strategies.Secrets.Provider); ok {
-			store, err := factory(ctx, cfg.Strategies.Secrets.Config.AsRawConfig(), spisecrets.BuildOptions{
-				Roles:      roles,
-				Production: spi.ProductionMode(cfg.IsProduction()),
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, nil, fmt.Errorf("strategies.secrets %q: %w", cfg.Strategies.Secrets.Provider, err)
-			}
-			if store == nil {
-				return nil, nil, errors.New("strategies.secrets factory returned nil store")
-			}
-			sessionKeySecret, err := store.SessionKeySecret(ctx)
-			if err != nil {
-				return nil, nil, fmt.Errorf("strategies.secrets session_key_secret: %w", err)
-			}
-			if len(sessionKeySecret) != 0 && len(sessionKeySecret) < 32 {
-				return nil, nil, errors.New("session key secret must contain at least 32 bytes")
-			}
-			if len(sessionKeySecret) == 0 {
-				if cfg.Strategies.Auth.Provider != "none" {
-					return nil, nil, errors.New("gateway requires a 32+ byte session key secret from strategies.secrets")
-				}
-				sessionKeySecret = []byte(devSessionKeySecret)
-			}
-			ring, err := store.OutboxKeys(ctx)
-			if err != nil {
-				return nil, nil, fmt.Errorf("strategies.secrets outbox_keys: %w", err)
-			}
-			outboxTokens, err := outboxCodecFromSecrets(ring)
-			if err != nil {
-				return nil, nil, err
-			}
-			return sessionKeySecret, outboxTokens, nil
+	provider := strings.TrimSpace(cfg.Strategies.Secrets.Provider)
+	if provider == "" {
+		if cfg.Strategies.Auth.Provider == "none" {
+			return []byte(devSessionKeySecret), nil, nil
 		}
+		return nil, nil, errors.New("gateway requires strategies.secrets to supply a 32+ byte session key secret")
 	}
-	var sc fileEnvSecretsConfig
-	if cfg.Strategies.Secrets.Provider == "file-env" {
-		if err := cfg.Strategies.Secrets.Config.AsRawConfig().Decode(&sc); err != nil {
-			return nil, nil, err
-		}
+	factory, ok := reg.SecretsFactory(provider)
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown strategies.secrets provider %q", provider)
 	}
-	outboxPath := strings.TrimSpace(sc.OutboxKeysFile)
-	if outboxPath == "" {
-		outboxPath = strings.TrimSpace(os.Getenv("YANSHI_OUTBOX_V2_KEYS"))
-	}
-	outboxTokens, err := loadOutboxTokens(outboxPath)
+	store, err := factory(ctx, cfg.Strategies.Secrets.Config.AsRawConfig(), spisecrets.BuildOptions{
+		Roles:      roles,
+		Production: spi.ProductionMode(cfg.IsProduction()),
+		Logger:     logger,
+	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("strategies.secrets %q: %w", provider, err)
 	}
-	sessionKeySecret := []byte(os.Getenv("YANSHI_SESSION_KEY_SECRET"))
-	if strings.TrimSpace(sc.SessionKeyFile) != "" {
-		sessionKeySecret, err = os.ReadFile(filepath.Clean(sc.SessionKeyFile)) //nolint:gosec // G703: operator-configured secret path
-		if err != nil {
-			return nil, nil, errors.New("cannot read secrets.session_key_file")
-		}
+	if store == nil {
+		return nil, nil, errors.New("strategies.secrets factory returned nil store")
 	}
-	if (len(sessionKeySecret) != 0 || strings.TrimSpace(sc.SessionKeyFile) != "") && len(sessionKeySecret) < 32 {
+	sessionKeySecret, err := store.SessionKeySecret(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("strategies.secrets session_key_secret: %w", err)
+	}
+	if len(sessionKeySecret) != 0 && len(sessionKeySecret) < 32 {
 		return nil, nil, errors.New("session key secret must contain at least 32 bytes")
 	}
 	if len(sessionKeySecret) == 0 {
 		if cfg.Strategies.Auth.Provider != "none" {
-			return nil, nil, errors.New("gateway requires YANSHI_SESSION_KEY_SECRET or secrets.session_key_file")
+			return nil, nil, errors.New("gateway requires a 32+ byte session key secret from strategies.secrets")
 		}
 		sessionKeySecret = []byte(devSessionKeySecret)
-		if logger != nil {
-			logger.Warn("using a development session key secret; set YANSHI_SESSION_KEY_SECRET for production")
-		}
+	}
+	ring, err := store.OutboxKeys(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("strategies.secrets outbox_keys: %w", err)
+	}
+	outboxTokens, err := outboxCodecFromSecrets(ring)
+	if err != nil {
+		return nil, nil, err
 	}
 	return sessionKeySecret, outboxTokens, nil
-}
-
-func loadOutboxTokens(path string) (*outbox.TokenCodec, error) {
-	if path == "" {
-		return nil, nil
-	}
-	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-configured secret path
-	if err != nil {
-		return nil, errors.New("cannot read outbox_keys_file")
-	}
-	var config outbox.TokenConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, errors.New("invalid outbox key file")
-	}
-	return outbox.NewTokenCodec(config)
 }
 
 func configureLineLimits(opts *wiring.Options, lines []auth.BusinessLine) {
@@ -879,143 +465,29 @@ func workerHandlesLine(cfg *Config, roles map[spi.Role]bool, line string) bool {
 }
 
 func buildSandboxProvider(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, blobs artifact.BlobStore, logger *slog.Logger) (sandbox.Provider, []any, error) {
-	if reg != nil {
-		if factory, ok := reg.SandboxFactory(spec.Provider); ok {
-			opts := spisandbox.BuildOptions{
-				Production: prod,
-				Logger:     logger,
-			}
-			if blobs != nil {
-				opts.Blobs = kernelBlobAsSPI{s: blobs}
-			}
-			p, err := factory(ctx, spec.Config.AsRawConfig(), opts)
-			if err != nil {
-				return nil, nil, fmt.Errorf("strategies.sandbox %q: %w", spec.Provider, err)
-			}
-			if p == nil {
-				return nil, nil, nil
-			}
-			return adaptSPISandboxProvider(p), []any{"provider", spec.Provider}, nil
-		}
-	}
-	switch spec.Provider {
-	case "", "none":
+	provider := strings.TrimSpace(spec.Provider)
+	if provider == "" || provider == "none" {
 		return nil, nil, nil
-	case "docker":
-		var dc struct {
-			Image            string `yaml:"image"`
-			Runtime          string `yaml:"runtime"`
-			WorkspaceLimitMB int    `yaml:"workspace_limit_mb"`
-		}
-		if err := spec.Config.AsRawConfig().Decode(&dc); err != nil {
-			return nil, nil, err
-		}
-		img := dc.Image
-		if img == "" {
-			img = "yanshi-sandbox:dev"
-		}
-		p := &docker.Provider{Image: img, Runtime: dc.Runtime}
-		return p, []any{"provider", "docker", "image", img, "runtime", dc.Runtime}, nil
-	case "k8s":
-		var kc struct {
-			Image            string `yaml:"image"`
-			RuntimeClass     string `yaml:"runtime_class"`
-			Namespace        string `yaml:"namespace"`
-			API              string `yaml:"api"`
-			TokenFile        string `yaml:"token_file"`
-			CAFile           string `yaml:"ca_file"`
-			WorkspaceLimitMB int    `yaml:"workspace_limit_mb"`
-		}
-		if err := spec.Config.AsRawConfig().Decode(&kc); err != nil {
-			return nil, nil, err
-		}
-		ns := kc.Namespace
-		if ns == "" {
-			ns = "yanshi-sandbox"
-		}
-		img := kc.Image
-		if img == "" {
-			img = "yanshi-sandbox:dev"
-		}
-		wsMB := kc.WorkspaceLimitMB
-		if wsMB <= 0 {
-			wsMB = 1024
-		}
-		cfg := k8s.Config{API: kc.API, TokenFile: kc.TokenFile, CAFile: kc.CAFile, Namespace: ns}
-		if cfg.API == "" {
-			var err error
-			if cfg, err = k8s.InCluster(ns); err != nil {
-				return nil, nil, err
-			}
-		}
-		client, err := k8s.NewClient(cfg)
-		if err != nil {
-			return nil, nil, err
-		}
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if err := client.CheckNetworkPolicy(cctx); err != nil {
-			return nil, nil, err
-		}
-		p := &k8s.Provider{
-			Client:         client,
-			Image:          img,
-			RuntimeClass:   kc.RuntimeClass,
-			WorkspaceLimit: int64(wsMB) << 20,
-			Blobs:          blobs,
-		}
-		return p, []any{"provider", "k8s", "image", img, "runtime_class", kc.RuntimeClass, "namespace", ns}, nil
-	case "http":
-		var hc struct {
-			URL              string `yaml:"url"`
-			TokenEnv         string `yaml:"token_env"`
-			WorkspaceLimitMB int    `yaml:"workspace_limit_mb"`
-		}
-		if err := spec.Config.AsRawConfig().Decode(&hc); err != nil {
-			return nil, nil, err
-		}
-		u := strings.TrimSpace(hc.URL)
-		if u == "" {
-			u = strings.TrimSpace(os.Getenv("YANSHI_SANDBOX_HTTP_URL"))
-		}
-		tokEnv := hc.TokenEnv
-		if tokEnv == "" {
-			tokEnv = "YANSHI_SANDBOX_HTTP_TOKEN"
-		}
-		p, err := httpsandbox.New(u, os.Getenv(tokEnv), nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		return p, []any{"provider", "http"}, nil
-	default:
+	}
+	factory, ok := reg.SandboxFactory(provider)
+	if !ok {
 		return nil, nil, fmt.Errorf("unknown strategies.sandbox provider %q", spec.Provider)
 	}
-}
-
-func parseOTLPHeaders(raw string) map[string]string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
+	opts := spisandbox.BuildOptions{
+		Production: prod,
+		Logger:     logger,
 	}
-	out := make(map[string]string)
-	for _, pair := range strings.Split(raw, ",") {
-		k, v, ok := strings.Cut(pair, "=")
-		if !ok {
-			continue
-		}
-		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-		if k == "" {
-			continue
-		}
-		if dec, err := url.PathUnescape(v); err == nil {
-			v = dec
-		}
-		out[k] = v
+	if blobs != nil {
+		opts.Blobs = kernelBlobAsSPI{s: blobs}
 	}
-	if len(out) == 0 {
-		return nil
+	p, err := factory(ctx, spec.Config.AsRawConfig(), opts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("strategies.sandbox %q: %w", provider, err)
 	}
-	return out
+	if p == nil {
+		return nil, nil, nil
+	}
+	return adaptSPISandboxProvider(p), []any{"provider", provider}, nil
 }
 
 // shouldStartDevDecider enables the built-in loopback echo Decider for

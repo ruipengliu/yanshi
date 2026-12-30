@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
+	"github.com/ruipengliu/yanshi/internal/extensions/sandbox/docker"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox/sandboxtest"
 )
 

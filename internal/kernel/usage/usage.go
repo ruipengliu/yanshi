@@ -381,6 +381,9 @@ type Quotas struct {
 	Tiers  TierStore
 	Store  Store
 	Limits map[string]Limits
+	// ExternalChecker 非 nil 时委托外部配额中台执行准入前检查（绕过本地 PriceList/Tier 表）。
+	// 返回 ErrExceeded 表示配额耗尽（HTTP 429），其他错误按 Fail-Closed 拒绝。
+	ExternalChecker func(ctx context.Context, businessLine, endUser string) error
 
 	dynamicLimits atomic.Pointer[map[string]Limits]
 }
@@ -409,7 +412,10 @@ func (q *Quotas) limitFor(businessLine string) Limits {
 
 // Enabled 报告业务线是否配置了配额；nil 的 Quotas 不限制任何业务线。
 func (q *Quotas) Enabled(businessLine string) bool {
-	return q != nil && q.limitFor(businessLine).Enabled()
+	if q == nil {
+		return false
+	}
+	return q.ExternalChecker != nil || q.limitFor(businessLine).Enabled()
 }
 
 // Location 返回业务线配额周期与用量报表所用的时区；未配置时为 Asia/Shanghai。
@@ -422,7 +428,7 @@ func (q *Quotas) Location(businessLine string) *time.Location {
 
 // Status 返回当前周期的各层配额（业务线、EndUser；endUser 为空时只有业务线）。
 func (q *Quotas) Status(ctx context.Context, businessLine, endUser string, now time.Time) ([]*Period, error) {
-	if !q.Enabled(businessLine) {
+	if q == nil || !q.limitFor(businessLine).Enabled() || q.Store == nil {
 		return nil, nil
 	}
 	l := q.limitFor(businessLine)
@@ -454,6 +460,24 @@ func (q *Quotas) Status(ctx context.Context, businessLine, endUser string, now t
 // Check 返回已超出的一层配额，没有时返回 nil。两层都超出时返回较晚重置的一层：
 // 在它重置之前，另一层重置也无法恢复。
 func (q *Quotas) Check(ctx context.Context, businessLine, endUser string, now time.Time) (*Period, error) {
+	if q == nil {
+		return nil, nil
+	}
+	if q.ExternalChecker != nil {
+		if err := q.ExternalChecker(ctx, businessLine, endUser); err != nil {
+			if errors.Is(err, ErrExceeded) {
+				return &Period{
+					Scope:        "external",
+					BusinessLine: businessLine,
+					EndUser:      endUser,
+					Start:        now,
+					ResetAt:      now,
+					Exceeded:     true,
+				}, nil
+			}
+			return nil, err
+		}
+	}
 	ps, err := q.Status(ctx, businessLine, endUser, now)
 	if err != nil {
 		return nil, err

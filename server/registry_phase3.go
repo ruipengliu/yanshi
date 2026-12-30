@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 
 	spiauth "github.com/ruipengliu/yanshi/spi/auth"
@@ -12,8 +13,10 @@ import (
 	spiobs "github.com/ruipengliu/yanshi/spi/observability"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
+	spirealtime "github.com/ruipengliu/yanshi/spi/realtime"
 	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
+	spispeech "github.com/ruipengliu/yanshi/spi/speech"
 )
 
 func registerFactory[F any](r *Registry, domain Domain, m map[string]F, name string, meta StrategyMeta, factory F, isNil bool) error {
@@ -218,6 +221,38 @@ func (r *Registry) ModelFactory(name string) (spimodel.Factory, bool) {
 	return lookupFactory(r, r.modelFactories, name)
 }
 
+// --- Speech (optional ASR/TTS) ---
+
+func (r *Registry) RegisterSpeech(name string, meta StrategyMeta, factory spispeech.Factory) error {
+	return registerFactory(r, DomainSpeech, r.speechFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterSpeech(name string, meta StrategyMeta, factory spispeech.Factory) {
+	if err := r.RegisterSpeech(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) SpeechFactory(name string) (spispeech.Factory, bool) {
+	return lookupFactory(r, r.speechFactories, name)
+}
+
+// --- Realtime (optional multimodal duplex stream) ---
+
+func (r *Registry) RegisterRealtime(name string, meta StrategyMeta, factory spirealtime.Factory) error {
+	return registerFactory(r, DomainRealtime, r.realtimeFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterRealtime(name string, meta StrategyMeta, factory spirealtime.Factory) {
+	if err := r.RegisterRealtime(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) RealtimeFactory(name string) (spirealtime.Factory, bool) {
+	return lookupFactory(r, r.realtimeFactories, name)
+}
+
 // --- Notify Pusher & Waker ---
 
 func (r *Registry) RegisterNotifyPusher(name string, meta StrategyMeta, factory spinotify.PusherFactory) error {
@@ -290,4 +325,65 @@ func (r *Registry) MustRegisterMetrics(name string, meta StrategyMeta, factory s
 
 func (r *Registry) MetricsFactory(name string) (spiobs.MetricsExporterFactory, bool) {
 	return lookupFactory(r, r.metricsFactories, name)
+}
+
+// --- Gateway HTTP Extensions ---
+
+// RegisterHTTPExtension registers an optional HTTP extension plugin (such as
+// the built-in dev console or enterprise admin/debug routes).
+func (r *Registry) RegisterHTTPExtension(name string, factory HTTPExtensionFactory) error {
+	name = strings.TrimSpace(name)
+	if name == "" || factory == nil {
+		return fmt.Errorf("server: http extension name and factory are required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.httpExtensions[name]; exists {
+		return fmt.Errorf("server: http extension %q already registered", name)
+	}
+	r.httpExtensions[name] = factory
+	return nil
+}
+
+// MustRegisterHTTPExtension registers an HTTP extension plugin or panics on error.
+func (r *Registry) MustRegisterHTTPExtension(name string, factory HTTPExtensionFactory) {
+	if err := r.RegisterHTTPExtension(name, factory); err != nil {
+		panic(err)
+	}
+}
+
+// HTTPExtensions builds all active gateway HTTP extension routes for cfg.
+func (r *Registry) HTTPExtensions(cfg *Config) (map[string]http.Handler, error) {
+	if r == nil {
+		return nil, nil
+	}
+	r.mu.RLock()
+	names := make([]string, 0, len(r.httpExtensions))
+	for name := range r.httpExtensions {
+		names = append(names, name)
+	}
+	factories := make(map[string]HTTPExtensionFactory, len(r.httpExtensions))
+	for k, v := range r.httpExtensions {
+		factories[k] = v
+	}
+	r.mu.RUnlock()
+	if len(names) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]http.Handler)
+	for _, name := range names {
+		routes, err := factories[name](cfg)
+		if err != nil {
+			return nil, fmt.Errorf("http extension %q: %w", name, err)
+		}
+		for pattern, h := range routes {
+			if h != nil {
+				out[pattern] = h
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }

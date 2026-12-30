@@ -199,7 +199,8 @@ func (j *Janitor) sampleDepths(ctx context.Context) {
 
 // release 在停机时归还持有的租约，使其他 Janitor 立即接手。清理是可重复的，接手者从头再做一遍。
 func (j *Janitor) release(ctx context.Context) {
-	if j.lease == nil {
+	if j.lease == nil || j.Queue == nil {
+		j.lease = nil
 		return
 	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -213,6 +214,9 @@ func (j *Janitor) release(ctx context.Context) {
 // Step 认领并处理一个 Session；返回 false 表示无事可做。处理失败时保留租约，下一步重试。
 func (j *Janitor) Step(ctx context.Context) (bool, error) {
 	j.init()
+	if j.Queue == nil {
+		return false, nil
+	}
 	if j.lease == nil {
 		l, err := j.Queue.Claim(ctx, j.ID, j.LeaseTTL, workqueue.Pool{})
 		if errors.Is(err, workqueue.ErrEmpty) {
@@ -244,7 +248,7 @@ func (j *Janitor) Step(ctx context.Context) (bool, error) {
 }
 
 func (j *Janitor) renewLease(ctx context.Context) error {
-	if j.lease == nil || j.Clock == nil {
+	if j.lease == nil || j.Clock == nil || j.Queue == nil {
 		return nil
 	}
 	now := j.Clock.Now()
@@ -303,7 +307,7 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	}
 	endUser := st.Created.GetEndUser()
 	// 日志可能已在上次清扫中删除；删除记录不保留 EndUser，只能从尚存的真实索引行恢复。
-	if endUser == "" {
+	if endUser == "" && j.Index != nil {
 		entry, err := j.Index.LookupSession(ctx, sid)
 		if err != nil && !errors.Is(err, lifecycle.ErrNotFound) {
 			return err
@@ -319,8 +323,10 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
-	if err := j.WorkQueue.Remove(ctx, sid); err != nil {
-		return err
+	if j.WorkQueue != nil {
+		if err := j.WorkQueue.Remove(ctx, sid); err != nil {
+			return err
+		}
 	}
 	// 2. 请求曾执行过调用的设备清除本地记录（设备离线时上线后送达）。
 	if err := j.stage(ctx, "forget"); err != nil {
@@ -378,13 +384,15 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 		return err
 	}
 	// 保留归属到两遍清扫结束；此后崩溃重试由 Inbox 的离线逐 EndUser 路径恢复。
-	if endUser != "" {
+	if endUser != "" && j.Index != nil {
 		if err := j.Index.Delete(ctx, endUser, sid); err != nil {
 			return err
 		}
 	}
-	if err := j.Deletions.Complete(ctx, sid, j.Clock.Now()); err != nil {
-		return err
+	if j.Deletions != nil {
+		if err := j.Deletions.Complete(ctx, sid, j.Clock.Now()); err != nil {
+			return err
+		}
 	}
 	j.Logger.Info("session deleted")
 	return nil
@@ -392,6 +400,9 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 
 // forgetOnDevices 请求曾执行过该 Session 调用的设备清除本地记录。
 func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.State) error {
+	if j.Nodes == nil || j.Inbox == nil {
+		return nil
+	}
 	seen := map[string]bool{}
 	var nodes []string
 	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v2.Event) bool {

@@ -11,6 +11,9 @@ import (
 )
 
 func (j *Janitor) sweepEndUsers(ctx context.Context, now time.Time) (result error) {
+	if j.Deletions == nil {
+		return nil
+	}
 	barriers, err := j.Deletions.PendingEndUsers(ctx, 100)
 	if err != nil {
 		return err
@@ -58,14 +61,16 @@ func (j *Janitor) sweepEndUsers(ctx context.Context, now time.Time) (result erro
 
 func (j *Janitor) confirmEndUser(ctx context.Context, b *lifecycle.EndUserTombstone, now time.Time, grace time.Duration) error {
 	// 写入方可能已把索引落盘，却没能把该 ID 加进屏障；按 EndUser 再找一遍可恢复这一步。
-	ids, err := j.Index.IDsOf(ctx, b.BusinessLine, b.EndUser)
-	if err != nil {
-		return err
+	if j.Index != nil {
+		ids, err := j.Index.IDsOf(ctx, b.BusinessLine, b.EndUser)
+		if err != nil {
+			return err
+		}
+		if err := j.Deletions.AddEndUserSessions(ctx, b, ids); err != nil {
+			return err
+		}
 	}
-	if err := j.Deletions.AddEndUserSessions(ctx, b, ids); err != nil {
-		return err
-	}
-	b, err = j.Deletions.GetEndUser(ctx, b.BusinessLine, b.EndUser)
+	b, err := j.Deletions.GetEndUser(ctx, b.BusinessLine, b.EndUser)
 	if errors.Is(err, lifecycle.ErrNotFound) {
 		return nil // 其他 Janitor 已完成并清除了到期屏障
 	}

@@ -122,6 +122,12 @@ func (u *Usage) Add(o Usage) {
 	u.OutputAudio += o.OutputAudio
 }
 
+// Opener 抽象实时模型会话路由，解耦内核与具体 *Gateway 实现（可接入外部 spi/realtime.Provider）。
+type Opener interface {
+	Has(ref string) bool
+	Open(ctx context.Context, ref string, cfg Config) (Session, error)
+}
+
 // Gateway 按 "provider/model" 引用选择 Provider。
 type Gateway struct {
 	mu        sync.RWMutex

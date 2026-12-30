@@ -193,8 +193,11 @@ func NewWithExporter(logger *slog.Logger, exp *Exporter) *Tracer {
 }
 
 // NewWithSpanExporter 构造输出到任意 spi/observability.SpanExporter 的 Tracer。
-// 若传入的 exp 同时包装了内置 *Exporter，也会透明复用。
+// 若传入的 exp 同时是内置 *Exporter，直接走零拷贝快速路径保留全部 OTLP 属性。
 func NewWithSpanExporter(logger *slog.Logger, exp spiobs.SpanExporter) *Tracer {
+	if raw, ok := exp.(*Exporter); ok {
+		return &Tracer{logger: logger, exporter: raw}
+	}
 	return &Tracer{logger: logger, spiExporter: exp}
 }
 

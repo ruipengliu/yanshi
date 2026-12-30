@@ -214,8 +214,7 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	}, peerHTTPLiveBusFactory)
 
 	// Blob strategies
-	reg.MustRegisterStrategy(server.DomainBlob, server.StrategyMeta{
-		Name: "fs",
+	reg.MustRegisterBlob("fs", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: false, EncryptedTransit: false}, nil
 		},
@@ -223,9 +222,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			var cfg FSBlobConfig
 			return raw.Decode(&cfg)
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainBlob, server.StrategyMeta{
-		Name: "s3",
+	}, fsBlobFactory)
+	reg.MustRegisterBlob("s3", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg S3BlobConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -253,17 +251,15 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, s3BlobFactory)
 
 	// Sandbox strategies
-	reg.MustRegisterStrategy(server.DomainSandbox, server.StrategyMeta{
-		Name: "none",
+	reg.MustRegisterSandbox("none", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{IsolatedSandbox: false}, nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainSandbox, server.StrategyMeta{
-		Name: "docker",
+	}, noneSandboxFactory)
+	reg.MustRegisterSandbox("docker", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{IsolatedSandbox: false}, nil
 		},
@@ -271,9 +267,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			var cfg DockerSandboxConfig
 			return raw.Decode(&cfg)
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainSandbox, server.StrategyMeta{
-		Name: "k8s",
+	}, dockerSandboxFactory)
+	reg.MustRegisterSandbox("k8s", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg K8sSandboxConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -291,9 +286,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainSandbox, server.StrategyMeta{
-		Name: "http",
+	}, k8sSandboxFactory)
+	reg.MustRegisterSandbox("http", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg HTTPSandboxConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -331,9 +325,9 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, httpSandboxFactory)
 
-	// Auth strategies
+	// Auth strategies (built-in none / jwt participate in atomic businesslines hot-reload)
 	reg.MustRegisterStrategy(server.DomainAuth, server.StrategyMeta{
 		Name: "none",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
@@ -356,14 +350,12 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	})
 
 	// KMS strategies
-	reg.MustRegisterStrategy(server.DomainKMS, server.StrategyMeta{
-		Name: "dev-ephemeral",
+	reg.MustRegisterKMS("dev-ephemeral", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{ControlledKeys: false}, nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainKMS, server.StrategyMeta{
-		Name: "pem-files",
+	}, devEphemeralKMSFactory)
+	reg.MustRegisterKMS("pem-files", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg PEMKMSConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -376,21 +368,19 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			var cfg PEMKMSConfig
 			return raw.Decode(&cfg)
 		},
-	})
+	}, pemFilesKMSFactory)
 
 	// Secrets strategies
-	reg.MustRegisterStrategy(server.DomainSecrets, server.StrategyMeta{Name: "dev"})
-	reg.MustRegisterStrategy(server.DomainSecrets, server.StrategyMeta{
-		Name: "file-env",
+	reg.MustRegisterSecrets("dev", server.StrategyMeta{}, devSecretsFactory)
+	reg.MustRegisterSecrets("file-env", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg FileEnvSecretsConfig
 			return raw.Decode(&cfg)
 		},
-	})
+	}, fileEnvSecretsFactory)
 
 	// Moderation strategies
-	reg.MustRegisterStrategy(server.DomainModeration, server.StrategyMeta{
-		Name: "none",
+	reg.MustRegisterModeration("none", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg ModerationNoneConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -402,9 +392,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			var cfg ModerationNoneConfig
 			return raw.Decode(&cfg)
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainModeration, server.StrategyMeta{
-		Name: "mock",
+	}, noneModerationFactory)
+	reg.MustRegisterModeration("mock", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Moderated: false}, nil
 		},
@@ -418,9 +407,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainModeration, server.StrategyMeta{
-		Name: "http",
+	}, mockModerationFactory)
+	reg.MustRegisterModeration("http", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Moderated: true, EncryptedTransit: true}, nil
 		},
@@ -447,9 +435,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainModeration, server.StrategyMeta{
-		Name: "failover",
+	}, httpModerationFactory)
+	reg.MustRegisterModeration("failover", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg ModerationFailoverConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -502,12 +489,11 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, failoverModerationFactory(reg))
 
 	// Disclosure strategies
-	reg.MustRegisterStrategy(server.DomainDisclosure, server.StrategyMeta{Name: "none"})
-	reg.MustRegisterStrategy(server.DomainDisclosure, server.StrategyMeta{
-		Name: "http",
+	reg.MustRegisterDisclosure("none", server.StrategyMeta{}, noneDisclosureFactory)
+	reg.MustRegisterDisclosure("http", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg DisclosureHTTPConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -527,12 +513,11 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, httpDisclosureFactory)
 
 	// Relay strategies
-	reg.MustRegisterStrategy(server.DomainRelay, server.StrategyMeta{Name: "deny-all"})
-	reg.MustRegisterStrategy(server.DomainRelay, server.StrategyMeta{
-		Name: "static",
+	reg.MustRegisterRelay("deny-all", server.StrategyMeta{}, denyAllRelayFactory)
+	reg.MustRegisterRelay("static", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg RelayStaticConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -546,9 +531,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainRelay, server.StrategyMeta{
-		Name: "http",
+	}, staticRelayFactory)
+	reg.MustRegisterRelay("http", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg RelayHTTPConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -566,11 +550,10 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, httpRelayFactory)
 
 	// RateLimit strategies
-	reg.MustRegisterStrategy(server.DomainRateLimit, server.StrategyMeta{
-		Name: "memory",
+	reg.MustRegisterRateLimit("memory", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg MemoryRateLimitConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -584,9 +567,9 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, memoryRateLimitFactory)
 
-	// Admission strategies
+	// Admission strategies (built-in queue reads live workqueue.Stats directly)
 	reg.MustRegisterStrategy(server.DomainAdmission, server.StrategyMeta{
 		Name: "queue",
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
@@ -621,7 +604,7 @@ func registerBuiltinStrategies(reg *server.Registry) {
 		},
 	})
 
-	// Model strategies
+	// Model strategies (built-in model gateway participates in atomic providers hot-reload)
 	reg.MustRegisterStrategy(server.DomainModel, server.StrategyMeta{
 		Name: "builtin",
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
@@ -642,10 +625,16 @@ func registerBuiltinStrategies(reg *server.Registry) {
 		},
 	})
 
+	// Speech strategies (optional ASR/TTS; unconfigured or "none" returns HTTP 501)
+	reg.MustRegisterSpeech("none", server.StrategyMeta{}, noneSpeechFactory)
+
+	// Realtime multimodal stream strategies (optional; "none" disables realtime sessions)
+	reg.MustRegisterRealtime("none", server.StrategyMeta{}, noneRealtimeFactory)
+
 	// Notify strategies
-	reg.MustRegisterStrategy(server.DomainNotifyPusher, server.StrategyMeta{Name: "log"})
-	reg.MustRegisterStrategy(server.DomainNotifyPusher, server.StrategyMeta{
-		Name: "webhook",
+	reg.MustRegisterNotifyPusher("none", server.StrategyMeta{}, nonePusherFactory)
+	reg.MustRegisterNotifyPusher("log", server.StrategyMeta{}, logPusherFactory)
+	reg.MustRegisterNotifyPusher("webhook", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg WebhookNotifyConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -653,10 +642,9 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return validateWebhookConfig(cfg, "YANSHI_PUSH_WEBHOOK_SECRET", prod)
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainNotifyWaker, server.StrategyMeta{Name: "none"})
-	reg.MustRegisterStrategy(server.DomainNotifyWaker, server.StrategyMeta{
-		Name: "webhook",
+	}, webhookPusherFactory)
+	reg.MustRegisterNotifyWaker("none", server.StrategyMeta{}, noneWakerFactory)
+	reg.MustRegisterNotifyWaker("webhook", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg WebhookNotifyConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -664,20 +652,19 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return validateWebhookConfig(cfg, "YANSHI_WAKE_WEBHOOK_SECRET", prod)
 		},
-	})
+	}, webhookWakerFactory)
 
 	// Observability strategies
-	reg.MustRegisterStrategy(server.DomainLogging, server.StrategyMeta{Name: "slog-text"})
-	reg.MustRegisterStrategy(server.DomainLogging, server.StrategyMeta{Name: "slog-json"})
-	reg.MustRegisterStrategy(server.DomainTracing, server.StrategyMeta{Name: "noop"})
-	reg.MustRegisterStrategy(server.DomainTracing, server.StrategyMeta{
-		Name: "otlp-http",
+	reg.MustRegisterLogging("slog-text", server.StrategyMeta{}, slogTextFactory)
+	reg.MustRegisterLogging("slog-json", server.StrategyMeta{}, slogJSONFactory)
+	reg.MustRegisterTracing("noop", server.StrategyMeta{}, noopTracingFactory)
+	reg.MustRegisterTracing("otlp-http", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg OTLPTracingConfig
 			return raw.Decode(&cfg)
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainMetrics, server.StrategyMeta{Name: "prometheus-http"})
+	}, otlpHTTPTracingFactory)
+	reg.MustRegisterMetrics("prometheus-http", server.StrategyMeta{}, prometheusMetricsFactory)
 }
 
 func validateWebhookConfig(cfg WebhookNotifyConfig, defaultSecretEnv string, prod spi.ProductionMode) error {

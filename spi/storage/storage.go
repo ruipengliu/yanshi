@@ -35,6 +35,8 @@ var (
 	ErrClaimMissing   = spi.NewError("storage_claim_missing", "storage: active claim required", nil)
 	ErrReplayConflict = spi.NewError("storage_replay_conflict", "storage: replay conflict", nil)
 	ErrEpoch          = spi.NewError("storage_outbox_epoch_changed", "storage: outbox epoch changed", nil)
+	ErrNotReady       = spi.NewError("storage_index_not_ready", "storage: derived index not ready", nil)
+	ErrGap            = spi.NewError("storage_index_gap", "storage: non-contiguous derived index backfill", nil)
 	ErrUnsupported    = spi.NewError("storage_unsupported", "storage: operation unsupported by backend", nil)
 )
 

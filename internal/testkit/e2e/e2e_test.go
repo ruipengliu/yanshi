@@ -23,6 +23,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
+	sandboxdocker "github.com/ruipengliu/yanshi/internal/extensions/sandbox/docker"
 	"github.com/ruipengliu/yanshi/internal/gateway"
 	"github.com/ruipengliu/yanshi/internal/gateway/call/calltask"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -40,7 +41,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-	sandboxdocker "github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"

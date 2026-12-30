@@ -10,5 +10,6 @@ func RegisterAll(reg *server.Registry) {
 	reg.MustRegisterProfile(LocalProfile())
 	reg.MustRegisterProfile(SelfHostProfile())
 	reg.MustRegisterConfigSource("file", FileSourceFactory)
+	reg.MustRegisterHTTPExtension("console", devConsoleExtension)
 	registerBuiltinStrategies(reg)
 }

@@ -8,6 +8,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -24,8 +25,10 @@ import (
 	spiobs "github.com/ruipengliu/yanshi/spi/observability"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
+	spirealtime "github.com/ruipengliu/yanshi/spi/realtime"
 	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
+	spispeech "github.com/ruipengliu/yanshi/spi/speech"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -47,6 +50,8 @@ const (
 	DomainRateLimit    Domain = "ratelimit"
 	DomainAdmission    Domain = "admission"
 	DomainModel        Domain = "model"
+	DomainSpeech       Domain = "speech"
+	DomainRealtime     Domain = "realtime"
 	DomainNotifyPusher Domain = "notify.pusher"
 	DomainNotifyWaker  Domain = "notify.waker"
 	DomainLogging      Domain = "observability.logging"
@@ -72,6 +77,11 @@ type Profile struct {
 	Validate    func(cfg *Config, caps ResolvedCapabilities) error
 }
 
+// HTTPExtensionFactory constructs optional HTTP routes mounted on the gateway
+// mux (for example, the built-in dev /console UI or custom company debug/admin
+// handlers). Returning (nil, nil) indicates the extension is inactive for cfg.
+type HTTPExtensionFactory func(cfg *Config) (map[string]http.Handler, error)
+
 // Registry holds all registered deployment Profiles, dynamic configuration
 // sources, and strategy providers for a Yanshi binary.
 type Registry struct {
@@ -93,11 +103,14 @@ type Registry struct {
 	rateLimitFactories  map[string]spiratelimit.Factory
 	admissionFactories  map[string]spipolicy.AdmissionFactory
 	modelFactories      map[string]spimodel.Factory
+	speechFactories     map[string]spispeech.Factory
+	realtimeFactories   map[string]spirealtime.Factory
 	notifyPusherFactory map[string]spinotify.PusherFactory
 	notifyWakerFactory  map[string]spinotify.WakerFactory
 	loggingFactories    map[string]spiobs.LogHandlerFactory
 	tracingFactories    map[string]spiobs.SpanExporterFactory
 	metricsFactories    map[string]spiobs.MetricsExporterFactory
+	httpExtensions      map[string]HTTPExtensionFactory
 }
 
 // NewRegistry creates an empty Registry ready for built-in and custom registrations.
@@ -120,11 +133,14 @@ func NewRegistry() *Registry {
 		rateLimitFactories:  make(map[string]spiratelimit.Factory),
 		admissionFactories:  make(map[string]spipolicy.AdmissionFactory),
 		modelFactories:      make(map[string]spimodel.Factory),
+		speechFactories:     make(map[string]spispeech.Factory),
+		realtimeFactories:   make(map[string]spirealtime.Factory),
 		notifyPusherFactory: make(map[string]spinotify.PusherFactory),
 		notifyWakerFactory:  make(map[string]spinotify.WakerFactory),
 		loggingFactories:    make(map[string]spiobs.LogHandlerFactory),
 		tracingFactories:    make(map[string]spiobs.SpanExporterFactory),
 		metricsFactories:    make(map[string]spiobs.MetricsExporterFactory),
+		httpExtensions:      make(map[string]HTTPExtensionFactory),
 	}
 }
 

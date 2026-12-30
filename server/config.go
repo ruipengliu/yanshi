@@ -33,17 +33,27 @@ type Config struct {
 	Strategies StrategiesConfig `yaml:"strategies"`
 }
 
-// RuntimeConfig holds process-scoped networking, worker pool, and debug settings.
+// RuntimeConfig holds process-scoped networking, worker pool, feature toggles, and debug settings.
 type RuntimeConfig struct {
-	Addr              string        `yaml:"addr"`
-	PeerAddr          string        `yaml:"peer_addr"`
-	PeerAdvertise     string        `yaml:"peer_advertise"`
-	DrainTimeout      string        `yaml:"drain_timeout"`
-	LeaseTTL          string        `yaml:"lease_ttl"`
-	UsageRetention    string        `yaml:"usage_retention"`
-	CallPlaybackGrace string        `yaml:"call_playback_grace"`
-	Workers           WorkersConfig `yaml:"workers"`
-	Debug             DebugConfig   `yaml:"debug"`
+	Addr              string         `yaml:"addr"`
+	PeerAddr          string         `yaml:"peer_addr"`
+	PeerAdvertise     string         `yaml:"peer_advertise"`
+	DrainTimeout      string         `yaml:"drain_timeout"`
+	LeaseTTL          string         `yaml:"lease_ttl"`
+	UsageRetention    string         `yaml:"usage_retention"`
+	CallPlaybackGrace string         `yaml:"call_playback_grace"`
+	Workers           WorkersConfig  `yaml:"workers"`
+	Features          FeaturesConfig `yaml:"features"`
+	Debug             DebugConfig    `yaml:"debug"`
+}
+
+// FeaturesConfig toggles optional product-layer kernel/gateway capabilities.
+// Unset booleans default to enabled for backward compatibility; cloud deployments
+// that outsource scheduling or realtime media can set them to false so endpoints
+// return HTTP 501 Not Implemented cleanly.
+type FeaturesConfig struct {
+	Schedules *bool `yaml:"schedules"`
+	Realtime  *bool `yaml:"realtime"`
 }
 
 // WorkersConfig configures worker concurrency and pool partitioning.
@@ -103,6 +113,8 @@ type StrategiesConfig struct {
 	RateLimit     StrategySpec        `yaml:"ratelimit"`
 	Admission     StrategySpec        `yaml:"admission"`
 	Model         StrategySpec        `yaml:"model"`
+	Speech        StrategySpec        `yaml:"speech"`
+	Realtime      StrategySpec        `yaml:"realtime"`
 	Adapters      AdaptersConfig      `yaml:"adapters"`
 	Notify        NotifyConfig        `yaml:"notify"`
 	Observability ObservabilityConfig `yaml:"observability"`
@@ -327,6 +339,14 @@ func mergeRuntime(base, over RuntimeConfig) RuntimeConfig {
 		v := *over.Workers.SandboxControllers
 		out.Workers.SandboxControllers = &v
 	}
+	if over.Features.Schedules != nil {
+		v := *over.Features.Schedules
+		out.Features.Schedules = &v
+	}
+	if over.Features.Realtime != nil {
+		v := *over.Features.Realtime
+		out.Features.Realtime = &v
+	}
 	if over.Debug.Console != nil {
 		v := *over.Debug.Console
 		out.Debug.Console = &v
@@ -344,6 +364,16 @@ func mergeRuntime(base, over RuntimeConfig) RuntimeConfig {
 		out.Debug.Trace = &v
 	}
 	return out
+}
+
+// SchedulesEnabled reports whether built-in session schedules are enabled (default true).
+func (c *Config) SchedulesEnabled() bool {
+	return c == nil || c.Runtime.Features.Schedules == nil || *c.Runtime.Features.Schedules
+}
+
+// RealtimeEnabled reports whether realtime duplex calls are enabled (default true unless explicitly disabled).
+func (c *Config) RealtimeEnabled() bool {
+	return c == nil || c.Runtime.Features.Realtime == nil || *c.Runtime.Features.Realtime
 }
 
 func mergeSourceSpec(base, over SourceSpec) SourceSpec {
@@ -406,6 +436,8 @@ func mergeStrategies(base, over StrategiesConfig) StrategiesConfig {
 	out.RateLimit = mergeStrategySpec(base.RateLimit, over.RateLimit)
 	out.Admission = mergeStrategySpec(base.Admission, over.Admission)
 	out.Model = mergeStrategySpec(base.Model, over.Model)
+	out.Speech = mergeStrategySpec(base.Speech, over.Speech)
+	out.Realtime = mergeStrategySpec(base.Realtime, over.Realtime)
 	out.Adapters = mergeAdapters(base.Adapters, over.Adapters)
 	out.Notify.Pusher = mergeStrategySpec(base.Notify.Pusher, over.Notify.Pusher)
 	out.Notify.Waker = mergeStrategySpec(base.Notify.Waker, over.Notify.Waker)

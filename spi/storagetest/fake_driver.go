@@ -117,21 +117,36 @@ type FakeBackend struct {
 	bus      eventbus.Bus
 	claims   *fakeClaimStore
 
-	mu          sync.Mutex
-	sessionMu   map[string]*sync.Mutex
-	logs        map[string][]*v2.Event
-	logWaiters  map[string][]chan struct{}
-	queue       map[string]*fakeQueueItem
-	nextSeq     uint64
-	nextToken   uint64
-	deletedSess map[string]bool
-	deletedEU   map[string]bool
-	outbox      []fakeOutboxRow
-	outboxEpoch int64
-	outboxRowID int64
-	effects     map[string]storage.EffectRecord
-	proposals   map[string]storage.ProposalRecord
-	fencedSlots map[int]bool
+	mu                 sync.Mutex
+	sessionMu          map[string]*sync.Mutex
+	logs               map[string][]*v2.Event
+	logWaiters         map[string][]chan struct{}
+	queue              map[string]*fakeQueueItem
+	nextSeq            uint64
+	nextToken          uint64
+	deletedSess        map[string]bool
+	deletedEU          map[string]bool
+	outbox             []fakeOutboxRow
+	outboxEpoch        int64
+	outboxRowID        int64
+	effects            map[string]storage.EffectRecord
+	effectBlobs        map[string]storage.EffectBlob
+	proposals          map[string]storage.ProposalRecord
+	fencedSlots        map[int]bool
+	sessions           map[string]storage.SessionRecord
+	artifacts          map[string]storage.ArtifactMeta
+	snapshots          map[string]*v2.SessionSnapshot
+	tombstones         map[string]storage.SessionTombstone
+	confirmedCreations map[string]bool
+	delRequests        map[string]storage.DeletionRequest
+	euTombstones       map[string]storage.EndUserTombstone
+	janitorQueue       *fakeQueue
+	sandboxQueue       *fakeQueue
+	inputState         map[string]storage.InputIndexState
+	inputRows          map[string][]storage.InputAcceptance
+	interWatermark     map[string]uint64
+	interRows          map[string]map[string]storage.InteractionRecord
+	interRuns          map[string]map[string]string
 }
 
 type fakeQueueItem struct {
@@ -163,20 +178,35 @@ func newFakeBackend(p *FakeProvider, opts storage.OpenOptions) *FakeBackend {
 		nowFn = time.Now
 	}
 	return &FakeBackend{
-		provider:    p,
-		nowFn:       nowFn,
-		bus:         bus,
-		claims:      newFakeClaimStore(),
-		sessionMu:   make(map[string]*sync.Mutex),
-		logs:        make(map[string][]*v2.Event),
-		logWaiters:  make(map[string][]chan struct{}),
-		queue:       make(map[string]*fakeQueueItem),
-		deletedSess: make(map[string]bool),
-		deletedEU:   make(map[string]bool),
-		outboxEpoch: 1,
-		effects:     make(map[string]storage.EffectRecord),
-		proposals:   make(map[string]storage.ProposalRecord),
-		fencedSlots: make(map[int]bool),
+		provider:           p,
+		nowFn:              nowFn,
+		bus:                bus,
+		claims:             newFakeClaimStore(),
+		sessionMu:          make(map[string]*sync.Mutex),
+		logs:               make(map[string][]*v2.Event),
+		logWaiters:         make(map[string][]chan struct{}),
+		queue:              make(map[string]*fakeQueueItem),
+		deletedSess:        make(map[string]bool),
+		deletedEU:          make(map[string]bool),
+		outboxEpoch:        1,
+		effects:            make(map[string]storage.EffectRecord),
+		effectBlobs:        make(map[string]storage.EffectBlob),
+		proposals:          make(map[string]storage.ProposalRecord),
+		fencedSlots:        make(map[int]bool),
+		sessions:           make(map[string]storage.SessionRecord),
+		artifacts:          make(map[string]storage.ArtifactMeta),
+		snapshots:          make(map[string]*v2.SessionSnapshot),
+		tombstones:         make(map[string]storage.SessionTombstone),
+		confirmedCreations: make(map[string]bool),
+		delRequests:        make(map[string]storage.DeletionRequest),
+		euTombstones:       make(map[string]storage.EndUserTombstone),
+		janitorQueue:       newFakeQueue(nowFn),
+		sandboxQueue:       newFakeQueue(nowFn),
+		inputState:         make(map[string]storage.InputIndexState),
+		inputRows:          make(map[string][]storage.InputAcceptance),
+		interWatermark:     make(map[string]uint64),
+		interRows:          make(map[string]map[string]storage.InteractionRecord),
+		interRuns:          make(map[string]map[string]string),
 	}
 }
 
@@ -197,15 +227,22 @@ func (b *FakeBackend) CheckHealth(_ context.Context, _ map[spi.Role]bool) storag
 
 func (b *FakeBackend) CoreStores() storage.CoreStores {
 	return storage.CoreStores{
-		Log:        b,
-		Waking:     b,
-		Queue:      b,
-		Deletions:  b,
-		Outbox:     fakeOutbox{b},
-		Effects:    b,
-		SessionTx:  b,
-		ShardFence: b,
-		Claims:     b.claims,
+		Log:          b,
+		Waking:       b,
+		Queue:        b,
+		Deletions:    b,
+		Outbox:       fakeOutbox{b},
+		Effects:      b,
+		SessionTx:    b,
+		Index:        fakeSessionIndex{b},
+		ArtifactMeta: fakeArtifactMeta{b},
+		InputIndex:   fakeInputIndex{b},
+		Interactions: fakeInteractionIndex{b},
+		Snapshots:    fakeSnapshots{b},
+		JanitorQueue: b.janitorQueue,
+		SandboxQueue: b.sandboxQueue,
+		ShardFence:   b,
+		Claims:       b.claims,
 	}
 }
 
@@ -253,6 +290,12 @@ func (b *FakeBackend) appendLocked(scope storage.Scope, expectedSeq uint64, enve
 		cur = append(cur, ev)
 	}
 	b.logs[scope.SessionID] = cur
+	if expectedSeq <= b.inputState[scope.SessionID].IndexedThroughSeq {
+		_ = b.indexInputLocked(scope.SessionID, expectedSeq, events)
+	}
+	if expectedSeq <= b.interWatermark[scope.SessionID] {
+		_ = b.indexInteractionsLocked(scope.SessionID, expectedSeq, events)
+	}
 	for _, env := range envelopes {
 		b.outboxRowID++
 		b.outbox = append(b.outbox, fakeOutboxRow{rowID: b.outboxRowID, envelope: env})
@@ -560,6 +603,13 @@ func (b *FakeBackend) MarkDeleted(ctx context.Context, sessionID, businessLine, 
 	b.mu.Lock()
 	if !b.deletedSess[sessionID] {
 		b.deletedSess[sessionID] = true
+		b.tombstones[sessionID] = storage.SessionTombstone{
+			SessionID:    sessionID,
+			BusinessLine: businessLine,
+			Reason:       reason,
+			RequestID:    requestID,
+			RequestedAt:  b.nowFn(),
+		}
 		b.outboxRowID++
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:0:session_deleted", len(sessionID), sessionID)))
 		b.outbox = append(b.outbox, fakeOutboxRow{
@@ -591,12 +641,21 @@ func (b *FakeBackend) Deleted(ctx context.Context, sessionID string) (bool, erro
 	return b.deletedSess[sessionID], nil
 }
 
-func (b *FakeBackend) MarkEndUserDeleted(ctx context.Context, businessLine, endUser, _, _ string) error {
+func (b *FakeBackend) MarkEndUserDeleted(ctx context.Context, businessLine, endUser, _, requestID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	b.mu.Lock()
-	b.deletedEU[b.euKey(businessLine, endUser)] = true
+	k := b.euKey(businessLine, endUser)
+	b.deletedEU[k] = true
+	if _, exists := b.euTombstones[k]; !exists {
+		b.euTombstones[k] = storage.EndUserTombstone{
+			BusinessLine: businessLine,
+			EndUser:      endUser,
+			RequestID:    requestID,
+			RequestedAt:  b.nowFn(),
+		}
+	}
 	b.mu.Unlock()
 	if b.bus != nil && endUser != "" {
 		_ = b.bus.Publish(ctx, eventbus.TopicAuthority, "eu:"+endUser)
@@ -716,6 +775,11 @@ func (b *FakeBackend) DeleteSession(ctx context.Context, sessionID string) error
 	for k := range b.effects {
 		if strings.HasPrefix(k, sessionID+"\x00") {
 			delete(b.effects, k)
+		}
+	}
+	for k := range b.effectBlobs {
+		if strings.HasPrefix(k, sessionID+"\x00") {
+			delete(b.effectBlobs, k)
 		}
 	}
 	for k := range b.proposals {
@@ -838,6 +902,7 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 	}
 	origLog := slices.Clone(b.logs[scope.SessionID])
 	origEffects := maps.Clone(b.effects)
+	origEffectBlobs := cloneEffectBlobMap(b.effectBlobs)
 	origProposals := maps.Clone(b.proposals)
 	origOutbox := slices.Clone(b.outbox)
 	b.mu.Unlock()
@@ -857,6 +922,7 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 		b.mu.Lock()
 		b.logs[scope.SessionID] = origLog
 		b.effects = origEffects
+		b.effectBlobs = origEffectBlobs
 		b.proposals = origProposals
 		b.outbox = origOutbox
 		b.mu.Unlock()

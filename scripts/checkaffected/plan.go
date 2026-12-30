@@ -62,7 +62,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			allNonDoc = true
 			p.needLintGo = true
 			p.needDocker = true
-			testOnlyChanged[prefix+"internal/kernel/sandbox/docker"] = true
+			testOnlyChanged[prefix+"internal/extensions/sandbox/docker"] = true
 		case strings.HasPrefix(f, "sdk/python/"):
 			allNonDoc = true
 			p.needLintGo = true
@@ -194,7 +194,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 	if p.e2eFull || active[prefix+"internal/kernel/artifact/s3blob"] || active[prefix+"internal/kernel/artifact"] || active[prefix+"internal/kernel/wiring"] {
 		p.needS3 = true
 	}
-	if p.e2eFull || active[prefix+"internal/kernel/sandbox"] || active[prefix+"internal/kernel/sandbox/docker"] {
+	if p.e2eFull || active[prefix+"internal/kernel/sandbox"] || active[prefix+"internal/extensions/sandbox/docker"] {
 		p.needDocker = true
 	}
 	if p.needWeb || p.e2eFull {
@@ -250,11 +250,11 @@ func prioritizeLongPkgs(pkgs []string) []string {
 		"./cmd/yanshi",
 		"./internal/kernel/workqueue/pgqueue",
 		"./internal/gateway/httpapi",
-		"./internal/kernel/sandbox/docker",
+		"./internal/extensions/sandbox/docker",
 		"./internal/platform/pg",
 		"./internal/kernel/effect",
 		"./internal/kernel/effect/pgeffect",
-		"./internal/kernel/sandbox/k8s",
+		"./internal/extensions/sandbox/k8s",
 		"./sdk/nodesdk",
 	}
 	present := make(map[string]bool, len(order))

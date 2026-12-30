@@ -66,6 +66,11 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("OutboxWatermarkAndEpochRotation", func(t *testing.T) { testOutboxAndEpoch(t, factory) })
 	t.Run("ShardSlotFencing", func(t *testing.T) { testShardSlotFencing(t, factory) })
 	t.Run("A2AClaimStoreInvariants", func(t *testing.T) { testClaimStore(t, factory) })
+	t.Run("SessionIndexAndRetention", func(t *testing.T) { testSessionIndex(t, factory) })
+	t.Run("ArtifactMetaAndBlocking", func(t *testing.T) { testArtifactMeta(t, factory) })
+	t.Run("SnapshotCacheMonotonicity", func(t *testing.T) { testSnapshotCache(t, factory) })
+	t.Run("DeletionLifecycleAndEndUser", func(t *testing.T) { testDeletionLifecycle(t, factory) })
+	t.Run("EffectLedgerBlobs", func(t *testing.T) { testEffectLedgerBlobs(t, factory) })
 }
 
 func (h Harness) now() time.Time {

@@ -276,7 +276,7 @@ func (g *Gateway) settleStream(ctx context.Context, row modelstream.Record) erro
 	if row.Usage == nil {
 		return nil
 	}
-	if g.Meter == nil || g.Meter.Store == nil {
+	if !g.Meter.Active() {
 		return ErrStreamControl
 	}
 	if err := g.Meter.RecordManaged(ctx, row.SessionID, *row.Usage); err != nil {

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
+	sandboxdocker "github.com/ruipengliu/yanshi/internal/extensions/sandbox/docker"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-	sandboxdocker "github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
 	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )

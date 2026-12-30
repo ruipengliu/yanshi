@@ -808,9 +808,23 @@ func TestCompanyCloudFull12DomainEndToEnd(t *testing.T) {
 		t.Fatalf("expected 401 for bad token, got %d", resp.StatusCode)
 	}
 
-	// 4. company-sso dynamic TenantDirectory blocks disallowed route group ("grants") with 403 for user token
+	// 4. company-sso dynamic TenantDirectory blocks disallowed route group ("grants") with 403 for user token,
+	// while authorized service tokens receive 501 Not Implemented for optional stores omitted by company-db (zero silent memory fallback).
 	if resp, _ := doReq(http.MethodGet, "/v2/grants", "corp-user-alice", ""); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for disallowed route group grants, got %d", resp.StatusCode)
+	}
+	for _, opt := range []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/v2/grants?end_user=alice", ""},
+		{http.MethodPut, "/v2/end_users/alice/tier", `{"tier":"pro"}`},
+		{http.MethodPut, "/v2/end_users/alice/consents/memory", ""},
+		{http.MethodPost, "/v2/revocations", `{"end_user":"alice","kind":"ext.mem","id":"m1","min_valid_epoch":1}`},
+		{http.MethodGet, "/v2/usage", ""},
+	} {
+		if resp, b := doReq(opt.method, opt.path, "corp-service-acme", opt.body); resp.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("expected 501 Not Implemented for unconfigured optional endpoint %s %s, got %d body=%s", opt.method, opt.path, resp.StatusCode, b)
+		}
 	}
 
 	// 5. company-vault supplies OutboxKeys so service token can discover outbox v2 partitions

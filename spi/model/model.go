@@ -1,16 +1,24 @@
-// Package model defines the public model-gateway, speech, pricing, and quota
-// SPIs for Yanshi. Company-cloud deployments can replace model routing,
-// authentication, rate limiting, and billing with a unified enterprise LLM gateway.
+// Package model defines the public LLM inference, neutral usage-reporting, and
+// external quota-checking SPIs for Yanshi.
+//
+// Company-cloud deployments can plug in a unified enterprise LLM gateway along
+// with external QuotaChecker and UsageReporter callbacks, bypassing Yanshi's
+// built-in local PriceList and Tier tables completely.
 package model
 
 import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/spi"
 )
+
+// ErrQuotaExceeded indicates an external QuotaChecker rejected the request
+// because the tenant exhausted its spend or usage allowance (mapped to HTTP 429).
+var ErrQuotaExceeded = spi.NewError("quota_exceeded", "model: tenant quota exceeded", nil)
 
 // Role identifies the speaker of a chat message.
 type Role string
@@ -82,19 +90,33 @@ type Provider interface {
 	Generate(ctx context.Context, req *Request, onDelta func(Delta)) (*Response, error)
 }
 
-// SpeechProvider abstracts ASR transcription and TTS synthesis.
-type SpeechProvider interface {
-	Transcribe(ctx context.Context, audio []byte, mimeType, language string) (string, error)
-	Synthesize(ctx context.Context, text, voice, format string) ([]byte, string, error)
+// UsageRecord carries raw vendor-neutral metering facts emitted after model,
+// sandbox, realtime call, or loop invocations (no local currency conversion
+// or PriceList required).
+type UsageRecord struct {
+	ID                string
+	IdempotencyKey    string
+	Tenant            spi.TenantContext
+	Kind              string // "model" | "sandbox" | "call" | "speech" | "loop"
+	Model             string
+	TargetID          string
+	InputTokens       uint64
+	CachedInputTokens uint64
+	OutputTokens      uint64
+	SandboxMillis     uint64
+	At                time.Time
 }
 
-// PricingSource computes micro-unit cost for model usage under a tenant context.
-type PricingSource interface {
-	ModelCost(tenant spi.TenantContext, model string, u *v2.Usage) (int64, bool)
+// UsageReporter forwards raw metering facts to an external billing or metering
+// platform without requiring local PriceList or Usage tables.
+type UsageReporter interface {
+	ReportUsage(ctx context.Context, rec UsageRecord) error
 }
 
-// QuotaStore enforces per-tenant spend or usage quotas.
-type QuotaStore interface {
+// QuotaChecker performs pre-admission tenant quota checks against an external
+// billing or quota service. Returning ErrQuotaExceeded maps to HTTP 429; any
+// other non-nil error fails closed.
+type QuotaChecker interface {
 	CheckQuota(ctx context.Context, tenant spi.TenantContext) error
 }
 
@@ -106,11 +128,10 @@ type BuildOptions struct {
 
 // Result bundles model-gateway capabilities returned by a Factory.
 type Result struct {
-	Provider Provider
-	Speech   SpeechProvider
-	Pricing  PricingSource
-	Quotas   QuotaStore
-	Close    func(context.Context) error
+	Provider      Provider
+	UsageReporter UsageReporter
+	Quotas        QuotaChecker
+	Close         func(context.Context) error
 }
 
 // Factory constructs a model-gateway strategy from YAML v2 strategies.model configuration.

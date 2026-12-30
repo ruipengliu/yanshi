@@ -102,8 +102,8 @@ lint: lint-go web-deps
 	cd sdk/web && pnpm lint
 
 # 全量种子由确定性调度推进。另以 -race 并行运行确定性用例，检查不同 World 是否共享可变状态。
-LPT_RACE_PKGS := ./internal/testkit/e2e ./internal/kernel/wiring ./cmd/yanshi ./internal/gateway/httpapi ./internal/kernel/sandbox/docker ./internal/platform/pg ./internal/kernel/effect ./internal/kernel/effect/pgeffect ./internal/kernel/sandbox/k8s ./sdk/nodesdk
-RACE_SKIP_REGEX := ^github\.com/ruipengliu/yanshi/(cmd/yanshi|sdk/nodesdk|internal/testkit/(sim|e2e)|internal/kernel/(wiring|workqueue/pgqueue|sandbox/docker|effect|effect/pgeffect|sandbox/k8s)|internal/gateway/httpapi|internal/platform/pg)$$
+LPT_RACE_PKGS := ./internal/testkit/e2e ./internal/kernel/wiring ./cmd/yanshi ./internal/gateway/httpapi ./internal/extensions/sandbox/docker ./internal/platform/pg ./internal/kernel/effect ./internal/kernel/effect/pgeffect ./internal/extensions/sandbox/k8s ./sdk/nodesdk
+RACE_SKIP_REGEX := ^github\.com/ruipengliu/yanshi/(cmd/yanshi|sdk/nodesdk|internal/testkit/(sim|e2e)|internal/kernel/(wiring|workqueue/pgqueue|effect|effect/pgeffect)|internal/extensions/sandbox/(docker|k8s)|internal/gateway/httpapi|internal/platform/pg)$$
 SIM_PG_REGEX := ^Test(EffectsPostgresMatchesMemory|EffectsShardedMatchesMemory|PostgresMatchesMemory|ShardedPostgresMatchesMemory)$$
 SIM_DET_REGEX := ^Test(Simulation|EffectsSimulation|ScheduleSimulation)IsDeterministic$$
 

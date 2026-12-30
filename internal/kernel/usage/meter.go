@@ -23,6 +23,9 @@ import (
 type Meter struct {
 	Store  Store
 	Prices *PriceList
+	// Reporter 非 nil 时，将原始计量事实（token/时长）直接回调至外部计费/计量中台，
+	// 无需本地 Usage 表或微元 PriceList。
+	Reporter func(context.Context, Entry) error
 	// Deletions 非 nil 时，写入后检查 EndUser 屏障与 Session 的删除记录（先写、后查）：已被删除时
 	// （不论原因）把这条用量匿名化。只看 account_deletion 不够：Session 可能先被单独删除，
 	// 之后才注销账号，删除记录仍是原来的原因，而持有它的 Worker 可能在注销之后才写入（模拟测试发现）。
@@ -30,6 +33,11 @@ type Meter struct {
 	Logger    *slog.Logger
 
 	dynamicPrices atomic.Pointer[PriceList]
+}
+
+// Active 报告计量器是否启用（本地 Store 或外部 Reporter 至少配置其一）。
+func (m *Meter) Active() bool {
+	return m != nil && (m.Store != nil || m.Reporter != nil)
 }
 
 // SetPrices 原子替换价格表快照，供动态配置热更新使用。
@@ -123,24 +131,35 @@ func (m *Meter) record(ctx context.Context, s Scope, e *Entry) {
 }
 
 func (m *Meter) write(ctx context.Context, s Scope, e *Entry) error {
+	if !m.Active() {
+		return nil
+	}
 	// 各入口仍只消费原来的一次生成器（沙箱与 Call 不消费）；在归属齐全处统一嵌 EndUser 槽。
 	// 原键完整保留为幂等键，摘要仅编码新 ID 的 token，不把 Session 槽继承到用量中。
 	e.IdempotencyKey = e.ID
-	sum := sha256.Sum256([]byte(e.IdempotencyKey))
-	id, err := ids.WithEndUser("use", hex.EncodeToString(sum[:]), s.EndUser)
-	if err == nil {
-		e.ID = id
-		err = m.Store.Record(ctx, e)
+	var err error
+	if m.Reporter != nil {
+		err = errors.Join(err, m.Reporter(ctx, *e))
 	}
-	// 写入报错也复查：回包丢失不代表没有落盘。
-	withdraw := func(ctx context.Context) error { return m.Store.AnonymizeEntry(ctx, s.EndUser, e.DedupKey()) }
-	_, sessionErr := lifecycle.Recheck(ctx, m.Deletions, s.SessionID, withdraw)
-	_, userErr := lifecycle.RecheckEndUser(ctx, m.Deletions, s.BusinessLine, s.EndUser,
-		func(ctx context.Context, _ *lifecycle.EndUserTombstone) error { return withdraw(ctx) })
-	err = errors.Join(err, sessionErr, userErr)
-	if err != nil {
-		// 计量不能向用户报错；删除状态查不清时保留费用、去掉个人标识。
-		err = errors.Join(err, withdraw(context.WithoutCancel(ctx)))
+	if m.Store != nil {
+		sum := sha256.Sum256([]byte(e.IdempotencyKey))
+		id, idErr := ids.WithEndUser("use", hex.EncodeToString(sum[:]), s.EndUser)
+		storeErr := idErr
+		if storeErr == nil {
+			e.ID = id
+			storeErr = m.Store.Record(ctx, e)
+		}
+		// 写入报错也复查：回包丢失不代表没有落盘。
+		withdraw := func(ctx context.Context) error { return m.Store.AnonymizeEntry(ctx, s.EndUser, e.DedupKey()) }
+		_, sessionErr := lifecycle.Recheck(ctx, m.Deletions, s.SessionID, withdraw)
+		_, userErr := lifecycle.RecheckEndUser(ctx, m.Deletions, s.BusinessLine, s.EndUser,
+			func(ctx context.Context, _ *lifecycle.EndUserTombstone) error { return withdraw(ctx) })
+		storeErr = errors.Join(storeErr, sessionErr, userErr)
+		if storeErr != nil {
+			// 计量不能向用户报错；删除状态查不清时保留费用、去掉个人标识。
+			storeErr = errors.Join(storeErr, withdraw(context.WithoutCancel(ctx)))
+		}
+		err = errors.Join(err, storeErr)
 	}
 	if err != nil {
 		metrics.UsageRecordErrors.WithLabelValues().Inc()

@@ -119,12 +119,12 @@ func (g *Gateway) SynthesizeReply(ctx context.Context, a Admission, text string)
 func (g *Gateway) recordSpeech(call *streamCall, a Admission, ref string, input, output uint64) error {
 	if call.lease != nil {
 		var receipt *usage.Entry
-		if g.Meter != nil && g.Meter.Store != nil {
+		if g.Meter.Active() {
 			receipt = call.receipt(a, usage.Speech, ref, input, 0, output)
 		}
 		return call.complete(modelstream.ProviderCompleted, receipt)
 	}
-	if g.Meter != nil && g.Meter.Store != nil {
+	if g.Meter.Active() {
 		meterCtx, cancel := context.WithTimeout(context.WithoutCancel(call.ctx), 10*time.Second)
 		defer cancel()
 		g.Meter.Speech(meterCtx, a.Scope, "speech_"+g.id(), a.TargetID, ref, input, output, g.Now())

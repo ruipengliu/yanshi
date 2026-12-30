@@ -249,7 +249,9 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		tracing.Exec(execID), tracing.Call(callID), tracing.Kind(tracing.Sandbox))
 	defer span.End(tracing.Error)
 	prepare := span.Child(tracing.SandboxPrepare)
-	err = c.Activity.Touch(ctx, id, c.Clock.Now())
+	if c.Activity != nil {
+		err = c.Activity.Touch(ctx, id, c.Clock.Now())
+	}
 	if err == nil {
 		err = c.Provider.Ensure(ctx, id)
 	}
@@ -332,7 +334,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		_, err := c.recheckWorkspace(ctx, id)
 		return true, err
 	}
-	if err == nil {
+	if err == nil && c.Activity != nil {
 		err = c.Activity.Touch(ctx, id, c.Clock.Now())
 	}
 	if gone, cleanupErr := c.recheckWorkspace(ctx, id); gone || cleanupErr != nil || err != nil {
@@ -414,6 +416,9 @@ func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn 
 // Reap 回收空闲沙箱的计算资源，工作区保留。
 func (c *Controller) Reap(ctx context.Context) error {
 	c.init()
+	if c.Activity == nil {
+		return nil
+	}
 	ids, result := c.Activity.ClaimIdle(ctx, c.Clock.Now().Add(-c.IdleTTL), 32)
 	for _, id := range ids {
 		result = errors.Join(result, c.reapWorkspace(ctx, id))
@@ -570,7 +575,11 @@ func (r *Router) Cancel(ctx context.Context, endUser, nodeID, callID string) err
 }
 
 func (c *Controller) destroy(ctx context.Context, id string) error {
-	return errors.Join(c.Provider.Destroy(ctx, id), c.Activity.Delete(ctx, id))
+	err := c.Provider.Destroy(ctx, id)
+	if c.Activity != nil {
+		err = errors.Join(err, c.Activity.Delete(ctx, id))
+	}
+	return err
 }
 
 // meter 记录一次执行的用量。以 call_id 为幂等键：调用被重新投递、由账本返回已有结果时不重复计费。
@@ -603,13 +612,18 @@ type Workspaces struct {
 // DeleteSession 销毁 sessionID 的沙箱工作区；幂等。
 func (w Workspaces) DeleteSession(ctx context.Context, sessionID string) error {
 	id := NodeID(sessionID)
-	if err := w.Queue.Remove(ctx, id); err != nil {
-		return err
+	if w.Queue != nil {
+		if err := w.Queue.Remove(ctx, id); err != nil {
+			return err
+		}
 	}
 	if w.Provider != nil {
 		if err := w.Provider.Destroy(ctx, id); err != nil {
 			return err
 		}
 	}
-	return w.Activity.Delete(ctx, id)
+	if w.Activity != nil {
+		return w.Activity.Delete(ctx, id)
+	}
+	return nil
 }

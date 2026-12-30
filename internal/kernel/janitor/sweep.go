@@ -101,101 +101,105 @@ func (j *Janitor) Sweep(ctx context.Context) (result error) {
 		result = errors.Join(result, err)
 	}
 	// 绝对期限独立于 Retention 配置：未配置保留策略的业务线也必须清理。
-	due, err := j.Index.DueBefore(ctx, "", now, 100)
-	if err != nil {
-		if !j.ContinueIndependent {
-			return err
-		}
-		result = errors.Join(result, err)
-	}
-	for _, id := range due {
-		if err := j.Service.Delete(ctx, id, lifecycle.ReasonRetention, ""); err != nil && !errors.Is(err, service.ErrNotFound) {
+	if j.Index != nil {
+		due, err := j.Index.DueBefore(ctx, "", now, 100)
+		if err != nil {
 			if !j.ContinueIndependent {
 				return err
 			}
 			result = errors.Join(result, err)
 		}
-	}
-	for bl, retention := range j.Retention {
-		if err := j.reconcileSchedules(ctx, bl); err != nil {
-			if !j.ContinueIndependent {
-				return err
-			}
-			result = errors.Join(result, err)
-		}
-		// 按 Target 覆盖的规则各查各的 Session，业务线的值作用于其余 Target。
-		for _, r := range retention.Rules() {
-			if r.CloseAfterIdle > 0 {
-				// 索引中的最后输入时间至多滞后 TouchEvery：多等这么久，不提前关闭。
-				ids, err := j.Index.IdleBefore(ctx, bl, r.Agents, now.Add(-r.CloseAfterIdle-lifecycle.TouchEvery), 100)
-				if err != nil {
-					if !j.ContinueIndependent {
-						return err
-					}
-					result = errors.Join(result, err)
+		for _, id := range due {
+			if err := j.Service.Delete(ctx, id, lifecycle.ReasonRetention, ""); err != nil && !errors.Is(err, service.ErrNotFound) {
+				if !j.ContinueIndependent {
+					return err
 				}
-				for _, id := range ids {
-					st, err := j.Service.Load(ctx, id)
-					if errors.Is(err, service.ErrNotFound) {
-						continue
-					}
+				result = errors.Join(result, err)
+			}
+		}
+		for bl, retention := range j.Retention {
+			if err := j.reconcileSchedules(ctx, bl); err != nil {
+				if !j.ContinueIndependent {
+					return err
+				}
+				result = errors.Join(result, err)
+			}
+			// 按 Target 覆盖的规则各查各的 Session，业务线的值作用于其余 Target。
+			for _, r := range retention.Rules() {
+				if r.CloseAfterIdle > 0 {
+					// 索引中的最后输入时间至多滞后 TouchEvery：多等这么久，不提前关闭。
+					ids, err := j.Index.IdleBefore(ctx, bl, r.Agents, now.Add(-r.CloseAfterIdle-lifecycle.TouchEvery), 100)
 					if err != nil {
 						if !j.ContinueIndependent {
 							return err
 						}
 						result = errors.Join(result, err)
-						continue
 					}
-					if err := j.Service.SyncScheduleIndex(ctx, st); err != nil {
-						if !j.ContinueIndependent {
-							return err
+					for _, id := range ids {
+						st, err := j.Service.Load(ctx, id)
+						if errors.Is(err, service.ErrNotFound) {
+							continue
 						}
-						result = errors.Join(result, err)
-						continue
-					}
-					if _, active := st.NextScheduleDue(); active {
-						continue
-					}
-					if err := j.Service.Close(ctx, id, "retention", "idle"); err != nil && !errors.Is(err, service.ErrNotFound) {
-						if !j.ContinueIndependent {
-							return err
+						if err != nil {
+							if !j.ContinueIndependent {
+								return err
+							}
+							result = errors.Join(result, err)
+							continue
 						}
-						result = errors.Join(result, err)
+						if err := j.Service.SyncScheduleIndex(ctx, st); err != nil {
+							if !j.ContinueIndependent {
+								return err
+							}
+							result = errors.Join(result, err)
+							continue
+						}
+						if _, active := st.NextScheduleDue(); active {
+							continue
+						}
+						if err := j.Service.Close(ctx, id, "retention", "idle"); err != nil && !errors.Is(err, service.ErrNotFound) {
+							if !j.ContinueIndependent {
+								return err
+							}
+							result = errors.Join(result, err)
+						}
 					}
 				}
-			}
-			if r.DeleteAfterClose > 0 {
-				ids, err := j.Index.ClosedBefore(ctx, bl, r.Agents, now.Add(-r.DeleteAfterClose), 100)
-				if err != nil {
-					if !j.ContinueIndependent {
-						return err
-					}
-					result = errors.Join(result, err)
-				}
-				for _, id := range ids {
-					if err := j.Service.Delete(ctx, id, lifecycle.ReasonRetention, ""); err != nil && !errors.Is(err, service.ErrNotFound) {
+				if r.DeleteAfterClose > 0 {
+					ids, err := j.Index.ClosedBefore(ctx, bl, r.Agents, now.Add(-r.DeleteAfterClose), 100)
+					if err != nil {
 						if !j.ContinueIndependent {
 							return err
 						}
 						result = errors.Join(result, err)
+					}
+					for _, id := range ids {
+						if err := j.Service.Delete(ctx, id, lifecycle.ReasonRetention, ""); err != nil && !errors.Is(err, service.ErrNotFound) {
+							if !j.ContinueIndependent {
+								return err
+							}
+							result = errors.Join(result, err)
+						}
 					}
 				}
 			}
 		}
 	}
-	pending, err := j.Deletions.Pending(ctx, 100)
-	if err != nil {
-		if !j.ContinueIndependent {
-			return err
-		}
-		result = errors.Join(result, err)
-	}
-	for _, id := range pending {
-		if err := j.Queue.Enqueue(ctx, id, workqueue.Class{Priority: workqueue.Background}); err != nil {
+	if j.Deletions != nil && j.Queue != nil {
+		pending, err := j.Deletions.Pending(ctx, 100)
+		if err != nil {
 			if !j.ContinueIndependent {
 				return err
 			}
 			result = errors.Join(result, err)
+		}
+		for _, id := range pending {
+			if err := j.Queue.Enqueue(ctx, id, workqueue.Class{Priority: workqueue.Background}); err != nil {
+				if !j.ContinueIndependent {
+					return err
+				}
+				result = errors.Join(result, err)
+			}
 		}
 	}
 	if j.Presence != nil {
@@ -214,7 +218,7 @@ func (j *Janitor) Sweep(ctx context.Context) (result error) {
 			result = errors.Join(result, err)
 		}
 	}
-	err = sandbox.PruneWithContext(ctx, j.Ledger, now.Add(-nodesdk.DefaultLedgerRetention))
+	err := sandbox.PruneWithContext(ctx, j.Ledger, now.Add(-nodesdk.DefaultLedgerRetention))
 	return errors.Join(result, err)
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi"
@@ -31,6 +32,7 @@ import (
 	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
 	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
+	spispeech "github.com/ruipengliu/yanshi/spi/speech"
 )
 
 // --- Auth & TenantDirectory adapters ---
@@ -556,10 +558,10 @@ func (a spiModelProviderAdapter) Generate(ctx context.Context, req *model.Reques
 }
 
 type spiSpeechProviderAdapter struct {
-	s spimodel.SpeechProvider
+	s spispeech.Provider
 }
 
-func adaptSPISpeechProvider(s spimodel.SpeechProvider) modelgw.SpeechProvider {
+func adaptSPISpeechProvider(s spispeech.Provider) modelgw.SpeechProvider {
 	if s == nil {
 		return nil
 	}
@@ -567,13 +569,48 @@ func adaptSPISpeechProvider(s spimodel.SpeechProvider) modelgw.SpeechProvider {
 }
 
 func (a spiSpeechProviderAdapter) Recognize(ctx context.Context, audio []byte) (string, time.Duration, error) {
-	text, err := a.s.Transcribe(ctx, audio, "audio/wav", "")
-	return text, 0, err
+	return a.s.Transcribe(ctx, audio, "audio/wav", "")
 }
 
 func (a spiSpeechProviderAdapter) Synthesize(ctx context.Context, text string) ([]byte, int, error) {
-	data, _, err := a.s.Synthesize(ctx, text, "", "")
-	return data, len([]rune(text)), err
+	return a.s.Synthesize(ctx, text, "", "pcm16le")
+}
+
+func adaptSPIUsageReporter(r spimodel.UsageReporter) func(context.Context, usage.Entry) error {
+	if r == nil {
+		return nil
+	}
+	return func(ctx context.Context, e usage.Entry) error {
+		return r.ReportUsage(ctx, spimodel.UsageRecord{
+			ID:                e.ID,
+			IdempotencyKey:    e.DedupKey(),
+			Tenant:            spi.TenantContext{BusinessLine: e.BusinessLine, EndUser: e.EndUser},
+			Kind:              string(e.Kind),
+			Model:             e.Model,
+			TargetID:          e.TargetID,
+			InputTokens:       e.InputTokens,
+			CachedInputTokens: e.CachedInputTokens,
+			OutputTokens:      e.OutputTokens,
+			SandboxMillis:     e.SandboxMillis,
+			At:                e.At,
+		})
+	}
+}
+
+func adaptSPIQuotaChecker(q spimodel.QuotaChecker) func(context.Context, string, string) error {
+	if q == nil {
+		return nil
+	}
+	return func(ctx context.Context, businessLine, endUser string) error {
+		err := q.CheckQuota(ctx, spi.TenantContext{
+			BusinessLine: businessLine,
+			EndUser:      endUser,
+		})
+		if errors.Is(err, spimodel.ErrQuotaExceeded) {
+			return usage.ErrExceeded
+		}
+		return err
+	}
 }
 
 // --- Notify Pusher & DeviceWaker adapters ---

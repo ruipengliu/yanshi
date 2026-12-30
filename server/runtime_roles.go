@@ -24,12 +24,10 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
-	"github.com/ruipengliu/yanshi/internal/extensions/console"
 	"github.com/ruipengliu/yanshi/internal/extensions/httpadapter"
 	adaptermcp "github.com/ruipengliu/yanshi/internal/extensions/mcp"
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/gateway"
-	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
@@ -59,7 +57,6 @@ const (
 	defaultProdAdmissionClusterMaxReady         = 2000
 	defaultProdAdmissionClusterMaxActivePerUser = 32
 	defaultProdAdmissionMaxWait                 = 30 * time.Second
-	defaultProdGatewayMaxUserStreams            = 32
 )
 
 func httpShutdownTimeout(drain time.Duration) time.Duration {
@@ -201,47 +198,42 @@ func buildLiveBusServer(ctx context.Context, reg *Registry, cfg *Config, adverti
 }
 
 func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel *wiring.Kernel, ready http.Handler, clk clock.Clock, logger *slog.Logger) (*http.Server, *gateway.Runtime, error) {
-	var consoleHandler http.Handler
-	var extensions map[string]http.Handler
-	if cfg.Runtime.Debug.Console != nil && *cfg.Runtime.Debug.Console {
-		consoleHandler = console.Handler()
-		extensions = map[string]http.Handler{
-			"/call":          consoleHandler,
-			"/sdk/yanshi.js": consoleHandler,
-		}
+	extensions, err := reg.HTTPExtensions(cfg)
+	if err != nil {
+		return nil, nil, err
 	}
 	playbackGrace, err := ParseDuration(cfg.Runtime.CallPlaybackGrace, 0)
 	if err != nil {
 		return nil, nil, err
 	}
 	rt := gateway.New(kernel, gateway.Options{
-		ReadyHandler:  ready,
-		Console:       consoleHandler,
-		Extensions:    extensions,
-		PlaybackGrace: playbackGrace,
+		ReadyHandler:     ready,
+		Extensions:       extensions,
+		PlaybackGrace:    playbackGrace,
+		DisableSchedules: !cfg.SchedulesEnabled(),
+		DisableRealtime:  !cfg.RealtimeEnabled(),
 	})
-	if reg != nil {
-		if factory, ok := reg.RateLimitFactory(cfg.Strategies.RateLimit.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			lim, err := factory(ctx, cfg.Strategies.RateLimit.Config.AsRawConfig(), spiratelimit.BuildOptions{
-				Production: spi.ProductionMode(cfg.IsProduction()),
-				Now:        nowFn,
-				Logger:     logger,
-			})
-			if err != nil {
-				return nil, nil, fmt.Errorf("strategies.ratelimit %q: %w", cfg.Strategies.RateLimit.Provider, err)
-			}
-			if lim != nil {
-				rt.SetRateLimiter(adaptSPIRateLimiter(lim))
-			}
-		} else {
-			applyBuiltinRateLimit(cfg, rt)
+	rlProvider := strings.TrimSpace(cfg.Strategies.RateLimit.Provider)
+	if rlProvider != "" && reg != nil {
+		factory, ok := reg.RateLimitFactory(rlProvider)
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown strategies.ratelimit provider %q", rlProvider)
 		}
-	} else {
-		applyBuiltinRateLimit(cfg, rt)
+		var nowFn func() time.Time
+		if clk != nil {
+			nowFn = clk.Now
+		}
+		lim, err := factory(ctx, cfg.Strategies.RateLimit.Config.AsRawConfig(), spiratelimit.BuildOptions{
+			Production: spi.ProductionMode(cfg.IsProduction()),
+			Now:        nowFn,
+			Logger:     logger,
+		})
+		if err != nil {
+			return nil, nil, fmt.Errorf("strategies.ratelimit %q: %w", rlProvider, err)
+		}
+		if lim != nil {
+			rt.SetRateLimiter(adaptSPIRateLimiter(lim))
+		}
 	}
 	srv := &http.Server{
 		Addr:              cfg.Runtime.Addr,
@@ -252,31 +244,11 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 	return srv, rt, nil
 }
 
-func applyBuiltinRateLimit(cfg *Config, rt *gateway.Runtime) {
-	var rl memoryRateLimitConfig
-	if cfg.Strategies.RateLimit.Provider == "" || cfg.Strategies.RateLimit.Provider == "memory" {
-		_ = cfg.Strategies.RateLimit.Config.AsRawConfig().Decode(&rl)
-	}
-	maxStreams := 0
-	if rl.MaxUserStreams != nil {
-		maxStreams = *rl.MaxUserStreams
-	} else if cfg.IsProduction() {
-		maxStreams = defaultProdGatewayMaxUserStreams
-	}
-	if rl.UserRPS > 0 || rl.LineRPS > 0 || maxStreams > 0 {
-		rt.SetRateLimiter(httpapi.NewRateLimiter(httpapi.RateLimitConfig{
-			UserRPS:        rl.UserRPS,
-			UserBurst:      rl.UserBurst,
-			LineRPS:        rl.LineRPS,
-			LineBurst:      rl.LineBurst,
-			MaxUserStreams: maxStreams,
-		}))
-	}
-}
-
 func configureAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, kernel *wiring.Kernel, clk clock.Clock, logger *slog.Logger) error {
 	svc, b := kernel.Service, kernel.Stores
-	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
+	if b.Push != nil {
+		svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
+	}
 
 	if reg != nil {
 		if factory, ok := reg.AdmissionFactory(cfg.Strategies.Admission.Provider); ok {
@@ -413,7 +385,7 @@ func startMaintenance(ctx context.Context, wg *sync.WaitGroup, cfg *Config, role
 	if cfg.Runtime.Workers.SandboxControllers != nil {
 		controllers = *cfg.Runtime.Workers.SandboxControllers
 	}
-	if provider != nil && roles[spi.RoleSandbox] {
+	if provider != nil && roles[spi.RoleSandbox] && kernel.Stores.SandboxQueue != nil {
 		sbxIdle := &workqueue.IdleGate{}
 		if s, ok := kernel.Stores.SandboxQueue.(workqueue.Signaler); ok {
 			sbxIdle.Ready = s.Ready()

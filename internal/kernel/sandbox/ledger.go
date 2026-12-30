@@ -43,6 +43,9 @@ func ForgetWithContext(ctx context.Context, l Ledger, sessionID string) error {
 
 // HasSessionWithContext 在账本实现 ContextLedger 时沿用调用方上下文。
 func HasSessionWithContext(ctx context.Context, l Ledger, sessionID string) (bool, error) {
+	if l == nil {
+		return false, nil
+	}
 	if cl, ok := l.(ContextLedger); ok {
 		return cl.HasSessionContext(ctx, sessionID)
 	}
@@ -51,6 +54,9 @@ func HasSessionWithContext(ctx context.Context, l Ledger, sessionID string) (boo
 
 // PruneWithContext 在账本实现 ContextLedger 时沿用调用方上下文。
 func PruneWithContext(ctx context.Context, l Ledger, before time.Time) error {
+	if l == nil {
+		return nil
+	}
 	if cl, ok := l.(ContextLedger); ok {
 		return cl.PruneContext(ctx, before)
 	}

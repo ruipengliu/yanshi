@@ -17,6 +17,10 @@ func (s *Server) revokeSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, fmt.Errorf("%w: a service token is required", errForbidden))
 		return
 	}
+	if s.Service == nil || s.Service.Revocations == nil {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "revocations are not configured", Code: codeNotImplemented})
+		return
+	}
 	var req struct {
 		BusinessLine  string `json:"business_line"`
 		EndUser       string `json:"end_user"`

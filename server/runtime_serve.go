@@ -40,6 +40,8 @@ import (
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
 	spimodel "github.com/ruipengliu/yanshi/spi/model"
 	spiobs "github.com/ruipengliu/yanshi/spi/observability"
+	spirealtime "github.com/ruipengliu/yanshi/spi/realtime"
+	spispeech "github.com/ruipengliu/yanshi/spi/speech"
 )
 
 type namedCloser struct {
@@ -48,34 +50,35 @@ type namedCloser struct {
 }
 
 type runtimeSetup struct {
-	a2aRegs         []wiring.AdapterRegistration
-	extRegs         []wiring.AdapterRegistration
-	extClients      map[string]*httpadapter.Client
-	opts            wiring.Options
-	targets         *target.MemRegistry
-	targetsFound    bool
-	lines           []auth.BusinessLine
-	prices          *usage.PriceList
-	limits          map[string]usage.Limits
-	clientAccess    *auth.ClientAccess
-	dynVerifier     *dynamicVerifier
-	dynNodeAuth     *dynamicNodeAuth
-	tenantPolicies  *dynamicTenantPolicies
-	jwtVerifier     *auth.JWT
-	jwtAudience     string
-	outboxTokens    *outbox.TokenCodec
-	traceExporter   *tracing.Exporter
-	spiSpanExporter spiobs.SpanExporter
-	metricsExporter spiobs.MetricsExporter
-	closers         []namedCloser
-	kernelKeys      *auth.KernelKeyring
-	devTarget       *target.Target
-	modelGW         *model.Gateway
-	modelLimits     model.Limits
-	minBGSet        bool
-	modelSpecs      []string
-	providers       cli.Providers
-	injector        *faults.Injector
+	a2aRegs               []wiring.AdapterRegistration
+	extRegs               []wiring.AdapterRegistration
+	extClients            map[string]*httpadapter.Client
+	opts                  wiring.Options
+	targets               *target.MemRegistry
+	targetsFound          bool
+	lines                 []auth.BusinessLine
+	prices                *usage.PriceList
+	limits                map[string]usage.Limits
+	externalUsageReporter spimodel.UsageReporter
+	externalQuotas        spimodel.QuotaChecker
+	clientAccess          *auth.ClientAccess
+	dynVerifier           *dynamicVerifier
+	dynNodeAuth           *dynamicNodeAuth
+	tenantPolicies        *dynamicTenantPolicies
+	jwtVerifier           *auth.JWT
+	jwtAudience           string
+	outboxTokens          *outbox.TokenCodec
+	spiSpanExporter       spiobs.SpanExporter
+	metricsExporter       spiobs.MetricsExporter
+	closers               []namedCloser
+	kernelKeys            *auth.KernelKeyring
+	devTarget             *target.Target
+	modelGW               *model.Gateway
+	modelLimits           model.Limits
+	minBGSet              bool
+	modelSpecs            []string
+	providers             cli.Providers
+	injector              *faults.Injector
 }
 
 // Serve parses minimal CLI entry flags (-config / -profile / -roles) and runs
@@ -171,16 +174,6 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 	for _, cl := range setup.closers {
 		lifecycleMgr.RegisterCloser(cl.name, cl.fn)
 	}
-	if setup.traceExporter != nil {
-		lifecycleMgr.RegisterCloser("tracing", func(c context.Context) error {
-			shutdownCtx, cancel := context.WithTimeout(c, 5*time.Second)
-			defer cancel()
-			if serr := setup.traceExporter.Shutdown(shutdownCtx); serr != nil {
-				logger.Warn("otlp trace exporter shutdown failed", "err_code", tracing.ErrorCode(serr))
-			}
-			return nil
-		})
-	}
 	if setup.spiSpanExporter != nil {
 		lifecycleMgr.RegisterCloser("tracing-spi", func(c context.Context) error {
 			shutdownCtx, cancel := context.WithTimeout(c, 5*time.Second)
@@ -264,7 +257,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 
 	opts := &setup.opts
 	storageCtx, stopStorage := context.WithCancel(context.Background())
-	b, closeStorage, err := openRuntimeStorage(storageCtx, a.reg, cfg, cs, opts.Clock, logger)
+	b, closeStorage, err := openRuntimeStorage(storageCtx, a.reg, cfg, roles, cs, opts.Clock, logger)
 	if err != nil {
 		stopStorage()
 		return err
@@ -274,6 +267,22 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		closeStorage()
 	}()
 	opts.Limits.Meter, opts.Limits.Quotas = b.metering(setup.prices, setup.limits, logger)
+	if setup.externalUsageReporter != nil {
+		if opts.Limits.Meter == nil {
+			opts.Limits.Meter = &usage.Meter{
+				Prices:    setup.prices,
+				Deletions: b.Deletions,
+				Logger:    logger,
+			}
+		}
+		opts.Limits.Meter.Reporter = adaptSPIUsageReporter(setup.externalUsageReporter)
+	}
+	if setup.externalQuotas != nil {
+		if opts.Limits.Quotas == nil {
+			opts.Limits.Quotas = &usage.Quotas{}
+		}
+		opts.Limits.Quotas.ExternalChecker = adaptSPIQuotaChecker(setup.externalQuotas)
+	}
 
 	var started atomic.Bool
 	ready := &readiness{
@@ -444,10 +453,13 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 			logger.Info("pricing config reloaded")
 			return nil
 		},
-		// 5. providers atomic hot-reload
+		// 5. providers atomic hot-reload (only active when built-in multi-vendor model gateway is used)
 		func(doc spiconfig.DocumentSnapshot) error {
 			reloadMu.Lock()
 			defer reloadMu.Unlock()
+			if setup.modelGW == nil {
+				return nil
+			}
 			nextProviders, err := cli.ParseProviders(doc.Single)
 			if err != nil {
 				return err
@@ -458,9 +470,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 			}
 			nextGW := nextProviders.Gateway(logger, setup.modelLimits, providerLimits, setup.injector)
 			setup.providers = nextProviders
-			if setup.modelGW != nil {
-				setup.modelGW.Swap(nextGW)
-			}
+			setup.modelGW.Swap(nextGW)
 			logger.Info("model providers config reloaded")
 			return nil
 		},
@@ -499,44 +509,52 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	var closers []namedCloser
 	prod := spi.ProductionMode(cfg.IsProduction())
 	clk := clock.Real{}
+	usingCustomModel := cfg.Strategies.Model.Provider != "" && cfg.Strategies.Model.Provider != "builtin"
 
-	var mc builtinModelConfig
-	if cfg.Strategies.Model.Provider == "" || cfg.Strategies.Model.Provider == "builtin" {
-		if err := cfg.Strategies.Model.Config.AsRawConfig().Decode(&mc); err != nil {
+	var (
+		mc             builtinModelConfig
+		providers      cli.Providers
+		modelLimits    model.Limits
+		providerLimits map[string]model.Limits
+		minBGSet       bool
+		err            error
+	)
+	if !usingCustomModel {
+		if err = cfg.Strategies.Model.Config.AsRawConfig().Decode(&mc); err != nil {
 			return nil, err
 		}
-	}
-	providers, err := cs.loadProviders(ctx)
-	if err != nil {
-		return nil, err
-	}
-	baseLimits := cli.DefaultModelLimits
-	if mc.Timeout != "" {
-		baseLimits.Timeout, _ = ParseDuration(mc.Timeout, baseLimits.Timeout)
-	}
-	if mc.Deadline != "" {
-		baseLimits.Deadline, _ = ParseDuration(mc.Deadline, baseLimits.Deadline)
-	}
-	if mc.Retries != nil {
-		baseLimits.Retries = *mc.Retries
-	}
-	baseLimits.MaxConcurrency = mc.Concurrency
-	minBGSet := mc.MinBackground != nil
-	if minBGSet {
-		baseLimits.MinBackground = *mc.MinBackground
-	}
-	baseLimits.RPS = mc.RPS
-	baseLimits.BreakerThreshold = mc.BreakerThreshold
-	if mc.BreakerCooldown != "" {
-		baseLimits.BreakerCooldown, _ = ParseDuration(mc.BreakerCooldown, 0)
-	}
-	modelLimits, err := cli.ConfigureModelLimits(baseLimits, minBGSet)
-	if err != nil {
-		return nil, err
-	}
-	providerLimits, err := providers.ModelLimits(modelLimits, minBGSet, mc.ModelLimits)
-	if err != nil {
-		return nil, err
+		providers, err = cs.loadProviders(ctx)
+		if err != nil {
+			return nil, err
+		}
+		baseLimits := cli.DefaultModelLimits
+		if mc.Timeout != "" {
+			baseLimits.Timeout, _ = ParseDuration(mc.Timeout, baseLimits.Timeout)
+		}
+		if mc.Deadline != "" {
+			baseLimits.Deadline, _ = ParseDuration(mc.Deadline, baseLimits.Deadline)
+		}
+		if mc.Retries != nil {
+			baseLimits.Retries = *mc.Retries
+		}
+		baseLimits.MaxConcurrency = mc.Concurrency
+		minBGSet = mc.MinBackground != nil
+		if minBGSet {
+			baseLimits.MinBackground = *mc.MinBackground
+		}
+		baseLimits.RPS = mc.RPS
+		baseLimits.BreakerThreshold = mc.BreakerThreshold
+		if mc.BreakerCooldown != "" {
+			baseLimits.BreakerCooldown, _ = ParseDuration(mc.BreakerCooldown, 0)
+		}
+		modelLimits, err = cli.ConfigureModelLimits(baseLimits, minBGSet)
+		if err != nil {
+			return nil, err
+		}
+		providerLimits, err = providers.ModelLimits(modelLimits, minBGSet, mc.ModelLimits)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	sessionKeySecret, outboxTokens, err := loadGatewaySecrets(ctx, reg, cfg, roles, logger)
@@ -645,9 +663,15 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	if err != nil {
 		return nil, err
 	}
-	prices, limits, err := loadPricingFromBytes(pricingBytes, hasPricing, lines, targets, logger, providers)
-	if err != nil {
-		return nil, err
+	var (
+		prices *usage.PriceList
+		limits map[string]usage.Limits
+	)
+	if !usingCustomModel || hasPricing || len(extractQuotaLimits(lines)) > 0 {
+		prices, limits, err = loadPricingFromBytes(pricingBytes, hasPricing, lines, targets, logger, providers)
+		if err != nil {
+			return nil, err
+		}
 	}
 	moderator, err := buildModerator(ctx, reg, cfg.Strategies.Moderation, prod, clk, logger)
 	if err != nil {
@@ -668,9 +692,11 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	}
 
 	var (
-		gw            *model.Gateway
-		modelProvider model.Provider
-		spProvider    interface {
+		gw                    *model.Gateway
+		modelProvider         model.Provider
+		externalUsageReporter spimodel.UsageReporter
+		externalQuotas        spimodel.QuotaChecker
+		spProvider            interface {
 			Recognize(context.Context, []byte) (string, time.Duration, error)
 			Synthesize(context.Context, string) ([]byte, int, error)
 		}
@@ -688,12 +714,41 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 				closers = append(closers, namedCloser{name: "model", fn: mres.Close})
 			}
 			modelProvider = adaptSPIModelProvider(mres.Provider)
-			spProvider = adaptSPISpeechProvider(mres.Speech)
+			externalUsageReporter = mres.UsageReporter
+			externalQuotas = mres.Quotas
 		}
 	}
 	if modelProvider == nil {
 		gw = providers.Gateway(logger, modelLimits, providerLimits, injector)
 		modelProvider = gw
+	}
+	asrModel, ttsModel := mc.ASRModel, mc.TTSModel
+	speechProv := strings.TrimSpace(cfg.Strategies.Speech.Provider)
+	if speechProv != "" {
+		if reg == nil {
+			return nil, fmt.Errorf("unknown strategies.speech provider %q", speechProv)
+		}
+		speechFactory, ok := reg.SpeechFactory(speechProv)
+		if !ok {
+			return nil, fmt.Errorf("unknown strategies.speech provider %q", speechProv)
+		}
+		sp, serr := speechFactory(ctx, cfg.Strategies.Speech.Config.AsRawConfig(), spispeech.BuildOptions{
+			Production: prod,
+			Logger:     logger,
+		})
+		if serr != nil {
+			return nil, fmt.Errorf("strategies.speech %q: %w", speechProv, serr)
+		}
+		spProvider = adaptSPISpeechProvider(sp)
+		if spProvider != nil {
+			if asrModel == "" {
+				asrModel = speechProv + "/asr"
+			}
+			if ttsModel == "" {
+				ttsModel = speechProv + "/tts"
+			}
+		}
+	} else if gw != nil && (mc.ASRModel != "" || mc.TTSModel != "") {
 		ttsVoice := mc.TTSVoice
 		if ttsVoice == "" {
 			ttsVoice = cli.EnvOr("YANSHI_TTS_VOICE", "alloy")
@@ -737,16 +792,17 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		Models: wiring.ModelOptions{
 			Model:        modelProvider,
 			Speech:       spProvider,
-			ASRModel:     mc.ASRModel,
-			TTSModel:     mc.TTSModel,
+			ASRModel:     asrModel,
+			TTSModel:     ttsModel,
 			LoopModelMax: loopMax,
 		},
 		Limits: wiring.LimitOptions{
-			DefaultTimeout: 30 * time.Minute,
-			NodeCacheTTL:   10 * time.Second,
-			LeaseTTL:       leaseTTL,
-			DrainTimeout:   drainTimeout,
-			SandboxTools:   cfg.Strategies.Sandbox.Provider != "" && cfg.Strategies.Sandbox.Provider != "none",
+			DefaultTimeout:   30 * time.Minute,
+			NodeCacheTTL:     10 * time.Second,
+			LeaseTTL:         leaseTTL,
+			DrainTimeout:     drainTimeout,
+			SandboxTools:     cfg.Strategies.Sandbox.Provider != "" && cfg.Strategies.Sandbox.Provider != "none",
+			DisableSchedules: !cfg.SchedulesEnabled(),
 		},
 		Observability: wiring.ObservabilityOptions{
 			Logger:   logger,
@@ -755,8 +811,28 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 			Injector: injector,
 		},
 	}
-	if roles[spi.RoleGateway] {
-		opts.Models.Realtime = providers.RealtimeGateway(logger)
+	if roles[spi.RoleGateway] && cfg.RealtimeEnabled() {
+		rtProv := strings.TrimSpace(cfg.Strategies.Realtime.Provider)
+		switch {
+		case rtProv != "":
+			if reg == nil {
+				return nil, fmt.Errorf("unknown strategies.realtime provider %q", rtProv)
+			}
+			rtFactory, ok := reg.RealtimeFactory(rtProv)
+			if !ok {
+				return nil, fmt.Errorf("unknown strategies.realtime provider %q", rtProv)
+			}
+			rtp, rterr := rtFactory(ctx, cfg.Strategies.Realtime.Config.AsRawConfig(), spirealtime.BuildOptions{
+				Production: prod,
+				Logger:     logger,
+			})
+			if rterr != nil {
+				return nil, fmt.Errorf("strategies.realtime %q: %w", rtProv, rterr)
+			}
+			opts.Models.Realtime = adaptSPIRealtimeProvider(rtp)
+		case !usingCustomModel:
+			opts.Models.Realtime = providers.RealtimeGateway(logger)
+		}
 	}
 	a2aRegs, extRegs, extClients, err := configureAdapterCatalog(ctx, cfg, roles, cs, &opts)
 	if err != nil {
@@ -771,70 +847,38 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	slices.Sort(roleStrings)
 
 	var (
-		traceExp    *tracing.Exporter
 		spiTraceExp spiobs.SpanExporter
 		metricsExp  spiobs.MetricsExporter
 	)
 	if reg != nil {
-		if traceFactory, ok := reg.TracingFactory(cfg.Strategies.Observability.Tracing.Provider); ok {
+		if traceProv := strings.TrimSpace(cfg.Strategies.Observability.Tracing.Provider); traceProv != "" {
+			traceFactory, ok := reg.TracingFactory(traceProv)
+			if !ok {
+				return nil, fmt.Errorf("unknown observability.tracing provider %q", traceProv)
+			}
 			exp, terr := traceFactory(ctx, cfg.Strategies.Observability.Tracing.Config.AsRawConfig(), spiobs.TracingOptions{
 				Production: prod,
 				Roles:      roleStrings,
 				Logger:     logger,
 			})
 			if terr != nil {
-				return nil, fmt.Errorf("observability.tracing %q: %w", cfg.Strategies.Observability.Tracing.Provider, terr)
+				return nil, fmt.Errorf("observability.tracing %q: %w", traceProv, terr)
 			}
 			spiTraceExp = exp
 		}
-		if metricsFactory, ok := reg.MetricsFactory(cfg.Strategies.Observability.Metrics.Provider); ok {
+		if metricsProv := strings.TrimSpace(cfg.Strategies.Observability.Metrics.Provider); metricsProv != "" {
+			metricsFactory, ok := reg.MetricsFactory(metricsProv)
+			if !ok {
+				return nil, fmt.Errorf("unknown observability.metrics provider %q", metricsProv)
+			}
 			mexp, merr := metricsFactory(ctx, cfg.Strategies.Observability.Metrics.Config.AsRawConfig(), spiobs.MetricsOptions{
 				Production: prod,
 				Logger:     logger,
 			})
 			if merr != nil {
-				return nil, fmt.Errorf("observability.metrics %q: %w", cfg.Strategies.Observability.Metrics.Provider, merr)
+				return nil, fmt.Errorf("observability.metrics %q: %w", metricsProv, merr)
 			}
 			metricsExp = mexp
-		}
-	}
-	if spiTraceExp == nil && cfg.Strategies.Observability.Tracing.Provider == "otlp-http" {
-		var tc otlpTracingConfig
-		if err := cfg.Strategies.Observability.Tracing.Config.AsRawConfig().Decode(&tc); err != nil {
-			return nil, err
-		}
-		ep := strings.TrimSpace(tc.Endpoint)
-		if ep == "" {
-			ep = cli.EnvOr("YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT",
-				cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")))
-		}
-		if ep != "" {
-			instanceID := tc.InstanceID
-			if instanceID == "" {
-				instanceID, _ = os.Hostname()
-			}
-			if instanceID == "" {
-				instanceID = fmt.Sprintf("pid-%d", os.Getpid())
-			}
-			svcName := tc.ServiceName
-			if svcName == "" {
-				svcName = cli.EnvOr("OTEL_SERVICE_NAME", "yanshi")
-			}
-			headers := tc.Headers
-			if len(headers) == 0 {
-				headers = parseOTLPHeaders(cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_HEADERS", os.Getenv("OTEL_EXPORTER_OTLP_HEADERS")))
-			}
-			traceExp, err = tracing.NewExporter(tracing.ExporterConfig{
-				Endpoint:    ep,
-				ServiceName: svcName,
-				InstanceID:  cli.EnvOr("OTEL_SERVICE_INSTANCE_ID", instanceID),
-				Roles:       strings.Join(roleStrings, ","),
-				Headers:     headers,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("otlp trace exporter: %w", err)
-			}
-			logger.Info("otlp trace exporter configured", "service", svcName)
 		}
 	}
 	traceLogs := cfg.Runtime.Debug.Trace != nil && *cfg.Runtime.Debug.Trace
@@ -843,10 +887,6 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		opts.Observability.Tracer = tracing.NewWithSpanExporter(logger, spiTraceExp)
 	case spiTraceExp != nil:
 		opts.Observability.Tracer = tracing.NewWithSpanExporter(nil, spiTraceExp)
-	case traceLogs && traceExp != nil:
-		opts.Observability.Tracer = tracing.NewWithExporter(logger, traceExp)
-	case traceExp != nil:
-		opts.Observability.Tracer = tracing.NewWithExporter(nil, traceExp)
 	case traceLogs:
 		opts.Observability.Tracer = tracing.New(logger)
 	}
@@ -854,9 +894,10 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	return &runtimeSetup{
 		a2aRegs: a2aRegs, extRegs: extRegs, extClients: extClients,
 		opts: opts, targets: targets, targetsFound: targetsFound, lines: lines, prices: prices, limits: limits,
+		externalUsageReporter: externalUsageReporter, externalQuotas: externalQuotas,
 		clientAccess: clientAccess, dynVerifier: dynVerifier, dynNodeAuth: dynNodeAuth, tenantPolicies: tenantPolicies,
 		jwtVerifier: jwtVerifier, jwtAudience: audience, outboxTokens: outboxTokens,
-		traceExporter: traceExp, spiSpanExporter: spiTraceExp, metricsExporter: metricsExp, closers: closers,
+		spiSpanExporter: spiTraceExp, metricsExporter: metricsExp, closers: closers,
 		kernelKeys: kernelKeys, modelGW: gw, modelLimits: modelLimits, minBGSet: minBGSet, modelSpecs: mc.ModelLimits,
 		providers: providers, injector: injector,
 	}, nil

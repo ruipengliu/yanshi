@@ -71,6 +71,8 @@ func Preflight(cfg *Config, reg *Registry) (ResolvedCapabilities, error) {
 			{DomainRateLimit, cfg.Strategies.RateLimit, false},
 			{DomainAdmission, cfg.Strategies.Admission, false},
 			{DomainModel, cfg.Strategies.Model, false},
+			{DomainSpeech, cfg.Strategies.Speech, false},
+			{DomainRealtime, cfg.Strategies.Realtime, false},
 			{DomainNotifyPusher, cfg.Strategies.Notify.Pusher, false},
 			{DomainNotifyWaker, cfg.Strategies.Notify.Waker, false},
 			{DomainLogging, cfg.Strategies.Observability.Logging, false},

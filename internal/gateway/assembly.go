@@ -45,6 +45,8 @@ type Options struct {
 	MaxCallBacklog       int
 	EvidenceWindow       time.Duration
 	PlaybackGrace        time.Duration
+	DisableSchedules     bool
+	DisableRealtime      bool
 }
 
 // Runtime 持有装配完成的 L2 网关组件。
@@ -64,38 +66,43 @@ type Runtime struct {
 // New 在纯 L0 wiring.Kernel 之上装配完整的 L2 网关运行面。
 func New(k *wiring.Kernel, opts Options) *Runtime {
 	kopts := k.Options()
-	orch := opts.Orchestrator
-	if orch == nil {
-		orch = call.RemoteOrchestrator{Targets: kopts.Targets, HTTP: kopts.HTTPClient}
-	}
-
 	feeds := &feed.Hub{Log: k.Stores.Log, Tracer: kopts.Observability.Tracer}
-	sp := &speech.Service{
-		Sessions: k.Service,
-		Gateway:  k.ModelGateway,
-		Logger:   kopts.Observability.Logger,
+	var sp *speech.Service
+	if k.ModelGateway != nil && k.ModelGateway.Speech != nil {
+		sp = &speech.Service{
+			Sessions: k.Service,
+			Gateway:  k.ModelGateway,
+			Logger:   kopts.Observability.Logger,
+		}
 	}
-	feedSrc := feed.Source{
-		Log:       k.Stores.Log,
-		Live:      kopts.Observability.Live,
-		Deletions: k.Stores.Deletions,
-		Clock:     kopts.Clock,
-		Hub:       feeds,
-		Tracer:    kopts.Observability.Tracer,
-	}
-	if k.Service != nil && k.Service.Policy != nil {
-		feedSrc.WatchAuthority = k.Service.Policy.WatchAuthority
-	}
-	calls := &call.Manager{
-		Service:               k.Service,
-		Gateway:               k.ModelGateway,
-		Orchestrator:          orch,
-		AllowedRealtimeModels: k.AllowedRealtimeModels,
-		Feed:                  feedSrc,
-		MaxBacklog:            opts.MaxCallBacklog,
-		EvidenceWindow:        opts.EvidenceWindow,
-		PlaybackGrace:         opts.PlaybackGrace,
-		Logger:                kopts.Observability.Logger,
+	var calls *call.Manager
+	if !opts.DisableRealtime {
+		orch := opts.Orchestrator
+		if orch == nil {
+			orch = call.RemoteOrchestrator{Targets: kopts.Targets, HTTP: kopts.HTTPClient}
+		}
+		feedSrc := feed.Source{
+			Log:       k.Stores.Log,
+			Live:      kopts.Observability.Live,
+			Deletions: k.Stores.Deletions,
+			Clock:     kopts.Clock,
+			Hub:       feeds,
+			Tracer:    kopts.Observability.Tracer,
+		}
+		if k.Service != nil && k.Service.Policy != nil {
+			feedSrc.WatchAuthority = k.Service.Policy.WatchAuthority
+		}
+		calls = &call.Manager{
+			Service:               k.Service,
+			Gateway:               k.ModelGateway,
+			Orchestrator:          orch,
+			AllowedRealtimeModels: k.AllowedRealtimeModels,
+			Feed:                  feedSrc,
+			MaxBacklog:            opts.MaxCallBacklog,
+			EvidenceWindow:        opts.EvidenceWindow,
+			PlaybackGrace:         opts.PlaybackGrace,
+			Logger:                kopts.Observability.Logger,
+		}
 	}
 	models := &modelapi.Endpoint{
 		Tracer:  kopts.Observability.Tracer,
@@ -136,12 +143,14 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		Service:      k.Service,
 		Live:         kopts.Observability.Live,
 		Push:         k.Stores.Push,
-		Calls:        calls,
 		Feeds:        feeds,
 		Clock:        kopts.Clock,
 		IDs:          kopts.IDs("conn"),
 		Logger:       kopts.Observability.Logger,
 		ClientAccess: kopts.Security.ClientAccess,
+	}
+	if calls != nil {
+		ch.Calls = calls
 	}
 	if k.Stores.Presence != nil {
 		ch.Presence = &presence.Service{Store: k.Stores.Presence, Deletions: k.Stores.Deletions, Clock: kopts.Clock}
@@ -175,6 +184,10 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 			return fp, 1
 		}
 	}
+	var httpSpeech httpapi.Speech
+	if sp != nil {
+		httpSpeech = sp
+	}
 	httpSrv := &httpapi.Server{
 		Outbox:               k.Stores.Outbox,
 		OutboxTokens:         kopts.Security.OutboxTokens,
@@ -196,7 +209,8 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		Usage:                k.Stores.Usage,
 		Feeds:                feeds,
 		Faults:               kopts.Observability.Injector,
-		Speech:               sp,
+		Speech:               httpSpeech,
+		DisableSchedules:     opts.DisableSchedules || kopts.Limits.DisableSchedules,
 		Logger:               kopts.Observability.Logger,
 	}
 	return &Runtime{

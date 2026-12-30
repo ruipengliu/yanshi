@@ -62,7 +62,7 @@ type Gateway struct {
 	Speech    SpeechProvider
 	ASRModel  string
 	TTSModel  string
-	Realtime  *realtime.Gateway
+	Realtime  realtime.Opener
 	Moderator moderation.Moderator
 	Meter     *usage.Meter
 	Quotas    *usage.Quotas
@@ -394,7 +394,7 @@ func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request,
 		evidence = modelstream.ProviderCompleted
 	}
 	var receipt *usage.Entry
-	if resp != nil && call.lease != nil && resp.Usage != nil && g.Meter != nil && g.Meter.Store != nil {
+	if resp != nil && call.lease != nil && resp.Usage != nil && g.Meter.Active() {
 		u := resp.Usage
 		receipt = call.receipt(a, usage.Model, ref, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens())
 	}

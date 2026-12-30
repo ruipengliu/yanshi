@@ -16,6 +16,10 @@ func (s *Server) putConsent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.Service == nil || s.Service.Consents == nil {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "consents are not configured", Code: codeNotImplemented})
+		return
+	}
 	status, err := s.Service.PutConsent(r.Context(), bl, r.PathValue("id"), consent.Kind(r.PathValue("kind")))
 	if err != nil {
 		s.fail(w, err)
@@ -28,6 +32,10 @@ func (s *Server) putConsent(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteConsent(w http.ResponseWriter, r *http.Request) {
 	bl, ok := s.consentBusinessLine(w, r)
 	if !ok {
+		return
+	}
+	if s.Service == nil || s.Service.Consents == nil {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "consents are not configured", Code: codeNotImplemented})
 		return
 	}
 	purge := false

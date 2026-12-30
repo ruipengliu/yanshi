@@ -10,17 +10,27 @@ import (
 // CoreStores aggregates the public transactional and coordination store contracts
 // implemented by every Yanshi StorageProvider. Built-in drivers (memory, postgres)
 // and third-party non-PG drivers both expose CoreStores for conformance verification
-// via spi/storagetest and for generic server assembly.
+// via spi/storagetest and for zero-fallback server assembly.
 type CoreStores struct {
-	Log        EventLog
-	Waking     WakingLog
-	Queue      WorkQueue
-	Deletions  DeletionStore
-	Outbox     OutboxStore
-	Effects    EffectStore
-	SessionTx  SessionTxManager
-	ShardFence ShardFencer // optional; required when Capabilities.SupportsSharding == true
-	Claims     ClaimStore  // optional; used when provider backs A2A claims
+	// Required durable core ledger and coordination stores:
+	Log          EventLog
+	Waking       WakingLog
+	Queue        WorkQueue
+	Deletions    DeletionStore
+	Outbox       OutboxStore
+	Effects      EffectStore
+	SessionTx    SessionTxManager
+	Index        SessionIndex
+	ArtifactMeta ArtifactMetaStore
+
+	// Optional derived indexes, caches, role queues, and sharding/adapter extensions:
+	InputIndex   InputIndexStore       // optional; enables durable GET /v2/sessions/{id}/inputs
+	Interactions InteractionIndexStore // optional; enables durable interaction response indexing
+	Snapshots    SnapshotStore         // optional projection cache; EventLog replay is used when nil
+	JanitorQueue WorkQueue             // optional; required when RoleJanitor runs in production
+	SandboxQueue WorkQueue             // optional; required when RoleSandbox runs with an active provider
+	ShardFence   ShardFencer           // optional; required when Capabilities.SupportsSharding == true
+	Claims       ClaimStore            // optional; used when provider backs A2A claims
 }
 
 // OutboxEnvelope is the public metadata-only outbox envelope committed atomically

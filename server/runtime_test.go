@@ -28,9 +28,83 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/spi"
+	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
+	spikms "github.com/ruipengliu/yanshi/spi/kms"
+	spinotify "github.com/ruipengliu/yanshi/spi/notify"
+	spiobs "github.com/ruipengliu/yanshi/spi/observability"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
+	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 	"github.com/ruipengliu/yanshi/spi/storagetest"
 )
+
+type stubBlobStore struct {
+	mu   sync.RWMutex
+	data map[string][]byte
+}
+
+func (s *stubBlobStore) Put(_ context.Context, key string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	if s.data == nil {
+		s.data = make(map[string][]byte)
+	}
+	s.data[key] = b
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *stubBlobStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
+	s.mu.RLock()
+	b, ok := s.data[key]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, spiblob.ErrNotFound
+	}
+	return io.NopCloser(bytes.NewReader(bytes.Clone(b))), nil
+}
+
+func (s *stubBlobStore) Copy(_ context.Context, src, dst string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.data[src]
+	if !ok {
+		return spiblob.ErrNotFound
+	}
+	s.data[dst] = bytes.Clone(b)
+	return nil
+}
+
+func (s *stubBlobStore) Delete(_ context.Context, key string) error {
+	s.mu.Lock()
+	delete(s.data, key)
+	s.mu.Unlock()
+	return nil
+}
+
+type stubSecretsStore struct{}
+
+func (stubSecretsStore) Resolve(context.Context, string) ([]byte, error) {
+	return nil, spisecrets.ErrNotFound
+}
+func (stubSecretsStore) SessionKeySecret(context.Context) ([]byte, error) { return nil, nil }
+func (stubSecretsStore) OutboxKeys(context.Context) (spisecrets.OutboxKeyRing, error) {
+	return spisecrets.OutboxKeyRing{}, nil
+}
+
+type stubRateLimiter struct{}
+
+func (stubRateLimiter) AllowRequest(context.Context, spi.TenantContext) (bool, error) {
+	return true, nil
+}
+func (stubRateLimiter) AcquireStream(context.Context, spi.TenantContext) (func(), bool, error) {
+	return func() {}, true, nil
+}
 
 func readReloadErrors(t *testing.T) float64 {
 	t.Helper()
@@ -112,26 +186,55 @@ func minimalLocalRegistry() *Registry {
 		},
 	})
 	reg.MustRegisterStorage("memory", StrategyMeta{}, storagetest.NewFakeProvider())
+	reg.MustRegisterBlob("fs", StrategyMeta{}, func(context.Context, spi.RawConfig, spiblob.BuildOptions) (spiblob.Store, error) {
+		return &stubBlobStore{}, nil
+	})
+	reg.MustRegisterSandbox("none", StrategyMeta{}, func(context.Context, spi.RawConfig, spisandbox.BuildOptions) (spisandbox.Provider, error) {
+		return nil, nil
+	})
+	reg.MustRegisterKMS("dev-ephemeral", StrategyMeta{}, func(context.Context, spi.RawConfig, spikms.BuildOptions) (spikms.KeyManager, error) {
+		return nil, nil
+	})
+	reg.MustRegisterSecrets("dev", StrategyMeta{}, func(context.Context, spi.RawConfig, spisecrets.BuildOptions) (spisecrets.SecretStore, error) {
+		return stubSecretsStore{}, nil
+	})
+	reg.MustRegisterModeration("none", StrategyMeta{}, func(context.Context, spi.RawConfig, spipolicy.BuildOptions) (spipolicy.Moderator, error) {
+		return nil, nil
+	})
+	reg.MustRegisterDisclosure("none", StrategyMeta{}, func(context.Context, spi.RawConfig, spipolicy.BuildOptions) ([]spipolicy.DisclosureHook, error) {
+		return nil, nil
+	})
+	reg.MustRegisterRelay("deny-all", StrategyMeta{}, func(context.Context, spi.RawConfig, spipolicy.BuildOptions) (spipolicy.RelayPolicy, error) {
+		return nil, nil
+	})
+	reg.MustRegisterRateLimit("memory", StrategyMeta{}, func(context.Context, spi.RawConfig, spiratelimit.BuildOptions) (spiratelimit.Limiter, error) {
+		return stubRateLimiter{}, nil
+	})
+	reg.MustRegisterNotifyPusher("log", StrategyMeta{}, func(context.Context, spi.RawConfig, spinotify.BuildOptions) (spinotify.Pusher, error) {
+		return nil, nil
+	})
+	reg.MustRegisterNotifyWaker("none", StrategyMeta{}, func(context.Context, spi.RawConfig, spinotify.BuildOptions) (spinotify.DeviceWaker, error) {
+		return nil, nil
+	})
+	reg.MustRegisterLogging("slog-text", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, out io.Writer) (slog.Handler, error) {
+		if out == nil {
+			out = io.Discard
+		}
+		return slog.NewTextHandler(out, nil), nil
+	})
+	reg.MustRegisterTracing("noop", StrategyMeta{}, func(context.Context, spi.RawConfig, spiobs.TracingOptions) (spiobs.SpanExporter, error) {
+		return nil, nil
+	})
+	reg.MustRegisterMetrics("prometheus-http", StrategyMeta{}, func(context.Context, spi.RawConfig, spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
+		return nil, nil
+	})
 	for _, pair := range []struct {
 		d    Domain
 		name string
 	}{
-		{DomainBlob, "fs"},
-		{DomainSandbox, "none"},
 		{DomainAuth, "none"},
-		{DomainKMS, "dev-ephemeral"},
-		{DomainSecrets, "dev"},
-		{DomainModeration, "none"},
-		{DomainDisclosure, "none"},
-		{DomainRelay, "deny-all"},
-		{DomainRateLimit, "memory"},
 		{DomainAdmission, "queue"},
 		{DomainModel, "builtin"},
-		{DomainNotifyPusher, "log"},
-		{DomainNotifyWaker, "none"},
-		{DomainLogging, "slog-text"},
-		{DomainTracing, "noop"},
-		{DomainMetrics, "prometheus-http"},
 	} {
 		reg.MustRegisterStrategy(pair.d, StrategyMeta{Name: pair.name})
 	}

@@ -14,6 +14,10 @@ func (s *Server) putTier(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, fmt.Errorf("%w: a service token is required", errForbidden))
 		return
 	}
+	if s.Service == nil || s.Service.Tiers == nil {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "tiers are not configured", Code: codeNotImplemented})
+		return
+	}
 	var req struct {
 		BusinessLine string `json:"business_line"`
 		Tier         string `json:"tier"`
@@ -50,6 +54,10 @@ func (s *Server) putTier(w http.ResponseWriter, r *http.Request) {
 func (s *Server) deleteTier(w http.ResponseWriter, r *http.Request) {
 	bl, ok := businessLineOf(w, r, s)
 	if !ok {
+		return
+	}
+	if s.Service == nil || s.Service.Tiers == nil {
+		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "tiers are not configured", Code: codeNotImplemented})
 		return
 	}
 	if requested := r.URL.Query().Get("business_line"); requested != "" && requested != bl {

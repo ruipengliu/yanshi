@@ -72,7 +72,7 @@ type ModelOptions struct {
 	Speech       modelgw.SpeechProvider
 	ASRModel     string
 	TTSModel     string
-	Realtime     *realtime.Gateway
+	Realtime     realtime.Opener
 	LoopModelMax int
 }
 
@@ -87,6 +87,7 @@ type LimitOptions struct {
 	Meter             *usage.Meter
 	Quotas            *usage.Quotas
 	SandboxTools      bool
+	DisableSchedules  bool
 }
 
 // ObservabilityOptions 汇集日志、追踪、实时总线、推送与调试注错配置。
@@ -217,7 +218,7 @@ func (k *Kernel) initPlatform() {
 	} else if opts.Observability.Logger != nil {
 		k.Hub.Waker = node.LogWaker{Logger: opts.Observability.Logger}
 	}
-	if opts.Observability.Pusher != nil {
+	if opts.Observability.Pusher != nil && stores.Push != nil {
 		k.Notifier = &notify.Notifier{
 			Registry: stores.Push, Deletions: stores.Deletions, Presence: stores.Presence, Pusher: opts.Observability.Pusher,
 			Clock: opts.Clock, Logger: opts.Observability.Logger,
@@ -517,7 +518,10 @@ func (k *Kernel) connectCapabilities() {
 	if len(local) == 0 {
 		local = []capability.Capability{capability.ClockNow(opts.Clock)}
 	}
-	k.Catalog.Local = capability.NewRegistry(append(local, k.Service.ScheduleCapability())...)
+	if !opts.Limits.DisableSchedules {
+		local = append(local, k.Service.ScheduleCapability())
+	}
+	k.Catalog.Local = capability.NewRegistry(local...)
 	k.Delegator.Service = k.Service
 	k.Service.CancelChild = func(ctx context.Context, parentSession, effectID, endUser string) error {
 		if k.Delegator == nil || k.Delegator.Service == nil {

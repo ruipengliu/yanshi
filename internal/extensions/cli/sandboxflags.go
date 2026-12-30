@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
+	sandboxdocker "github.com/ruipengliu/yanshi/internal/extensions/sandbox/docker"
+	"github.com/ruipengliu/yanshi/internal/extensions/sandbox/httpsandbox"
+	sandboxk8s "github.com/ruipengliu/yanshi/internal/extensions/sandbox/k8s"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-	sandboxdocker "github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox/httpsandbox"
-	sandboxk8s "github.com/ruipengliu/yanshi/internal/kernel/sandbox/k8s"
 )
 
 // SandboxFlags 是 serve 与 eval 共用的沙箱参数。

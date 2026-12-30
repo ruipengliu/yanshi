@@ -247,6 +247,9 @@ const recentCap = 10_000
 
 // Label 返回最近在前台使用的设备标签；不知道时返回空串（查询出错也是，歧义消解退到下一顺位）。
 func (r *RecentDevices) Label(ctx context.Context, businessLine, endUser string) string {
+	if r == nil || r.Registry == nil || r.Clock == nil {
+		return ""
+	}
 	key, now := businessLine+"\x00"+endUser, r.Clock.Now()
 	r.mu.Lock()
 	if e, ok := r.cache[key]; ok && now.Sub(e.at) < r.TTL {
