@@ -13,9 +13,19 @@ import (
 	"sync"
 
 	"github.com/ruipengliu/yanshi/spi"
+	spiauth "github.com/ruipengliu/yanshi/spi/auth"
+	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
+	spikms "github.com/ruipengliu/yanshi/spi/kms"
 	"github.com/ruipengliu/yanshi/spi/livebus"
+	spimodel "github.com/ruipengliu/yanshi/spi/model"
+	spinotify "github.com/ruipengliu/yanshi/spi/notify"
+	spiobs "github.com/ruipengliu/yanshi/spi/observability"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
+	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -65,24 +75,56 @@ type Profile struct {
 // Registry holds all registered deployment Profiles, dynamic configuration
 // sources, and strategy providers for a Yanshi binary.
 type Registry struct {
-	mu                sync.RWMutex
-	profiles          map[string]Profile
-	configSources     map[string]spiconfig.ByteSourceFactory
-	strategies        map[Domain]map[string]StrategyMeta
-	storageProviders  map[string]storage.Provider
-	eventBusFactories map[string]eventbus.Factory
-	liveBusFactories  map[string]livebus.Factory
+	mu                  sync.RWMutex
+	profiles            map[string]Profile
+	configSources       map[string]spiconfig.ByteSourceFactory
+	strategies          map[Domain]map[string]StrategyMeta
+	storageProviders    map[string]storage.Provider
+	eventBusFactories   map[string]eventbus.Factory
+	liveBusFactories    map[string]livebus.Factory
+	blobFactories       map[string]spiblob.Factory
+	sandboxFactories    map[string]spisandbox.Factory
+	authFactories       map[string]spiauth.Factory
+	kmsFactories        map[string]spikms.Factory
+	secretsFactories    map[string]spisecrets.Factory
+	moderationFactories map[string]spipolicy.ModeratorFactory
+	disclosureFactories map[string]spipolicy.DisclosureFactory
+	relayFactories      map[string]spipolicy.RelayFactory
+	rateLimitFactories  map[string]spiratelimit.Factory
+	admissionFactories  map[string]spipolicy.AdmissionFactory
+	modelFactories      map[string]spimodel.Factory
+	notifyPusherFactory map[string]spinotify.PusherFactory
+	notifyWakerFactory  map[string]spinotify.WakerFactory
+	loggingFactories    map[string]spiobs.LogHandlerFactory
+	tracingFactories    map[string]spiobs.SpanExporterFactory
+	metricsFactories    map[string]spiobs.MetricsExporterFactory
 }
 
 // NewRegistry creates an empty Registry ready for built-in and custom registrations.
 func NewRegistry() *Registry {
 	return &Registry{
-		profiles:          make(map[string]Profile),
-		configSources:     make(map[string]spiconfig.ByteSourceFactory),
-		strategies:        make(map[Domain]map[string]StrategyMeta),
-		storageProviders:  make(map[string]storage.Provider),
-		eventBusFactories: make(map[string]eventbus.Factory),
-		liveBusFactories:  make(map[string]livebus.Factory),
+		profiles:            make(map[string]Profile),
+		configSources:       make(map[string]spiconfig.ByteSourceFactory),
+		strategies:          make(map[Domain]map[string]StrategyMeta),
+		storageProviders:    make(map[string]storage.Provider),
+		eventBusFactories:   make(map[string]eventbus.Factory),
+		liveBusFactories:    make(map[string]livebus.Factory),
+		blobFactories:       make(map[string]spiblob.Factory),
+		sandboxFactories:    make(map[string]spisandbox.Factory),
+		authFactories:       make(map[string]spiauth.Factory),
+		kmsFactories:        make(map[string]spikms.Factory),
+		secretsFactories:    make(map[string]spisecrets.Factory),
+		moderationFactories: make(map[string]spipolicy.ModeratorFactory),
+		disclosureFactories: make(map[string]spipolicy.DisclosureFactory),
+		relayFactories:      make(map[string]spipolicy.RelayFactory),
+		rateLimitFactories:  make(map[string]spiratelimit.Factory),
+		admissionFactories:  make(map[string]spipolicy.AdmissionFactory),
+		modelFactories:      make(map[string]spimodel.Factory),
+		notifyPusherFactory: make(map[string]spinotify.PusherFactory),
+		notifyWakerFactory:  make(map[string]spinotify.WakerFactory),
+		loggingFactories:    make(map[string]spiobs.LogHandlerFactory),
+		tracingFactories:    make(map[string]spiobs.SpanExporterFactory),
+		metricsFactories:    make(map[string]spiobs.MetricsExporterFactory),
 	}
 }
 

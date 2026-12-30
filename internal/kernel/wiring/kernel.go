@@ -50,7 +50,7 @@ type SecurityOptions struct {
 	RequireControlledDispatch bool
 
 	Auth             auth.Verifier
-	ClientAccess     *auth.ClientAccess
+	ClientAccess     auth.ClientAccessPolicy
 	SessionKeySecret []byte
 	KernelKeys       *auth.KernelKeyring
 	OutboxTokens     *outbox.TokenCodec

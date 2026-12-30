@@ -78,6 +78,13 @@ type clientPolicy struct {
 	allowed                    map[string]bool
 }
 
+// ClientAccessPolicy 抽象端侧用户令牌的建会话与路由白名单策略；
+// 内置 *ClientAccess 与外部 spi/auth.TenantDirectory 适配器均实现此接口。
+type ClientAccessPolicy interface {
+	AllowsSessionCreation(p Principal) bool
+	AllowsRoute(p Principal, group string) bool
+}
+
 // ClientAccess 控制端侧用户令牌的建会话限制与默认拒绝路由白名单；服务令牌与开发模式不受其收紧影响。
 type ClientAccess struct {
 	lines atomic.Pointer[map[string]clientPolicy]

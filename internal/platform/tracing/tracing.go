@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	spiobs "github.com/ruipengliu/yanshi/spi/observability"
 )
 
 const (
@@ -178,8 +180,9 @@ func nonzeroHex(id []byte) string {
 
 // Tracer 与其零值均可并发使用。nil 与零值关闭追踪。
 type Tracer struct {
-	logger   *slog.Logger
-	exporter *Exporter
+	logger      *slog.Logger
+	exporter    *Exporter
+	spiExporter spiobs.SpanExporter
 }
 
 func New(logger *slog.Logger) *Tracer { return &Tracer{logger: logger} }
@@ -189,7 +192,15 @@ func NewWithExporter(logger *slog.Logger, exp *Exporter) *Tracer {
 	return &Tracer{logger: logger, exporter: exp}
 }
 
-func (t *Tracer) Enabled() bool { return t != nil && (t.logger != nil || t.exporter != nil) }
+// NewWithSpanExporter 构造输出到任意 spi/observability.SpanExporter 的 Tracer。
+// 若传入的 exp 同时包装了内置 *Exporter，也会透明复用。
+func NewWithSpanExporter(logger *slog.Logger, exp spiobs.SpanExporter) *Tracer {
+	return &Tracer{logger: logger, spiExporter: exp}
+}
+
+func (t *Tracer) Enabled() bool {
+	return t != nil && (t.logger != nil || t.exporter != nil || t.spiExporter != nil)
+}
 
 // Span 由开始它的同步路径持有，读方法（如 TraceContext）可并发安全调用。
 type Span struct {
@@ -450,6 +461,121 @@ func (s *Span) end(end time.Time, outcome Outcome) {
 		}
 		tr.exporter.enqueueFields(effectiveTID, spanID, parent, names[name], flags, start, end, outcome, attrsCopy)
 	}
+	if tr.spiExporter != nil {
+		effectiveTID := traceID
+		if effectiveTID == "" {
+			effectiveTID = fallback
+		}
+		tr.spiExporter.ExportSpan(buildSpanRecord(effectiveTID, spanID, parent, names[name], start, end.Sub(start), outcomes[outcome], attrsCopy))
+	}
+}
+
+func buildSpanRecord(traceID, spanID, parentID, name string, start time.Time, dur time.Duration, outcome string, attrs []slog.Attr) spiobs.SpanRecord {
+	rec := spiobs.SpanRecord{
+		TraceID:      traceID,
+		SpanID:       spanID,
+		ParentSpanID: parentID,
+		Name:         name,
+		Start:        start,
+		Duration:     dur,
+		Outcome:      outcome,
+	}
+	for _, a := range attrs {
+		switch a.Key {
+		case FieldLinkTraceID:
+			rec.LinkTraceID = a.Value.String()
+		case FieldSession:
+			rec.SessionID = a.Value.String()
+		case FieldExec:
+			rec.ExecID = a.Value.String()
+		case FieldCall:
+			rec.CallID = a.Value.String()
+		case FieldWorker:
+			rec.Worker = a.Value.String()
+		case FieldEffectID:
+			rec.EffectID = a.Value.String()
+		case FieldKind:
+			rec.Kind = a.Value.String()
+		case FieldBizVersion:
+			rec.BizVersion = a.Value.String()
+		case FieldExecEpoch:
+			rec.ExecEpoch = a.Value.Uint64()
+		case FieldTurn:
+			rec.Turn = int(a.Value.Int64())
+		case FieldRetries:
+			rec.Retries = int(a.Value.Int64())
+		case FieldDeltas:
+			rec.Deltas = int(a.Value.Int64())
+		case FieldFirstToken:
+			rec.FirstTokenMS = int64(a.Value.Float64())
+		case FieldQueueWait:
+			rec.QueueWaitMS = int64(a.Value.Float64())
+		case FieldFirstDelta:
+			rec.FirstDeltaMS = int64(a.Value.Float64())
+		}
+	}
+	return rec
+}
+
+// ExportSpan 使内置 OTLP/HTTP *Exporter 满足 spi/observability.SpanExporter。
+func (e *Exporter) ExportSpan(rec spiobs.SpanRecord) {
+	if e == nil {
+		return
+	}
+	var attrs []slog.Attr
+	if rec.LinkTraceID != "" {
+		attrs = append(attrs, slog.String(FieldLinkTraceID, rec.LinkTraceID))
+	}
+	if rec.SessionID != "" {
+		attrs = append(attrs, slog.String(FieldSession, rec.SessionID))
+	}
+	if rec.ExecID != "" {
+		attrs = append(attrs, slog.String(FieldExec, rec.ExecID))
+	}
+	if rec.CallID != "" {
+		attrs = append(attrs, slog.String(FieldCall, rec.CallID))
+	}
+	if rec.Worker != "" {
+		attrs = append(attrs, slog.String(FieldWorker, rec.Worker))
+	}
+	if rec.EffectID != "" {
+		attrs = append(attrs, slog.String(FieldEffectID, rec.EffectID))
+	}
+	if rec.Kind != "" {
+		attrs = append(attrs, slog.String(FieldKind, rec.Kind))
+	}
+	if rec.BizVersion != "" {
+		attrs = append(attrs, slog.String(FieldBizVersion, rec.BizVersion))
+	}
+	if rec.ExecEpoch != 0 {
+		attrs = append(attrs, slog.Uint64(FieldExecEpoch, rec.ExecEpoch))
+	}
+	if rec.Turn != 0 {
+		attrs = append(attrs, slog.Int(FieldTurn, rec.Turn))
+	}
+	if rec.Retries != 0 {
+		attrs = append(attrs, slog.Int(FieldRetries, rec.Retries))
+	}
+	if rec.Deltas != 0 {
+		attrs = append(attrs, slog.Int(FieldDeltas, rec.Deltas))
+	}
+	if rec.FirstTokenMS != 0 {
+		attrs = append(attrs, slog.Float64(FieldFirstToken, float64(rec.FirstTokenMS)))
+	}
+	if rec.QueueWaitMS != 0 {
+		attrs = append(attrs, slog.Float64(FieldQueueWait, float64(rec.QueueWaitMS)))
+	}
+	if rec.FirstDeltaMS != 0 {
+		attrs = append(attrs, slog.Float64(FieldFirstDelta, float64(rec.FirstDeltaMS)))
+	}
+	outcome := OK
+	for i, name := range outcomes {
+		if name == rec.Outcome {
+			outcome = Outcome(i)
+			break
+		}
+	}
+	e.enqueueFields(rec.TraceID, rec.SpanID, rec.ParentSpanID, rec.Name, 1, rec.Start, rec.Start.Add(rec.Duration), outcome, attrs)
 }
 
 type spanKey struct{}

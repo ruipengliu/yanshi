@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"hash/maphash"
 	"net/http"
 	"sync"
@@ -235,6 +236,20 @@ func (l *RateLimiter) Acquire(businessLine, endUser string, isStream bool) (func
 	return func() {}, true
 }
 
+// Limiter 抽象网关请求限流与持久流（SSE / WebSocket）并发槽位控制。
+// 内置 *RateLimiter 与外部分布式 spi/ratelimit.Limiter 适配器均实现此接口。
+type Limiter interface {
+	Acquire(businessLine, endUser string, isStream bool) (func(), bool)
+	AcquireStream(businessLine, endUser string) (func(), bool)
+}
+
+// ContextLimiter 是支持请求上下文传递的可选扩展限流接口（例如 Redis / 远端限流服务）。
+type ContextLimiter interface {
+	Limiter
+	AcquireContext(ctx context.Context, businessLine, endUser string, isStream bool) (func(), bool)
+	AcquireStreamContext(ctx context.Context, businessLine, endUser string) (func(), bool)
+}
+
 func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	if s.RateLimiter == nil {
 		return next
@@ -243,7 +258,13 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 	isStream := pattern == streamPattern
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := auth.FromContext(r.Context())
-		release, ok := s.RateLimiter.Acquire(p.BusinessLine, p.EndUser, isStream)
+		var release func()
+		var ok bool
+		if cl, hasCtx := s.RateLimiter.(ContextLimiter); hasCtx {
+			release, ok = cl.AcquireContext(r.Context(), p.BusinessLine, p.EndUser, isStream)
+		} else {
+			release, ok = s.RateLimiter.Acquire(p.BusinessLine, p.EndUser, isStream)
+		}
 		if !ok {
 			w.Header().Set("Retry-After", "1")
 			writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: "rate_limited", Code: codeRateLimited})

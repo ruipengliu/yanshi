@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -214,6 +216,30 @@ func (r *KernelKeyring) SignApprovalProof(domain string, b ApprovalProofBinding,
 }
 
 func (r *KernelKeyring) sign(scope kernelScope, c jwt.Claims) (string, error) {
+	if r.remote != nil {
+		purpose := toKMSPurpose(scope.purpose)
+		kid, err := r.remote.ActiveKID(context.Background(), purpose, scope.domain)
+		if err != nil {
+			return "", err
+		}
+		if !validKernelText(kid) {
+			return "", errors.New("auth: remote kms returned invalid kid")
+		}
+		token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, c)
+		token.Header["kid"] = kid
+		signingInput, err := token.SigningString()
+		if err != nil {
+			return "", err
+		}
+		sig, err := r.remote.Sign(context.Background(), purpose, scope.domain, kid, []byte(signingInput))
+		if err != nil {
+			return "", err
+		}
+		if len(sig) != ed25519.SignatureSize {
+			return "", errors.New("auth: remote kms returned invalid Ed25519 signature length")
+		}
+		return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	keys := r.buckets[scope]

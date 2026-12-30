@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
@@ -153,7 +154,10 @@ func (k *Kernel) sendControlled(ctx context.Context, st *session.State, sent eff
 		return k.Hub.DispatchControlled(ctx, st.Created.GetEndUser(), sent.Recipient, call)
 	}
 	// 委托路由只负责子会话，受控沙箱调用直接交给它的下游。
-	router, ok := k.Dispatch.Next.(*sandbox.Router)
+	type controlledSandboxDispatcher interface {
+		DispatchControlled(ctx context.Context, endUser, nodeID string, call *v2.ControlledInvoke, class workqueue.Class) error
+	}
+	router, ok := k.Dispatch.Next.(controlledSandboxDispatcher)
 	if !ok || !sandbox.IsNode(sent.Recipient) {
 		return service.ErrExecutionConfiguration
 	}

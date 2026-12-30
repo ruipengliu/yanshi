@@ -81,7 +81,7 @@ Explore the repository directly — code, protocol definitions, and tests are th
 | --- | --- |
 | `proto/` | Wire protocol definitions (source of truth for v2 execution, events, and adapters) |
 | `api/` | Generated Go contract types and RFC 8785 JCS canonicalization helpers |
-| `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib-only) |
+| `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib + `api/` only) |
 | `server/` | Embeddable `Registry`, `Profile`, YAML v2 loader, dual-layer Fail-Closed preflight, and CLI runner |
 | `sdk/go/` | Go SDK for v2 Deciders, full control-plane clients, guarded adapters (`adapter.NewProtectedHandler`), model gateway with `>64 KiB` snapshot spillover, and outbox consumers |
 | `sdk/python/` | Python SDK for async Deciders, full v2 control-plane clients, speech/streaming model gateway, guarded adapters, and outbox consumers |

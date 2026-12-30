@@ -48,10 +48,38 @@ type Principal struct {
 }
 
 type verifiedIdentity struct {
-	issuer                *JWT
+	issuer                any
 	businessLine, endUser string
 	expires               time.Time
 	operationIssued       atomic.Bool
+}
+
+// ExternalVerifier 将外部 spi/auth.Authenticator 适配为可签发受信任 verifiedIdentity 的 Verifier，
+// 保持 OperationPrincipal 与 ClaimOperation 的防伪造不变量。
+type ExternalVerifier struct {
+	verify func(token string) (Principal, error)
+}
+
+// NewExternalVerifier 构造可被 OperationPrincipal 识别的外部身份校验器。
+func NewExternalVerifier(fn func(token string) (Principal, error)) *ExternalVerifier {
+	return &ExternalVerifier{verify: fn}
+}
+
+func (v *ExternalVerifier) Verify(token string) (Principal, error) {
+	if v == nil || v.verify == nil {
+		return Principal{}, ErrUnauthenticated
+	}
+	p, err := v.verify(token)
+	if err != nil {
+		return Principal{}, err
+	}
+	p.verified = &verifiedIdentity{
+		issuer:       v,
+		businessLine: p.BusinessLine,
+		endUser:      p.EndUser,
+		expires:      p.Expires,
+	}
+	return p, nil
 }
 
 // Service 报告 p 是否为服务令牌。

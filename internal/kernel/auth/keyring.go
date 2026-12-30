@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	spikms "github.com/ruipengliu/yanshi/spi/kms"
 )
 
 // Purpose 是内核凭据的用途。
@@ -51,8 +53,10 @@ type kernelSigningKey struct {
 }
 
 // KernelKeyring 按用途和隔离域管理签发密钥。同桶首把密钥签发，全部活跃密钥可验签。
+// 当通过 NewKernelKeyringFromKMS 构造时，签名与公钥查询委托给远端 spi/kms.KeyManager，私钥永不进入本进程内存。
 type KernelKeyring struct {
 	policy kernelTokenPolicy
+	remote spikms.KeyManager
 
 	mu      sync.RWMutex
 	buckets map[kernelScope][]kernelSigningKey
@@ -72,6 +76,22 @@ func NewKernelKeyring(c clock.Clock, approvalProofMaxTTL time.Duration) (*Kernel
 		buckets:    make(map[kernelScope][]kernelSigningKey),
 		seenKids:   make(map[string]struct{}),
 		seenPublic: make(map[[ed25519.PublicKeySize]byte]struct{}),
+	}, nil
+}
+
+// NewKernelKeyringFromKMS 使用外部 spi/kms.KeyManager 构造内核密钥环；
+// 若 km 由内置 KernelKeyring 适配且策略相容，可直接通过远端接口委派或直通使用。
+func NewKernelKeyringFromKMS(c clock.Clock, approvalProofMaxTTL time.Duration, km spikms.KeyManager) (*KernelKeyring, error) {
+	if km == nil {
+		return nil, errors.New("auth: kms key manager is required")
+	}
+	policy, err := newKernelTokenPolicy(c, approvalProofMaxTTL)
+	if err != nil {
+		return nil, err
+	}
+	return &KernelKeyring{
+		policy: policy,
+		remote: km,
 	}, nil
 }
 
@@ -136,6 +156,9 @@ func (r *KernelKeyring) hasKeys(purpose Purpose) bool {
 	if r == nil {
 		return false
 	}
+	if r.remote != nil {
+		return r.remote.HasKeys(toKMSPurpose(purpose))
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for scope := range r.buckets {
@@ -159,6 +182,9 @@ func (r *KernelKeyring) CanSignExecutionProof(domain string) bool {
 func (r *KernelKeyring) canSign(scope kernelScope) bool {
 	if r == nil {
 		return false
+	}
+	if r.remote != nil {
+		return r.remote.CanSign(toKMSPurpose(scope.purpose), scope.domain)
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -227,6 +253,19 @@ func (r *KernelKeyring) RetireKey(purpose Purpose, domain, kid string) error {
 }
 
 func (r *KernelKeyring) lookup(scope kernelScope, kid string) ed25519.PublicKey {
+	if r.remote != nil {
+		keys, err := r.remote.PublicKeys(context.Background())
+		if err != nil {
+			return nil
+		}
+		purpose := toKMSPurpose(scope.purpose)
+		for _, k := range keys {
+			if k.Purpose == purpose && k.Domain == scope.domain && k.KID == kid && len(k.Key) == ed25519.PublicKeySize {
+				return bytes.Clone(k.Key)
+			}
+		}
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for _, key := range r.buckets[scope] {
@@ -303,6 +342,31 @@ type JWKS struct {
 
 // JWKS 返回当前活跃公钥，按 kid 排序以便分发与对比变化。
 func (r *KernelKeyring) JWKS() JWKS {
+	if r == nil {
+		return JWKS{Keys: make([]JWK, 0)}
+	}
+	if r.remote != nil {
+		set := JWKS{Keys: make([]JWK, 0)}
+		keys, err := r.remote.PublicKeys(context.Background())
+		if err != nil {
+			return set
+		}
+		for _, key := range keys {
+			if len(key.Key) != ed25519.PublicKeySize {
+				continue
+			}
+			alg := key.Algorithm
+			if alg == "" {
+				alg = kernelAlgorithm
+			}
+			set.Keys = append(set.Keys, JWK{
+				Kty: "OKP", Crv: "Ed25519", Alg: alg, Use: "sig", KID: key.KID,
+				X: base64.RawURLEncoding.EncodeToString(key.Key), Purpose: fromKMSPurpose(key.Purpose), Domain: key.Domain,
+			})
+		}
+		sort.Slice(set.Keys, func(i, j int) bool { return set.Keys[i].KID < set.Keys[j].KID })
+		return set
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	set := JWKS{Keys: make([]JWK, 0)}
@@ -316,6 +380,108 @@ func (r *KernelKeyring) JWKS() JWKS {
 	}
 	sort.Slice(set.Keys, func(i, j int) bool { return set.Keys[i].KID < set.Keys[j].KID })
 	return set
+}
+
+// AsKMSKeyManager 将本地 KernelKeyring 暴露为 spi/kms.KeyManager，供内置 KMS 工厂统一返回。
+func (r *KernelKeyring) AsKMSKeyManager() spikms.KeyManager {
+	if r == nil {
+		return nil
+	}
+	if r.remote != nil {
+		return r.remote
+	}
+	return &keyringKMSAdapter{r: r}
+}
+
+type keyringKMSAdapter struct {
+	r *KernelKeyring
+}
+
+func (a *keyringKMSAdapter) ActiveKID(_ context.Context, purpose spikms.Purpose, domain string) (string, error) {
+	scope := kernelScope{fromKMSPurpose(purpose), domain}
+	a.r.mu.RLock()
+	defer a.r.mu.RUnlock()
+	keys := a.r.buckets[scope]
+	if !hasSigner(keys) {
+		return "", spikms.ErrNoSigningKey
+	}
+	return keys[0].kid, nil
+}
+
+func (a *keyringKMSAdapter) Sign(_ context.Context, purpose spikms.Purpose, domain, kid string, payload []byte) ([]byte, error) {
+	scope := kernelScope{fromKMSPurpose(purpose), domain}
+	a.r.mu.RLock()
+	defer a.r.mu.RUnlock()
+	for _, k := range a.r.buckets[scope] {
+		if k.kid == kid && k.private != nil {
+			return ed25519.Sign(k.private, payload), nil
+		}
+	}
+	return nil, spikms.ErrNoSigningKey
+}
+
+func (a *keyringKMSAdapter) Verify(_ context.Context, purpose spikms.Purpose, domain, kid string, payload, sig []byte) error {
+	pub := a.r.lookup(kernelScope{fromKMSPurpose(purpose), domain}, kid)
+	if pub == nil {
+		return spikms.ErrUnknownKey
+	}
+	if !ed25519.Verify(pub, payload, sig) {
+		return spikms.ErrInvalidSig
+	}
+	return nil
+}
+
+func (a *keyringKMSAdapter) PublicKeys(_ context.Context) ([]spikms.PublicKey, error) {
+	a.r.mu.RLock()
+	defer a.r.mu.RUnlock()
+	out := make([]spikms.PublicKey, 0)
+	for scope, keys := range a.r.buckets {
+		for _, k := range keys {
+			out = append(out, spikms.PublicKey{
+				KID:       k.kid,
+				Purpose:   toKMSPurpose(scope.purpose),
+				Domain:    scope.domain,
+				Algorithm: kernelAlgorithm,
+				Key:       bytes.Clone(k.public),
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].KID < out[j].KID })
+	return out, nil
+}
+
+func (a *keyringKMSAdapter) HasKeys(purpose spikms.Purpose) bool {
+	return a.r.hasKeys(fromKMSPurpose(purpose))
+}
+
+func (a *keyringKMSAdapter) CanSign(purpose spikms.Purpose, domain string) bool {
+	return a.r.canSign(kernelScope{fromKMSPurpose(purpose), domain})
+}
+
+func toKMSPurpose(p Purpose) spikms.Purpose {
+	switch p {
+	case PurposeStepToken:
+		return spikms.PurposeStepToken
+	case PurposeApprovalProof:
+		return spikms.PurposeApprovalProof
+	case PurposeExecutionProof:
+		return spikms.PurposeExecutionProof
+	default:
+		return spikms.Purpose(p)
+	}
+}
+
+func fromKMSPurpose(p spikms.Purpose) Purpose {
+	switch p {
+	case spikms.PurposeStepToken:
+		return PurposeStepToken
+	case spikms.PurposeApprovalProof:
+		return PurposeApprovalProof
+	case spikms.PurposeExecutionProof:
+		return PurposeExecutionProof
+	default:
+		return Purpose(p)
+	}
 }
 
 // NewKernelVerifierFromJWKS 从可信 JWKS 构造公钥快照。

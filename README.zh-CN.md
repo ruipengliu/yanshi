@@ -81,7 +81,7 @@ go build -o bin/yanshi ./cmd/yanshi
 | --- | --- |
 | `proto/` | 协议定义（v2 执行、事件与适配器契约的事实源） |
 | `api/` | 生成的 Go 契约类型与 RFC 8785 JCS 规范化工具 |
-| `spi/` | 中立的公开策略与动态配置源契约（纯标准库依赖） |
+| `spi/` | 中立的公开策略与动态配置源契约（仅依赖标准库与 `api/`） |
 | `server/` | 可嵌入的 `Registry`、`Profile`、YAML v2 配置加载、双层 Fail-Closed 预检与 CLI 入口 |
 | `sdk/go/` | 面向 v2 Decider、完整控制面客户端、受保护适配器（`adapter.NewProtectedHandler`）、支持 `>64 KiB` 快照溢出的模型网关与出站流消费的 Go SDK |
 | `sdk/python/` | 面向异步 Decider、完整 v2 控制面客户端、语音/流式模型网关、受保护适配器与出站流消费的 Python SDK |

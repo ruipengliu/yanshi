@@ -40,7 +40,7 @@ type Server struct {
 	// Auth 校验令牌；nil 时等同 auth.Insecure（信任自报身份，仅限回环地址开发）。
 	Auth auth.Verifier
 	// ClientAccess 限制端侧用户令牌的建会话权限与默认拒绝路由白名单；为 nil 时沿用历史默认策略。
-	ClientAccess *auth.ClientAccess
+	ClientAccess auth.ClientAccessPolicy
 	Service      *service.Service
 	// ModelEndpoint 非 nil 时提供纯 v2 步令牌模型网关端点。它不经身份令牌中间件，只接受步令牌。
 	ModelEndpoint *modelapi.Endpoint
@@ -68,7 +68,7 @@ type Server struct {
 	// Speech 为 nil 或未配置提供商时，语音识别与播报接口返回 501。
 	Speech Speech
 	// RateLimiter 非 nil 时对已鉴权的业务请求施加每用户/每业务线令牌桶与并发流上限。
-	RateLimiter *RateLimiter
+	RateLimiter Limiter
 	Logger      *slog.Logger
 }
 

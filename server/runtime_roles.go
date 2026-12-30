@@ -47,6 +47,8 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/livebus"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
 	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -150,7 +152,7 @@ func serveRolesWithTimeout(ctx context.Context, stop context.CancelFunc, timeout
 	return errors.Join(errs...)
 }
 
-func buildLiveBusServer(ctx context.Context, reg *Registry, cfg *Config, advertise string, local livebus.LocalBus, log eventlog.Log, ready http.Handler, hasPeerListener bool, logger *slog.Logger) (live.Bus, *http.Server, func(context.Context) error, error) {
+func buildLiveBusServer(ctx context.Context, reg *Registry, cfg *Config, advertise string, local livebus.LocalBus, log eventlog.Log, ready http.Handler, metricsHandler http.Handler, hasPeerListener bool, logger *slog.Logger) (live.Bus, *http.Server, func(context.Context) error, error) {
 	token := os.Getenv("YANSHI_PEER_TOKEN")
 	providerName := cfg.Strategies.LiveBus.Provider
 	if providerName == "" {
@@ -182,7 +184,10 @@ func buildLiveBusServer(ctx context.Context, reg *Registry, cfg *Config, adverti
 	if res.PeerPath != "" && res.PeerHandler != nil {
 		mux.Handle(res.PeerPath, res.PeerHandler)
 	}
-	mux.Handle("/metrics", metrics.Handler())
+	if metricsHandler == nil {
+		metricsHandler = metrics.Handler()
+	}
+	mux.Handle("/metrics", metricsHandler)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("GET /readyz", ready)
@@ -195,7 +200,7 @@ func buildLiveBusServer(ctx context.Context, reg *Registry, cfg *Config, adverti
 	return res.Bus, srv, res.Close, nil
 }
 
-func buildGatewayServer(cfg *Config, kernel *wiring.Kernel, ready http.Handler) (*http.Server, *gateway.Runtime, error) {
+func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel *wiring.Kernel, ready http.Handler, clk clock.Clock, logger *slog.Logger) (*http.Server, *gateway.Runtime, error) {
 	var consoleHandler http.Handler
 	var extensions map[string]http.Handler
 	if cfg.Runtime.Debug.Console != nil && *cfg.Runtime.Debug.Console {
@@ -215,11 +220,42 @@ func buildGatewayServer(cfg *Config, kernel *wiring.Kernel, ready http.Handler) 
 		Extensions:    extensions,
 		PlaybackGrace: playbackGrace,
 	})
+	if reg != nil {
+		if factory, ok := reg.RateLimitFactory(cfg.Strategies.RateLimit.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			lim, err := factory(ctx, cfg.Strategies.RateLimit.Config.AsRawConfig(), spiratelimit.BuildOptions{
+				Production: spi.ProductionMode(cfg.IsProduction()),
+				Now:        nowFn,
+				Logger:     logger,
+			})
+			if err != nil {
+				return nil, nil, fmt.Errorf("strategies.ratelimit %q: %w", cfg.Strategies.RateLimit.Provider, err)
+			}
+			if lim != nil {
+				rt.SetRateLimiter(adaptSPIRateLimiter(lim))
+			}
+		} else {
+			applyBuiltinRateLimit(cfg, rt)
+		}
+	} else {
+		applyBuiltinRateLimit(cfg, rt)
+	}
+	srv := &http.Server{
+		Addr:              cfg.Runtime.Addr,
+		Handler:           rt.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	return srv, rt, nil
+}
+
+func applyBuiltinRateLimit(cfg *Config, rt *gateway.Runtime) {
 	var rl memoryRateLimitConfig
 	if cfg.Strategies.RateLimit.Provider == "" || cfg.Strategies.RateLimit.Provider == "memory" {
-		if err := cfg.Strategies.RateLimit.Config.AsRawConfig().Decode(&rl); err != nil {
-			return nil, nil, err
-		}
+		_ = cfg.Strategies.RateLimit.Config.AsRawConfig().Decode(&rl)
 	}
 	maxStreams := 0
 	if rl.MaxUserStreams != nil {
@@ -236,18 +272,32 @@ func buildGatewayServer(cfg *Config, kernel *wiring.Kernel, ready http.Handler) 
 			MaxUserStreams: maxStreams,
 		}))
 	}
-	srv := &http.Server{
-		Addr:              cfg.Runtime.Addr,
-		Handler:           rt.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       120 * time.Second,
-	}
-	return srv, rt, nil
 }
 
-func configureAdmission(cfg *Config, roles map[spi.Role]bool, kernel *wiring.Kernel, clk clock.Clock) error {
+func configureAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, kernel *wiring.Kernel, clk clock.Clock, logger *slog.Logger) error {
 	svc, b := kernel.Service, kernel.Stores
 	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
+
+	if reg != nil {
+		if factory, ok := reg.AdmissionFactory(cfg.Strategies.Admission.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			ctrl, err := factory(ctx, cfg.Strategies.Admission.Config.AsRawConfig(), spipolicy.BuildOptions{
+				Production: spi.ProductionMode(cfg.IsProduction()),
+				Now:        nowFn,
+				Logger:     logger,
+			})
+			if err != nil {
+				return fmt.Errorf("strategies.admission %q: %w", cfg.Strategies.Admission.Provider, err)
+			}
+			if ctrl != nil {
+				svc.Admission = adaptSPIAdmission(ctrl)
+			}
+			return nil
+		}
+	}
 
 	var ac queueAdmissionConfig
 	if cfg.Strategies.Admission.Provider == "" || cfg.Strategies.Admission.Provider == "queue" {
@@ -764,7 +814,7 @@ func (e catalogEntry) registration(remote *httpadapter.Client) (wiring.AdapterRe
 	return r, nil
 }
 
-func configureAdapterCatalog(ctx context.Context, cfg *Config, roles map[spi.Role]bool, cs *catalogSources, kmsCfg pemKMSConfig, opts *wiring.Options) ([]wiring.AdapterRegistration, []wiring.AdapterRegistration, map[string]*httpadapter.Client, error) {
+func configureAdapterCatalog(ctx context.Context, cfg *Config, roles map[spi.Role]bool, cs *catalogSources, opts *wiring.Options) ([]wiring.AdapterRegistration, []wiring.AdapterRegistration, map[string]*httpadapter.Client, error) {
 	var externalClients map[string]*httpadapter.Client
 	if len(cfg.Strategies.Adapters.Endpoints) > 0 && (roles[spi.RoleGateway] || roles[spi.RoleWorker]) {
 		externalClients = make(map[string]*httpadapter.Client, len(cfg.Strategies.Adapters.Endpoints))
@@ -802,9 +852,10 @@ func configureAdapterCatalog(ctx context.Context, cfg *Config, roles map[spi.Rol
 	}
 	keys := opts.Security.KernelKeys
 	var approvalDomains map[string]bool
-	if roles[spi.RoleGateway] && (cfg.IsProduction() || kmsCfg.ApprovalDir != "") {
+	if roles[spi.RoleGateway] && (cfg.IsProduction() || len(approvalSignerDomains(keys)) > 0) {
 		approvalDomains = approvalSignerDomains(keys)
 	}
+	hasExecKeys := keys != nil && keys.HasExecutionKeys()
 	checkRegs := slices.Concat(a2aRegs, extRegs)
 	for _, r := range checkRegs {
 		line := r.BusinessLine
@@ -817,7 +868,7 @@ func configureAdapterCatalog(ctx context.Context, cfg *Config, roles map[spi.Rol
 		if approvalDomains != nil && !approvalDomains[line] {
 			return nil, nil, nil, fmt.Errorf("missing approval signing key for adapter %q business line %q", r.AdapterID, line)
 		}
-		if workerHandlesLine(cfg, roles, line) && (cfg.IsProduction() || kmsCfg.ExecutionDir != "") && (keys == nil || !keys.CanSignExecutionProof(line)) {
+		if workerHandlesLine(cfg, roles, line) && (cfg.IsProduction() || hasExecKeys) && (keys == nil || !keys.CanSignExecutionProof(line)) {
 			return nil, nil, nil, fmt.Errorf("missing execution signing key for adapter %q business line %q", r.AdapterID, line)
 		}
 	}

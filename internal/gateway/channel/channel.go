@@ -67,7 +67,7 @@ type Handler struct {
 	// IDs 生成连接 ID，默认随机。
 	IDs          ids.Generator
 	Logger       *slog.Logger
-	ClientAccess *auth.ClientAccess
+	ClientAccess auth.ClientAccessPolicy
 	// AllowRequest 非 nil 时在处理客户端请求（NodeMessage_Request）前执行限流检查。
 	AllowRequest func(businessLine, endUser string) bool
 }

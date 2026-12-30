@@ -213,7 +213,7 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 }
 
 // SetRateLimiter 将限流器同时接入 HTTP/SSE、WebSocket 客户端请求与并发流槽位（SSE + WebSocket 共享上限）。
-func (r *Runtime) SetRateLimiter(rl *httpapi.RateLimiter) {
+func (r *Runtime) SetRateLimiter(rl httpapi.Limiter) {
 	if r == nil {
 		return
 	}

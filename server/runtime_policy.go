@@ -42,6 +42,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/spi"
+	spikms "github.com/ruipengliu/yanshi/spi/kms"
+	spinotify "github.com/ruipengliu/yanshi/spi/notify"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 )
 
 const devSessionKeySecret = "yanshi-dev-session-key-secret-v1" //nolint:gosec // G101: dev-only placeholder secret, rejected outside auth=none
@@ -143,7 +148,19 @@ type builtinModelConfig struct {
 	ModelLimits          []string `yaml:"model_limits"`
 }
 
-func buildLogger(out io.Writer, spec StrategySpec) (*slog.Logger, error) {
+func buildLogger(ctx context.Context, reg *Registry, out io.Writer, spec StrategySpec) (*slog.Logger, error) {
+	if reg != nil {
+		if factory, ok := reg.LoggingFactory(spec.Provider); ok {
+			h, err := factory(ctx, spec.Config.AsRawConfig(), out)
+			if err != nil {
+				return nil, fmt.Errorf("observability.logging %q: %w", spec.Provider, err)
+			}
+			if h == nil {
+				return slog.New(slog.DiscardHandler), nil
+			}
+			return slog.New(h), nil
+		}
+	}
 	switch spec.Provider {
 	case "", "slog-text":
 		return slog.New(slog.NewTextHandler(out, nil)), nil
@@ -184,7 +201,24 @@ func buildAuthenticator(cfg *Config, lines []auth.BusinessLine, clk clock.Clock)
 	}
 }
 
-func buildModerator(spec StrategySpec, logger *slog.Logger) (moderation.Moderator, error) {
+func buildModerator(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (moderation.Moderator, error) {
+	if reg != nil {
+		if factory, ok := reg.ModerationFactory(spec.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			m, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
+				Production: prod,
+				Now:        nowFn,
+				Logger:     logger,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("strategies.moderation %q: %w", spec.Provider, err)
+			}
+			return adaptSPIModerator(m), nil
+		}
+	}
 	switch spec.Provider {
 	case "", "none":
 		if logger != nil {
@@ -260,7 +294,7 @@ func buildModerator(spec StrategySpec, logger *slog.Logger) (moderation.Moderato
 			if item.Provider == "none" {
 				return nil, errors.New("moderation failover chain cannot include none")
 			}
-			m, err := buildModerator(item, logger)
+			m, err := buildModerator(ctx, reg, item, prod, clk, logger)
 			if err != nil {
 				return nil, err
 			}
@@ -311,7 +345,24 @@ func makeHTTPModerator(endpointURL, token string, timeout time.Duration, logger 
 	return moderation.HTTP{URL: endpointURL, Headers: headers, Timeout: timeout}, nil
 }
 
-func buildDisclosureHooks(spec StrategySpec) ([]policy.RiskHook, error) {
+func buildDisclosureHooks(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) ([]policy.RiskHook, error) {
+	if reg != nil {
+		if factory, ok := reg.DisclosureFactory(spec.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			hooks, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
+				Production: prod,
+				Now:        nowFn,
+				Logger:     logger,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("strategies.disclosure %q: %w", spec.Provider, err)
+			}
+			return adaptSPIDisclosureHooks(hooks), nil
+		}
+	}
 	switch spec.Provider {
 	case "", "none":
 		return nil, nil
@@ -343,7 +394,24 @@ func buildDisclosureHooks(spec StrategySpec) ([]policy.RiskHook, error) {
 	}
 }
 
-func buildRelayPolicy(spec StrategySpec) (policy.RelayPolicy, error) {
+func buildRelayPolicy(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (policy.RelayPolicy, error) {
+	if reg != nil {
+		if factory, ok := reg.RelayFactory(spec.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			rp, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
+				Production: prod,
+				Now:        nowFn,
+				Logger:     logger,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("strategies.relay %q: %w", spec.Provider, err)
+			}
+			return adaptSPIRelayPolicy(rp), nil
+		}
+	}
 	switch spec.Provider {
 	case "", "deny-all":
 		return nil, nil
@@ -391,7 +459,24 @@ func buildRelayPolicy(spec StrategySpec) (policy.RelayPolicy, error) {
 	}
 }
 
-func buildNotifyPusher(spec StrategySpec, clk clock.Clock, logger *slog.Logger) (notify.Pusher, error) {
+func buildNotifyPusher(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (notify.Pusher, error) {
+	if reg != nil {
+		if factory, ok := reg.NotifyPusherFactory(spec.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			p, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
+				Production: prod,
+				Now:        nowFn,
+				Logger:     logger,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("strategies.notify.pusher %q: %w", spec.Provider, err)
+			}
+			return adaptSPINotifyPusher(p), nil
+		}
+	}
 	switch spec.Provider {
 	case "", "log":
 		return notify.LogPusher{Logger: logger}, nil
@@ -410,7 +495,24 @@ func buildNotifyPusher(spec StrategySpec, clk clock.Clock, logger *slog.Logger) 
 	}
 }
 
-func buildNotifyWaker(spec StrategySpec, clk clock.Clock, logger *slog.Logger) (node.Waker, error) {
+func buildNotifyWaker(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (node.Waker, error) {
+	if reg != nil {
+		if factory, ok := reg.NotifyWakerFactory(spec.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			w, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
+				Production: prod,
+				Now:        nowFn,
+				Logger:     logger,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("strategies.notify.waker %q: %w", spec.Provider, err)
+			}
+			return adaptSPINotifyWaker(w, logger), nil
+		}
+	}
 	switch spec.Provider {
 	case "", "none":
 		return nil, nil
@@ -429,29 +531,47 @@ func buildNotifyWaker(spec StrategySpec, clk clock.Clock, logger *slog.Logger) (
 	}
 }
 
-func loadRoleKeysFromKMS(spec StrategySpec, roles map[spi.Role]bool, clk clock.Clock) (*auth.KernelKeyring, pemKMSConfig, error) {
+func loadRoleKeysFromKMS(ctx context.Context, reg *Registry, spec StrategySpec, roles map[spi.Role]bool, prod spi.ProductionMode, clk clock.Clock) (*auth.KernelKeyring, error) {
+	if reg != nil {
+		if factory, ok := reg.KMSFactory(spec.Provider); ok {
+			var nowFn func() time.Time
+			if clk != nil {
+				nowFn = clk.Now
+			}
+			km, err := factory(ctx, spec.Config.AsRawConfig(), spikms.BuildOptions{
+				Roles:      roles,
+				Production: prod,
+				Now:        nowFn,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("strategies.kms %q: %w", spec.Provider, err)
+			}
+			if km == nil {
+				return nil, nil
+			}
+			return auth.NewKernelKeyringFromKMS(clk, 0, km)
+		}
+	}
 	switch spec.Provider {
 	case "", "dev-ephemeral":
-		return nil, pemKMSConfig{}, nil
+		return nil, nil
 	case "pem-files":
 		var kc pemKMSConfig
 		if err := spec.Config.AsRawConfig().Decode(&kc); err != nil {
-			return nil, kc, err
+			return nil, err
 		}
 		if kc.StepDir == "" && kc.ApprovalDir == "" && kc.ExecutionDir == "" {
-			return nil, kc, nil
+			return nil, nil
 		}
 		if roles[spi.RoleGateway] || roles[spi.RoleWorker] {
-			keys, err := loadRoleKeys(kc.StepDir, kc.ApprovalDir, kc.ExecutionDir, roles[spi.RoleGateway], roles[spi.RoleWorker], clk)
-			return keys, kc, err
+			return loadRoleKeys(kc.StepDir, kc.ApprovalDir, kc.ExecutionDir, roles[spi.RoleGateway], roles[spi.RoleWorker], clk)
 		}
 		if roles[spi.RoleSandbox] && kc.ExecutionDir != "" {
-			keys, err := loadRoleKeys("", kc.ApprovalDir, kc.ExecutionDir, false, false, clk)
-			return keys, kc, err
+			return loadRoleKeys("", kc.ApprovalDir, kc.ExecutionDir, false, false, clk)
 		}
-		return nil, kc, nil
+		return nil, nil
 	default:
-		return nil, pemKMSConfig{}, fmt.Errorf("unknown strategies.kms provider %q", spec.Provider)
+		return nil, fmt.Errorf("unknown strategies.kms provider %q", spec.Provider)
 	}
 }
 
@@ -526,9 +646,46 @@ func loadRoleKeys(stepDir, approvalDir, executionDir string, gateway, worker boo
 	return keys, nil
 }
 
-func loadGatewaySecrets(cfg *Config, roles map[spi.Role]bool, logger *slog.Logger) ([]byte, *outbox.TokenCodec, error) {
+func loadGatewaySecrets(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, logger *slog.Logger) ([]byte, *outbox.TokenCodec, error) {
 	if !roles[spi.RoleGateway] {
 		return nil, nil, nil
+	}
+	if reg != nil {
+		if factory, ok := reg.SecretsFactory(cfg.Strategies.Secrets.Provider); ok {
+			store, err := factory(ctx, cfg.Strategies.Secrets.Config.AsRawConfig(), spisecrets.BuildOptions{
+				Roles:      roles,
+				Production: spi.ProductionMode(cfg.IsProduction()),
+				Logger:     logger,
+			})
+			if err != nil {
+				return nil, nil, fmt.Errorf("strategies.secrets %q: %w", cfg.Strategies.Secrets.Provider, err)
+			}
+			if store == nil {
+				return nil, nil, errors.New("strategies.secrets factory returned nil store")
+			}
+			sessionKeySecret, err := store.SessionKeySecret(ctx)
+			if err != nil {
+				return nil, nil, fmt.Errorf("strategies.secrets session_key_secret: %w", err)
+			}
+			if len(sessionKeySecret) != 0 && len(sessionKeySecret) < 32 {
+				return nil, nil, errors.New("session key secret must contain at least 32 bytes")
+			}
+			if len(sessionKeySecret) == 0 {
+				if cfg.Strategies.Auth.Provider != "none" {
+					return nil, nil, errors.New("gateway requires a 32+ byte session key secret from strategies.secrets")
+				}
+				sessionKeySecret = []byte(devSessionKeySecret)
+			}
+			ring, err := store.OutboxKeys(ctx)
+			if err != nil {
+				return nil, nil, fmt.Errorf("strategies.secrets outbox_keys: %w", err)
+			}
+			outboxTokens, err := outboxCodecFromSecrets(ring)
+			if err != nil {
+				return nil, nil, err
+			}
+			return sessionKeySecret, outboxTokens, nil
+		}
 	}
 	var sc fileEnvSecretsConfig
 	if cfg.Strategies.Secrets.Provider == "file-env" {
@@ -688,7 +845,7 @@ func validateTargetsAgainstKeys(cfg *Config, roles map[spi.Role]bool, targets *t
 			}
 		}
 	}
-	if cfg.Strategies.Auth.Provider == "jwt" {
+	if cfg.Strategies.Auth.Provider != "none" {
 		if err := checkTargetStepKeys(targets, kernelKeys, roles, cfg.IsProduction(), logger); err != nil {
 			return err
 		}
@@ -721,7 +878,26 @@ func workerHandlesLine(cfg *Config, roles map[spi.Role]bool, line string) bool {
 	return roles[spi.RoleWorker] && (len(cfg.Runtime.Workers.BusinessLines) == 0 || slices.Contains(cfg.Runtime.Workers.BusinessLines, line))
 }
 
-func buildSandboxProvider(ctx context.Context, spec StrategySpec, blobs artifact.BlobStore) (sandbox.Provider, []any, error) {
+func buildSandboxProvider(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, blobs artifact.BlobStore, logger *slog.Logger) (sandbox.Provider, []any, error) {
+	if reg != nil {
+		if factory, ok := reg.SandboxFactory(spec.Provider); ok {
+			opts := spisandbox.BuildOptions{
+				Production: prod,
+				Logger:     logger,
+			}
+			if blobs != nil {
+				opts.Blobs = kernelBlobAsSPI{s: blobs}
+			}
+			p, err := factory(ctx, spec.Config.AsRawConfig(), opts)
+			if err != nil {
+				return nil, nil, fmt.Errorf("strategies.sandbox %q: %w", spec.Provider, err)
+			}
+			if p == nil {
+				return nil, nil, nil
+			}
+			return adaptSPISandboxProvider(p), []any{"provider", spec.Provider}, nil
+		}
+	}
 	switch spec.Provider {
 	case "", "none":
 		return nil, nil, nil

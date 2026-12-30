@@ -55,6 +55,17 @@ func (d *dynamicVerifier) Verify(token string) (auth.Principal, error) {
 	return (*vp).Verify(token)
 }
 
+func (d *dynamicVerifier) UnwrapVerifier() auth.Verifier {
+	if d == nil {
+		return nil
+	}
+	vp := d.current.Load()
+	if vp == nil {
+		return nil
+	}
+	return *vp
+}
+
 // dynamicNodeAuth wraps node.Authenticator for atomic businessline reloads.
 type dynamicNodeAuth struct {
 	current atomic.Pointer[node.Authenticator]
