@@ -198,6 +198,9 @@ func checkArchitecture(root string) ([]string, error) {
 				if inTree(source, "spi") && !isTest && strings.Contains(strings.Split(importPath, "/")[0], ".") {
 					violations = append(violations, fmt.Sprintf("%s:%d: 公开契约包 spi 仅允许依赖标准库与 api（%s/%s 导入 %s）", rel, line, rootModule, source, importPath))
 				}
+				if !isTest && (source == wiring || source == "server") && strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+					violations = append(violations, fmt.Sprintf("%s:%d: 核心装配包不得直接依赖 pgx/PostgreSQL 驱动（%s/%s 导入 %s）", rel, line, rootModule, source, importPath))
+				}
 				continue
 			}
 			if reason := forbiddenImport(source, target, isTest); reason != "" {
@@ -259,6 +262,15 @@ func forbiddenImport(source, target string, isTest bool) string {
 	}
 	if inTree(source, "server") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit") {
 		return "装配层 server 不得导入 testkit"
+	}
+	if source == "server" && !isTest && (inTree(target, "internal/platform/pg") ||
+		inTree(target, "internal/kernel/wiring/pgwiring") ||
+		(inTree(target, "internal/kernel") && strings.HasPrefix(filepath.Base(target), "pg"))) {
+		return "装配层 server 主包不得直接依赖 PostgreSQL 实现（PG 驱动应隔离在 server/builtins）"
+	}
+	if source == wiring && !isTest && (inTree(target, "internal/platform/pg") ||
+		(inTree(target, "internal/kernel") && strings.HasPrefix(filepath.Base(target), "pg"))) {
+		return "内核装配包 wiring 不得直接依赖 PostgreSQL 实现（PG 装配应隔离在 wiring/pgwiring）"
 	}
 	if inTree(source, "cmd") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit") {
 		return "生产命令 cmd 不得导入 testkit"

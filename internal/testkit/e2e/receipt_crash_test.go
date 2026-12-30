@@ -24,6 +24,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -74,7 +75,7 @@ func TestReceiptWriterProcess(t *testing.T) {
 func TestReceiptCrashBeforeCommit(t *testing.T) {
 	pool, notifier := pgtest.Fresh(t)
 	g := newGoldenPathWithStores(t, v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, func(clk clock.Clock) wiring.Stores {
-		return wiring.Postgres(pool, notifier, clk)
+		return pgwiring.Postgres(pool, notifier, clk)
 	})
 	p := g.approveTransfer(time.Minute)
 	g.loseFirstReply(p, false)
@@ -189,7 +190,7 @@ func TestReceiptDeadlineCommit(t *testing.T) {
 					goldenMust(t, err)
 					return tx
 				}
-				stores = func(clk clock.Clock) wiring.Stores { return wiring.Postgres(pool, n, clk) }
+				stores = func(clk clock.Clock) wiring.Stores { return pgwiring.Postgres(pool, n, clk) }
 			}
 			g := newGoldenPathWithStores(t, v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, stores)
 			p := g.approveTransfer(time.Minute)

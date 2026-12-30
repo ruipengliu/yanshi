@@ -89,6 +89,9 @@ check-modules:
 			echo "ERROR: $$mod leaked heavy server/mobile dependency" >&2; exit 1; \
 		fi; \
 	done
+	@if go list -deps ./spi/... | grep -E 'pgx|minio|prometheus|golang-jwt|x/mobile|ruipengliu/yanshi/internal/'; then \
+		echo "ERROR: spi/... leaked internal or heavy server dependency" >&2; exit 1; \
+	fi
 	@echo "check-modules: all sub-modules are clean"
 
 BUF_BREAKING_AGAINST ?= .git\#branch=main

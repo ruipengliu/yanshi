@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"sync"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // FanoutOptions 限制一次离线轮次；续扫只在成功后推进，失败不会跳过工作。
@@ -63,18 +65,18 @@ func fanout[T any](ctx context.Context, r *storeRouter, path string, fn func(con
 			defer cancel()
 		}
 		if err := attempt.Err(); err != nil {
-			results[i].Err = shardFailure(id, err)
+			results[i].Err = r.shardFailure(id, err)
 			return
 		}
 		s, err := r.at(attempt, id)
 		if err != nil {
-			results[i].Err = shardFailure(id, err)
+			results[i].Err = r.shardFailure(id, err)
 			return
 		}
 		value, cursor, err := fn(attempt, s, cursors[id])
 		results[i].Value = value
 		if err != nil {
-			results[i].Err = shardFailure(id, err)
+			results[i].Err = r.shardFailure(id, err)
 			return
 		}
 		r.scanMu.Lock()
@@ -123,15 +125,37 @@ func collect[T any](ctx context.Context, r *storeRouter, path string, complete b
 	if len(errs) > 0 && (complete || r.deterministic || len(values) == 0) {
 		return nil, errors.Join(errs...)
 	}
-	return values, independentError(errs)
+	return values, r.independentError(errs)
+}
+
+func (r *storeRouter) shardFailure(id int, err error) error {
+	return shardFailureWith(id, err, r.isUnavailable)
+}
+
+func (r *storeRouter) onlyUnavailable(err error) bool {
+	return onlyUnavailableWith(err, r.isUnavailable)
+}
+
+func (r *storeRouter) independentError(errs []error) error {
+	var remaining []error
+	for _, err := range errs {
+		if !onlyUnavailableWith(err, r.isUnavailable) {
+			remaining = append(remaining, err)
+		}
+	}
+	return errors.Join(remaining...)
 }
 
 // 连接故障不泄漏 DSN；业务错误必须保留错误链，清理回调依赖它决定是否重试。
 func shardFailure(id int, err error) error {
-	if onlyUnavailable(err) {
+	return shardFailureWith(id, err, nil)
+}
+
+func shardFailureWith(id int, err error, classifiers []func(error) bool) error {
+	if onlyUnavailableWith(err, classifiers) {
 		return fmt.Errorf("shard %d: %w", id, unavailableFailure{err})
 	}
-	return fmt.Errorf("shard %d: %w", id, reportedFailure{cause: err, report: shardFailureText(err)})
+	return fmt.Errorf("shard %d: %w", id, reportedFailure{cause: err, report: shardFailureText(err, classifiers)})
 }
 
 type reportedFailure struct{ cause, report error }
@@ -140,8 +164,8 @@ func (e reportedFailure) Error() string { return e.report.Error() }
 func (e reportedFailure) Unwrap() error { return e.cause }
 
 // 混合错误的连接分支也要脱敏；原树保存在 Unwrap 中，不影响业务错误的识别。
-func shardFailureText(err error) error {
-	if onlyUnavailable(err) {
+func shardFailureText(err error, classifiers []func(error) bool) error {
+	if onlyUnavailableWith(err, classifiers) {
 		return shard.ErrUnavailable
 	}
 	for current := err; current != nil; current = errors.Unwrap(current) {
@@ -152,7 +176,7 @@ func shardFailureText(err error) error {
 			}
 			var branches []error
 			for _, child := range children {
-				branches = append(branches, shardFailureText(child))
+				branches = append(branches, shardFailureText(child, classifiers))
 			}
 			return errors.Join(branches...)
 		}
@@ -168,6 +192,10 @@ func (e unavailableFailure) Unwrap() []error { return []error{shard.ErrUnavailab
 
 // PruneEndUsers 会合并不同候选与取消错误；其中任一业务错误都不能被超时掩盖。
 func onlyUnavailable(err error) bool {
+	return onlyUnavailableWith(err, nil)
+}
+
+func onlyUnavailableWith(err error, classifiers []func(error) bool) bool {
 	if err == nil {
 		return false
 	}
@@ -178,14 +206,33 @@ func onlyUnavailable(err error) bool {
 				return false
 			}
 			for _, child := range children {
-				if !onlyUnavailable(child) {
+				if !onlyUnavailableWith(child, classifiers) {
 					return false
 				}
 			}
 			return true
 		}
 	}
-	return errors.Is(err, shard.ErrUnavailable) || pg.IsUnavailable(err)
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, shard.ErrUnavailable) || errors.Is(err, storage.ErrUnavailable) || errors.Is(err, storage.ErrSlotFenced) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var network net.Error
+	if errors.As(err, &network) {
+		return true
+	}
+	for _, fn := range classifiers {
+		if fn != nil && fn(err) {
+			return true
+		}
+	}
+	return false
 }
 
 // 健康片的结果可以继续处理，但部分成功不能掩盖程序、授权或清理回调错误。

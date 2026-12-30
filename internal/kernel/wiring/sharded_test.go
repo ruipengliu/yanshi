@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -77,7 +78,7 @@ func TestShardedRouting(t *testing.T) {
 				parts[id] = wiring.MemoryShard(clk, l)
 				if backend == "postgres" {
 					p, n := pgtest.FreshDatabase(t)
-					parts[id] = wiring.PostgresShard(p, n, clk, l, id)
+					parts[id] = pgwiring.PostgresShard(p, n, clk, l, id)
 				}
 			}
 			rctx, cancel := context.WithCancel(ctx)
@@ -308,7 +309,7 @@ func TestShardedTransactionRejectsOtherPool(t *testing.T) {
 	l := splitLocator(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s, err := wiring.Sharded(ctx, l, map[int]wiring.Stores{0: wiring.PostgresShard(p0, n0, clock.Real{}, l, 0), 1: wiring.PostgresShard(p1, n1, clock.Real{}, l, 1)}, wiring.ShardOptions{})
+	s, err := wiring.Sharded(ctx, l, map[int]wiring.Stores{0: pgwiring.PostgresShard(p0, n0, clock.Real{}, l, 0), 1: pgwiring.PostgresShard(p1, n1, clock.Real{}, l, 1)}, wiring.ShardOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +350,7 @@ func TestShardedEndUserCleanupSharesTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(limited.Close)
-		parts[id] = wiring.PostgresShard(limited, notifier, clk, l, id)
+		parts[id] = pgwiring.PostgresShard(limited, notifier, clk, l, id)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -483,7 +484,7 @@ func TestPostgresShardUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(sql0.Close)
-	s, err := wiring.Sharded(ctx, l, map[int]wiring.Stores{0: wiring.PostgresShard(sql0, n0, clock.Real{}, l, 0), 1: wiring.PostgresShard(p1, n1, clock.Real{}, l, 1)}, wiring.ShardOptions{ClaimTimeout: 20 * time.Millisecond})
+	s, err := wiring.Sharded(ctx, l, map[int]wiring.Stores{0: pgwiring.PostgresShard(sql0, n0, clock.Real{}, l, 0), 1: pgwiring.PostgresShard(p1, n1, clock.Real{}, l, 1)}, wiring.ShardOptions{ClaimTimeout: 20 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +516,7 @@ func TestShardedQueueMergesSignals(t *testing.T) {
 				parts[id] = wiring.MemoryShard(clock.Real{}, l)
 				if backend == "postgres" {
 					p, n := pgtest.FreshDatabase(t)
-					parts[id] = wiring.PostgresShard(p, n, clock.Real{}, l, id)
+					parts[id] = pgwiring.PostgresShard(p, n, clock.Real{}, l, id)
 				}
 			}
 			ctx, cancel := context.WithCancel(context.Background())

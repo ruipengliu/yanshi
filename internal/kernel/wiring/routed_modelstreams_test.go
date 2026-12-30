@@ -11,6 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw/modelstream/pgmodelstream"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -26,7 +27,7 @@ func TestRoutedStreamBatches(t *testing.T) {
 				part := wiring.MemoryShard(clk, l)
 				if db == "postgres" {
 					pool, n := pgtest.FreshDatabase(t)
-					part = wiring.PostgresShard(pool, n, clk, l, i)
+					part = pgwiring.PostgresShard(pool, n, clk, l, i)
 					part.ModelStreams = pgmodelstream.Store{Pool: pool, Notifier: n, Clock: clk}
 				}
 				parts[i] = part

@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation/pgrevocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -107,7 +108,7 @@ func TestMoveSlotsStaleConsent(t *testing.T) {
 	mustSucceed(t, pg.BindShardSlots(ctx, src, v1, 0))
 	mustSucceed(t, pg.BindShardSlots(ctx, dst, v1, 1))
 	clk := clock.Real{}
-	parts := map[int]wiring.Stores{0: wiring.PostgresShard(src, ns, clk, v1, 0), 1: wiring.PostgresShard(dst, nd, clk, v1, 1)}
+	parts := map[int]wiring.Stores{0: pgwiring.PostgresShard(src, ns, clk, v1, 0), 1: pgwiring.PostgresShard(dst, nd, clk, v1, 1)}
 	stores, err := wiring.Sharded(ctx, v1, parts, wiring.ShardOptions{})
 	mustSucceed(t, err)
 	svc := wiring.New(stores, wiring.Options{Clock: clk, Security: wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }}}).Service

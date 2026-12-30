@@ -18,7 +18,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
@@ -41,6 +40,7 @@ type storeRouter struct {
 	fanout        FanoutOptions
 	deterministic bool
 	available     func(context.Context, int) error
+	isUnavailable []func(error) bool
 	usageCache    *spentCache
 	activityNext  int
 	effectNext    int
@@ -95,6 +95,9 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		}
 		if binder, ok := s.Outbox.(interface{ BindShard(int) }); ok {
 			binder.BindShard(id)
+		}
+		if s.IsUnavailable != nil {
+			r.isUnavailable = append(r.isUnavailable, s.IsUnavailable)
 		}
 		s.BindLocator(r.locator)
 		// 存储装配只复制一次。后续仅在路由器内部共享这份只读的接口集合。
@@ -199,16 +202,14 @@ func (r *storeRouter) at(ctx context.Context, id int) (*Stores, error) {
 	if !ok {
 		return nil, fmt.Errorf("app: shard %d is not assembled", id)
 	}
-	if s.memTx != nil {
-		if err := s.memTx.CheckStore(ctx); err != nil {
+	if s.CheckShard != nil {
+		if err := s.CheckShard(ctx); err != nil {
 			return nil, err
 		}
-	} else if err := pg.CheckPool(ctx, s.pgPool); err != nil {
-		return nil, err
 	}
 	if r.available != nil {
 		if err := r.available(ctx, id); err != nil {
-			return nil, shardFailure(id, err)
+			return nil, r.shardFailure(id, err)
 		}
 	}
 	return s, nil
@@ -316,7 +317,7 @@ func claimAcrossShards[T any](ctx context.Context, r *storeRouter, next *int, li
 		}
 		cancel()
 		if err != nil {
-			errs = append(errs, shardFailure(id, err))
+			errs = append(errs, r.shardFailure(id, err))
 		}
 		if len(rows) == limit || batchCtx.Err() != nil {
 			break

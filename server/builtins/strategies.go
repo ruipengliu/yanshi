@@ -176,14 +176,12 @@ type OTLPTracingConfig struct {
 
 func registerBuiltinStrategies(reg *server.Registry) {
 	// Storage strategies
-	reg.MustRegisterStrategy(server.DomainStorage, server.StrategyMeta{
-		Name: "memory",
+	reg.MustRegisterStorage("memory", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: false, SupportsSharding: false}, nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainStorage, server.StrategyMeta{
-		Name: "postgres",
+	}, MemoryStorageProvider{})
+	reg.MustRegisterStorage("postgres", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: true, SupportsSharding: true}, nil
 		},
@@ -200,15 +198,20 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, PostgresStorageProvider{})
 
 	// EventBus strategies
-	reg.MustRegisterStrategy(server.DomainEventBus, server.StrategyMeta{Name: "memory"})
-	reg.MustRegisterStrategy(server.DomainEventBus, server.StrategyMeta{Name: "pg-listen"})
+	reg.MustRegisterEventBus("memory", server.StrategyMeta{}, memoryEventBusFactory)
+	reg.MustRegisterEventBus("pg-listen", server.StrategyMeta{}, pgListenEventBusFactory)
 
 	// LiveBus strategies
-	reg.MustRegisterStrategy(server.DomainLiveBus, server.StrategyMeta{Name: "memory"})
-	reg.MustRegisterStrategy(server.DomainLiveBus, server.StrategyMeta{Name: "peer-http"})
+	reg.MustRegisterLiveBus("memory", server.StrategyMeta{}, memoryLiveBusFactory)
+	reg.MustRegisterLiveBus("peer-http", server.StrategyMeta{
+		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
+			var cfg PeerHTTPLiveBusConfig
+			return raw.Decode(&cfg)
+		},
+	}, peerHTTPLiveBusFactory)
 
 	// Blob strategies
 	reg.MustRegisterStrategy(server.DomainBlob, server.StrategyMeta{

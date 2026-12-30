@@ -138,7 +138,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		if len(mcpConn.Servers) != 0 {
 			return errors.New("run an independent A2A adapter with an empty MCP source")
 		}
-		a2aHandler, closeA2A, err := configureA2A(runCtx, cfg, roles, adapterToken, nil, logger)
+		a2aHandler, closeA2A, err := configureA2A(runCtx, a.reg, cfg, roles, adapterToken, nil, logger)
 		if err != nil {
 			return err
 		}
@@ -196,7 +196,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 	localCheck := &localA2ACheck{}
 	if cfg.Strategies.Adapters.A2AConfig != "" {
 		var closeA2A func()
-		localA2A, closeA2A, err = configureA2A(runCtx, cfg, roles, adapterToken, localCheck, logger)
+		localA2A, closeA2A, err = configureA2A(runCtx, a.reg, cfg, roles, adapterToken, localCheck, logger)
 		if err != nil {
 			return err
 		}
@@ -230,7 +230,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 
 	opts := &setup.opts
 	storageCtx, stopStorage := context.WithCancel(context.Background())
-	b, closeStorage, err := openRuntimeStorage(storageCtx, cfg, cs, opts.Clock, logger)
+	b, closeStorage, err := openRuntimeStorage(storageCtx, a.reg, cfg, cs, opts.Clock, logger)
 	if err != nil {
 		stopStorage()
 		return err
@@ -257,11 +257,16 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 
 	var servers []roleServer
 	local := live.NewMemBusWithDeletions(storageCtx, b.Deletions)
-	opts.Observability.Live, opts.Observability.LiveEndpoint = local, listeners.peerEndpoint
-	if listeners.peer != nil {
-		var srv *http.Server
-		opts.Observability.Live, srv = peerServer(storageCtx, opts.Observability.LiveEndpoint, local, b.Log, ready, logger)
-		servers = append(servers, roleServer{"peer", listeners.peer, srv})
+	liveBus, peerSrv, closeLiveBus, err := buildLiveBusServer(storageCtx, a.reg, cfg, listeners.peerEndpoint, local, b.Log, ready, listeners.peer != nil, logger)
+	if err != nil {
+		return err
+	}
+	if closeLiveBus != nil {
+		lifecycleMgr.RegisterCloser("livebus", closeLiveBus)
+	}
+	opts.Observability.Live, opts.Observability.LiveEndpoint = liveBus, listeners.peerEndpoint
+	if peerSrv != nil {
+		servers = append(servers, roleServer{"peer", listeners.peer, peerSrv})
 	}
 
 	kernel := wiring.New(b.Stores, *opts)
@@ -334,19 +339,13 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		},
 		// 2. shards routing hot-reload
 		func(doc spiconfig.DocumentSnapshot) error {
-			if len(b.shardConnections) == 0 {
-				return nil
-			}
-			_, nextLoc, err := wiring.ParseShardConfig(doc.Single)
+			ver, nextDigest, err := b.backend.SwapShards(doc.Single)
 			if err != nil {
 				return err
 			}
-			if err := b.SwapLocator(nextLoc); err != nil {
-				return err
+			if nextDigest != "" {
+				logger.Info("shard locator reloaded", "version", ver, "digest", nextDigest)
 			}
-			ver, nextDigest := nextLoc.Identity()
-			b.setRoutingDigest(nextDigest)
-			logger.Info("shard locator reloaded", "version", ver, "digest", nextDigest)
 			return nil
 		},
 		// 3. businesslines atomic hot-reload

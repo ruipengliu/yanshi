@@ -31,6 +31,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -208,7 +209,7 @@ func newKernel(t *testing.T, dsns []string, move *moveReport) *environment {
 	e.kernelPool = e.shardPools[0]
 	var stores wiring.Stores
 	if len(dsns) == 1 {
-		stores = wiring.Postgres(e.kernelPool, e.shardNotifiers[0], clk)
+		stores = pgwiring.Postgres(e.kernelPool, e.shardNotifiers[0], clk)
 	} else {
 		if len(dsns) == 8 {
 			// 只取示例单元的槽位表。连接仍来自隔离演练为每片创建的临时库。
@@ -222,7 +223,7 @@ func newKernel(t *testing.T, dsns []string, move *moveReport) *environment {
 		byID := map[int]wiring.Stores{}
 		for id, pool := range e.shardPools {
 			must(t, pg.InitShardIdentity(ctx, pool, id))
-			byID[id] = wiring.PostgresShard(pool, e.shardNotifiers[id], clk, e.locator, id)
+			byID[id] = pgwiring.PostgresShard(pool, e.shardNotifiers[id], clk, e.locator, id)
 		}
 		stores, err = wiring.Sharded(ctx, e.locator, byID, wiring.ShardOptions{Now: clk.Now})
 		must(t, err)

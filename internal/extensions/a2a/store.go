@@ -11,6 +11,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // ErrClaimMissing 表示效果没有仍有效的私有派发认领。
@@ -192,4 +193,121 @@ func (s *PGStore) Prune(ctx context.Context, now time.Time) error {
 			return nil
 		}
 	}
+}
+
+// AdaptClaimStore adapts an spi/storage.ClaimStore into an a2a.Store.
+func AdaptClaimStore(s storage.ClaimStore) Store {
+	if s == nil {
+		return nil
+	}
+	return spiClaimAdapter{store: s}
+}
+
+type spiClaimAdapter struct {
+	store storage.ClaimStore
+}
+
+func (a spiClaimAdapter) Claim(ctx context.Context, c Claim) (Claim, bool, error) {
+	got, dup, err := a.store.Claim(ctx, storage.Claim{
+		JTI: c.JTI, EffectID: c.EffectID, RemoteTaskID: c.RemoteTaskID, ExpiresAt: c.ExpiresAt,
+	})
+	if errors.Is(err, storage.ErrReplayConflict) {
+		return Claim{}, false, adapter.ErrReplayConflict
+	}
+	if err != nil {
+		return Claim{}, false, err
+	}
+	return Claim{
+		JTI: got.JTI, EffectID: got.EffectID, RemoteTaskID: got.RemoteTaskID, ExpiresAt: got.ExpiresAt,
+	}, dup, nil
+}
+
+func (a spiClaimAdapter) Get(ctx context.Context, effectID string, now time.Time) (Claim, error) {
+	got, err := a.store.Get(ctx, effectID, now)
+	if errors.Is(err, storage.ErrClaimMissing) {
+		return Claim{}, ErrClaimMissing
+	}
+	if err != nil {
+		return Claim{}, err
+	}
+	return Claim{
+		JTI: got.JTI, EffectID: got.EffectID, RemoteTaskID: got.RemoteTaskID, ExpiresAt: got.ExpiresAt,
+	}, nil
+}
+
+func (a spiClaimAdapter) BindTask(ctx context.Context, effectID, taskID string, now time.Time) error {
+	err := a.store.BindTask(ctx, effectID, taskID, now)
+	switch {
+	case errors.Is(err, storage.ErrClaimMissing):
+		return ErrClaimMissing
+	case errors.Is(err, storage.ErrReplayConflict):
+		return adapter.ErrReplayConflict
+	default:
+		return err
+	}
+}
+
+func (a spiClaimAdapter) Prune(ctx context.Context, now time.Time) error {
+	return a.store.Prune(ctx, now)
+}
+
+// AsSPIClaimStore wraps an a2a.Store (with optional closeFn) as an spi/storage.ClaimStore.
+func AsSPIClaimStore(s Store, closeFn func()) storage.ClaimStore {
+	return a2aSPIClaimStore{store: s, closeFn: closeFn}
+}
+
+type a2aSPIClaimStore struct {
+	store   Store
+	closeFn func()
+}
+
+func (a a2aSPIClaimStore) Claim(ctx context.Context, c storage.Claim) (storage.Claim, bool, error) {
+	got, dup, err := a.store.Claim(ctx, Claim{
+		JTI: c.JTI, EffectID: c.EffectID, RemoteTaskID: c.RemoteTaskID, ExpiresAt: c.ExpiresAt,
+	})
+	if errors.Is(err, adapter.ErrReplayConflict) {
+		return storage.Claim{}, false, storage.ErrReplayConflict
+	}
+	if err != nil {
+		return storage.Claim{}, false, err
+	}
+	return storage.Claim{
+		JTI: got.JTI, EffectID: got.EffectID, RemoteTaskID: got.RemoteTaskID, ExpiresAt: got.ExpiresAt,
+	}, dup, nil
+}
+
+func (a a2aSPIClaimStore) Get(ctx context.Context, effectID string, now time.Time) (storage.Claim, error) {
+	got, err := a.store.Get(ctx, effectID, now)
+	if errors.Is(err, ErrClaimMissing) {
+		return storage.Claim{}, storage.ErrClaimMissing
+	}
+	if err != nil {
+		return storage.Claim{}, err
+	}
+	return storage.Claim{
+		JTI: got.JTI, EffectID: got.EffectID, RemoteTaskID: got.RemoteTaskID, ExpiresAt: got.ExpiresAt,
+	}, nil
+}
+
+func (a a2aSPIClaimStore) BindTask(ctx context.Context, effectID, taskID string, now time.Time) error {
+	err := a.store.BindTask(ctx, effectID, taskID, now)
+	switch {
+	case errors.Is(err, ErrClaimMissing):
+		return storage.ErrClaimMissing
+	case errors.Is(err, adapter.ErrReplayConflict):
+		return storage.ErrReplayConflict
+	default:
+		return err
+	}
+}
+
+func (a a2aSPIClaimStore) Prune(ctx context.Context, now time.Time) error {
+	return a.store.Prune(ctx, now)
+}
+
+func (a a2aSPIClaimStore) Close() error {
+	if a.closeFn != nil {
+		a.closeFn()
+	}
+	return nil
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -639,7 +640,7 @@ func TestHiddenFromListSessions(t *testing.T) {
 			stores := wiring.Memory(clock.Real{})
 			if backend == "postgres" {
 				pool, notifier := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, notifier, clock.Real{})
+				stores = pgwiring.Postgres(pool, notifier, clock.Real{})
 			}
 			krn := wiring.New(stores, wiring.Options{Clock: clock.Real{}, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs()})
 			tokens, err := outbox.NewTokenCodec(outbox.TokenConfig{

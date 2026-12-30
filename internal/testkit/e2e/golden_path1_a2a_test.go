@@ -24,6 +24,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	core "github.com/ruipengliu/yanshi/sdk/go/adapter"
@@ -485,7 +486,7 @@ func TestA2APostgresReceipts(t *testing.T) {
 	mode := a2aModes[1]
 	pool, notifier := pgtest.FreshDatabase(t)
 	g := newGoldenPathWithStores(t, mode.idempotency, mode.reconcile, func(clk clock.Clock) wiring.Stores {
-		return wiring.Postgres(pool, notifier, clk)
+		return pgwiring.Postgres(pool, notifier, clk)
 	})
 	privateDSN := pgtest.Database(t)
 	private, err := a2a.OpenPG(t.Context(), privateDSN)

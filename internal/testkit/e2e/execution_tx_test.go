@@ -25,6 +25,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -67,7 +68,7 @@ func TestSummaryExecutionTransaction(t *testing.T) {
 					pool, err := pgxpool.NewWithConfig(ctx, config)
 					executionMust(t, err)
 					t.Cleanup(pool.Close)
-					parts[id] = wiring.PostgresShard(pool, notifier, clk, locator, id)
+					parts[id] = pgwiring.PostgresShard(pool, notifier, clk, locator, id)
 				}
 				routeCtx, stopRouting := context.WithCancel(t.Context())
 				t.Cleanup(stopRouting)
@@ -279,7 +280,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 				pool, err = pgxpool.NewWithConfig(ctx, config)
 				executionMust(t, err)
 				t.Cleanup(pool.Close)
-				stores = wiring.Postgres(pool, n, clk)
+				stores = pgwiring.Postgres(pool, n, clk)
 			case "sharded_memory", "sharded_postgres":
 				locator := splitLocator(t)
 				sid = keysIn(t, locator, 0, "user")
@@ -296,8 +297,8 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 						return single
 					}
 					pool, wrongPool = singleConn(p0), singleConn(p1)
-					left = wiring.PostgresShard(pool, n0, clk, locator, 0)
-					right = wiring.PostgresShard(wrongPool, n1, clk, locator, 1)
+					left = pgwiring.PostgresShard(pool, n0, clk, locator, 0)
+					right = pgwiring.PostgresShard(wrongPool, n1, clk, locator, 1)
 				}
 				conflict.WakingLog, left.Waking = left.Waking, conflict
 				stores, err = wiring.Sharded(ctx, locator, map[int]wiring.Stores{0: left, 1: right},

@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/outboxtest"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -34,7 +35,7 @@ func TestMemoryConformance(t *testing.T) {
 func TestPostgresConformance(t *testing.T) {
 	outboxtest.Run(t, func(t *testing.T) outboxtest.Stores {
 		pool, notifier := pgtest.Fresh(t)
-		return stores(wiring.Postgres(pool, notifier, clock.Real{}))
+		return stores(pgwiring.Postgres(pool, notifier, clock.Real{}))
 	})
 }
 
@@ -61,7 +62,7 @@ func TestMemoryStreamConformance(t *testing.T) {
 func TestPostgresStreamConformance(t *testing.T) {
 	outboxtest.RunStream(t, func(t *testing.T) outboxtest.Stores {
 		pool, notifier := pgtest.Fresh(t)
-		return stores(wiring.Postgres(pool, notifier, clock.Real{}))
+		return stores(pgwiring.Postgres(pool, notifier, clock.Real{}))
 	})
 }
 
@@ -70,7 +71,7 @@ func TestPostgresStreamConformance(t *testing.T) {
 func TestPostgresDeletionRetentionWithEarlierTransaction(t *testing.T) {
 	ctx := context.Background()
 	pool, notifier := pgtest.Fresh(t)
-	s := stores(wiring.Postgres(pool, notifier, clock.Real{}))
+	s := stores(pgwiring.Postgres(pool, notifier, clock.Real{}))
 	now := time.Unix(1000, 0)
 	sid := "ses_v1_000_000_s"
 	holdEarlierTransaction(t, time.Second)
@@ -151,7 +152,7 @@ func TestEffectEnvelopes(t *testing.T) {
 			s := wiring.Memory(clock.Real{})
 			if backend == "postgres" {
 				pool, notifier := pgtest.Fresh(t)
-				s = wiring.Postgres(pool, notifier, clock.Real{})
+				s = pgwiring.Postgres(pool, notifier, clock.Real{})
 			}
 			ctx := t.Context()
 			const sid = "session"
@@ -199,7 +200,7 @@ func TestOutputEnvelopes(t *testing.T) {
 			s := wiring.Memory(clock.Real{})
 			if backend == "postgres" {
 				pool, notifier := pgtest.Fresh(t)
-				s = wiring.Postgres(pool, notifier, clock.Real{})
+				s = pgwiring.Postgres(pool, notifier, clock.Real{})
 			}
 			ctx := t.Context()
 			run := outbox.Envelope{

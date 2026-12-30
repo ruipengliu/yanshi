@@ -21,6 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -113,7 +114,7 @@ func newTracedRTTCore(t *testing.T, decide orchestrator.DecideFunc) (*wiring.Ker
 		Decider:      target.DeciderEndpoint{URL: "http://v2.decider.test", GuaranteeTier: decider.TierL0Mediated},
 	})
 	executionMust(t, err)
-	stores := wiring.Postgres(tracedPool, notifier, clk)
+	stores := pgwiring.Postgres(tracedPool, notifier, clk)
 	core := wiring.New(stores, wiring.Options{
 		Clock:      clk,
 		IDs:        ids.Sequential,

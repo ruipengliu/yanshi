@@ -10,6 +10,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -54,7 +55,7 @@ func TestEffectsPostgresMatchesMemory(t *testing.T) {
 	opts := Options{Effects: true, Faults: true}
 	mem := run(t, 7, opts)
 	requireEffectCoverage(t, mem.Stats)
-	opts.NewStores = func(c clock.Clock) Stores { return wiring.Postgres(pool, notifier, c) }
+	opts.NewStores = func(c clock.Clock) Stores { return pgwiring.Postgres(pool, notifier, c) }
 	onPG := run(t, 7, opts)
 	assertEffectsMatch(t, mem, onPG)
 	assertPGEffectRows(t, mem, pool)
@@ -103,7 +104,7 @@ func TestEffectsShardedMatchesMemory(t *testing.T) {
 		p0, n0 := pgtest.FreshDatabase(t)
 		p1, n1 := pgtest.FreshDatabase(t)
 		dual := run(t, s, sharded(t, func(c clock.Clock) map[int]wiring.Stores {
-			return map[int]wiring.Stores{0: wiring.PostgresShard(p0, n0, c, locator, 0), 1: wiring.PostgresShard(p1, n1, c, locator, 1)}
+			return map[int]wiring.Stores{0: pgwiring.PostgresShard(p0, n0, c, locator, 0), 1: pgwiring.PostgresShard(p1, n1, c, locator, 1)}
 		}))
 		assertEffectsMatch(t, single, dual)
 		assertPGEffectRows(t, single, p0, p1)

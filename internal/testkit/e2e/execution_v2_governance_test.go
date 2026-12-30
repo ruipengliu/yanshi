@@ -41,6 +41,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -304,7 +305,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 				limited, err := pgxpool.NewWithConfig(ctx, cfg)
 				executionMust(t, err)
 				t.Cleanup(limited.Close)
-				stores = wiring.Postgres(limited, notifier, clk)
+				stores = pgwiring.Postgres(limited, notifier, clk)
 			}
 
 			targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz",
@@ -1165,7 +1166,7 @@ func TestPublicEffectApproval(t *testing.T) {
 				stores := wiring.Memory(clk)
 				if pg {
 					pool, n := pgtest.FreshDatabase(t)
-					stores = wiring.Postgres(pool, n, clk)
+					stores = pgwiring.Postgres(pool, n, clk)
 				}
 				core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), Local: []capability.Capability{highRiskCap}, Security: wiring.SecurityOptions{KernelKeys: keys}})
 

@@ -27,6 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
@@ -88,7 +89,7 @@ func (d *abaDrill) install(loc shard.Locator) {
 		parts := make(map[int]wiring.Stores)
 		for _, id := range loc.Shards() {
 			db := d.db[id]
-			parts[id] = wiring.PostgresShard(db.pool, db.notifier, clock.Real{}, loc, id)
+			parts[id] = pgwiring.PostgresShard(db.pool, db.notifier, clock.Real{}, loc, id)
 		}
 		stores, err := wiring.Sharded(d.ctx, loc, parts, wiring.ShardOptions{Available: func(ctx context.Context, id int) error {
 			if id == 1 && d.offline.Load() {

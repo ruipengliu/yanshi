@@ -46,6 +46,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -436,7 +437,7 @@ func plugpullStores(t *testing.T, backend string, clk clock.Clock) (wiring.Store
 	t.Helper()
 	if backend == "postgres" {
 		pool, notifier := pgtest.Fresh(t)
-		return wiring.Postgres(pool, notifier, clk), func() { pgtest.AwaitXminHorizon(t, pool) }
+		return pgwiring.Postgres(pool, notifier, clk), func() { pgtest.AwaitXminHorizon(t, pool) }
 	}
 	return wiring.Memory(clk), func() {}
 }

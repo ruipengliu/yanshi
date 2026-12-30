@@ -27,6 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -62,7 +63,7 @@ func TestPersistentInteractionAcceptance(t *testing.T) {
 				stores = wiring.Memory(clk)
 			case "postgres":
 				pool, notifier := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, notifier, clk)
+				stores = pgwiring.Postgres(pool, notifier, clk)
 				awaitXmin = func() { pgtest.AwaitXminHorizon(t, pool) }
 			case "sharded_postgres":
 				locator = splitLocator(t)
@@ -71,7 +72,7 @@ func TestPersistentInteractionAcceptance(t *testing.T) {
 				var waits []func()
 				for shardID := range 2 {
 					pool, notifier := pgtest.FreshAt(t, pgtest.Database(t))
-					parts[shardID] = wiring.PostgresShard(pool, notifier, clk, locator, shardID)
+					parts[shardID] = pgwiring.PostgresShard(pool, notifier, clk, locator, shardID)
 					waits = append(waits, func() { pgtest.AwaitXminHorizon(t, pool) })
 				}
 				awaitXmin = func() {

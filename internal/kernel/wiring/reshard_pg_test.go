@@ -11,6 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -65,8 +66,8 @@ func TestOnlineSlotMigrationAndHotSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 	parts := map[int]wiring.Stores{
-		0: wiring.PostgresShard(p0, n0, clk, locV1, 0),
-		1: wiring.PostgresShard(p1, n1, clk, locV1, 1),
+		0: pgwiring.PostgresShard(p0, n0, clk, locV1, 0),
+		1: pgwiring.PostgresShard(p1, n1, clk, locV1, 1),
 	}
 	stores, err := wiring.Sharded(ctx, locV1, parts, wiring.ShardOptions{})
 	if err != nil {

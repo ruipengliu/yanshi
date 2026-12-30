@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -61,7 +62,7 @@ func TestExpiredApprovalAfterDispatch(t *testing.T) {
 			stores := wiring.Memory(clk)
 			if kind == "postgres" {
 				pool, n := pgtest.FreshDatabase(t)
-				stores = wiring.Postgres(pool, n, clk)
+				stores = pgwiring.Postgres(pool, n, clk)
 			}
 			gen := ids.Sequential("approval")
 			core, p, cmd := newExecutionCore(t, stores, clk, gen)
@@ -129,7 +130,7 @@ func TestExpiredApprovalCompensation(t *testing.T) {
 			stores := wiring.Memory(clk)
 			if backend == "postgres" {
 				pool, n := pgtest.FreshDatabase(t)
-				stores = wiring.Postgres(pool, n, clk)
+				stores = pgwiring.Postgres(pool, n, clk)
 			}
 			core, p, _ := newExecutionCore(t, stores, clk, gen)
 			sid, err := gen.Session("user")

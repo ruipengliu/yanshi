@@ -14,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -56,7 +57,7 @@ func TestDecisionRechecksAuthorityAfterProjectionLoad(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			pool, n := pgtest.Fresh(t)
-			k, st := activeProjection(t, wiring.Postgres(pool, n, clock.Real{}))
+			k, st := activeProjection(t, pgwiring.Postgres(pool, n, clock.Real{}))
 			if _, err := k.Service.BuildDecideRequest(ctx, st, "exec"); err != nil {
 				t.Fatal(err)
 			}
@@ -75,7 +76,7 @@ func TestDecisionRechecksAuthorityAfterProjectionLoad(t *testing.T) {
 					(session_id, business_line, reason, requested_at) VALUES ($1,'biz','erasure',now())`, sid)
 			case "separate_authority":
 				other, notifier := pgtest.Fresh(t)
-				k.Service.Deletions = wiring.Postgres(other, notifier, clock.Real{}).Deletions
+				k.Service.Deletions = pgwiring.Postgres(other, notifier, clock.Real{}).Deletions
 				_, err = k.Service.Deletions.Mark(ctx, &lifecycle.Tombstone{
 					SessionID: sid, BusinessLine: "biz", Reason: "erasure", RequestedAt: time.Now(),
 				})
@@ -99,10 +100,10 @@ func TestDecisionRechecksAuthorityAfterProjectionLoad(t *testing.T) {
 func TestLoadChecksMatchingAuthority(t *testing.T) {
 	ctx := t.Context()
 	pool, n := pgtest.Fresh(t)
-	k, st := activeProjection(t, wiring.Postgres(pool, n, clock.Real{}))
+	k, st := activeProjection(t, pgwiring.Postgres(pool, n, clock.Real{}))
 	sid := st.SessionID
 	other, notifier := pgtest.Fresh(t)
-	external := wiring.Postgres(other, notifier, clock.Real{})
+	external := pgwiring.Postgres(other, notifier, clock.Real{})
 	t.Run("separate_tombstones", func(t *testing.T) {
 		svc := *k.Service
 		svc.Deletions = external.Deletions
@@ -163,7 +164,7 @@ func TestVisibilityChecksOwnerAcrossShards(t *testing.T) {
 			cancel()
 			t.Fatal(err)
 		}
-		parts[id] = wiring.PostgresShard(pool, n, clock.Real{}, loc, id)
+		parts[id] = pgwiring.PostgresShard(pool, n, clock.Real{}, loc, id)
 	}
 	t.Cleanup(cancel)
 	var offline atomic.Bool
@@ -237,7 +238,7 @@ func TestDecisionRejectsSupersededProjection(t *testing.T) {
 				stores := wiring.Memory(clock.Real{})
 				if backend == "postgres" {
 					pool, n := pgtest.Fresh(t)
-					stores = wiring.Postgres(pool, n, clock.Real{})
+					stores = pgwiring.Postgres(pool, n, clock.Real{})
 				}
 				k, st := activeProjection(t, stores)
 				e := &v2.Event{Id: "newer"}
@@ -265,7 +266,7 @@ func TestDecisionRechecksAfterDisclosure(t *testing.T) {
 	for _, change := range []string{"input", "session", "owner"} {
 		t.Run(change, func(t *testing.T) {
 			pool, n := pgtest.Fresh(t)
-			k, st := activeProjection(t, wiring.Postgres(pool, n, clock.Real{}))
+			k, st := activeProjection(t, pgwiring.Postgres(pool, n, clock.Real{}))
 			ctx := t.Context()
 			calls := 0
 			want := session.ErrGone
@@ -311,7 +312,7 @@ func TestProposalChecksOwnerInTransaction(t *testing.T) {
 			stores := wiring.Memory(clock.Real{})
 			if backend != "memory" {
 				pool, n := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, n, clock.Real{})
+				stores = pgwiring.Postgres(pool, n, clock.Real{})
 			}
 			k, st := activeProjection(t, stores)
 			before := st.Seq
@@ -370,7 +371,7 @@ func foreignOwnerProjection(t *testing.T, backend string) (*wiring.Kernel, *sess
 		if err := pg.BindShardSlots(ctx, pool, loc, id); err != nil {
 			t.Fatal(err)
 		}
-		parts[id] = wiring.PostgresShard(pool, n, clock.Real{}, loc, id)
+		parts[id] = pgwiring.PostgresShard(pool, n, clock.Real{}, loc, id)
 	}
 	var offline atomic.Bool
 	stores, err := wiring.Sharded(ctx, loc, parts, wiring.ShardOptions{Available: func(_ context.Context, id int) error {
@@ -502,7 +503,7 @@ func TestProjectionDoesNotTrustIndexOwner(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			pool, n := pgtest.Fresh(t)
-			k, st := activeProjection(t, wiring.Postgres(pool, n, clock.Real{}))
+			k, st := activeProjection(t, pgwiring.Postgres(pool, n, clock.Real{}))
 			if err := k.Store.Snapshots.Put(ctx, st.Snapshot()); err != nil {
 				t.Fatal(err)
 			}
@@ -520,7 +521,7 @@ func TestProjectionDoesNotTrustIndexOwner(t *testing.T) {
 			deletions := k.Store.Deletions
 			if mode == "different_pool" {
 				other, notify := pgtest.Fresh(t)
-				deletions = wiring.Postgres(other, notify, clock.Real{}).Deletions
+				deletions = pgwiring.Postgres(other, notify, clock.Real{}).Deletions
 			}
 			want := session.ErrGone
 			if mode == "fenced" {

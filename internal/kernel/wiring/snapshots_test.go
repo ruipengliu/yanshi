@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshottest"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -86,7 +87,7 @@ func TestKnownProjectionAdvancesSnapshots(t *testing.T) {
 			stores := wiring.Memory(clock.Real{})
 			if backend == "postgres" {
 				pool, n := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, n, clock.Real{})
+				stores = pgwiring.Postgres(pool, n, clock.Real{})
 			}
 			k, st := activeProjection(t, stores)
 			const every = 8

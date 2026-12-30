@@ -15,6 +15,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
+	"github.com/ruipengliu/yanshi/spi/livebus"
 )
 
 // Path 是内部多路复用增量接口的路径。
@@ -51,8 +52,8 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Bus 是跨进程的 live.Bus：发布只写本进程；订阅合并本进程的增量与当前 Attempt 执行进程的增量。
 // 对同一远端执行进程复用一条多路复用连接（yanshi-live-mux/v1）。
 type Bus struct {
-	Local *live.MemBus
-	Log   eventlog.Log
+	Local livebus.LocalBus
+	Log   livebus.EventLogReader
 	// Self 是本进程的内部地址（与 runtime.Config.LiveEndpoint 相同），指向自己的 Attempt 不需要远程拉取。
 	Self   string
 	Token  string
@@ -83,7 +84,10 @@ func (b *Bus) follow(ctx context.Context, sessionID string, follow func(string))
 	var endpoint string
 	var streak int
 	for {
-		events, err := eventlog.ReadAll(ctx, b.Log, sessionID, after)
+		events, err := b.Log.Read(ctx, sessionID, after, 0)
+		if err == nil && !eventlog.Contiguous(events, sessionID, after) {
+			err = eventlog.ErrInvalidPage
+		}
 		if err != nil {
 			if !b.sleepBackoff(ctx, streak) {
 				return
@@ -129,7 +133,7 @@ var _ live.Follower = (*Bus)(nil)
 // SubscribeFollowing 与 Subscribe 相同，但由调用方通过 follow 告知执行进程，不读取日志。
 func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endpoint string), func()) {
 	out := live.NewQueue()
-	unsubscribe := b.Local.SubscribeQueue(sessionID, out)
+	unsubscribe := b.Local.SubscribeSink(sessionID, out)
 	var mu sync.Mutex
 	var closed bool
 	connected, stop := "", func() {}

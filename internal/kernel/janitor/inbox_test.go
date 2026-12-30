@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
@@ -99,7 +100,7 @@ func TestInboxDeletionWithAndWithoutSessionIndex(t *testing.T) {
 				stores := wiring.Memory(clk)
 				if backend == "postgres" {
 					pool, notifier := pgtest.Fresh(t)
-					stores = wiring.Postgres(pool, notifier, clk)
+					stores = pgwiring.Postgres(pool, notifier, clk)
 				}
 				in := &recordingInbox{Inbox: stores.Inbox}
 				stores.Inbox = in

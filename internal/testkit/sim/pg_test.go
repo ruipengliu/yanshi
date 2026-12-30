@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
-	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -90,7 +90,7 @@ func diffSeed(t *testing.T, s uint64) (int, int) {
 	pool, notifier := pgtest.Fresh(t)
 	var dues *countedDues
 	opts.NewStores = func(c clock.Clock) Stores {
-		s := wiring.Postgres(pool, notifier, c)
+		s := pgwiring.Postgres(pool, notifier, c)
 		dues = &countedDues{Queue: s.Queue.(*pgqueue.Queue).WithHorizon(time.Second), pool: pool}
 		s.Queue = dues
 		return s

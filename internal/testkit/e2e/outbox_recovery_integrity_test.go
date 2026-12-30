@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
@@ -30,7 +31,7 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 			stores := wiring.Memory(clk)
 			if backend == "postgres" {
 				pool, n := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, n, clk)
+				stores = pgwiring.Postgres(pool, n, clk)
 			}
 			k := wiring.New(stores, wiring.Options{Clock: clk})
 			const pending, present = "ses_v1_000_000_a", "ses_v1_000_000_b"

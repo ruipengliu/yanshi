@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -112,7 +113,7 @@ func testTreeBudget(t *testing.T, backend string) {
 	if backend == "postgres" {
 		for id := range 2 {
 			pool, n := pgtest.FreshDatabase(t)
-			parts[id] = wiring.PostgresShard(pool, n, clk, locator, id)
+			parts[id] = pgwiring.PostgresShard(pool, n, clk, locator, id)
 		}
 	}
 	stores, err := wiring.Sharded(ctx, locator, parts, wiring.ShardOptions{DeterministicQueues: true})

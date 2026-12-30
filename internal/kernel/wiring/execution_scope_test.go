@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -25,7 +26,7 @@ func eachSessionTx(t *testing.T, test func(*testing.T, *service.Service, string)
 			stores := wiring.Memory(clock.Real{})
 			if backend == "postgres" {
 				pool, n := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, n, clock.Real{})
+				stores = pgwiring.Postgres(pool, n, clock.Real{})
 			}
 			k, st := activeProjection(t, stores)
 			test(t, k.Service, st.SessionID)

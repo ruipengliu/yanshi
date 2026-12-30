@@ -7,94 +7,23 @@ import (
 	"context"
 	"hash/maphash"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/spi/livebus"
 )
 
-type Delta struct {
-	SessionID string `json:"session_id"`
-	ExecID    string `json:"exec_id"`
-	ExecEpoch uint64 `json:"exec_epoch"`
-	// AfterSeq 是生成所依据的日志位置，也供旧端匹配草稿。
-	AfterSeq     uint64 `json:"after_seq,omitempty"`
-	StreamID     string `json:"stream_id,omitempty"`
-	Generation   uint64 `json:"generation,omitempty"`
-	ChunkSeq     uint64 `json:"chunk_seq,omitempty"`
-	CancelID     string `json:"cancel_id,omitempty"`
-	CancelReason string `json:"reason,omitempty"`
-	// CancelStarted 只在进程间传递，用于统计写口的封代延迟。
-	CancelStarted *time.Time `json:"cancel_started,omitempty"`
-	// Source 只用于进程内封住换源时已排队的增量。
-	Source string `json:"-"`
-	// Disconnected 通知远端订阅者控制队列已无法继续投递。
-	Disconnected bool   `json:"disconnected,omitempty"`
-	Text         string `json:"text,omitempty"`
-	// Reasoning 是思考过程的增量，与 Text 分开累积与补发。
-	Reasoning string `json:"reasoning,omitempty"`
-	// Snapshot 为 true 时 Text 与 Reasoning 是这条消息到目前为止的全文，由 Subscribe 补发给晚加入的订阅者。
-	Snapshot bool `json:"snapshot,omitempty"`
-	// End 表示这次生成结束（提交或失败），之后不再有它的增量。
-	End bool `json:"end,omitempty"`
-}
-
-// StreamKey returns StreamID, falling back to ExecID when unset.
-func (d Delta) StreamKey() string {
-	if d.StreamID != "" {
-		return d.StreamID
-	}
-	return d.ExecID
-}
-
-func (d Delta) Cancellation() *v2.StreamCancelled {
-	if d.CancelID == "" {
-		return nil
-	}
-	return &v2.StreamCancelled{StreamId: d.StreamKey(), Generation: d.Generation, CancelId: d.CancelID, Reason: d.CancelReason}
-}
-
-// CancelTarget 只保留重建取消帧所需的定位信息，不引用正文、推理内容或已有的取消原因。
-type CancelTarget struct {
-	SessionID, ExecID, StreamID     string
-	ExecEpoch, AfterSeq, Generation uint64
-	Source                          string
-	Disconnected                    bool
-}
-
-func (d Delta) CancelTarget() CancelTarget {
-	return CancelTarget{
-		SessionID: d.SessionID, ExecID: d.ExecID, StreamID: d.StreamID,
-		ExecEpoch: d.ExecEpoch, AfterSeq: d.AfterSeq, Generation: d.Generation,
-		Source: d.Source, Disconnected: d.Disconnected,
-	}
-}
-
-func (c CancelTarget) Cancel(reason string) Delta {
-	d := Delta{
-		SessionID: c.SessionID, ExecID: c.ExecID, StreamID: c.StreamID,
-		ExecEpoch: c.ExecEpoch, AfterSeq: c.AfterSeq, Generation: c.Generation,
-		Source: c.Source, Disconnected: c.Disconnected,
-	}
-	d.CancelID = d.StreamKey() + "/" + strconv.FormatUint(d.Generation, 10)
-	d.CancelReason = reason
-	started := time.Now()
-	d.CancelStarted = &started
-	return d
-}
-
-func (d Delta) Cancel(reason string) Delta {
-	return d.CancelTarget().Cancel(reason)
-}
-
-func (d Delta) Proto() *v2.LiveDelta {
-	return &v2.LiveDelta{SessionId: d.SessionID, ExecId: d.ExecID, ExecEpoch: d.ExecEpoch, AfterSeq: d.AfterSeq,
-		Text: d.Text, Reasoning: d.Reasoning, Snapshot: d.Snapshot, End: d.End, StreamId: d.StreamID, Generation: d.Generation, ChunkSeq: d.ChunkSeq}
-}
+// Type aliases bridging internal/kernel/live to the public spi/livebus contract
+// with zero overhead and 100% backward compatibility.
+type (
+	Delta        = livebus.Delta
+	CancelTarget = livebus.CancelTarget
+	Bus          = livebus.Bus
+	Follower     = livebus.Follower
+)
 
 // Gate 是单个流的发送水位。调用方持有对应的锁或独占写口。
 type Gate struct {
@@ -181,19 +110,13 @@ func (d *draft) same(x Delta) bool {
 	return d.head.Generation == x.Generation && d.head.ExecEpoch == x.ExecEpoch && d.head.AfterSeq == x.AfterSeq
 }
 
-type Bus interface {
-	Publish(d Delta)
-	// Subscribe 返回该 Session 的增量通道。控制消息塞不进队列时，通道关闭。
-	Subscribe(sessionID string) (<-chan Delta, func())
-}
-
 type stream struct {
 	gate  Gate
 	draft *draft
 }
 
 type memSession struct {
-	subs    map[*Queue]struct{}
+	subs    map[livebus.Sink]struct{}
 	streams map[string]*stream
 }
 
@@ -204,6 +127,8 @@ type MemBus struct {
 	seed   maphash.Seed
 	shards [shardCount]busShard
 }
+
+var _ livebus.LocalBus = (*MemBus)(nil)
 
 func (b *MemBus) shard(id string) *busShard {
 	return &b.shards[maphash.String(b.seed, id)%shardCount]
@@ -242,7 +167,7 @@ func NewMemBusWithDeletions(ctx context.Context, d lifecycle.Deletions) *MemBus 
 func (b *busShard) session(id string) *memSession {
 	s := b.sessions[id]
 	if s == nil {
-		s = &memSession{subs: map[*Queue]struct{}{}, streams: map[string]*stream{}}
+		s = &memSession{subs: map[livebus.Sink]struct{}{}, streams: map[string]*stream{}}
 		b.sessions[id] = s
 		b.retainWatch(id)
 	}
@@ -325,10 +250,15 @@ func (b *busShard) publish(d Delta) {
 
 // SubscribeQueue 将已有队列直接挂到本进程 Session 扇出上；调用方负责在取消订阅后关闭 q（会话被删除或控制消息溢出时 MemBus 会提前关闭 q）。
 func (b *MemBus) SubscribeQueue(sessionID string, q *Queue) func() {
-	return b.shard(sessionID).subscribeQueue(sessionID, q)
+	return b.SubscribeSink(sessionID, q)
 }
 
-func (b *busShard) subscribeQueue(sessionID string, q *Queue) func() {
+// SubscribeSink 将已有 Sink（如 *Queue）直接挂到本进程 Session 扇出上，实现 livebus.LocalBus。
+func (b *MemBus) SubscribeSink(sessionID string, q livebus.Sink) func() {
+	return b.shard(sessionID).subscribeSink(sessionID, q)
+}
+
+func (b *busShard) subscribeSink(sessionID string, q livebus.Sink) func() {
 	if !b.lockSession(sessionID) {
 		q.Close()
 		return func() {}
@@ -373,12 +303,6 @@ type Discard struct{}
 func (Discard) Publish(Delta) {}
 func (Discard) Subscribe(string) (<-chan Delta, func()) {
 	return make(chan Delta), func() {}
-}
-
-// Follower 是 Bus 的可选接口：由订阅方告知当前产生增量的执行进程（AttemptStarted.live_endpoint），
-// Bus 不必自己再读一遍日志。endpoint 为空表示当前没有执行中的 Attempt。
-type Follower interface {
-	SubscribeFollowing(sessionID string) (deltas <-chan Delta, follow func(endpoint string), cancel func())
 }
 
 // Endpoint 从 current 出发，按 events 推进"当前执行进程"：开始 Execution 时切换到它的进程，

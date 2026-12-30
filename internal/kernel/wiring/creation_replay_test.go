@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -21,7 +22,7 @@ func TestCreationReplayAndWithdrawal(t *testing.T) {
 			stores := wiring.Memory(clock.Real{})
 			if backend == "postgres" {
 				pool, n := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, n, clock.Real{})
+				stores = pgwiring.Postgres(pool, n, clock.Real{})
 				defer func() {
 					var count int
 					if err := pool.QueryRow(ctx, `SELECT count(*) FROM session_creation_replays`).Scan(&count); err != nil || count != 0 {

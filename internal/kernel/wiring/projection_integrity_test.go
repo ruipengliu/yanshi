@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -18,7 +18,7 @@ import (
 func TestProjectionCorruptionCannotChangeOwner(t *testing.T) {
 	ctx := t.Context()
 	pool, n := pgtest.Fresh(t)
-	k, st := activeProjection(t, wiring.Postgres(pool, n, clock.Real{}))
+	k, st := activeProjection(t, pgwiring.Postgres(pool, n, clock.Real{}))
 	base := st.Snapshot()
 	if err := k.Store.Snapshots.Put(ctx, base); err != nil {
 		t.Fatal(err)

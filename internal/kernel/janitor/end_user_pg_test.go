@@ -14,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -29,7 +30,7 @@ func pgTierCleanupCore(t *testing.T, maxConns int32) (*wiring.Kernel, *clock.Fak
 	}
 	t.Cleanup(limited.Close)
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
-	return wiring.New(wiring.Postgres(limited, notifier, clk), wiring.Options{
+	return wiring.New(pgwiring.Postgres(limited, notifier, clk), wiring.Options{
 		Clock:  clk,
 		Limits: wiring.LimitOptions{EndUserGrace: time.Hour},
 	}), clk
@@ -135,7 +136,7 @@ func TestExpiredEndUserBarrierRescansLateWrites(t *testing.T) {
 	t.Cleanup(limited.Close)
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
 	at := clk.Now()
-	stores := wiring.Postgres(limited, notifier, clk)
+	stores := pgwiring.Postgres(limited, notifier, clk)
 	core := wiring.New(stores, wiring.Options{
 		Clock: clk,
 		Security: wiring.SecurityOptions{

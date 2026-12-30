@@ -1,4 +1,4 @@
-package wiring
+package wiring_test
 
 import (
 	"context"
@@ -13,6 +13,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -24,12 +26,12 @@ func TestOutputAppendRollback(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
-			var stores Stores
+			var stores wiring.Stores
 			if backend == "postgres" {
 				pool, n := pgtest.Fresh(t)
-				stores = Postgres(pool, n, clk)
+				stores = pgwiring.Postgres(pool, n, clk)
 			} else {
-				stores = Memory(clk)
+				stores = wiring.Memory(clk)
 			}
 			gen := ids.Sequential("tx")
 			sid, err := gen.Session("user")
@@ -56,7 +58,7 @@ func TestOutputAppendRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tx := stores.executionTx(&session.Store{Clock: clk, IDs: gen})
+			tx := stores.BuildExecutionTx(&session.Store{Clock: clk, IDs: gen})
 			commit := func(seq uint64) error {
 				return tx(ctx, lifecycle.Scope{SessionID: sid}, func(ctx context.Context, x service.ExecutionStores) error {
 					if _, err := x.Effects.CompleteOutput(ctx, before, effect.VerifiedApproval{}, "receipt"); err != nil {

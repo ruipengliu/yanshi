@@ -5,13 +5,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 func TestSinglePoolSelector(t *testing.T) {
 	pool := new(pgxpool.Pool)
-	selectPool := wiring.SinglePoolSelector(pool, shard.DefaultLocator())
+	selectPool := pgwiring.SinglePoolSelector(pool, shard.DefaultLocator())
 	if got, err := selectPool(shard.Target{Kind: shard.SessionIndex, Key: "ses_v1_000_000_x"}); err != nil || got != pool {
 		t.Fatal(got, err)
 	}
@@ -25,7 +25,7 @@ func TestSinglePoolSelector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := wiring.SinglePoolSelector(pool, loc)(shard.Target{Kind: shard.Object, Key: "art_v1_000_x"}); err == nil {
+	if _, err := pgwiring.SinglePoolSelector(pool, loc)(shard.Target{Kind: shard.Object, Key: "art_v1_000_x"}); err == nil {
 		t.Fatal("unassembled shard silently fell back")
 	}
 }

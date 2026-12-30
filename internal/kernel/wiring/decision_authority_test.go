@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -45,7 +46,7 @@ func TestDecisionRechecksDeletionAfterSeparateHeadRead(t *testing.T) {
 			stores := wiring.Memory(clock.Real{})
 			if tc.pg {
 				pool, n := pgtest.Fresh(t)
-				stores = wiring.Postgres(pool, n, clock.Real{})
+				stores = pgwiring.Postgres(pool, n, clock.Real{})
 			}
 			k, st := activeProjection(t, stores)
 			if tc.noSummaries {

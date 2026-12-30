@@ -68,7 +68,7 @@ func (x routedActivity) ClaimIdle(ctx context.Context, before time.Time, limit i
 		}
 	}
 	if len(rows) > 0 {
-		return rows, independentError(errs)
+		return rows, x.r.independentError(errs)
 	}
 	return nil, errors.Join(errs...)
 }
@@ -169,7 +169,7 @@ func (x routedDeletions) PendingEndUsers(ctx context.Context, limit int) ([]*lif
 		return nil, errors.Join(errs...)
 	}
 	if !x.r.deterministic {
-		return rows, independentError(errs)
+		return rows, x.r.independentError(errs)
 	}
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].BusinessLine != rows[j].BusinessLine {
@@ -369,7 +369,7 @@ func (x routedOutbox) ShardStats(ctx context.Context) (map[int]outbox.Stats, err
 		out[part.ID] = part.Value
 	}
 	if len(out) > 0 {
-		return out, independentError(errs)
+		return out, x.r.independentError(errs)
 	}
 	return nil, errors.Join(errs...)
 }
@@ -444,5 +444,5 @@ func (r *storeRouter) scanIDs(ctx context.Context, path string, limit int, fn fu
 		return sortedLimit(rows, limit), nil
 	}
 	// 每库 limit，不能截掉已推进游标的候选；总批量至多分片数乘 limit。
-	return rows, independentError(errs)
+	return rows, r.independentError(errs)
 }

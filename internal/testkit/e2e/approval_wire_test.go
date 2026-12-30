@@ -27,6 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -75,7 +76,7 @@ func TestApprovalAcrossConnections(t *testing.T) {
 				stores := wiring.Memory(clk)
 				if pg {
 					pool, n := pgtest.FreshDatabase(t)
-					stores = wiring.Postgres(pool, n, clk)
+					stores = pgwiring.Postgres(pool, n, clk)
 				}
 				bus := live.NewMemBus()
 				core := wiring.New(stores, wiring.Options{

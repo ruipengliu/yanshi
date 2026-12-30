@@ -35,7 +35,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
-	"github.com/ruipengliu/yanshi/internal/kernel/live/peer"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
@@ -47,6 +46,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/livebus"
+	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 )
 
 const (
@@ -102,7 +103,7 @@ func (l *roleListeners) bind(cfg *Config, roles map[spi.Role]bool, adapterAddr, 
 		}
 	}
 	addr := cfg.Runtime.PeerAddr
-	if addr == "" && cfg.Strategies.Storage.Provider == "postgres" {
+	if addr == "" && cfg.Strategies.LiveBus.Provider == "peer-http" {
 		addr = "127.0.0.1:0"
 	}
 	if addr == "" || addr == "off" {
@@ -149,10 +150,38 @@ func serveRolesWithTimeout(ctx context.Context, stop context.CancelFunc, timeout
 	return errors.Join(errs...)
 }
 
-func peerServer(ctx context.Context, advertise string, local *live.MemBus, log eventlog.Log, ready http.Handler, logger *slog.Logger) (live.Bus, *http.Server) {
+func buildLiveBusServer(ctx context.Context, reg *Registry, cfg *Config, advertise string, local livebus.LocalBus, log eventlog.Log, ready http.Handler, hasPeerListener bool, logger *slog.Logger) (live.Bus, *http.Server, func(context.Context) error, error) {
 	token := os.Getenv("YANSHI_PEER_TOKEN")
+	providerName := cfg.Strategies.LiveBus.Provider
+	if providerName == "" {
+		providerName = "memory"
+	}
+	var res livebus.BuildResult
+	if factory, ok := reg.LiveBusFactory(providerName); ok {
+		var err error
+		res, err = factory(ctx, cfg.Strategies.LiveBus.Config.AsRawConfig(), livebus.BuildOptions{
+			Local:        local,
+			Log:          log,
+			SelfEndpoint: advertise,
+			PeerToken:    token,
+			Logger:       logger,
+		})
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("open strategies.livebus %q: %w", providerName, err)
+		}
+	} else {
+		res.Bus = local
+	}
+	if res.Bus == nil {
+		res.Bus = local
+	}
+	if !hasPeerListener {
+		return res.Bus, nil, res.Close, nil
+	}
 	mux := http.NewServeMux()
-	mux.Handle(peer.Path, peer.Handler{Local: local, Token: token})
+	if res.PeerPath != "" && res.PeerHandler != nil {
+		mux.Handle(res.PeerPath, res.PeerHandler)
+	}
 	mux.Handle("/metrics", metrics.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -163,8 +192,7 @@ func peerServer(ctx context.Context, advertise string, local *live.MemBus, log e
 		IdleTimeout:       120 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	bus := &peer.Bus{Local: local, Log: log, Self: advertise, Token: token, Logger: logger}
-	return bus, srv
+	return res.Bus, srv, res.Close, nil
 }
 
 func buildGatewayServer(cfg *Config, kernel *wiring.Kernel, ready http.Handler) (*http.Server, *gateway.Runtime, error) {
@@ -506,7 +534,7 @@ func (c *localA2ACheck) CheckExecution(ctx context.Context, req *v2.ExecutionChe
 	return c.svc.CheckExecution(ctx, req, service.ExecutionCaller{Kind: service.CallerAdapter, Unrestricted: true})
 }
 
-func configureA2A(ctx context.Context, cfg *Config, roles map[spi.Role]bool, token string, localCheck adapter.ExecutionChecker, logger *slog.Logger) (a2a.Handler, func(), error) {
+func configureA2A(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, token string, localCheck adapter.ExecutionChecker, logger *slog.Logger) (a2a.Handler, func(), error) {
 	if strings.TrimSpace(token) == "" {
 		return a2a.Handler{}, nil, errors.New("A2A requires YANSHI_ADAPTER_TOKEN")
 	}
@@ -515,9 +543,13 @@ func configureA2A(ctx context.Context, cfg *Config, roles map[spi.Role]bool, tok
 	if err != nil {
 		return a2a.Handler{}, nil, err
 	}
-	dsn := os.Getenv("YANSHI_A2A_DSN")
-	if dsn == "" {
-		return a2a.Handler{}, nil, errors.New("A2A requires its own YANSHI_A2A_DSN")
+	providerName := cfg.Strategies.Storage.Provider
+	if providerName == "" {
+		providerName = "postgres"
+	}
+	storageProvider, ok := reg.StorageProvider(providerName)
+	if !ok {
+		return a2a.Handler{}, nil, fmt.Errorf("A2A: storage provider %q is not registered", providerName)
 	}
 	file, err := os.Open(filepath.Clean(cfg.Strategies.Adapters.A2AConfig)) //nolint:gosec // G703: operator-configured A2A path
 	if err != nil {
@@ -528,13 +560,16 @@ func configureA2A(ctx context.Context, cfg *Config, roles map[spi.Role]bool, tok
 	if err != nil {
 		return a2a.Handler{}, nil, err
 	}
-	store, err := a2a.OpenPG(ctx, dsn)
+	claimStore, err := storageProvider.OpenClaimStore(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.ClaimStoreOptions{
+		Target: os.Getenv("YANSHI_A2A_DSN"),
+		Logger: logger,
+	})
 	if err != nil {
-		return a2a.Handler{}, nil, errors.New("open A2A private store")
+		return a2a.Handler{}, nil, err
 	}
-	adp, err := a2a.New(registrations, store, controlled, clk, nil)
+	adp, err := a2a.New(registrations, a2a.AdaptClaimStore(claimStore), controlled, clk, nil)
 	if err != nil {
-		store.Close()
+		_ = claimStore.Close()
 		return a2a.Handler{}, nil, err
 	}
 	cleanupCtx, cancel := context.WithCancel(ctx)
@@ -560,7 +595,7 @@ func configureA2A(ctx context.Context, cfg *Config, roles map[spi.Role]bool, tok
 	return a2a.Handler{Adapter: adp, Token: token}, func() {
 		cancel()
 		<-done
-		store.Close()
+		_ = claimStore.Close()
 	}, nil
 }
 

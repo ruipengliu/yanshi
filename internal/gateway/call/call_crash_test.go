@@ -22,6 +22,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
@@ -50,7 +51,7 @@ func gatewayCrashTargets(t *testing.T, deciderURL string) target.Registry {
 func newCrashEnv(t *testing.T, pool *pgxpool.Pool, notifier *pg.Notifier, clk *clock.Fake, deciderURL string, rt *realtime.Gateway) *voiceCallEnv {
 	t.Helper()
 	orch := stubVoiceOrchestrator{}
-	stores := wiring.Postgres(pool, notifier, clk)
+	stores := pgwiring.Postgres(pool, notifier, clk)
 	k := newVoiceKernel(stores, wiring.Options{
 		Clock:         clk,
 		Targets:       gatewayCrashTargets(t, deciderURL),

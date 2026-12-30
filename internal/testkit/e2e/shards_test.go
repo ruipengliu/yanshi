@@ -9,6 +9,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -25,7 +26,7 @@ func TestShardOutageHealthySessionContinues(t *testing.T) {
 	parts := map[int]wiring.Stores{}
 	for id := range 2 {
 		pool, notifier := pgtest.FreshDatabase(t)
-		parts[id] = wiring.PostgresShard(pool, notifier, clock.Real{}, l, id)
+		parts[id] = pgwiring.PostgresShard(pool, notifier, clock.Real{}, l, id)
 	}
 	owner, _ := l.Locate(shard.Target{Kind: shard.EndUser, Key: "u"})
 	bad := 1 - owner

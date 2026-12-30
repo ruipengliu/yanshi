@@ -47,6 +47,8 @@ func TestForbiddenImports(t *testing.T) {
 		{"spi/config/bad.go", []string{"internal/platform/clock", "server/app"}, "公开契约包 spi 仅允许导入 spi 或 api"},
 		{"server/app/bad.go", []string{"cmd/yanshi"}, "装配层 server 不得导入 cmd"},
 		{"server/app/bad_testkit.go", []string{"internal/testkit/sim"}, "装配层 server 不得导入 testkit"},
+		{"server/bad_pg.go", []string{"internal/platform/pg", "internal/kernel/wiring/pgwiring", "internal/kernel/outbox/pgoutbox"}, "装配层 server 主包不得直接依赖 PostgreSQL 实现（PG 驱动应隔离在 server/builtins）"},
+		{"internal/kernel/wiring/bad_pg.go", []string{"internal/platform/pg", "internal/kernel/eventlog/pglog"}, "内核装配包 wiring 不得直接依赖 PostgreSQL 实现（PG 装配应隔离在 wiring/pgwiring）"},
 		{"internal/kernel/service/rev.go", []string{"server/app"}, "L1 (kernel) 不得反向导入上层"},
 	}
 	for _, tc := range cases {

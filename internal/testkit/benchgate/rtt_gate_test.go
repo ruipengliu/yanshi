@@ -21,6 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -161,7 +162,7 @@ func checkWorkerTurnRTTBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		core := wiring.New(wiring.Postgres(tracedPool, notifier, clk), wiring.Options{
+		core := wiring.New(pgwiring.Postgres(tracedPool, notifier, clk), wiring.Options{
 			Clock:      clk,
 			IDs:        ids.Sequential,
 			Targets:    targets,

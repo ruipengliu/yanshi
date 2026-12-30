@@ -43,6 +43,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/usage/tiertest"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage/usagetest"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/workqueuetest"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -85,7 +86,7 @@ func TestShardedConsistency(t *testing.T) {
 							t.Cleanup(func() { t.Logf("准入及回读各阶段耗时（次数、最大微秒） %v", timings.Snapshot()) })
 						}
 						p, n := pgtest.FreshAtTraced(t, dsns[id], trace)
-						parts[id] = wiring.PostgresShard(p, n, c, locator, id)
+						parts[id] = pgwiring.PostgresShard(p, n, c, locator, id)
 					}
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -371,7 +372,7 @@ func TestEffectShardPlacement(t *testing.T) {
 					parts[id] = wiring.MemoryShard(c, locator)
 				} else {
 					pool, notifier := pgtest.FreshDatabase(t)
-					parts[id] = wiring.PostgresShard(pool, notifier, c, locator, id)
+					parts[id] = pgwiring.PostgresShard(pool, notifier, c, locator, id)
 				}
 			}
 			ctx, stop := context.WithCancel(t.Context())
@@ -437,7 +438,7 @@ func TestEndUserLedgerConsistency(t *testing.T) {
 					return wiring.Memory(clock.Real{})
 				}
 				p, n := pgtest.Fresh(t)
-				return wiring.Postgres(p, n, clock.Real{})
+				return pgwiring.Postgres(p, n, clock.Real{})
 			}
 			t.Run("Revocations", func(t *testing.T) {
 				revocationtest.Run(t, func(t *testing.T) revocation.Store { return fresh(t).Revocations })

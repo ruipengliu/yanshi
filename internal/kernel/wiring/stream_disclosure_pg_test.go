@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
@@ -109,7 +110,7 @@ func TestStreamAuthorityWatchPostgres(t *testing.T) {
 	}
 
 	clk := clock.NewFake(time.Unix(2000, 0))
-	k := wiring.New(wiring.Postgres(pool, n, clk), wiring.Options{
+	k := wiring.New(pgwiring.Postgres(pool, n, clk), wiring.Options{
 		Clock: clk, IDs: ids.Sequential, Blobs: artifact.NewMemBlobs(),
 		Security: wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }},
 	})

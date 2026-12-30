@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
@@ -42,7 +43,7 @@ func TestGoldenPath2GatewayProcess(t *testing.T) {
 	notifier := pg.NewNotifier(pool, nil)
 	go notifier.Run(ctx)
 	st := pgStores(pool, notifier)
-	st.clock, st.Stores = clk, wiring.Postgres(pool, notifier, clk)
+	st.clock, st.Stores = clk, pgwiring.Postgres(pool, notifier, clk)
 	st.voice = &fake.Provider{Script: &fake.Script{Reply: func(string) []realtime.Event {
 		script, _ := goldenReply(seed, 1, 3, true)
 		return script
@@ -118,7 +119,7 @@ func goldenCrash(t *testing.T, seed uint64, afterFinal bool) goldenTrace {
 	trace.ack(t, stream, a, !afterFinal)
 	clk := clock.NewFake(time.Unix(100, 0))
 	st := pgStores(pool, notifier)
-	st.clock, st.Stores = clk, wiring.Postgres(pool, notifier, clk)
+	st.clock, st.Stores = clk, pgwiring.Postgres(pool, notifier, clk)
 	finalCount := 1
 	if afterFinal {
 		finalCount++

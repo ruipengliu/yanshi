@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -59,7 +60,7 @@ func testBudgetRecovery(t *testing.T, mode string, postgres bool) {
 	if postgres {
 		for id := range 2 {
 			pool, n := pgtest.FreshDatabase(t)
-			parts[id] = wiring.PostgresShard(pool, n, clk, l, id)
+			parts[id] = pgwiring.PostgresShard(pool, n, clk, l, id)
 		}
 	}
 	stores, err := wiring.Sharded(ctx, l, parts, wiring.ShardOptions{DeterministicQueues: true})

@@ -21,6 +21,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw/modelstream"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -198,7 +199,7 @@ func runShardSeed(t *testing.T, seed uint64, dsns []string) Stats {
 	t.Cleanup(stop)
 	var dues []*countedDues
 	opts.NewStores = func(c clock.Clock) Stores {
-		parts := map[int]wiring.Stores{0: wiring.PostgresShard(p0, n0, c, locator, 0), 1: wiring.PostgresShard(p1, n1, c, locator, 1)}
+		parts := map[int]wiring.Stores{0: pgwiring.PostgresShard(p0, n0, c, locator, 0), 1: pgwiring.PostgresShard(p1, n1, c, locator, 1)}
 		for id := range 2 {
 			part := parts[id]
 			pool := p0

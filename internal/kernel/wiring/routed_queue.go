@@ -159,15 +159,15 @@ func (q *routedQueue) Claim(ctx context.Context, holder string, ttl time.Duratio
 	var errs []error
 	for _, pos := range hotOrder {
 		if err := ctx.Err(); err != nil {
-			return nil, errors.Join(append(errs, shardFailure(q.r.ids[pos], err))...)
+			return nil, errors.Join(append(errs, q.r.shardFailure(q.r.ids[pos], err))...)
 		}
 		id := q.r.ids[pos]
 		attempt, cancel := context.WithTimeout(ctx, q.timeout)
 		s, err := q.r.at(attempt, id)
 		if err != nil {
 			cancel()
-			err = shardFailure(id, err)
-			if !onlyUnavailable(err) {
+			err = q.r.shardFailure(id, err)
+			if !q.r.onlyUnavailable(err) {
 				return nil, err
 			}
 			errs = append(errs, err)
@@ -175,7 +175,7 @@ func (q *routedQueue) Claim(ctx context.Context, holder string, ttl time.Duratio
 		}
 		lease, err := q.get(s).Claim(attempt, holder, ttl, pool)
 		if err != nil && !errors.Is(err, workqueue.ErrEmpty) {
-			err = shardFailure(id, err)
+			err = q.r.shardFailure(id, err)
 		}
 		cancel()
 		if err == nil {
@@ -194,7 +194,7 @@ func (q *routedQueue) Claim(ctx context.Context, holder string, ttl time.Duratio
 			delete(q.hot, pos)
 			q.mu.Unlock()
 		} else {
-			if !onlyUnavailable(err) {
+			if !q.r.onlyUnavailable(err) {
 				return nil, err
 			}
 			errs = append(errs, err)

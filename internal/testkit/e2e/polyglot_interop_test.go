@@ -36,6 +36,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
@@ -448,7 +449,7 @@ func TestPolyglotInterop(t *testing.T) {
 
 func TestPolyglotInteropPostgres(t *testing.T) {
 	pool, n := pgtest.Fresh(t)
-	runPolyglotInterop(t, wiring.Postgres(pool, n, clock.Real{}))
+	runPolyglotInterop(t, pgwiring.Postgres(pool, n, clock.Real{}))
 }
 
 func runPolyglotInterop(t *testing.T, stores wiring.Stores) {

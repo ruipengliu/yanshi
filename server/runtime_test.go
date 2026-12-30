@@ -29,6 +29,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/spi"
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
+	"github.com/ruipengliu/yanshi/spi/storagetest"
 )
 
 func readReloadErrors(t *testing.T) float64 {
@@ -110,11 +111,11 @@ func minimalLocalRegistry() *Registry {
 			},
 		},
 	})
+	reg.MustRegisterStorage("memory", StrategyMeta{}, storagetest.NewFakeProvider())
 	for _, pair := range []struct {
 		d    Domain
 		name string
 	}{
-		{DomainStorage, "memory"},
 		{DomainBlob, "fs"},
 		{DomainSandbox, "none"},
 		{DomainAuth, "none"},
@@ -412,7 +413,7 @@ func TestReadinessAndLifecycleAggregation(t *testing.T) {
 	mgr.RegisterReadiness("cloud-dep", func(context.Context) error { return readyErr })
 
 	r := &readiness{
-		st:        &storage{},
+		st:        &storageRuntime{},
 		lifecycle: mgr,
 		serving:   func() bool { return true },
 	}

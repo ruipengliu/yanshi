@@ -14,6 +14,9 @@ import (
 
 	"github.com/ruipengliu/yanshi/spi"
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
+	"github.com/ruipengliu/yanshi/spi/eventbus"
+	"github.com/ruipengliu/yanshi/spi/livebus"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // Domain identifies a pluggable strategy domain in Registry.
@@ -62,18 +65,24 @@ type Profile struct {
 // Registry holds all registered deployment Profiles, dynamic configuration
 // sources, and strategy providers for a Yanshi binary.
 type Registry struct {
-	mu            sync.RWMutex
-	profiles      map[string]Profile
-	configSources map[string]spiconfig.ByteSourceFactory
-	strategies    map[Domain]map[string]StrategyMeta
+	mu                sync.RWMutex
+	profiles          map[string]Profile
+	configSources     map[string]spiconfig.ByteSourceFactory
+	strategies        map[Domain]map[string]StrategyMeta
+	storageProviders  map[string]storage.Provider
+	eventBusFactories map[string]eventbus.Factory
+	liveBusFactories  map[string]livebus.Factory
 }
 
 // NewRegistry creates an empty Registry ready for built-in and custom registrations.
 func NewRegistry() *Registry {
 	return &Registry{
-		profiles:      make(map[string]Profile),
-		configSources: make(map[string]spiconfig.ByteSourceFactory),
-		strategies:    make(map[Domain]map[string]StrategyMeta),
+		profiles:          make(map[string]Profile),
+		configSources:     make(map[string]spiconfig.ByteSourceFactory),
+		strategies:        make(map[Domain]map[string]StrategyMeta),
+		storageProviders:  make(map[string]storage.Provider),
+		eventBusFactories: make(map[string]eventbus.Factory),
+		liveBusFactories:  make(map[string]livebus.Factory),
 	}
 }
 
@@ -188,4 +197,109 @@ func (r *Registry) Strategy(domain Domain, name string) (StrategyMeta, bool) {
 	}
 	m, ok := byName[strings.TrimSpace(name)]
 	return m, ok
+}
+
+// RegisterStorage registers a storage.Provider and its StrategyMeta under name.
+func (r *Registry) RegisterStorage(name string, meta StrategyMeta, provider storage.Provider) error {
+	name = strings.TrimSpace(name)
+	if name == "" || provider == nil {
+		return errors.New("server: storage provider name and implementation are required")
+	}
+	meta.Name = name
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.storageProviders[name]; exists {
+		return fmt.Errorf("server: storage provider %q already registered", name)
+	}
+	if r.strategies[DomainStorage] == nil {
+		r.strategies[DomainStorage] = make(map[string]StrategyMeta)
+	}
+	r.strategies[DomainStorage][name] = meta
+	r.storageProviders[name] = provider
+	return nil
+}
+
+// MustRegisterStorage registers a storage.Provider or panics on error.
+func (r *Registry) MustRegisterStorage(name string, meta StrategyMeta, provider storage.Provider) {
+	if err := r.RegisterStorage(name, meta, provider); err != nil {
+		panic(err)
+	}
+}
+
+// StorageProvider looks up a registered storage.Provider by name.
+func (r *Registry) StorageProvider(name string) (storage.Provider, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p, ok := r.storageProviders[strings.TrimSpace(name)]
+	return p, ok
+}
+
+// RegisterEventBus registers an eventbus.Factory and its StrategyMeta under name.
+func (r *Registry) RegisterEventBus(name string, meta StrategyMeta, factory eventbus.Factory) error {
+	name = strings.TrimSpace(name)
+	if name == "" || factory == nil {
+		return errors.New("server: eventbus name and factory are required")
+	}
+	meta.Name = name
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.eventBusFactories[name]; exists {
+		return fmt.Errorf("server: eventbus %q already registered", name)
+	}
+	if r.strategies[DomainEventBus] == nil {
+		r.strategies[DomainEventBus] = make(map[string]StrategyMeta)
+	}
+	r.strategies[DomainEventBus][name] = meta
+	r.eventBusFactories[name] = factory
+	return nil
+}
+
+// MustRegisterEventBus registers an eventbus.Factory or panics on error.
+func (r *Registry) MustRegisterEventBus(name string, meta StrategyMeta, factory eventbus.Factory) {
+	if err := r.RegisterEventBus(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+// EventBusFactory looks up a registered eventbus.Factory by name.
+func (r *Registry) EventBusFactory(name string) (eventbus.Factory, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	f, ok := r.eventBusFactories[strings.TrimSpace(name)]
+	return f, ok
+}
+
+// RegisterLiveBus registers a livebus.Factory and its StrategyMeta under name.
+func (r *Registry) RegisterLiveBus(name string, meta StrategyMeta, factory livebus.Factory) error {
+	name = strings.TrimSpace(name)
+	if name == "" || factory == nil {
+		return errors.New("server: livebus name and factory are required")
+	}
+	meta.Name = name
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.liveBusFactories[name]; exists {
+		return fmt.Errorf("server: livebus %q already registered", name)
+	}
+	if r.strategies[DomainLiveBus] == nil {
+		r.strategies[DomainLiveBus] = make(map[string]StrategyMeta)
+	}
+	r.strategies[DomainLiveBus][name] = meta
+	r.liveBusFactories[name] = factory
+	return nil
+}
+
+// MustRegisterLiveBus registers a livebus.Factory or panics on error.
+func (r *Registry) MustRegisterLiveBus(name string, meta StrategyMeta, factory livebus.Factory) {
+	if err := r.RegisterLiveBus(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+// LiveBusFactory looks up a registered livebus.Factory by name.
+func (r *Registry) LiveBusFactory(name string) (livebus.Factory, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	f, ok := r.liveBusFactories[strings.TrimSpace(name)]
+	return f, ok
 }
