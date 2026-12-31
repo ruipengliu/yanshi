@@ -28,5 +28,5 @@ type BuildOptions struct {
 	Logger     *slog.Logger
 }
 
-// Factory constructs a blob Store from YAML v2 strategies.blob configuration.
+// Factory constructs a blob Store from YAML strategies.blob configuration.
 type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (Store, error)

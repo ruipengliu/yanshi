@@ -53,8 +53,8 @@ func (l *Log) CommitArchiveAndPrune(ctx context.Context, manifest storage.Archiv
 	if manifest.ArchivedThroughSeq > head || manifest.ArchivedThroughSeq <= s.baseSeq {
 		return fmt.Errorf("%w: archive seq %d outside hot range (%d, %d]", storage.ErrConflict, manifest.ArchivedThroughSeq, s.baseSeq, head)
 	}
-	if prev, ok := l.archives[manifest.SessionID]; ok && prev.ArchivedThroughSeq > manifest.ArchivedThroughSeq {
-		return nil
+	if prev, ok := l.archives[manifest.SessionID]; ok && prev.ArchivedThroughSeq >= manifest.ArchivedThroughSeq {
+		return storage.ErrConflict
 	}
 	if l.snapshots != nil {
 		if err := l.snapshots.Put(ctx, sealedSnapshot); err != nil {

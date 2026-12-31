@@ -11,10 +11,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
-func projectExecutionFact(e *v1.Event) *v1.Event {
-	return transition.ProjectFact(e)
-}
-
 // cachedFacts 只复用同一会话的完整连续区间，局部缓存缺页时重新读取权威日志。
 func cachedFacts(st *session.State, sid string, after, through uint64) ([]*v1.Event, bool) {
 	if st == nil || st.SessionID != sid {
@@ -34,7 +30,7 @@ func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.
 		}
 		facts := make([]*v1.Event, len(cached))
 		for i, e := range cached {
-			facts[i] = projectExecutionFact(e)
+			facts[i] = transition.ProjectFact(e)
 		}
 		return facts, nil
 	}
@@ -46,7 +42,7 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 	err := walkFacts(ctx, log, sid, after, through, func(page []*v1.Event) {
 		facts = slices.Grow(facts, len(page))
 		for _, e := range page {
-			facts = append(facts, projectExecutionFact(e))
+			facts = append(facts, transition.ProjectFact(e))
 		}
 	})
 	if err != nil {
@@ -69,10 +65,6 @@ func walkFacts(ctx context.Context, log eventlog.Log, sid string, after, through
 		visit(page)
 	}
 	return nil
-}
-
-func filterSupersededFacts(st *session.State, facts []*v1.Event) ([]*v1.Event, []*v1.SupersededFactRange) {
-	return transition.FilterSupersededFacts(st, facts)
 }
 
 func activeFactLabels(st *session.State, facts []*v1.Event) ([]string, error) {

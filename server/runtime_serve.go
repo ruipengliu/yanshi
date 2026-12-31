@@ -26,6 +26,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi"
 	spiauth "github.com/ruipengliu/yanshi/spi/auth"
@@ -235,8 +236,12 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		servers = append(servers, roleServer{"metrics", listeners.metrics, buildMetricsServer(storageCtx, ready, metricsHandler)})
 	}
 
-	kernel := wiring.New(b.Stores, *opts)
-	if err := configureAdmission(runCtx, a.reg, cfg, roles, kernel, opts.Clock, logger); err != nil {
+	opts.Admission, err = buildAdmission(runCtx, a.reg, cfg, roles, b.Queue, opts.Clock, logger)
+	if err != nil {
+		return err
+	}
+	kernel, err := wiring.Build(b.Stores, *opts)
+	if err != nil {
 		return err
 	}
 
@@ -512,6 +517,7 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 				return nil, fmt.Errorf("unknown observability.metrics provider %q", metricsProv)
 			}
 			mexp, merr := metricsFactory(ctx, cfg.Strategies.Observability.Metrics.Config.AsRawConfig(), spiobs.MetricsOptions{
+				Source:     metrics.Handler(),
 				Production: prod,
 				Logger:     logger,
 			})

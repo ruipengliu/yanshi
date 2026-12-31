@@ -13,7 +13,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -57,10 +56,6 @@ func setExecutionTrace(span *tracing.Span, exec *session.Execution) {
 	}
 }
 
-func executionEnvelope(st *session.State, exec *session.Execution) *v1.EventEnvelope {
-	return transition.ExecutionEnvelope(st, exec)
-}
-
 func (s *Service) checkExecutionDeletion(ctx context.Context, sid string) error {
 	if s.Deletions == nil {
 		return nil
@@ -74,8 +69,8 @@ func (s *Service) checkExecutionDeletion(ctx context.Context, sid string) error 
 
 // SessionScope 只读取不可变的创建事件。没有现成投影的回执、审批等也必须在选定
 // 事务前知道用户归属，不能从适配器的收件人或会话索引推断。
-func SessionScope(ctx context.Context, log eventlog.Log, sid string) (lifecycle.Scope, error) {
-	events, err := log.Read(ctx, sid, 0, 1)
+func SessionScope(ctx context.Context, store *session.Store, sid string) (lifecycle.Scope, error) {
+	events, err := store.ReadHistoryPage(ctx, sid, 0, 1)
 	if err != nil {
 		return lifecycle.Scope{}, err
 	}
@@ -95,7 +90,7 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 }
 
 func (s *Service) updateExecutionWithState(ctx context.Context, sid string, known *session.State, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) (*session.State, []*v1.Event, error) {
-	if s.ExecutionTransaction == nil || s.Store == nil || s.Store.Log == nil || s.Store.Clock == nil || s.Effects == nil {
+	if !s.canWriteEffects() {
 		return nil, nil, ErrExecutionConfiguration
 	}
 	scope := lifecycle.Scope{SessionID: sid}

@@ -59,7 +59,7 @@ func TestAdmissionRejectsNewRunsOnly(t *testing.T) {
 	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clk}
 	stats := &fakeStats{}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"),
-		Admission: &service.QueueAdmission{Stats: stats, MaxWait: 10 * time.Second, ResumeWait: 5 * time.Second, Clock: clk}}
+		AdmissionOptions: service.AdmissionOptions{Admission: &service.QueueAdmission{Stats: stats, MaxWait: 10 * time.Second, ResumeWait: 5 * time.Second, Clock: clk}}}
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	if err != nil {
 		t.Fatal(err)

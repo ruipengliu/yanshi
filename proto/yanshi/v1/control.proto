@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// 控制面 HTTP/JSON API 契约的单一事实源；OpenAPI 3.1 文档与多语言客户端类型均由此生成。
+// Control-plane messages. HTTP JSON field policies are defined in api/controljson.
 package yanshi.v1;
 
 import "google/protobuf/timestamp.proto";
@@ -8,7 +8,7 @@ import "yanshi/v1/event.proto";
 
 option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1";
 
-// 标准 HTTP 错误响应体。
+// Classify errors by code and optional reason. The error text may change.
 message ErrorResponse {
   string error = 1;
   string code = 2;
@@ -49,9 +49,22 @@ message ExecutionView {
   uint64 state_rev = 3;
   uint64 exec_epoch = 4;
   bool active = 5;
+  // Compatibility projection of the first pending approval by effect_id.
+  // Use waiting_all for the complete set of pending approvals.
   WaitingView waiting = 6;
   repeated WaitingView waiting_all = 7;
   string failure_code = 8;
+}
+
+// GET /v1/sessions/{id}/executions/{exec_id}
+message ExecutionStatusResponse {
+  string exec_id = 1;
+  string status = 2;
+  uint64 state_rev = 3;
+  uint64 exec_epoch = 4;
+  bool ready_to_resume = 5;
+  google.protobuf.Timestamp park_until = 6;
+  string failure_code = 7;
 }
 
 message ParentView {
@@ -110,6 +123,7 @@ message SubmitInputResponse {
 message InputCallEvidence {
   uint32 writes_without_result = 1;
   uint32 writes_with_error = 2;
+  // Retained for compatibility. A zero value cannot rule out a background transfer.
   uint32 writes_backgrounded = 3;
   uint32 resumes_with_pending_writes = 4;
 }
@@ -137,6 +151,10 @@ message InputStatusResponse {
 message ListEventsResponse {
   repeated Event events = 1;
   uint64 next_after = 2;
+  // Fixed audit high-water mark returned only for audit.v1.
+  uint64 audit_through = 3;
+  // Sorted superseded execution IDs for the public view. Omitted when empty or auditing.
+  repeated string superseded_execs = 4;
 }
 
 // POST /v1/sessions/{id}/approvals/{effect_id}
@@ -173,6 +191,8 @@ message ScheduleView {
   string schedule_id = 1;
   string input = 2;
   google.protobuf.Timestamp due_at = 3;
+  // Pending one-shot wake time. Omitted after firing or cancellation.
+  // Its presence does not imply recurrence or guarantee delivery.
   google.protobuf.Timestamp next_due = 4;
   string by = 5;
 }

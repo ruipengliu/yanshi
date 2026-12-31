@@ -181,13 +181,15 @@ test("respondInteraction encodes payload JSON bytes and surfaces conflict", asyn
   const net = new FakeNetwork();
   const c = client(net);
   const s = await net.connect(1);
-  const p = c.respondInteraction("s1", "int-1", "resp-1", '{"choice":"b"}');
+  const p = c.respondInteraction("s1", "int-1", "resp-1", '{"choice":"b"}', { version: 7n, dataLabels: ["confidential"] });
   const req = await s.next("request");
   assert.equal(req.op.case, "respondInteraction");
   assert.ok(req.op.case === "respondInteraction");
   assert.equal(req.op.value.sessionId, "s1");
   assert.equal(req.op.value.interactionId, "int-1");
   assert.equal(req.op.value.responseId, "resp-1");
+  assert.equal(req.op.value.version, 7n);
+  assert.deepEqual(req.op.value.dataLabels, ["confidential"]);
   assert.equal(new TextDecoder().decode(req.op.value.payloadJson), '{"choice":"b"}');
   s.push({ msg: { case: "response", value: { requestId: req.requestId, error: { code: "conflict", message: "answered" } } } });
   await assert.rejects(p, (e: unknown) => e instanceof RequestError && e.code === "conflict");
@@ -472,4 +474,22 @@ test("a rejected hello closes the abandoned socket before reconnect", async () =
   } finally {
     c.stop();
   }
+});
+
+test("explicit text key survives reconnect and WS messages cannot supply a reason", async (t) => {
+  const net = new FakeNetwork();
+  const c = client(net);
+  t.after(() => c.stop());
+  let s = await net.connect(1);
+  await assert.rejects(c.submitText("s1", "hello", { inputId: "" }));
+  const pending = c.submitText("s1", "hello", { inputId: "saved" });
+  const first = await s.next("request");
+  assert.ok(first.op.case === "submit");
+  assert.equal(first.op.value.inputId, "saved");
+  s.drop();
+  s = await net.connect(2);
+  const second = await s.next("request");
+  assert.deepEqual(second.op, first.op);
+  s.push({ msg: { case: "response", value: { requestId: second.requestId, error: { code: "conflict", message: "private" } } } });
+  await assert.rejects(pending, (err: unknown) => err instanceof RequestError && err.reason === "" && !err.message.includes("private"));
 });

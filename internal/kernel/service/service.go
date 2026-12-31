@@ -1,5 +1,3 @@
-// Package service 是 Session 的对外操作：创建、输入、中断、查询。
-// HTTP API 与模拟测试客户端都经由这里写日志，二者走同一条代码路径。
 package service
 
 import (
@@ -40,50 +38,59 @@ type TargetSelector interface {
 	AllowsTarget(businessLine, targetID string) bool
 }
 
-type Service struct {
-	Policy *policy.Evaluator
-	// CapabilityScope 由受信目录提供当前已授权的精确能力版本。
-	CapabilityScope func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)
-	Tracer          *tracing.Tracer
-	// Store 须配置 Waking：输入、审批与回答在写日志的同一事务中唤醒 Session（CommitAndWake）。
-	Store                *session.Store
-	Targets              TargetSelector
+// ExecutionDependencies 绑定同一会话事务的写入入口与事务外读取视图。
+type ExecutionDependencies struct {
+	ExecutionTransaction ExecutionTransaction
 	ProposalReceipts     effect.ProposalReceipts
 	Effects              effect.Effects
+}
+
+// AuthorityDependencies 由装配层一次性绑定策略、受信目录与审批凭据。
+type AuthorityDependencies struct {
+	Policy          *policy.Evaluator
+	CapabilityScope func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)
+	KernelKeys      *auth.KernelKeyring
+	EffectApproval  effect.Approval
+	ResolveEffect   EffectPolicyResolver
+	// ApprovalFields 由受信适配器按协议核对投影，补充必须公开的参数。
+	ApprovalFields map[string]func(*v1.EffectIntent) ([]string, error)
+}
+
+// AdmissionOptions 将等待时间准入与入队事务检查的数量上限分开，零值关闭对应限制。
+type AdmissionOptions struct {
+	Admission        Admission
+	MaxReadyPerClass int
+	MaxActivePerUser int
+}
+
+// Service 将会话投影、执行事务与策略裁决绑定到同一运行实例。
+type Service struct {
+	// 输入、审批与回答须在写日志的同一事务中唤醒会话。
+	Store                *session.Store
+	Targets              TargetSelector
 	InputAcceptances     inputindex.Store
 	Interactions         interaction.Store
 	DisableInputBackfill bool
-	KernelKeys           *auth.KernelKeyring
-	// 执行写入依赖单会话事务。安全裁决与能力解析由 L0 装配。
-	ExecutionTransaction ExecutionTransaction
-	EffectApproval       effect.Approval
-	ResolveEffect        EffectPolicyResolver
-	// ApprovalFields 由受信适配器按协议核对投影，补充必须公开的参数。
-	ApprovalFields map[string]func(*v1.EffectIntent) ([]string, error)
-	// SelectCreationVersion 由装配层选择新建 Session 的业务版本。
+	Artifacts            ArtifactStore
+	Tracer               *tracing.Tracer
+	// SelectCreationVersion 由装配层选择新建会话的业务版本。
 	SelectCreationVersion func(businessLine, endUser string) string
-	// SessionKeySecret 为空时禁用带键的创建，避免调用方误以为可以安全重试。
+	// SessionKeySecret 为空时禁用带键的创建。
 	SessionKeySecret []byte
-	// Nodes 为 nil 时中断不撤回设备调用。
-	Nodes Canceler
-	// CancelChild 为 nil 时中断/关闭不级联中断委托子执行。
+
+	ExecutionDependencies
+	AuthorityDependencies
+	AdmissionOptions
+
+	// 中断时撤回设备调用并级联取消委托子执行。
+	Nodes       Canceler
 	CancelChild func(ctx context.Context, parentSession, effectID, endUser string) error
 
-	// 生命周期：Index 与 Deletions 为 nil 时不维护索引、
-	// 不支持删除；Janitor 是清理队列，关闭与删除后入队由 Janitor 回收资源。
-	Index lifecycle.Index
-	// EndUserData 返回与 Janitor 复扫共用的清理登记。
-	EndUserData func() []lifecycle.EndUserHolder
+	// 会话索引、删除屏障与清理登记由服务和回收器共享。
+	Index       lifecycle.Index
 	Deletions   lifecycle.Deletions
 	Janitor     workqueue.Queue
-	// Admission 非空时，交互工作积压过高的业务线暂不接受新执行（ErrOverloaded）。
-	Admission Admission
-	// MaxReadyPerClass 由入队事务检查。零值关闭数量限制，等待时间准入独立生效。
-	MaxReadyPerClass int
-	// MaxActivePerUser 仅限制新交互执行，与业务线排队上限可以独立启用。
-	MaxActivePerUser int
-	// Artifacts 非空时，输入中的 Media 须引用本 Session 的工件，其类型、大小与名称取自工件的元数据。
-	Artifacts ArtifactStore
+	EndUserData func() []lifecycle.EndUserHolder
 }
 
 // ArtifactStat 查询工件元数据（artifact.Service）。

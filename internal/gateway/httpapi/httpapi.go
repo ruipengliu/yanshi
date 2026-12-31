@@ -5,16 +5,23 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/ruipengliu/yanshi/api/controljson"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -295,24 +302,70 @@ func claim(p auth.Principal, businessLine, endUser string) (string, string, erro
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if pm, ok := v.(proto.Message); ok {
 		raw, err := marshalControlJSON(pm)
-		if err == nil {
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.WriteHeader(code)
-			_, _ = w.Write(raw) //nolint:gosec // G705: application/json serialized by marshalControlJSON
+		if err != nil {
+			// 在提交响应头前失败。错误可能包含用户内容，禁止记录原文或递归编码。
+			slog.Error("control response encoding failed", "err_code", "control_json_encode")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"request failed","code":"internal"}`+"\n")
 			return
 		}
+		w.WriteHeader(code)
+		_, _ = w.Write(raw) //nolint:gosec // G705: application/json serialized by marshalControlJSON
+		return
 	}
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func decode(r *http.Request, v any) error {
-	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8<<20)).Decode(v); err != nil {
-		return fmt.Errorf("%w: %w", service.ErrInvalid, err)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 8<<20))
+	if err != nil {
+		return service.ErrInvalid
+	}
+	return decodeObject(body, v)
+}
+
+// 控制面请求只接受单个对象。内嵌的原始 JSON 由各字段的协议单独校验。
+func decodeObject(body []byte, v any) error {
+	opts := []jsonv2.Options{jsonv2.RejectUnknownMembers(true)}
+	if pm, ok := v.(proto.Message); ok {
+		desc := pm.ProtoReflect().Descriptor()
+		// 关闭会话的旧客户端既可能不发请求体，也可能将空值编码为 null。
+		if controljson.OptionalBody(desc) && (len(body) == 0 || bytes.Equal(bytes.Trim(body, " \t\n\r"), []byte("null"))) {
+			return nil
+		}
+		opts = append(opts, jsonv2.WithUnmarshalers(controlUnmarshalers(desc)))
+	}
+	body = bytes.TrimLeft(body, " \t\n\r")
+	// json/v2 默认拒绝重复键、大小写别名、非法 UTF-8 和第二个 JSON 值。
+	if len(body) == 0 || body[0] != '{' || jsonv2.Unmarshal(body, v, opts...) != nil {
+		return service.ErrInvalid
 	}
 	return nil
+}
+
+// 对直接解码为控制面 proto 的请求，保留内联正文的原始字节，避免改变摘要。
+func controlUnmarshalers(desc protoreflect.MessageDescriptor) *jsonv2.Unmarshalers {
+	return jsonv2.JoinUnmarshalers(
+		jsonv2.UnmarshalFunc(func(raw []byte, n *uint64) error {
+			return (*controljson.Uint64)(n).UnmarshalJSON(raw)
+		}),
+		jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *[]byte) error {
+			f := desc.Fields().ByName(protoreflect.Name(dec.StackPointer().LastToken()))
+			if f == nil || !controljson.Field(f).RawJSON {
+				return errors.ErrUnsupported
+			}
+			raw, err := dec.ReadValue()
+			if err != nil {
+				return err
+			}
+			*dst = bytes.Clone(raw)
+			return nil
+		}),
+	)
 }
 
 func parseUint(s string) (uint64, error) {

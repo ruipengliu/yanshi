@@ -1,4 +1,4 @@
-// Package inputindextest 提供输入接受索引的一致性套件（纯 yanshi.v2 InputAccepted）。
+// Package inputindextest 提供输入接受索引的一致性套件（InputAccepted）。
 package inputindextest
 
 import (

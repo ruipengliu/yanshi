@@ -211,20 +211,21 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	hctx, hcancel := context.WithTimeout(ctx, 10*time.Second)
 	typ, b, err := ws.Read(hctx)
-	hcancel()
 	var first *v1.NodeMessage
 	if err == nil {
 		c.text = typ == websocket.MessageText
 		first, err = decodeNode(typ, b)
 	}
 	if err != nil || first.GetHello() == nil {
+		hcancel()
 		if ctx.Err() != nil {
 			return
 		}
 		_ = ws.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}
-	nc, err := g.Hub.Connect(ctx, first.GetHello())
+	nc, err := g.Hub.Connect(hctx, first.GetHello())
+	hcancel()
 	if err != nil {
 		g.log().Warn("node rejected", "err_code", tracing.ErrorCode(err))
 		_ = ws.Close(websocket.StatusPolicyViolation, nodeCloseReason(err))

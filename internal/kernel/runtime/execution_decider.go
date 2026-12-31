@@ -11,7 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 )
 
-// ToolVersion 返回目录能力在 v2 执行契约中对应的权威版本描述（按声明与目标确定性计算指纹）。
+// ToolVersion 返回目录能力在执行契约中对应的权威版本描述（按声明与目标确定性计算指纹）。
 func ToolVersion(tool capability.Tool) *v1.CapabilityVersion {
 	return capability.ToolVersion(tool)
 }

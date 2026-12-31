@@ -1,7 +1,18 @@
-# Pure open-source production selfhost configuration for Yanshi.
-# Generate a fresh copy anytime with: `yanshi init -profile selfhost`
+# Compose 自托管示例。TLS 终止于内网代理，后端仅供本地演示。
 version: 1
 profile: selfhost
+
+sources:
+  targets:
+    provider: file
+    config:
+      dirs: ["/etc/yanshi/targets"]
+      extensions: [".yaml", ".yml"]
+  businesslines:
+    provider: file
+    config:
+      dir: "/etc/yanshi/businesslines"
+      extensions: [".yaml", ".yml"]
 
 strategies:
   storage:
@@ -11,7 +22,7 @@ strategies:
   blob:
     provider: s3
     config:
-      endpoint: "https://s3.internal.example.com"
+      endpoint: "https://minio-tls:9000"
       region: "us-east-1"
       bucket: "yanshi-artifacts"
       path_style: true
@@ -25,5 +36,5 @@ strategies:
     tracing:
       provider: otlp-http
       config:
-        endpoint: "https://otel.internal.example.com/v1/traces"
+        endpoint: "https://jaeger-tls:4318/v1/traces"
         service_name: "yanshi"

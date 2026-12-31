@@ -187,6 +187,8 @@ message EffectDispatched {
   string params_sha256 = 6;
   string approval_proof_id = 7;
   string recipient = 8;
+  string capability_id = 9;
+  string projection_sha256 = 10;
 }
 
 message EffectCancelRequested {

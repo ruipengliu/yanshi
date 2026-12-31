@@ -30,5 +30,5 @@ type BuildOptions struct {
 	Logger     *slog.Logger
 }
 
-// Factory constructs a Limiter from YAML v2 strategies.ratelimit configuration.
+// Factory constructs a Limiter from YAML strategies.ratelimit configuration.
 type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (Limiter, error)

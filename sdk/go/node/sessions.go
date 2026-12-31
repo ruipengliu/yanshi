@@ -404,8 +404,13 @@ func (c *Client) Decide(ctx context.Context, sessionID, effectID string, approve
 
 // RespondInteraction submits a JSON payload responding to an open generic interaction.
 func (c *Client) RespondInteraction(ctx context.Context, sessionID, interactionID, responseID string, payloadJSON []byte) error {
+	return c.RespondInteractionVersion(ctx, sessionID, interactionID, responseID, 1, payloadJSON)
+}
+
+// RespondInteractionVersion submits a JSON response for the specified interaction version.
+func (c *Client) RespondInteractionVersion(ctx context.Context, sessionID, interactionID, responseID string, version uint64, payloadJSON []byte) error {
 	_, err := c.Request(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_RespondInteraction{RespondInteraction: &v1.RespondInteraction{
-		SessionId: sessionID, InteractionId: interactionID, ResponseId: responseID, PayloadJson: payloadJSON}}})
+		SessionId: sessionID, InteractionId: interactionID, ResponseId: responseID, Version: version, PayloadJson: payloadJSON}}})
 	return err
 }
 

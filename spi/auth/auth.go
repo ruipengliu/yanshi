@@ -73,5 +73,5 @@ type Result struct {
 	Close             func(context.Context) error
 }
 
-// Factory constructs an authentication strategy from YAML v2 strategies.auth configuration.
+// Factory constructs an authentication strategy from YAML strategies.auth configuration.
 type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (Result, error)

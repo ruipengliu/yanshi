@@ -28,8 +28,14 @@ func scheduleTS(t time.Time) *timestamppb.Timestamp {
 	return timestamppb.New(t)
 }
 
-// ValidateScheduleCreateSpec 校验创建单次定时的静态字段约束。
-func ValidateScheduleCreateSpec(spec ScheduleCreateSpec) error {
+// ValidateScheduleCreate 校验会话与创建参数，便于在外部策略调用前拒绝无效请求。
+func ValidateScheduleCreate(st *session.State, spec ScheduleCreateSpec) error {
+	if st.Closed != nil {
+		return fmt.Errorf("%w: session is closed", ErrConflict)
+	}
+	if st.Created.GetParent() != nil {
+		return fmt.Errorf("%w: delegated sessions cannot create schedules", ErrInvalid)
+	}
 	if !session.ScheduleText(spec.Input) || !session.ScheduleBy(spec.By) {
 		return fmt.Errorf("%w: schedule requires text input and a valid creator", ErrInvalid)
 	}
@@ -39,57 +45,67 @@ func ValidateScheduleCreateSpec(spec ScheduleCreateSpec) error {
 	return nil
 }
 
-// PlanScheduleCreate 纯评估单次延时唤醒的创建、幂等重放与容量约束。
-// 若已存在完全等价声明则返回 replay=true 与空事件计划。
-func PlanScheduleCreate(st *session.State, spec ScheduleCreateSpec, now time.Time) (created *v1.ScheduleCreated, replay bool, err error) {
-	if st.Closed != nil {
-		return nil, false, fmt.Errorf("%w: session is closed", ErrConflict)
+// PlanScheduleCreate 在每次提交重试时复查投影。等价重放返回空决策，即使原定时间已经过去。
+func PlanScheduleCreate(st *session.State, spec ScheduleCreateSpec, now time.Time) (session.Decision, error) {
+	if err := ValidateScheduleCreate(st, spec); err != nil {
+		return session.Decision{}, err
 	}
-	if st.Created.GetParent() != nil {
-		return nil, false, fmt.Errorf("%w: delegated sessions cannot create schedules", ErrInvalid)
-	}
+	created := &v1.ScheduleCreated{ScheduleId: spec.ScheduleID, Input: spec.Input, By: spec.By}
 	if old := st.Schedules[spec.ScheduleID]; old != nil {
-		candidate := &v1.ScheduleCreated{
-			ScheduleId: spec.ScheduleID,
-			Input:      spec.Input,
-			DueAt:      scheduleTS(spec.DueAt.UTC()),
-			By:         spec.By,
+		created.DueAt = scheduleTS(spec.DueAt.UTC())
+		if proto.Equal(created, old.Created) {
+			return session.Decision{}, nil
 		}
-		if proto.Equal(candidate, old.Created) {
-			return nil, true, nil
-		}
-		return nil, false, fmt.Errorf("%w: schedule_id already has another declaration", ErrConflict)
+		return session.Decision{}, fmt.Errorf("%w: schedule_id already has another declaration", ErrConflict)
 	}
 	due, err := schedule.ValidateDueAt(spec.DueAt, now)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return session.Decision{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if len(st.OpenSchedules()) >= session.MaxSchedules {
-		return nil, false, fmt.Errorf("%w: at most %d active schedules", ErrInvalid, session.MaxSchedules)
+		return session.Decision{}, fmt.Errorf("%w: at most %d active schedules", ErrInvalid, session.MaxSchedules)
 	}
-	return &v1.ScheduleCreated{
-		ScheduleId: spec.ScheduleID,
-		Input:      spec.Input,
-		DueAt:      scheduleTS(due),
-		By:         spec.By,
-	}, false, nil
+	created.DueAt = scheduleTS(due)
+	return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: created}}}, Wake: true}, nil
 }
 
 // PlanScheduleCancel 纯评估单次延时唤醒的取消转移。
-func PlanScheduleCancel(st *session.State, scheduleID, by string) (Plan, error) {
+func PlanScheduleCancel(st *session.State, scheduleID, by string) (session.Decision, error) {
 	if !session.ScheduleBy(by) {
-		return Plan{}, fmt.Errorf("%w: invalid schedule cancellation by", ErrInvalid)
+		return session.Decision{}, fmt.Errorf("%w: invalid schedule cancellation by", ErrInvalid)
 	}
 	item := st.Schedules[scheduleID]
 	if item == nil || item.NextDue.IsZero() || st.Closed != nil {
-		return Plan{}, fmt.Errorf("%w: active schedule %s", ErrNotFound, scheduleID)
+		return session.Decision{}, fmt.Errorf("%w: active schedule %s", ErrNotFound, scheduleID)
 	}
-	return Plan{
-		Events: []*v1.Event{{
-			Payload: &v1.Event_ScheduleCancelled{
-				ScheduleCancelled: &v1.ScheduleCancelled{ScheduleId: scheduleID, By: by},
-			},
-		}},
-		Wake: true,
-	}, nil
+	return cancelSchedule(scheduleID, by, true), nil
+}
+
+func cancelSchedule(id, by string, wake bool) session.Decision {
+	cancelled := &v1.ScheduleCancelled{ScheduleId: id, By: by}
+	return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleCancelled{ScheduleCancelled: cancelled}}}, Wake: wake}
+}
+
+// DueSchedule 仅在单次唤醒已到期且无在途输入执行时返回待处理项。
+func DueSchedule(st *session.State, id string, now time.Time) *session.Schedule {
+	item := st.Schedules[id]
+	if item == nil || item.NextDue.IsZero() || item.NextDue.After(now) || st.HasActiveInputExecution() {
+		return nil
+	}
+	return item
+}
+
+// DropDueSchedule 在会话关闭或披露被拒时取消到期项，无须再次唤醒当前工作者。
+func DropDueSchedule(id string) session.Decision { return cancelSchedule(id, "service", false) }
+
+// FireDueSchedule 将已授权的到期项与输入接受绑定在同一批次，重试沿用到期时间派生的输入键。
+func FireDueSchedule(item *session.Schedule, execID string, envelope *v1.EventEnvelope) session.Decision {
+	id, due := item.Created.GetScheduleId(), item.NextDue
+	fired := &v1.ScheduleFired{ScheduleId: id, DueAt: scheduleTS(due), ExecId: execID}
+	input := &v1.InputAccepted{ExecId: execID, Input: item.Created.GetInput(), InputId: session.ScheduleInputID(id, due),
+		Schedule: &v1.ScheduleMark{ScheduleId: id, DueAt: scheduleTS(due)}}
+	return session.Decision{Events: []*v1.Event{
+		{Envelope: envelope, Payload: &v1.Event_ScheduleFired{ScheduleFired: fired}},
+		{Envelope: envelope, Payload: &v1.Event_InputAccepted{InputAccepted: input}},
+	}}
 }

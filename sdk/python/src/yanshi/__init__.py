@@ -45,6 +45,8 @@ from .client import (
     KernelError,
     KernelStatusError,
     KernelTransportError,
+    is_status,
+    new_input_id,
 )
 try:
     from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
@@ -120,6 +122,8 @@ __all__ = [
     "KernelError",
     "KernelStatusError",
     "KernelTransportError",
+    "is_status",
+    "new_input_id",
     "MemoryCheckpointStore",
     "MemoryNodeLedger",
     "MemoryReceiptDeduper",

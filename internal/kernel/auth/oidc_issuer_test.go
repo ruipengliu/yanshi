@@ -59,7 +59,7 @@ func TestOIDCHTTPSIssuerDecoupling(t *testing.T) {
 		return signed
 	}
 
-	p, err := verifier.Verify(sign(oidcIssuer))
+	p, err := verifier.Verify(t.Context(), sign(oidcIssuer))
 	if err != nil {
 		t.Fatalf("Verify OIDC HTTPS issuer token: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestOIDCHTTPSIssuerDecoupling(t *testing.T) {
 		t.Fatalf("unexpected principal: %+v", p)
 	}
 	// 配置显式 OIDC Issuer 后，使用旧业务线名作为 iss 必须被拒绝（无隐式回退）。
-	if _, err := verifier.Verify(sign("demo")); err == nil {
+	if _, err := verifier.Verify(t.Context(), sign("demo")); err == nil {
 		t.Fatal("expected token with business line name instead of configured OIDC issuer to fail")
 	}
 
@@ -117,7 +117,7 @@ func TestOIDCHTTPSIssuerDecoupling(t *testing.T) {
 	if err := jwksVerifier.RefreshJWKS(t.Context()); err != nil {
 		t.Fatalf("RefreshJWKS: %v", err)
 	}
-	p2, err := jwksVerifier.Verify(sign(oidcIssuer))
+	p2, err := jwksVerifier.Verify(t.Context(), sign(oidcIssuer))
 	if err != nil || p2.BusinessLine != "demo" {
 		t.Fatalf("JWKS OIDC issuer verify failed: p=%+v err=%v", p2, err)
 	}

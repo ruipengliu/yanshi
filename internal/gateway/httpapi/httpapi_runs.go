@@ -16,11 +16,8 @@ import (
 func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Text           json.RawMessage `json:"text"`
-		Input          json.RawMessage `json:"input"`
 		Redo           bool            `json:"redo"`
-		RedoOf         json.RawMessage `json:"redo_of"`
 		ExpectedExecID string          `json:"expected_exec_id"`
-		Schedule       json.RawMessage `json:"schedule"`
 		// Content 是 ContentBlock 的 JSON 数组；与 Text 同时给出时 Text 在前。
 		Content json.RawMessage `json:"content"`
 		// InputID 是客户端生成的输入 ID：超时等结果未知时以同一 ID 重试是安全的。
@@ -30,14 +27,6 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	if len(req.Schedule) > 0 {
-		s.fail(w, service.CheckClientInput(nil, &v1.ScheduleMark{}))
-		return
-	}
-	if len(req.RedoOf) > 0 {
-		s.fail(w, service.CheckClientInput(nil, nil, "client"))
-		return
-	}
 	var res *service.SubmitResult
 	var err error
 	if req.Redo {
@@ -45,7 +34,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsRedo))
 			return
 		}
-		if len(req.Text) > 0 || len(req.Content) > 0 || len(req.Input) > 0 {
+		if len(req.Text) > 0 || len(req.Content) > 0 {
 			s.fail(w, fmt.Errorf("%w: redo and input content are mutually exclusive", service.ErrInvalid))
 			return
 		}

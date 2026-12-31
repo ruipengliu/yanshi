@@ -34,7 +34,7 @@ type Changes interface {
 	Invalidate(runID, kind string, seq uint64)
 }
 
-// Apply 解释纯 v2 交互生命周期事件（InteractionOpened、InteractionResponded、取消、重答与关闭）。
+// Apply 解释交互生命周期事件（InteractionOpened、InteractionResponded、取消、重答与关闭）。
 func Apply(changes Changes, seq uint64, e *v1.Event) {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_ExecutionStarted:

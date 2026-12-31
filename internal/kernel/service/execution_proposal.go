@@ -76,7 +76,7 @@ func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, know
 	if s.ProposalReceipts == nil {
 		return nil, nil, ErrExecutionConfiguration
 	}
-	digest, err := proposalDigest(p)
+	digest, err := transition.ProposalDigest(p)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -186,7 +186,7 @@ func (s *Service) decideProposal(ctx context.Context, stores ExecutionStores, st
 		return session.Decision{}, proposalOutcome{}, err
 	}
 	setExecutionTrace(span, exec)
-	if conflict, err := checkCommitBarrier(ctx, stores.Store.Log, st, exec, c.proposal); err != nil {
+	if conflict, err := checkCommitBarrier(ctx, stores.Store.History(), st, exec, c.proposal); err != nil {
 		return session.Decision{}, proposalOutcome{response: conflict}, err
 	}
 	if c.plan.seq != 0 && st.Seq != c.plan.seq {
@@ -216,10 +216,6 @@ func (s *Service) proposalExecution(st *session.State, p *v1.Proposal) (*session
 		return nil, ErrExecutionConfiguration
 	}
 	return transition.ValidateExecutionForProposal(st, p, s.Store.Clock.Now())
-}
-
-func proposalDigest(p *v1.Proposal) (string, error) {
-	return transition.ProposalDigest(p)
 }
 
 func lookupProposal(ctx context.Context, receipts effect.ProposalReceipts, sid, id, digest string) (*v1.SubmitProposalResponse, error) {
@@ -264,7 +260,7 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 		ConsumedSeq: p.GetConsumedSeq(), ExactSnapshot: p.GetNewExactSnapshot(), ExactSnapshotArtifactRef: p.GetNewExactSnapshotArtifactRef(),
 		BizStateVersion: p.GetBizStateVersion(), EffectIds: effectIDs, ProposalSha256: c.digest,
 	}
-	if err := recordProposalControl(accepted, p.GetControl(), mapping, st.EffectStates); err != nil {
+	if err := transition.ApplyProposalControl(accepted, p.GetControl(), mapping, st.EffectStates); err != nil {
 		return session.Decision{}, out, err
 	}
 	reply := &v1.SubmitProposalResponse{
@@ -307,19 +303,5 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 		}
 	}
 	out.response, out.createdEffects = reply, createdRows
-	event := &v1.Event{
-		Envelope: executionEnvelope(st, exec),
-		Payload:  &v1.Event_ProposalAccepted{ProposalAccepted: accepted},
-	}
-	if len(c.plan.disclosures) != 0 {
-		event.Envelope.Mandatory = append(event.Envelope.Mandatory, &v1.MandatoryConstraint{
-			Kind: session.EffectDisclosuresConstraint, Version: 1, Value: c.plan.disclosures,
-		})
-	}
-	wake := transition.ProposalShouldWake(len(rows), accepted.GetControlKind())
-	return session.Decision{Events: append([]*v1.Event{event}, approvalEvents...), Wake: wake}, out, nil
-}
-
-func recordProposalControl(accepted *v1.ProposalAccepted, control *v1.WaitOrDone, mapping map[string]string, existing session.EffectIndex) error {
-	return transition.ApplyProposalControl(accepted, control, mapping, existing)
+	return transition.ProposalDecision(st, exec, accepted, c.plan.disclosures, approvalEvents), out, nil
 }

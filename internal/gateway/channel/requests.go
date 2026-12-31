@@ -2,14 +2,13 @@ package channel
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -71,16 +70,11 @@ func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, re
 			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsAnswers)
 		}
 		ri := op.RespondInteraction
-		sum := sha256.Sum256(ri.GetPayloadJson())
-		return h.Service.RespondInteraction(owned(ctx, id), ri.GetSessionId(), service.InteractionResponse{
-			EffectID:       ri.GetInteractionId(),
-			InteractionID:  ri.GetInteractionId(),
-			ResponseID:     ri.GetResponseId(),
-			Responder:      id.EndUser,
-			ResponseSHA256: hex.EncodeToString(sum[:]),
-			Version:        1,
-			Provenance:     v1.Provenance_PROVENANCE_USER_DIRECT,
+		_, err := h.Service.SubmitInteractionResponse(owned(ctx, id), ri.GetSessionId(), p, service.InteractionSubmission{
+			InteractionID: ri.GetInteractionId(), ResponseID: ri.GetResponseId(), Version: ri.GetVersion(), LegacyVersion: ri.GetVersion() == 0,
+			Inline: ri.GetPayloadJson(), DataLabels: ri.GetDataLabels(),
 		})
+		return err
 	case *v1.ClientRequest_Close:
 		if h.ClientAccess != nil && !h.ClientAccess.AllowsRoute(p, auth.RouteSessionsClose) {
 			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsClose)
@@ -104,6 +98,10 @@ func (h *Handler) clientError(err error) *v1.ClientError {
 		e.Code = "not_found"
 	case errors.Is(err, policy.ErrDenied), errors.Is(err, errForbidden):
 		e.Code, e.Message = "forbidden", "forbidden"
+	case errors.Is(err, artifact.ErrTooLarge):
+		e.Code, e.Message = "too_large", "payload too large"
+	case errors.Is(err, artifact.ErrUnavailable):
+		e.Code, e.Message = "unavailable", "unavailable"
 	case errors.Is(err, service.ErrInvalid):
 		e.Code = "invalid"
 	case errors.Is(err, service.ErrConflict):

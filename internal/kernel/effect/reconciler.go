@@ -50,6 +50,8 @@ type Reconciler struct {
 	CheckBeforePoll func(context.Context, Key) error
 	// AuthorizeDispatch 可在重投前重验批准凭证和现行策略。
 	AuthorizeDispatch func(context.Context, Effect) (VerifiedApproval, error)
+	// StartRetry 在同一事务中分配新投递号并写入派发事件，缺少该入口时禁止重投。
+	StartRetry func(context.Context, Key, Dispatch) (Effect, error)
 	// RecordEvidence 可将证据交给同时提交账本、事件与 Outbox 的入口。
 	RecordEvidence func(context.Context, Evidence) error
 	// FinishUnknown 在截止时间到达或无法继续对账时原子完成向 Unknown 的转移及事件发布。
@@ -178,7 +180,10 @@ func (r Reconciler) redeliver(ctx context.Context, e Effect) error {
 	if authErr != nil || !status.Open || !canRetryEffect(e, r.Clock.Now()) {
 		return errors.Join(authErr, r.reschedule(ctx, e, status))
 	}
-	sent, err := r.Effects.MarkDispatchStarted(ctx, e.Key, Dispatch{Claim: e.ReconcileClaim, Proof: proof})
+	if r.StartRetry == nil {
+		return ErrInvalid
+	}
+	sent, err := r.StartRetry(ctx, e.Key, Dispatch{Claim: e.ReconcileClaim, Proof: proof})
 	if err != nil {
 		if dispatchRejected(err) {
 			return errors.Join(err, r.reschedule(ctx, e, status))

@@ -11,7 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-// NodeResult 写入设备返回的纯 v2 效果结果（网关）。
+// NodeResult 写入设备返回的效果结果（网关）。
 func (s *Service) NodeResult(ctx context.Context, sessionID, execID, callID string, content []*v1.ContentBlock, isErr bool) error {
 	return s.NodeReceipt(ctx, sessionID, execID, &v1.InvokeResult{CallId: callID, Content: content, IsError: isErr})
 }

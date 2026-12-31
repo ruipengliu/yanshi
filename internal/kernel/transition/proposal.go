@@ -231,9 +231,21 @@ func ApplyProposalControl(accepted *v1.ProposalAccepted, control *v1.WaitOrDone,
 	return nil
 }
 
-// ProposalShouldWake 判定已接受的提案提交后是否需要立刻唤醒工作队列推进。
-func ProposalShouldWake(effectCount int, controlKind v1.ExecutionControlKind) bool {
-	return effectCount > 0 ||
-		controlKind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE ||
-		controlKind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
+// ProposalDecision 将提案接受、强制披露约束和审批请求组成同一次提交。
+// 只有待派发效果、连续执行或定时等待需要立即唤醒工作队列。
+func ProposalDecision(st *session.State, exec *session.Execution, accepted *v1.ProposalAccepted, disclosures []byte, approvals []*v1.Event) session.Decision {
+	event := &v1.Event{
+		Envelope: ExecutionEnvelope(st, exec),
+		Payload:  &v1.Event_ProposalAccepted{ProposalAccepted: accepted},
+	}
+	if len(disclosures) != 0 {
+		event.Envelope.Mandatory = append(event.Envelope.Mandatory, &v1.MandatoryConstraint{
+			Kind: session.EffectDisclosuresConstraint, Version: 1, Value: disclosures,
+		})
+	}
+	kind := accepted.GetControlKind()
+	wake := len(accepted.GetEffectIds()) > 0 ||
+		kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE ||
+		kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
+	return session.Decision{Events: append([]*v1.Event{event}, approvals...), Wake: wake}
 }

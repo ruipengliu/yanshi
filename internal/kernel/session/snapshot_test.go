@@ -46,7 +46,7 @@ func TestMemSnapshotsRejectFailedDeletionCheck(t *testing.T) {
 	}
 }
 
-// richLog 覆盖纯 v2 核心事件类型，供快照与信封测试共用；末尾以 SessionClosed 收尾。
+// richLog 覆盖核心事件类型，供快照与信封测试共用；末尾以 SessionClosed 收尾。
 func richLog() []*v1.Event {
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	n := 0

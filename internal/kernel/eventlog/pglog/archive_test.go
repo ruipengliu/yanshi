@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session/pgsnapshot"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -69,6 +70,20 @@ func TestPGSealedArchiveAndPrune(t *testing.T) {
 		}
 	}
 
+	// 主写入持锁时，归档事务必须等候同一把锁。
+	_, tx, err := pg.BeginLockedSessionTx(ctx, pool, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	_, _, blocked := store.ArchiveSession(wait, sid, 4)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(blocked, context.DeadlineExceeded) {
+		t.Fatalf("archive ignored write lock: %v", blocked)
+	}
 	manifest, ok, err := store.ArchiveSession(ctx, sid, 4)
 	if err != nil || !ok || manifest.ArchivedThroughSeq != 4 {
 		t.Fatalf("ArchiveSession = (%+v, %v, %v)", manifest, ok, err)
@@ -104,6 +119,12 @@ func TestPGSealedArchiveAndPrune(t *testing.T) {
 		t.Fatalf("PG ReadHistoryPage = len %d err=%v", len(full), err)
 	}
 
+	if _, err := pool.Exec(ctx, `UPDATE session_snapshots SET data='invalid' WHERE session_id=$1`, sid); err != nil {
+		t.Fatal(err)
+	}
+	if restored, err := store.Load(ctx, sid); err != nil || restored.Seq != 7 {
+		t.Fatalf("invalid snapshot recovery: %v", err)
+	}
 	// 墓碑存在时 CommitArchiveAndPrune 必须 Fail-Closed 返回 storage.ErrGone。
 	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{
 		SessionID: sid, BusinessLine: "acme", Reason: "end_user", RequestedAt: clk.Now(),

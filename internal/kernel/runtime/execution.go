@@ -364,7 +364,7 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 		if cur == nil || !w.owns(cur) || cur.StateRev != exec.StateRev {
 			return session.Decision{}, nil
 		}
-		eventsAfter, err := eventlog.ReadAll(ctx, w.cfg.Store.Log, st.SessionID, cur.ConsumedSeq)
+		eventsAfter, err := eventlog.ReadAll(ctx, w.cfg.Store.History(), st.SessionID, cur.ConsumedSeq)
 		if err != nil {
 			return session.Decision{}, err
 		}

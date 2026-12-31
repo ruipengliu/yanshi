@@ -123,7 +123,7 @@ func sortedCopy(in []string) []string {
 	return out
 }
 
-// DraftDelta 表示远端 v2 决策器在 application/x-ndjson 流式响应中发出的草稿增量。
+// DraftDelta 表示远端决策器在 application/x-ndjson 流式响应中发出的草稿增量。
 // 流代次、chunk_seq、披露裁决与 StreamCancelled 仍统一由 Worker 掌控。
 type DraftDelta struct {
 	Text      string `json:"text,omitempty"`

@@ -71,5 +71,5 @@ type BuildOptions struct {
 	Now        func() time.Time
 }
 
-// Factory constructs a KeyManager from YAML v2 strategies.kms configuration.
+// Factory constructs a KeyManager from YAML strategies.kms configuration.
 type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (KeyManager, error)

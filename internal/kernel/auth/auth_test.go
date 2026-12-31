@@ -47,7 +47,7 @@ func setup(t *testing.T) (*JWT, *SigningKey, *SigningKey) {
 func TestVerifyUserAndServiceTokens(t *testing.T) {
 	v, demo, _ := setup(t)
 	tok, _ := demo.Sign("yanshi", "u1", time.Hour, t0)
-	p, err := v.Verify(tok)
+	p, err := v.Verify(t.Context(), tok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestVerifyUserAndServiceTokens(t *testing.T) {
 	}
 
 	tok, _ = demo.Sign("yanshi", "", time.Hour, t0)
-	p, err = v.Verify(tok)
+	p, err = v.Verify(t.Context(), tok)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,13 +123,13 @@ func TestRejectsInvalidTokens(t *testing.T) {
 	}
 	for name, tok := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := v.Verify(tok); !errors.Is(err, ErrUnauthenticated) {
+			if _, err := v.Verify(t.Context(), tok); !errors.Is(err, ErrUnauthenticated) {
 				t.Fatalf("err = %v, want ErrUnauthenticated", err)
 			}
 		})
 	}
 	// 时钟偏差在 Leeway 内可接受。
-	if _, err := v.Verify(forge(t, demo, "demo-1", with("exp", t0.Add(-30*time.Second).Unix()))); err != nil {
+	if _, err := v.Verify(t.Context(), forge(t, demo, "demo-1", with("exp", t0.Add(-30*time.Second).Unix()))); err != nil {
 		t.Fatalf("token within leeway rejected: %v", err)
 	}
 }
@@ -209,7 +209,7 @@ func TestSigningKeyRoundTrip(t *testing.T) {
 	bl, _ := k.Public()
 	v, _ := NewJWT("yanshi", clock.Real{}, bl)
 	tok, _ := loaded.Sign("yanshi", "u1", time.Minute, time.Now())
-	if p, err := v.Verify(tok); err != nil || p.EndUser != "u1" {
+	if p, err := v.Verify(t.Context(), tok); err != nil || p.EndUser != "u1" {
 		t.Fatalf("p = %+v, err = %v", p, err)
 	}
 }

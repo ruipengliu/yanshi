@@ -9,24 +9,52 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// SimpleAgent is a progressive-disclosure helper built on top of Client for
+// AgentClient is a progressive-disclosure helper built on top of Client for
 // request/reply conversations against a single Yanshi execution target.
 // Advanced callers can drop down to Client directly at any time.
-type SimpleAgent struct {
+type AgentClient struct {
 	Client   *Client
 	TargetID string
 	// TargetVersion optionally pins a target version on newly created sessions.
 	TargetVersion string
 }
 
-// NewSimpleAgent constructs a SimpleAgent backed by client and targeting targetID.
+// NewAgentClient constructs an AgentClient backed by client and targeting targetID.
+func NewAgentClient(client *Client, targetID string) *AgentClient {
+	return &AgentClient{Client: client, TargetID: targetID}
+}
+
+// SimpleAgent is the original session client name.
+//
+// Deprecated: use AgentClient for session clients; SimpleAgent is reserved for Decider helpers in Python/TypeScript SDKs.
+type SimpleAgent = AgentClient
+
+// NewSimpleAgent constructs a session client.
+//
+// Deprecated: use NewAgentClient.
 func NewSimpleAgent(client *Client, targetID string) *SimpleAgent {
-	return &SimpleAgent{Client: client, TargetID: targetID}
+	return NewAgentClient(client, targetID)
+}
+
+// SimpleDecider adapts a text handler to a streaming Decider. The handler
+// receives the latest user text and can send drafts before returning a reply.
+// A successful reply proposes one end_user output and DONE.
+func SimpleDecider(reply func(context.Context, string, DraftWriter) (string, error)) DeciderHandler {
+	return DeciderHandler{Decide: func(ctx context.Context, req *v1.DecideRequest, draft DraftWriter) (*v1.Proposal, error) {
+		if reply == nil || req == nil {
+			return nil, ErrInvalidRequest
+		}
+		text, err := reply(ctx, LastUserText(req), draft)
+		if err != nil {
+			return nil, err
+		}
+		return NewProposal(req).Output("out-1", "end_user", text).Done().Build()
+	}}
 }
 
 // Ask creates a new session, submits text, streams durable events until the
 // execution produces a final output or suspends, and returns (sessionID, reply, err).
-func (a *SimpleAgent) Ask(ctx context.Context, businessLine, endUser, text string) (string, string, error) {
+func (a *AgentClient) Ask(ctx context.Context, businessLine, endUser, text string) (string, string, error) {
 	if a == nil || a.Client == nil || a.TargetID == "" {
 		return "", "", ErrInvalidRequest
 	}
@@ -45,7 +73,7 @@ func (a *SimpleAgent) Ask(ctx context.Context, businessLine, endUser, text strin
 
 // AskInSession submits text to an existing session and waits for the resulting
 // execution's delivered output text over SSE.
-func (a *SimpleAgent) AskInSession(ctx context.Context, sessionID, text string) (string, error) {
+func (a *AgentClient) AskInSession(ctx context.Context, sessionID, text string) (string, error) {
 	if a == nil || a.Client == nil || sessionID == "" {
 		return "", ErrInvalidRequest
 	}
@@ -76,7 +104,7 @@ func extractOutputText(out *v1.OutputDelivered) string {
 // WaitReply streams session events starting after cursor until execID emits an
 // OutputDelivered, OutputBlocked, or terminal ExecutionSuspended event.
 // Optional onDelta receives ephemeral live draft chunks while streaming.
-func (a *SimpleAgent) WaitReply(ctx context.Context, sessionID, execID string, after uint64, onDelta func(string)) (string, error) {
+func (a *AgentClient) WaitReply(ctx context.Context, sessionID, execID string, after uint64, onDelta func(string)) (string, error) {
 	if a == nil || a.Client == nil || sessionID == "" {
 		return "", ErrInvalidRequest
 	}

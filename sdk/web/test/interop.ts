@@ -122,7 +122,11 @@ async function main(): Promise<void> {
   // Input deduplication: submitting the same inputId on B returns the original execId without creating a new input.
   const inputsBefore = onA.events.filter((e) => e.payload.case === "inputAccepted").length;
   const id = newInputId();
-  const first = await a.submitInput(sid, [text("stream 1")], id);
+  assert.equal((await b.getInputStatus(sid, id)).found, false);
+  const first = await a.submitText(sid, "stream 1", { inputId: id });
+  const evidence = await b.getInputStatus(sid, id);
+  assert.ok(evidence.found && evidence.acceptedSeq > 0n && evidence.acceptedSeq <= evidence.asOfSeq);
+  assert.equal(evidence.execId, first.execId);
   const again = await b.submitInput(sid, [text("stream 1")], id);
   assert.equal(again.duplicate, true);
   assert.equal(again.execId, first.execId);
@@ -135,6 +139,7 @@ async function main(): Promise<void> {
   other.subscribe(sid, 0n, onOther);
   await until("foreign subscription ends", () => onOther.ended !== "");
   assert.equal(onOther.ended, "not_found");
+  await assert.rejects(other.getInputStatus(sid, id), (e) => e instanceof RequestError && e.code === "not_found");
   await assert.rejects(other.closeSession(sid), (e) => e instanceof RequestError && e.code === "not_found");
 
   for (const c of [a, b, other]) c.stop();

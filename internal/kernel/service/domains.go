@@ -24,19 +24,23 @@ func (s *Service) ValidateCoreDependencies() error {
 	return nil
 }
 
-// Engine 返回构造期校验过的会话与执行深模块。
-func (s *Service) Engine() (*ExecutionEngine, error) {
-	return NewExecutionEngine(s)
+func (s *Service) canWriteEffects() bool {
+	return s != nil && s.Store != nil && s.Store.Log != nil && s.Store.Clock != nil && s.Effects != nil && s.ExecutionTransaction != nil
 }
 
-// EffectGovernor 返回构造期校验过的副作用治理深模块。
-func (s *Service) EffectGovernor() (*EffectGovernor, error) {
-	return NewEffectGovernor(s)
-}
-
-// Lifecycle 返回构造期校验过的删除墓碑与擦除生命周期深模块。
-func (s *Service) Lifecycle() (*TombstoneLifecycle, error) {
-	return NewTombstoneLifecycle(s)
+// ValidateRuntimeDependencies 在运行时发布前检查写入、授权与删除屏障。只读投影不要求完整装配。
+func (s *Service) ValidateRuntimeDependencies() error {
+	if err := s.ValidateCoreDependencies(); err != nil {
+		return err
+	}
+	if !s.canWriteEffects() || s.Store.IDs == nil || s.ProposalReceipts == nil || s.Deletions == nil ||
+		s.Policy == nil || s.ResolveEffect == nil || s.Targets == nil {
+		return ErrExecutionConfiguration
+	}
+	if s.MaxReadyPerClass < 0 || s.MaxActivePerUser < 0 || (s.MaxActivePerUser > 0 && len(s.SessionKeySecret) < 32) {
+		return ErrExecutionConfiguration
+	}
+	return nil
 }
 
 // Capabilities 诚实报告当前 Service 上各个必选/可选子域的真实装配状态。
@@ -53,10 +57,10 @@ func (s *Service) Capabilities() DomainCapabilities {
 		}
 	}
 	return DomainCapabilities{
-		CoreSessionLog:    s.Store != nil && s.Store.Log != nil && s.Store.Waking != nil,
+		CoreSessionLog:    s.ValidateCoreDependencies() == nil,
 		InputDedupIndex:   s.InputAcceptances != nil,
 		Interactions:      s.Interactions != nil,
-		Effects:           s.Effects != nil,
+		Effects:           s.canWriteEffects() && s.ProposalReceipts != nil,
 		ControlledKeys:    s.KernelKeys != nil && s.KernelKeys.HasExecutionKeys(),
 		DeletionLifecycle: s.Deletions != nil && s.Janitor != nil,
 		Artifacts:         hasArtifacts,

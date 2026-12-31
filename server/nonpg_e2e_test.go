@@ -191,10 +191,22 @@ decider:
 	if sid == "" {
 		sid = created.CamelID
 	}
-	if sid == "" || fakeDB.LastBackend == nil || fakeDB.LastBackend.EventCount(sid) < 1 {
+	if fakeDB.LastBackend == nil {
 		cancelServe()
 		<-serveDone
-		t.Fatalf("expected session events persisted in custom-db, sid=%q count=%d body=%s", sid, fakeDB.LastBackend.EventCount(sid), string(bodyBytes))
+		t.Fatal("custom backend was not opened")
+	}
+	core := fakeDB.LastBackend.CoreStores()
+	if err := core.ValidateForRoles(true, map[spi.Role]bool{spi.RoleJanitor: true}); err != nil {
+		cancelServe()
+		<-serveDone
+		t.Fatal(err)
+	}
+	events, err := core.Ledger().Log.Read(t.Context(), sid, 0, 1)
+	if err != nil || sid == "" || len(events) != 1 || events[0].GetSessionCreated() == nil {
+		cancelServe()
+		<-serveDone
+		t.Fatalf("custom ledger missing session creation: %v", err)
 	}
 
 	cancelServe()

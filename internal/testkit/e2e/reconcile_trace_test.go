@@ -152,7 +152,7 @@ func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
 				executionMust(t, err)
 				var calls int
 				r := effect.Reconciler{
-					Clock: clk, Effects: ledger, Tracer: tracer, SessionStatus: core.Service.EffectSessionStatus,
+					Clock: clk, Effects: ledger, StartRetry: ledger.MarkDispatchStarted, Tracer: tracer, SessionStatus: core.Service.EffectSessionStatus,
 					OnOutcome: func(context.Context, effect.Effect, bool) {},
 					Adapter: budgetProbe{check: func(callCtx context.Context) {
 						calls++

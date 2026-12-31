@@ -184,5 +184,5 @@ type BuildResult struct {
 	Close func(context.Context) error
 }
 
-// Factory builds a LiveBus strategy from YAML v2 configuration.
+// Factory builds a LiveBus strategy from YAML configuration.
 type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (BuildResult, error)

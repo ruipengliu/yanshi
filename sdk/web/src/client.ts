@@ -1,6 +1,8 @@
 // Session client for the Yanshi v1 WebSocket connection protocol (/v1/connect).
 
 import { create, toBinary } from "@bufbuild/protobuf";
+import { queryInputStatus } from "./input-status.js";
+import type { InputStatusResponse } from "./gen/yanshi/v1/control_pb.js";
 import { timestampDate } from "@bufbuild/protobuf/wkt";
 import { NodeMessageSchema, type ClientResponse, type GatewayMessage, type NodeMessage } from "./gen/yanshi/v1/node_pb.js";
 
@@ -106,7 +108,7 @@ export class Client {
     }
   }
 
-  async #connection(): Promise<boolean> {
+  async #token(): Promise<string> {
     const cfg = this.#cfg;
     let token = cfg.token ?? "";
     try {
@@ -117,6 +119,12 @@ export class Client {
     } catch {
       throw new Error("connection credentials unavailable");
     }
+    return token;
+  }
+
+  async #connection(): Promise<boolean> {
+    const cfg = this.#cfg;
+    const token = await this.#token();
     if (this.#stopped) return false;
     const factory = cfg.webSocket ?? ((url: string) => new WebSocket(url) as unknown as WebSocketLike);
     const ws = factory(cfg.url);
@@ -292,7 +300,7 @@ export class Client {
         if (!p) return;
         if (r.error) {
           const at = r.error.retryAt ? timestampDate(r.error.retryAt) : undefined;
-          p.reject(new RequestError(r.error.code, r.error.message, at));
+          p.reject(new RequestError(r.error.code, "gateway rejected request", at));
         } else {
           p.resolve(r);
         }
@@ -408,11 +416,19 @@ export class Client {
     return r.sessionId;
   }
 
-  submit(sessionId: string, input: ContentBlockInit[], opts?: RequestOptions): Promise<SubmitResult> {
-    return this.submitInput(sessionId, input, newInputId(), opts);
+  /** Query HTTP acceptance evidence even while the socket is disconnected. A miss is scoped to asOfSeq. */
+  async getInputStatus(sessionId: string, inputId: string, opts?: RequestOptions): Promise<InputStatusResponse> {
+    opts?.signal?.throwIfAborted();
+    return queryInputStatus(this.#cfg, sessionId, inputId, await this.#token(), opts?.signal);
   }
 
-  submitText(sessionId: string, s: string, opts?: RequestOptions & { uiContext?: UIContextInit }): Promise<SubmitResult> {
+  /** Pass a saved inputId to recover across separate calls. Automatic retries reuse one key. */
+  submit(sessionId: string, input: ContentBlockInit[], opts?: RequestOptions & { inputId?: string }): Promise<SubmitResult> {
+    if (opts?.inputId === "") return Promise.reject(new Error("inputId is required"));
+    return this.submitInput(sessionId, input, opts?.inputId ?? newInputId(), opts);
+  }
+
+  submitText(sessionId: string, s: string, opts?: RequestOptions & { uiContext?: UIContextInit; inputId?: string }): Promise<SubmitResult> {
     const input: ContentBlockInit[] = [text(s)];
     if (opts?.uiContext) input.push(uiContext(opts.uiContext));
     return this.submit(sessionId, input, opts);
@@ -442,15 +458,24 @@ export class Client {
     await this.request({ op: { case: "decide", value: { sessionId, effectId, approve } } }, opts);
   }
 
+  /** Submit a JSON response. Pass the version from InteractionOpened for versioned interactions. */
   async respondInteraction(
     sessionId: string,
     interactionId: string,
     responseId: string,
-    payloadJson: Uint8Array | string = new Uint8Array(),
-    opts?: RequestOptions,
+    payloadJson: Uint8Array | string = "null",
+    opts?: RequestOptions & { version?: bigint; dataLabels?: string[] },
   ): Promise<void> {
     const bytes = typeof payloadJson === "string" ? new TextEncoder().encode(payloadJson) : payloadJson;
-    await this.request({ op: { case: "respondInteraction", value: { sessionId, interactionId, responseId, payloadJson: bytes } } }, opts);
+    const value = {
+      sessionId,
+      interactionId,
+      responseId,
+      payloadJson: bytes,
+      version: opts?.version ?? 1n,
+      dataLabels: opts?.dataLabels ?? [],
+    };
+    await this.request({ op: { case: "respondInteraction", value } }, opts);
   }
 
   async cancelEffect(sessionId: string, effectId: string, opts?: RequestOptions): Promise<void> {

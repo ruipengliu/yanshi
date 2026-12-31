@@ -31,6 +31,29 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	view := r.URL.Query().Get("event_view")
+	audit := view == "audit.v1"
+	if view != "" && !audit {
+		s.fail(w, service.ErrInvalid)
+		return
+	}
+	if audit && !principal(r).Service() {
+		s.fail(w, errForbidden)
+		return
+	}
+	through := st.Seq
+	project := feed.Public
+	if audit {
+		project = feed.Audit
+		if raw := r.URL.Query().Get("audit_through"); raw != "" {
+			n, err := parseUint(raw)
+			if err != nil || n == 0 || n > st.Seq {
+				s.fail(w, service.ErrInvalid)
+				return
+			}
+			through = n
+		}
+	}
 	excludeSuperseded := false
 	switch r.URL.Query().Get("exclude_superseded") {
 	case "", "false", "0":
@@ -45,6 +68,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	if audit && (excludeSuperseded || after > through) {
+		s.fail(w, service.ErrInvalid)
+		return
+	}
 	limit, err := parseUint(r.URL.Query().Get("limit"))
 	if err != nil {
 		s.fail(w, err)
@@ -57,10 +84,10 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if limit == 0 || limit > maxPage {
 		limit = maxPage
 	}
-	out := []json.RawMessage{}
+	res := &v1.ListEventsResponse{}
 	cursor := after
 	used := 0
-	end := st.Seq
+	end := through
 	if after < end && end-after > maxScan {
 		end = after + maxScan
 	}
@@ -79,32 +106,33 @@ page:
 		}
 		for _, e := range events {
 			if !excludeSuperseded || !st.EventSuperseded(e) {
-				if pub := feed.Public(e); pub != nil {
+				if pub := project(e); pub != nil {
 					b, err := pj.Marshal(pub)
 					if err != nil {
 						s.fail(w, err)
 						return
 					}
 					// 单个大事件仍能单独前进。超出本页的事件不推进游标。
-					if used+len(b) > maxPageBytes && len(out) > 0 {
+					if used+len(b) > maxPageBytes && len(res.Events) > 0 {
 						break page
 					}
-					out = append(out, b)
+					res.Events = append(res.Events, pub)
 					used += len(b)
 				}
 			}
 			cursor = e.GetSeq()
-			if uint64(len(out)) == limit {
+			if uint64(len(res.Events)) == limit {
 				break page
 			}
 		}
 	}
-	res := map[string]any{"events": out}
-	if cursor > after && cursor < st.Seq {
-		res["next_after"] = cursor
+	if cursor > after && cursor < through {
+		res.NextAfter = cursor
 	}
-	if len(st.SupersededExecs) > 0 {
-		res["superseded_execs"] = slices.Sorted(maps.Keys(st.SupersededExecs))
+	if audit {
+		res.AuditThrough = through
+	} else if len(st.SupersededExecs) > 0 {
+		res.SupersededExecs = slices.Sorted(maps.Keys(st.SupersededExecs))
 	}
 	if gone, err := lifecycle.Blocked(r.Context(), s.Service.Deletions, st.LifecycleScope()); err != nil {
 		s.fail(w, err)
@@ -152,7 +180,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithDeadline(ctx, exp)
 		defer cancel()
 	}
-	src := feed.Source{Log: s.Service.Store.Log, Live: s.Live, Deletions: s.Service.Deletions, Clock: s.Service.Store.Clock, Hub: s.Feeds}
+	src := feed.Source{Log: s.Service.Store.History(), Live: s.Live, Deletions: s.Service.Deletions, Clock: s.Service.Store.Clock, Hub: s.Feeds}
 	if s.Service.Policy != nil {
 		src.WatchAuthority = s.Service.Policy.WatchAuthority
 	}

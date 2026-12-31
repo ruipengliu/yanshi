@@ -8,16 +8,74 @@
 
 ---
 
-## 为什么是 Yanshi？
+## 10 分钟黄金路径
 
-模型能力与 Agent 编排范式每周都在演进，但真实世界对执行底座的要求长期不变：进程会在执行中途崩溃、网络回执会丢失、任务可能跨越数小时甚至数天、外部不可信输入可能诱发越权副作用。
+**银行已经扣款，Worker 却在收到回执前崩溃。Agent 该再发一次转账指令吗？**
 
-Yanshi 将**易变的智能**与**不变的保障**清晰分离：
+在仓库根目录用 Go 1.27.1+ 运行[受控审批示例](examples/02-controlled-approval-go/README.md)。示例使用真实内核、内存存储、可控时钟和模拟银行，无需数据库、模型密钥或外部账户。
 
-- **上层自由掌控智能与业务**：提示词、模型与推理提供商、推理循环、工作流、记忆组织、工具语义与产品界面，不限语言、不限框架、不限模型。
-- **底座守住底层可靠性与安全边界**：持久容错执行、诚实可收敛的副作用治理、不可绕过的审批/执行凭证与披露边界、多端设备节点执行，以及零敏感信息可观测性。
+```bash
+go test -count=1 -v ./examples/02-controlled-approval-go -run '^TestControlledApprovalWorkflow$/^crash$'
+```
 
-完整的长期方向、边界哲学与演进准则见 [docs/vision.md](docs/vision.md)。
+1. **提交**。用同一个 `input_id` 提交两次相同请求，核实第二次返回原执行。
+2. **审批**。测试先确认高风险动作在审批前无法派发，再模拟人工批准。
+3. **丢失回执**。首次扣款后立即中断 Worker 上下文。内核此时仍记录为 `PENDING`。
+4. **恢复对账**。用原存储重新装配内核。接收方只支持查询，对账器通过 `POLL_BY_EFFECT_ID` 取回原回执。测试核实**扣款一次、查询一次、重发零次**。
+5. **检视证据**。Decider 核实回执后才提交最终输出提案。测试核对日志直至当前末尾，然后打印 CLI 证据树。下图省略部分字段。
+
+```text
+Execution [done]
+├─ Input accepted
+├─ Proposal WAIT_EFFECTS
+│  └─ Effect
+│     ├─ Approval requested
+│     ├─ Approval approved
+│     ├─ Dispatch #1
+│     ├─ Receipt sha256:…  SUCCEEDED
+│     └─ Outcome SUCCEEDED
+└─ Proposal DONE
+   └─ Effect
+      └─ Output delivered
+```
+
+示例在进程内模拟 Worker 故障。`log_contiguous` 仅表明内存日志的事件序号连续。测试另行观测崩溃和查询次数。单凭派发记录无法证明外部动作成功。
+
+检视运行中的网关时，将服务令牌放入 `YANSHI_TOKEN`，运行 `go run ./cmd/yanshi inspect -session "$SESSION_ID"`。在线模式按固定水位核对脱敏的 `audit.v1` 视图。离线 `-file` 的覆盖范围始终标为 `unverified`。使用 `-json` 可取得完整指纹。两种视图均不输出用户正文、工具参数或审批原文。
+
+## 如何读懂这棵树
+
+**Session → Execution → Proposal → Effect → Evidence**
+
+| 概念 | 它回答的问题 |
+| --- | --- |
+| Session（会话） | 这次输入归入哪一份持久历史？ |
+| Execution（执行） | 哪次执行接收了输入，当前尝试属于哪个 Worker 代次？ |
+| Proposal（提案） | Decider 基于已消费的事实提出了什么下一步？ |
+| Effect（效果） | 内核以哪个稳定的 `effect_id` 授权并派发动作？ |
+| Evidence（证据） | 记录的结果有哪些事实支持？到期仍无法确认时，结果为 `UNKNOWN`。 |
+
+三层机制将这些概念串联起来。**Projection（投影）** 从历史还原当前状态。**Transition（状态转换）** 检查提议的变更是否合法。**Transaction（事务）** 将接受的事实与关联账本变更一起提交。外部动作发生在事务之外，因此还需要回执确认结果。
+
+## 选择 SDK
+
+会话客户端提交输入并观察结果。Decider 接收协商和决策请求，返回提案。各 SDK 链接提供安装与使用示例，表中命令从仓库根目录运行。
+
+| SDK | 会话客户端 | Decider | 本地准备与验证 |
+| --- | --- | --- | --- |
+| [Go](sdk/go/README.md) | `kernel.Client`、`AgentClient` | `DeciderHandler`、`SimpleDecider` | `go test ./sdk/go/kernel` |
+| [Python 3.12+](sdk/python/README.md) | `KernelClient` | ASGI `DeciderApp`、`SimpleAgent` | `cd sdk/python && uv run pytest tests` |
+| [TypeScript / Node 22+](sdk/web/README.md) | `Client` | Fetch `DeciderApp`、`SimpleAgent` | `make web` |
+
+Go 的旧名 `SimpleAgent` 仍是 `AgentClient` 的兼容别名，已标记弃用。模块标签和本地 API 替换的处理见 [Go 发布说明](sdk/go/README.md#publishing-the-two-modules)。
+
+发送前生成并保存一个不含业务信息的输入键。超时后在同一会话中按原键查询。命中仅证明输入已接受，未命中只覆盖到 `as_of_seq`。重试时保持原键和内容不变。判错使用协议代码与可选原因，WebSocket 错误仅提供代码。
+
+| SDK | 生成键 | 带键提交 | 状态查询 | 错误判定 |
+| --- | --- | --- | --- | --- |
+| Go | `kernel.NewInputID()` | `SubmitTextWithID` | `InputStatus` | `kernel.IsStatus` |
+| Python | `new_input_id()` | `submit_text(..., input_id=key)` | `input_status` | `is_status` |
+| TypeScript | `newInputId()` | `submitText(..., { inputId })` | `getInputStatus` | `isStatus` |
 
 ## 架构总览
 
@@ -32,9 +90,9 @@ flowchart LR
 
 - **默认安全失败（Fail-Closed）**：缺失密钥、未知强制约束、外部策略服务不可用或协议协商不兼容时，在产生任何副作用前直接阻断或挂起。
 - **零敏感信息可观测性**：运行日志、指标与追踪仅记录受控错误码，不写入用户输入或原始错误文本。
-- **单二进制、可拆角色部署**：本地可单进程启动全部角色，生产中可使用同一二进制与 YAML v1 配置拆分部署 `gateway`、`worker`、`reconciler` 与 `janitor`。
+- **单二进制、可拆角色部署**：本地可单进程启动全部角色，生产中可使用同一二进制与 YAML v1 配置拆分部署 `gateway`、`worker` 与 `janitor`。副作用对账随 `worker` 运行。
 
-## 60 秒快速开始
+## 启动本地网关
 
 构建单二进制并启动零配置本地运行时（默认使用内存存储、回环 `auth=none`、本地文件系统工件存储；当当前目录不存在 `targets/` 时自动启用内置 `assistant` v1 回显 Decider）：
 
@@ -45,13 +103,13 @@ go build -o bin/yanshi ./cmd/yanshi
 # 终端 1：启动本地运行时（零参数默认激活 local Profile）
 ./bin/yanshi serve
 
-# 终端 2：使用内核一致性测试套件校验自定义 Decider
+# 终端 2：先在 9090 端口启动自定义 Decider，再运行一致性测试
 ./bin/yanshi conformance -decider-url http://127.0.0.1:9090
 ```
 
-CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、`migrate`、`outbox`、`keygen`、`token`、`conformance` 与 `inspect`。
+CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、`migrate`、`outbox`、`keygen`、`token`、`conformance` 与 `inspect`。在线检视需要服务令牌，按固定序号上界逐页核验脱敏审计视图。离线文件的覆盖范围标为未核实。
 
-自托管与自定义云部署统一采用分层 **YAML v1** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或自定义 `spi/config` 动态源提供的 `targets`、`businesslines`）和 `strategies`（`storage`、`blob`、`auth`、`kms`、`secrets`、`policy`、`ratelimit`、`admission`、`livebus`、`observability`）。外部 `spi/storage` 后端绝不静默回退到内存实现：未提供的可选存储对应端点诚实返回 HTTP `501 Not Implemented`。通过 `spi/config` 动态源，`targets` 与 `businesslines` 支持原子快照热更新（失败自动保留旧版本）。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。详见[运维与验证指南](docs/operations.md)。
+自托管与自定义云部署统一采用分层 **YAML v1** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或自定义 `spi/config` 动态源提供的 `targets`、`businesslines`）和 `strategies`（`storage`、`blob`、`auth`、`kms`、`secrets`、`policy`、`ratelimit`、`admission`、`livebus`、`observability`）。外部 `spi/storage` 后端绝不静默回退到内存实现：未提供的可选存储对应端点诚实返回 HTTP `501 Not Implemented`。通过 `spi/config` 动态源，`targets` 与 `businesslines` 支持原子快照热更新（失败自动保留旧版本）。保留策略变更需重启运行 `janitor` 的进程才会生效。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。详见[运维与验证指南](docs/operations.md)。
 
 私有云分发可保持本仓开源中立：在独立外部 Go Module 中引入 `spi/` 与 `server/`，向 `server.Registry` 注册自定义策略与 `Profile`，随后调用 `server.Main` 即可编译专属二进制。
 
@@ -77,10 +135,10 @@ CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、
 | `api/` | 生成的 Go 契约类型（`api/yanshi/v1`）、OpenAPI 3.1 规范（`api/openapi/yanshi.v1.yaml`）与 RFC 8785 JCS 规范化工具 |
 | `spi/` | 中立的公开策略与动态配置源契约（仅依赖标准库与 `api/`，统一 `spi/storage` 零内置特权旁路） |
 | `server/` | 可嵌入的 `Registry`、内置 `local` 与 `selfhost` Profile（`postgres`、`pg-live`、`s3`、`otlp-http`）、YAML v1 配置加载、Fail-Closed 预检与 CLI 入口 |
-| `sdk/go/` | 面向 v1 Decider（`DeciderHandler`、`ProposalBuilder` 及可选 `orchestrator.Workflow`）、控制面客户端与 `SimpleAgent`、受保护适配器（`adapter.NewProtectedHandler`）、设备节点（`sdk/go/node`）与出站流消费的 Go SDK |
+| `sdk/go/` | 面向 v1 Decider（`DeciderHandler`、`ProposalBuilder` 及可选 `orchestrator.Workflow`）、`Client`、`AgentClient`、`SimpleDecider`、受保护适配器（`adapter.NewProtectedHandler`）、设备节点（`sdk/go/node`）与出站流消费的 Go SDK |
 | `sdk/python/` | 面向异步 v1 Decider（`DeciderApp`、`SimpleAgent`、`ProposalBuilder`）、控制面客户端、零外部依赖设备节点（`NodeClient`）、受保护适配器与出站流消费的 Python SDK |
 | `sdk/web/` | 面向浏览器/Node.js v1 客户端、标准 Fetch v1 Decider（`DeciderApp`、`SimpleAgent`、`ProposalBuilder`）、设备节点（`NodeAgent`）、受保护适配器与出站流消费的 TypeScript SDK |
-| `examples/` | 受 CI 守护的可运行示例：极简 Python Agent、Go 受控审批流、TypeScript 设备节点与纯开源 `selfhost` Docker Compose 部署栈 |
+| `examples/` | 受 CI 守护的可运行示例：极简 Python Agent、Go 受控审批流、TypeScript 设备节点与 `selfhost` Docker Compose 示例的配置预检 |
 | `deploy/` | 基于 Distroless 的多阶段 `Dockerfile`（构建 `yanshi` 二进制） |
 
 **恢复出站订阅。** 按订阅者、业务线和事件过滤条件隔离检查点。使用 [Go 事务存储接口](sdk/go/outbox/checkpoint.go)，或在 [Python](sdk/python/src/yanshi/outbox.py) 和 [TypeScript](sdk/web/src/outbox.ts) 中实现 `OutboxRecovery`。恢复目录应包含已注销账户和历史已知会话。仅凭列表里缺少某条记录无法确认删除。实时事件按信封 ID 去重。事件处理、恢复写入和检查点保存须在完成后再返回。Python 返回 `None`，TypeScript 返回 `undefined`，失败时抛出异常或拒绝 Promise。缺口、重试和删除的示例见[跨语言恢复用例](testdata/outbox/recovery.json)。

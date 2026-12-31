@@ -11,6 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -89,7 +90,7 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 		if outcome == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED || cancel == v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
 			return session.Decision{}, effect.ErrInvalid
 		}
-		env := executionEnvelope(st, exec)
+		env := transition.ExecutionEnvelope(st, exec)
 		if len(ev.Labels) > 0 || ev.Untrusted {
 			var labels []string
 			if len(ev.Labels) > 0 {
@@ -168,7 +169,7 @@ func effectCancellation(cancel effect.CancelDisposition) v1.CancelDisposition {
 // FinishUnknownEffect 将对账超时向 Unknown 的状态转移与事件发布/唤醒放进同一个 Session 事务中原子提交；
 // 任意一步失败则整事务回滚并保留对账调度以便下轮重试。
 func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, claim int64) (effect.Effect, error) {
-	if s == nil || s.Store == nil || s.Effects == nil || s.ExecutionTransaction == nil {
+	if !s.canWriteEffects() {
 		return effect.Effect{}, ErrExecutionConfiguration
 	}
 	if err := s.checkExecutionDeletion(ctx, row.SessionID); err != nil {
@@ -201,7 +202,7 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 		}
 		return session.Decision{
 			Events: []*v1.Event{{
-				Envelope: executionEnvelope(st, st.Executions.Get(updated.ExecID)),
+				Envelope: transition.ExecutionEnvelope(st, st.Executions.Get(updated.ExecID)),
 				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId:          row.EffectID,
 					FactId:            factID,

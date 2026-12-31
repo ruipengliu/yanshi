@@ -48,8 +48,8 @@ type Authenticator interface {
 // Hello 中自报的业务线与 EndUser 只能为空或与令牌一致；服务令牌不能接入 Node。
 type TokenAuth struct{ Verifier auth.Verifier }
 
-func (a TokenAuth) Authenticate(_ context.Context, h *v1.Hello) (Identity, error) {
-	p, err := a.Verifier.Verify(h.GetToken())
+func (a TokenAuth) Authenticate(ctx context.Context, h *v1.Hello) (Identity, error) {
+	p, err := a.Verifier.Verify(ctx, h.GetToken())
 	if err != nil {
 		return Identity{}, err
 	}

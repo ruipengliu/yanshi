@@ -12,9 +12,11 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
@@ -33,14 +35,49 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 				pool, n := pgtest.Fresh(t)
 				stores = pgwiring.Postgres(pool, n, clk)
 			}
-			k := wiring.New(stores, wiring.Options{Clock: clk})
+			blobs := artifact.NewMemBlobs()
+			k := wiring.New(stores, wiring.Options{Clock: clk, Blobs: blobs})
 			const pending, present = "ses_v1_000_000_a", "ses_v1_000_000_b"
 			for _, sid := range []string{pending, present} {
 				_, err := stores.Index.Put(ctx, &lifecycle.Session{ID: sid, BusinessLine: "biz", EndUser: "user",
 					CreatedAt: time.Now(), LastInputAt: time.Now()})
 				executionMust(t, err)
 			}
-			seedExecution(ctx, t, k.Store, present)
+			stPresent := &session.State{SessionID: present}
+			executionMust(t, k.Store.Commit(ctx, stPresent,
+				&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "companion", Version: "1"}}}},
+				&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{InputId: "first", ExecId: "exec", Input: textBlocks("hello")}}},
+				&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "1"}}},
+			))
+			manifest, ok, err := k.Store.ArchiveSession(ctx, present, 3)
+			executionMust(t, err)
+			if !ok {
+				t.Fatal("archive skipped")
+			}
+			scope, err := service.SessionScope(ctx, k.Store, present)
+			executionMust(t, err)
+			if scope.BusinessLine != "biz" || scope.EndUser != "user" {
+				t.Fatal("cold session ownership lost")
+			}
+			executionMust(t, stores.InputAcceptances.DeleteSession(ctx, present))
+			status, err := k.Service.InputStatus(ctx, present, "first")
+			executionMust(t, err)
+			if !status.Found || status.AcceptedSeq != 2 {
+				t.Fatal("cold acceptance lost")
+			}
+			loaded, err := k.Service.Load(ctx, present)
+			executionMust(t, err)
+			facts, err := k.Service.Conversation(ctx, loaded)
+			executionMust(t, err)
+			if len(facts) != 1 || facts[0].GetSeq() != 2 {
+				t.Fatal("missing archived input")
+			}
+			executionMust(t, stores.Snapshots.Delete(ctx, present))
+			rebuilt, err := k.Service.Load(ctx, present)
+			executionMust(t, err)
+			if rebuilt.Seq != 3 || rebuilt.Created.GetEndUser() != "user" {
+				t.Fatal("failed to rebuild from archive")
+			}
 			tokens := testOutboxCodec(t)
 			srv := httptest.NewServer((&httpapi.Server{Service: k.Service, Outbox: stores.Outbox, OutboxTokens: tokens}).Handler())
 			defer srv.Close()
@@ -62,7 +99,7 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 			executionMust(t, err)
 			key := sdk.PartitionKey{Handle: part.GetHandle(), Single: true}
 			abaUntil(t, c, abaFollowing(state, key))
-			if state.data.confirmed[pending] || state.data.sessions[pending].Gone || state.data.sessions[present].ThroughSeq != 2 {
+			if state.data.confirmed[pending] || state.data.sessions[pending].Gone || state.data.sessions[present].ThroughSeq != 3 {
 				t.Error("recovery falsely confirmed deletion or skipped the next page")
 			}
 			// 在固定恢复水位之后完成创建和关闭。必须实际交付信封，不能仅认领后跳过。
@@ -75,6 +112,24 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 			abaUntil(t, c, func() bool { return state.data.claims[id] })
 			if _, ok := state.data.applied[id]; !ok {
 				t.Error("cursor advanced past the first real envelope")
+			}
+			executionMust(t, k.Service.Delete(ctx, present, lifecycle.ReasonErasure, ""))
+			if _, err := k.Service.Load(ctx, present); !errors.Is(err, service.ErrNotFound) {
+				t.Fatalf("visible after tombstone: %v", err)
+			}
+			did, err := k.Janitor("archive", nil).Step(ctx)
+			executionMust(t, err)
+			if !did {
+				t.Fatal("janitor did not run")
+			}
+			if _, err := blobs.Get(ctx, manifest.BlobKey); !errors.Is(err, artifact.ErrNotFound) {
+				t.Fatal("cold object survived deletion")
+			}
+			if _, found, err := stores.Archives.GetManifest(ctx, present); found || err != nil {
+				t.Fatal("manifest survived deletion")
+			}
+			if _, err := k.Service.Load(ctx, present); !errors.Is(err, service.ErrNotFound) {
+				t.Fatalf("resurrected: %v", err)
 			}
 		})
 	}

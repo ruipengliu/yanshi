@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import secrets
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, AsyncIterator, Callable
 
+from .wire import decode_message, load_json
+from .wire_schema import CONTROL_NUMBERS, INPUT_STATUS_REQUIRED, MESSAGES
+
 MAX_BODY_BYTES = 8 * 1024 * 1024
+
+
+def new_input_id() -> str:
+    """Generate an opaque input ID to save before the first submission."""
+    return "in_" + secrets.token_hex(16)
 
 
 class KernelError(RuntimeError):
@@ -20,13 +30,49 @@ class KernelError(RuntimeError):
 class KernelStatusError(KernelError):
     """Raised when the gateway rejects a request with an unexpected HTTP status."""
 
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, code: str = "", reason: str = "") -> None:
         self.status = status
+        self.code = code
+        self.reason = reason
         super().__init__(f"kernel HTTP status {status}")
+
+
+def is_status(error: BaseException, code: str, reason: str = "") -> bool:
+    """Match a gateway code and optionally an exact reason, ignoring message text."""
+    return (bool(code) and isinstance(error, KernelStatusError) and error.code == code
+            and (not reason or error.reason == reason))
+
+
+def _status_error(exc: urllib.error.HTTPError, limit: int) -> KernelStatusError:
+    result = KernelStatusError(exc.code)
+    try:
+        raw = exc.read(limit + 1)
+        if len(raw) <= limit:
+            body = decode_message(load_json(raw), "ErrorResponse")
+            if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", body.get("code", "")):
+                result.code = body["code"]
+                if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", body.get("reason", "")):
+                    result.reason = body["reason"]
+    except Exception:
+        # 错误体缺失或损坏时只保留 HTTP 状态，禁止回显正文。
+        pass
+    finally:
+        exc.close()
+    return result
 
 
 class KernelTransportError(KernelError):
     """Raised when the gateway cannot be reached, redirects, or returns an invalid payload."""
+
+
+def _restore_numbers(doc: dict[str, Any], message: str) -> None:
+    # 仅转换历史上为数字的字段，保留原字典键名和未知扩展字段。
+    try:
+        for (name, key), attr in CONTROL_NUMBERS.items():
+            if name == message and key in doc:
+                doc[key] = decode_message({key: doc[key]}, name)[attr]
+    except (KeyError, ValueError, TypeError):
+        raise KernelTransportError("invalid control integer") from None
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -115,9 +161,7 @@ class KernelClient:
                 status = int(getattr(resp, "status", 200))
                 raw = resp.read(self.max_body_bytes + 1)
         except urllib.error.HTTPError as exc:
-            code = exc.code
-            exc.close()
-            raise KernelStatusError(code) from exc
+            raise _status_error(exc, min(4096, self.max_body_bytes)) from None
         except KernelError:
             raise
         except Exception as exc:
@@ -133,7 +177,7 @@ class KernelClient:
                 raise KernelTransportError("expected empty kernel response body")
             return None
         try:
-            return json.loads(raw.decode("utf-8"))
+            return load_json(raw)
         except Exception as exc:
             raise KernelTransportError("invalid kernel JSON response") from exc
 
@@ -144,6 +188,10 @@ class KernelClient:
         targets = doc.get("targets") if isinstance(doc, dict) else None
         if not isinstance(targets, list):
             raise KernelTransportError("invalid targets response")
+        for target in targets:
+            if not isinstance(target, dict):
+                raise KernelTransportError("invalid target")
+            _restore_numbers(target, "TargetView")
         return targets
 
     async def alist_targets(self, business_line: str = "") -> list[dict[str, Any]]:
@@ -185,6 +233,7 @@ class KernelClient:
         doc = self._request_json("GET", _session_path(session_id))
         if not isinstance(doc, dict) or not doc.get("session_id"):
             raise KernelTransportError("invalid get_session response")
+        _restore_numbers(doc, "GetSessionResponse")
         return doc
 
     async def aget_session(self, session_id: str) -> dict[str, Any]:
@@ -243,6 +292,44 @@ class KernelClient:
 
     # --- Inputs & Executions ---
 
+    def get_input_status(self, session_id: str, input_id: str) -> dict[str, Any]:
+        """Return acceptance evidence or a miss through the reported watermark."""
+        if not input_id:
+            raise ValueError("input_id is required")
+        path = _with_query(f"{_session_path(session_id)}/inputs", {"input_id": input_id})
+        doc = self._request_json("GET", path)
+        try:
+            status = decode_message(doc, "InputStatusResponse")
+            required = INPUT_STATUS_REQUIRED[status["found"]]
+            if not required <= doc.keys() or None in doc.values():
+                raise ValueError
+            if status["found"]:
+                if (status["inputId"] != input_id or not status["execId"] or not status["eventId"]
+                        or not 0 < status["acceptedSeq"] <= status["asOfSeq"]):
+                    raise ValueError
+                if status["calls"].keys() != MESSAGES["InputCallEvidence"].keys():
+                    raise ValueError
+                since = status.get("sinceAcceptance")
+                if since is not None and (since.keys() != MESSAGES["InputAcceptanceEvidence"].keys()
+                                          or since["calls"].keys() != MESSAGES["InputCallEvidence"].keys()):
+                    raise ValueError
+            elif doc.keys() != required:
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            raise KernelTransportError("invalid input status response") from None
+        return doc
+
+    async def aget_input_status(self, session_id: str, input_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self.get_input_status, session_id, input_id)
+
+    def input_status(self, session_id: str, input_id: str) -> dict[str, Any]:
+        """Look up acceptance through as_of_seq. An in-flight input may arrive later."""
+        return self.get_input_status(session_id, input_id)
+
+    async def ainput_status(self, session_id: str, input_id: str) -> dict[str, Any]:
+        """Asynchronously look up input acceptance evidence."""
+        return await asyncio.to_thread(self.input_status, session_id, input_id)
+
     def submit_input(
         self,
         session_id: str,
@@ -266,11 +353,15 @@ class KernelClient:
     async def asubmit_input(self, session_id: str, **kwargs: Any) -> dict[str, Any]:
         return await asyncio.to_thread(self.submit_input, session_id, **kwargs)
 
-    def submit_text(self, session_id: str, text: str) -> str:
-        return str(self.submit_input(session_id, text=text)["exec_id"])
+    def submit_text(self, session_id: str, text: str, *, input_id: str | None = None) -> str:
+        """Submit once. Supply a saved new_input_id() to query or retry the same text."""
+        if input_id == "":
+            raise ValueError("input_id must be nonempty")
+        return str(self.submit_input(session_id, text=text, input_id=input_id or new_input_id())["exec_id"])
 
-    async def asubmit_text(self, session_id: str, text: str) -> str:
-        return await asyncio.to_thread(self.submit_text, session_id, text)
+    async def asubmit_text(self, session_id: str, text: str, *, input_id: str | None = None) -> str:
+        """Asynchronously submit text with an optional stable input ID."""
+        return await asyncio.to_thread(self.submit_text, session_id, text, input_id=input_id)
 
     def interrupt_execution(self, session_id: str, exec_id: str) -> None:
         if not exec_id or not exec_id.strip():
@@ -302,6 +393,7 @@ class KernelClient:
         doc = self._request_json("GET", path)
         if not isinstance(doc, dict) or not isinstance(doc.get("events"), list):
             raise KernelTransportError("invalid list_events response")
+        _restore_numbers(doc, "ListEventsResponse")
         return doc
 
     async def alist_events(self, session_id: str, **kwargs: Any) -> dict[str, Any]:
@@ -371,10 +463,9 @@ class KernelClient:
                         elif line.startswith("data:"):
                             cur_data.append(line[5:].lstrip(" "))
             except urllib.error.HTTPError as exc:
-                code = exc.code
-                exc.close()
+                error = _status_error(exc, min(4096, self.max_body_bytes))
                 if not stop.is_set():
-                    emit("error", KernelStatusError(code))
+                    emit("error", error)
             except Exception as exc:
                 if not stop.is_set():
                     emit("error", exc if isinstance(exc, KernelError) else KernelTransportError("kernel stream failed"))

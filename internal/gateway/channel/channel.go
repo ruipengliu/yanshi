@@ -211,7 +211,7 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 		return "not_found"
 	}
 	if err == nil {
-		src := feed.Source{Log: h.Service.Store.Log, Live: h.Live, Deletions: h.Service.Deletions, Clock: h.Clock, Hub: h.Feeds}
+		src := feed.Source{Log: h.Service.Store.History(), Live: h.Live, Deletions: h.Service.Deletions, Clock: h.Clock, Hub: h.Feeds}
 		if h.Service.Policy != nil {
 			src.WatchAuthority = h.Service.Policy.WatchAuthority
 		}

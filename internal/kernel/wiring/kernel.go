@@ -86,6 +86,7 @@ type Options struct {
 	// EndUserData 追加自定义终端用户数据持有者，在 DeleteEndUser 时随内置持有者一并清理。
 	EndUserData []lifecycle.EndUserHolder
 
+	Admission     service.AdmissionOptions
 	Security      SecurityOptions
 	Limits        LimitOptions
 	Observability ObservabilityOptions
@@ -118,8 +119,17 @@ func (d hubDispatcher) Cancel(ctx context.Context, endUser, nodeID, callID strin
 	return d.hub.Cancel(ctx, endUser, nodeID, callID)
 }
 
-// New 装配纯 L0 内核对象图。
+// New 用于依赖已知的测试与模拟环境，装配错误视为编程错误。服务端启动使用 Build。
 func New(stores Stores, opts Options) *Kernel {
+	k, err := Build(stores, opts)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+
+// Build 在发布对象图或向适配器交付回调前校验运行依赖。
+func Build(stores Stores, opts Options) (*Kernel, error) {
 	if opts.Clock == nil {
 		opts.Clock = clock.Real{}
 	}
@@ -142,12 +152,13 @@ func New(stores Stores, opts Options) *Kernel {
 		},
 	}
 	k.initPlatform()
-	k.initService()
-	k.initDisclosure()
-	k.initEffects()
 	k.registerEndUserData()
+	if err := k.initService(); err != nil {
+		return nil, err
+	}
 	k.connectCapabilities()
-	return k
+	k.initAdapterFactories()
+	return k, nil
 }
 
 // Options 返回内核当前装配选项的只读副本（供 L2 gateway 装配使用）。
@@ -181,49 +192,50 @@ func (k *Kernel) initPlatform() {
 	k.Dispatch = &delegation.Router{Next: hubDispatcher{hub: k.Hub}, Delegator: k.Delegator}
 }
 
-func (k *Kernel) initService() {
+func (k *Kernel) initService() error {
 	stores, opts := &k.Stores, &k.opts
-	approval := opts.Security.EffectApproval
-	if approval.Clock == nil {
-		approval.Clock = k.Store.Clock
+	// 策略回查与重试授权引用同一接收者。只绑定方法，校验完成前不调用或对外发布。
+	svc := new(service.Service)
+	tx := stores.BuildExecutionTx(k.Store)
+	if stores.Effects != nil {
+		stores.Effects = disclosureEffects{Effects: stores.Effects, checkRetry: svc.AuthorizeEffectRetry}
 	}
-	if approval.IDs == nil {
-		approval.IDs = k.Store.IDs
-	}
-	if approval.Artifacts == nil {
-		approval.Artifacts = stores.ArtifactMeta
-	}
-	k.Service = &service.Service{
-		Store: k.Store, Index: stores.Index, Deletions: stores.Deletions, Janitor: stores.JanitorQueue,
+	*svc = service.Service{
+		Store: k.Store, Targets: k.targets, Tracer: opts.Observability.Tracer,
+		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, Artifacts: k.Artifacts,
 		SessionKeySecret: opts.Security.SessionKeySecret,
-		Targets:          k.targets,
-		Nodes:            k.Dispatch,
-		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions,
-		ExecutionTransaction: stores.executionTx(k.Store), KernelKeys: opts.Security.KernelKeys,
-		ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects,
-		EffectApproval: approval,
-		Artifacts:      k.Artifacts, Tracer: opts.Observability.Tracer,
+		ExecutionDependencies: service.ExecutionDependencies{
+			ExecutionTransaction: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects,
+		},
+		AuthorityDependencies: k.serviceAuthority(svc),
+		AdmissionOptions:      opts.Admission,
+		Nodes:                 k.Dispatch,
+		CancelChild:           k.cancelChild,
+		Index:                 stores.Index,
+		Deletions:             stores.Deletions,
+		Janitor:               stores.JanitorQueue,
+		EndUserData:           func() []lifecycle.EndUserHolder { return k.EndUserData },
 	}
+	if err := svc.ValidateRuntimeDependencies(); err != nil {
+		return err
+	}
+	k.Service = svc
+	k.Delegator.Policy = svc.Policy
+	k.Delegator.Service = svc
+	return nil
 }
 
-func (k *Kernel) initDisclosure() {
+func (k *Kernel) disclosurePolicy(svc *service.Service) *policy.Evaluator {
 	stores, opts := &k.Stores, &k.opts
-	evaluator := &policy.Evaluator{
-		Clock:    opts.Clock,
-		External: opts.Security.ExternalPolicy,
-	}
+	evaluator := &policy.Evaluator{Clock: opts.Clock, External: opts.Security.ExternalPolicy, WatchAuthority: opts.Security.WatchAuthority}
 	if stores.ArtifactMeta != nil {
 		evaluator.ArtifactBlocked = k.Artifacts.Stat
-		evaluator.CheckSnapshotSource = k.Service.CheckSnapshotSource
+		evaluator.CheckSnapshotSource = svc.CheckSnapshotSource
 	}
-	switch {
-	case opts.Security.WatchAuthority != nil:
-		evaluator.WatchAuthority = opts.Security.WatchAuthority
-	default:
+	if evaluator.WatchAuthority == nil {
 		evaluator.WatchAuthority = stores.authorityWatcher()
 	}
-	k.Service.Policy = evaluator
-	k.Delegator.Policy = evaluator
+	return evaluator
 }
 
 func (k *Kernel) registerEndUserData() {
@@ -243,7 +255,6 @@ func (k *Kernel) registerEndUserData() {
 		}
 		k.EndUserData = append(k.EndUserData, h)
 	}
-	k.Service.EndUserData = func() []lifecycle.EndUserHolder { return k.EndUserData }
 }
 
 func (k *Kernel) connectCapabilities() {
@@ -256,24 +267,21 @@ func (k *Kernel) connectCapabilities() {
 		local = append(local, k.Service.ScheduleCapability())
 	}
 	k.Catalog.Local = capability.NewRegistry(local...)
-	k.Delegator.Service = k.Service
-	k.Service.CancelChild = func(ctx context.Context, parentSession, effectID, endUser string) error {
-		if k.Delegator == nil || k.Delegator.Service == nil {
-			return nil
-		}
-		childID, err := delegation.ChildSessionID(parentSession, effectID, endUser)
-		if err != nil {
-			return err
-		}
-		err = k.Delegator.Cancel(ctx, delegation.NodeID(childID), effectID)
-		if errors.Is(err, session.ErrGone) || errors.Is(err, service.ErrNotFound) {
-			return nil
-		}
-		return err
-	}
 	k.Hub.Results = k.Service
 	k.Hub.LateResults = k.Service
 	k.Hub.Queue = stores.Queue
+}
+
+func (k *Kernel) cancelChild(ctx context.Context, parentSession, effectID, endUser string) error {
+	childID, err := delegation.ChildSessionID(parentSession, effectID, endUser)
+	if err != nil {
+		return err
+	}
+	err = k.Delegator.Cancel(ctx, delegation.NodeID(childID), effectID)
+	if errors.Is(err, session.ErrGone) || errors.Is(err, service.ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // Janitor 返回纯 L0 垃圾回收与生命周期清理器。
@@ -295,8 +303,8 @@ func (k *Kernel) FeedSource() feed.Source {
 		watch = k.Service.Policy.WatchAuthority
 	}
 	return feed.Source{
-		Log: k.Stores.Log, Live: k.opts.Observability.Live, Deletions: k.Stores.Deletions,
+		Log: k.Store.History(), Live: k.opts.Observability.Live, Deletions: k.Stores.Deletions,
 		WatchAuthority: watch, Clock: k.opts.Clock,
-		Hub: &feed.Hub{Log: k.Stores.Log, Tracer: k.opts.Observability.Tracer}, Tracer: k.opts.Observability.Tracer,
+		Hub: &feed.Hub{Log: k.Store.History(), Tracer: k.opts.Observability.Tracer}, Tracer: k.opts.Observability.Tracer,
 	}
 }

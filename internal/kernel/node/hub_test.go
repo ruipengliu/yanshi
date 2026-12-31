@@ -336,3 +336,15 @@ func TestInboxPayloadIsolation(t *testing.T) {
 		t.Fatal("accepted duplicate controlled branch")
 	}
 }
+
+func TestClientOnlyWithoutDeviceStores(t *testing.T) {
+	h := &node.Hub{Auth: node.InsecureDevAuth{}}
+	hello := &v1.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u"}
+	if conn, err := h.Connect(t.Context(), hello); conn != nil || err == nil {
+		t.Fatal("registered device without directory")
+	}
+	hello.ClientOnly = true
+	if conn, err := h.Connect(t.Context(), hello); err != nil || !conn.ClientOnly {
+		t.Fatalf("client-only connection: %v", err)
+	}
+}

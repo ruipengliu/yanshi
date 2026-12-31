@@ -100,7 +100,7 @@ func encodeDisclosure(st *session.State, id string, b disclosureBinding) ([]byte
 }
 
 func effectDisclosure(ctx context.Context, store *session.Store, st *session.State, id string) (*disclosureBinding, error) {
-	data, err := st.EffectDisclosure(ctx, store.Log, id)
+	data, err := st.EffectDisclosure(ctx, store.History(), id)
 	if err != nil {
 		return nil, err
 	}

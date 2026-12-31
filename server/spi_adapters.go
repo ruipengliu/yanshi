@@ -49,8 +49,8 @@ func adaptSPIAuth(res spiauth.Result) (auth.Verifier, node.Authenticator, auth.C
 	if res.Authenticator == nil {
 		return nil, nil, nil, nil, errors.New("strategies.auth factory returned nil Authenticator")
 	}
-	verifier := auth.NewExternalVerifier(func(token string) (auth.Principal, error) {
-		p, err := res.Authenticator.Verify(context.Background(), token)
+	verifier := auth.NewExternalVerifier(func(ctx context.Context, token string) (auth.Principal, error) {
+		p, err := res.Authenticator.Verify(ctx, token)
 		if err != nil {
 			return auth.Principal{}, auth.ErrUnauthenticated
 		}

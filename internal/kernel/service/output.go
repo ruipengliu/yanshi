@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 func executionAborted(s session.ExecutionStatus) bool {
@@ -67,7 +68,7 @@ func (s *Service) DeliverPendingOutput(ctx context.Context, st *session.State, e
 // 审核通过后同事务原子提交 OutputDelivered（携带 SafetyProjection 与可选 speech_text）。
 // 审核拦截时严禁改写原文，直接阻断派发并原子落盘 OutputBlocked + Execution FAIL ProposalAccepted。
 func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string) error {
-	if s == nil || s.Store == nil || s.Effects == nil || s.ExecutionTransaction == nil {
+	if !s.canWriteEffects() {
 		return ErrExecutionConfiguration
 	}
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
@@ -88,7 +89,7 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 
 // DeliverOutputWithState 复用已读取的会话投影和效果记录避免多次重载与重复 Get，并返回提交的事件。
 func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State, row effect.Effect) ([]*v1.Event, error) {
-	if s == nil || s.Store == nil || s.Effects == nil || s.ExecutionTransaction == nil {
+	if !s.canWriteEffects() {
 		return nil, ErrExecutionConfiguration
 	}
 	if st == nil || st.Created == nil || row.SessionID != st.SessionID || row.EffectID == "" {
@@ -227,28 +228,21 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 			return session.Decision{}, err
 		}
 
-		env := executionEnvelope(st, curExec)
+		env := transition.ExecutionEnvelope(st, curExec)
 		factID, err := executionID("fact", sid, effectID, receiptID)
 		if err != nil {
 			return session.Decision{}, err
 		}
-		if sent.DeliveryNo < 0 || sent.DispatchEpoch < 0 {
-			return session.Decision{}, effect.ErrInvalid
+		event, err := dispatchEvent(env, sent)
+		if err != nil {
+			return session.Decision{}, err
 		}
-		events := []*v1.Event{
-			{
-				Envelope: env,
-				Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-					EffectId: sent.EffectID, AdapterId: sent.AdapterID, CapabilityVersion: sent.CapabilityVersion,
-					DeliveryNo: uint64(sent.DeliveryNo), DispatchEpoch: uint64(sent.DispatchEpoch),
-					ParamsSha256: sent.ParamsSHA256, ApprovalProofId: sent.ApprovalProofID, Recipient: sent.Recipient,
-				}},
-			},
+		events := []*v1.Event{event,
 			{
 				Envelope: env,
 				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId: effectID, FactId: factID, ReceiverReceiptId: receiptID,
-					DispatchEpoch: uint64(sent.DispatchEpoch), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+					DispatchEpoch: event.GetEffectDispatched().GetDispatchEpoch(), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 					CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 				}},
 			},
@@ -299,7 +293,7 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 		if row.ExecID != execID || row.ProposalID != proposalID || row.AdapterID != adapter {
 			return session.Decision{}, ErrConflict
 		}
-		env := executionEnvelope(st, exec)
+		env := transition.ExecutionEnvelope(st, exec)
 		cancelled = append(cancelled, effectID)
 		// 混合正文和工具的提案若在交付时被拒绝，不能留下仍可派发的兄弟调用。
 		for _, id := range exec.PendingEffectIDs(st) {

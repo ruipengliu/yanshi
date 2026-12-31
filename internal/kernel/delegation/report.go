@@ -143,7 +143,7 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execID string) (string, []*v1.Media, error) {
 	text := ""
 	var media []*v1.Media
-	err := session.ScanLog(ctx, d.Service.Store.Log, child.SessionID, func(e *v1.Event) bool {
+	err := session.ScanLog(ctx, d.Service.Store.History(), child.SessionID, func(e *v1.Event) bool {
 		if out := e.GetOutputDelivered(); out != nil && out.GetExecId() == execID {
 			var t string
 			if d.DeliveredText != nil {

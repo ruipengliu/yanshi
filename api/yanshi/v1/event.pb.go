@@ -1785,6 +1785,8 @@ type EffectDispatched struct {
 	ParamsSha256      string                 `protobuf:"bytes,6,opt,name=params_sha256,json=paramsSha256,proto3" json:"params_sha256,omitempty"`
 	ApprovalProofId   string                 `protobuf:"bytes,7,opt,name=approval_proof_id,json=approvalProofId,proto3" json:"approval_proof_id,omitempty"`
 	Recipient         string                 `protobuf:"bytes,8,opt,name=recipient,proto3" json:"recipient,omitempty"`
+	CapabilityId      string                 `protobuf:"bytes,9,opt,name=capability_id,json=capabilityId,proto3" json:"capability_id,omitempty"`
+	ProjectionSha256  string                 `protobuf:"bytes,10,opt,name=projection_sha256,json=projectionSha256,proto3" json:"projection_sha256,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -1871,6 +1873,20 @@ func (x *EffectDispatched) GetApprovalProofId() string {
 func (x *EffectDispatched) GetRecipient() string {
 	if x != nil {
 		return x.Recipient
+	}
+	return ""
+}
+
+func (x *EffectDispatched) GetCapabilityId() string {
+	if x != nil {
+		return x.CapabilityId
+	}
+	return ""
+}
+
+func (x *EffectDispatched) GetProjectionSha256() string {
+	if x != nil {
+		return x.ProjectionSha256
 	}
 	return ""
 }
@@ -3383,7 +3399,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\x05until\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x05until\"?\n" +
 	"\x14ExecutionInterrupted\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x0e\n" +
-	"\x02by\x18\x02 \x01(\tR\x02by\"\xb4\x02\n" +
+	"\x02by\x18\x02 \x01(\tR\x02by\"\x86\x03\n" +
 	"\x10EffectDispatched\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12\x1d\n" +
 	"\n" +
@@ -3394,7 +3410,10 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\x0edispatch_epoch\x18\x05 \x01(\x04R\rdispatchEpoch\x12#\n" +
 	"\rparams_sha256\x18\x06 \x01(\tR\fparamsSha256\x12*\n" +
 	"\x11approval_proof_id\x18\a \x01(\tR\x0fapprovalProofId\x12\x1c\n" +
-	"\trecipient\x18\b \x01(\tR\trecipient\"L\n" +
+	"\trecipient\x18\b \x01(\tR\trecipient\x12#\n" +
+	"\rcapability_id\x18\t \x01(\tR\fcapabilityId\x12+\n" +
+	"\x11projection_sha256\x18\n" +
+	" \x01(\tR\x10projectionSha256\"L\n" +
 	"\x15EffectCancelRequested\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"\xb8\x03\n" +

@@ -27,7 +27,7 @@ import (
 
 type approvalPrincipal struct{}
 
-func (approvalPrincipal) Verify(string) (auth.Principal, error) {
+func (approvalPrincipal) Verify(context.Context, string) (auth.Principal, error) {
 	return auth.Principal{BusinessLine: "biz", EndUser: "user"}, nil
 }
 

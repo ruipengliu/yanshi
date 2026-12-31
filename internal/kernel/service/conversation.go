@@ -59,7 +59,7 @@ func (s *Service) history(ctx context.Context, st *session.State, after uint64, 
 	}
 	if page, ok := cachedFacts(st, st.SessionID, after, st.Seq); ok {
 		collect(page)
-	} else if err := walkFacts(ctx, s.Store.Log, st.SessionID, after, st.Seq, collect); err != nil {
+	} else if err := walkFacts(ctx, s.Store.History(), st.SessionID, after, st.Seq, collect); err != nil {
 		return nil, gone(st.SessionID, err)
 	}
 	if err := s.checkHistoryHead(ctx, st); err != nil {

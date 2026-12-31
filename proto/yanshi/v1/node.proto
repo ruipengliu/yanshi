@@ -184,6 +184,9 @@ message RespondInteraction {
   string interaction_id = 2;
   string response_id = 3;
   bytes payload_json = 4;
+  // 旧客户端未传版本时仅兼容首版交互。
+  uint64 version = 5;
+  repeated string data_labels = 6;
 }
 
 message CancelEffect {

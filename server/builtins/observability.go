@@ -2,13 +2,13 @@ package builtins
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strings"
 
-	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing/otlp"
 	"github.com/ruipengliu/yanshi/server"
 	"github.com/ruipengliu/yanshi/spi"
@@ -63,11 +63,14 @@ func otlpHTTPTracingFactory(_ context.Context, raw spi.RawConfig, opts spiobs.Tr
 
 // --- Built-in Metrics factory (prometheus-http) ---
 
-type prometheusMetricsExporter struct{}
+type prometheusMetricsExporter struct{ source http.Handler }
 
-func (prometheusMetricsExporter) Handler() http.Handler          { return metrics.Handler() }
+func (e prometheusMetricsExporter) Handler() http.Handler        { return e.source }
 func (prometheusMetricsExporter) Shutdown(context.Context) error { return nil }
 
-func prometheusMetricsFactory(context.Context, spi.RawConfig, spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
-	return prometheusMetricsExporter{}, nil
+func prometheusMetricsFactory(_ context.Context, _ spi.RawConfig, opts spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
+	if opts.Source == nil {
+		return nil, errors.New("missing metrics source")
+	}
+	return prometheusMetricsExporter{source: opts.Source}, nil
 }

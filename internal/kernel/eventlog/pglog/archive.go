@@ -10,6 +10,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -18,7 +19,15 @@ var _ storage.ArchiveStore = (*Log)(nil)
 func (l *Log) GetManifest(ctx context.Context, sessionID string) (storage.ArchiveManifest, bool, error) {
 	var m storage.ArchiveManifest
 	var through int64
-	err := l.pool.QueryRow(ctx, `
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return m, false, err
+	}
+	query := l.pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
+	err = query(ctx, `
 		SELECT session_id, archived_through_seq, blob_key, sha256, size_bytes, sealed_at
 		FROM session_archives
 		WHERE session_id = $1`, sessionID).Scan(
@@ -50,16 +59,12 @@ func (l *Log) CommitArchiveAndPrune(ctx context.Context, manifest storage.Archiv
 	if err != nil {
 		return err
 	}
-	tx, err := l.pool.Begin(ctx)
+	ctx, tx, err := pg.BeginLockedSessionTx(ctx, l.pool, manifest.SessionID)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// 与写入路径共用同一会话级咨询锁，避免与删除或追加交错。
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, manifest.SessionID); err != nil {
-		return err
-	}
 	var deleted bool
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
@@ -90,7 +95,7 @@ func (l *Log) CommitArchiveAndPrune(ctx context.Context, manifest storage.Archiv
 		manifest.SessionID, int64(manifest.ArchivedThroughSeq), snapBytes); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		INSERT INTO session_archives (session_id, archived_through_seq, blob_key, sha256, size_bytes, sealed_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (session_id) DO UPDATE
@@ -99,9 +104,13 @@ func (l *Log) CommitArchiveAndPrune(ctx context.Context, manifest storage.Archiv
 		    sha256 = EXCLUDED.sha256,
 		    size_bytes = EXCLUDED.size_bytes,
 		    sealed_at = EXCLUDED.sealed_at
-		WHERE session_archives.archived_through_seq <= EXCLUDED.archived_through_seq`,
-		manifest.SessionID, int64(manifest.ArchivedThroughSeq), manifest.BlobKey, manifest.SHA256, manifest.SizeBytes, manifest.SealedAt); err != nil {
+		WHERE session_archives.archived_through_seq < EXCLUDED.archived_through_seq`,
+		manifest.SessionID, int64(manifest.ArchivedThroughSeq), manifest.BlobKey, manifest.SHA256, manifest.SizeBytes, manifest.SealedAt)
+	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return storage.ErrConflict
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM events WHERE session_id = $1 AND seq < $2`,
 		manifest.SessionID, int64(manifest.ArchivedThroughSeq)); err != nil {
@@ -117,6 +126,14 @@ func (l *Log) DeleteSession(ctx context.Context, sessionID string) error {
 
 func (l *Log) HasSession(ctx context.Context, sessionID string) (bool, error) {
 	var exists bool
-	err := l.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_archives WHERE session_id = $1)`, sessionID).Scan(&exists)
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return false, err
+	}
+	query := l.pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
+	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM session_archives WHERE session_id = $1)`, sessionID).Scan(&exists)
 	return exists, err
 }

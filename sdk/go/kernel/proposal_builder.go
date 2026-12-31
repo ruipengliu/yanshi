@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -22,10 +23,12 @@ func LastUserText(req *v1.DecideRequest) string {
 		if acc == nil {
 			continue
 		}
+		var text strings.Builder
 		for _, block := range acc.GetInput() {
-			if txt := block.GetText().GetText(); txt != "" {
-				return txt
-			}
+			text.WriteString(block.GetText().GetText())
+		}
+		if text.Len() > 0 {
+			return text.String()
 		}
 	}
 	return ""

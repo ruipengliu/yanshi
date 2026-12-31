@@ -84,7 +84,7 @@ func (gateEchoCap) Invoke(_ context.Context, _ capability.Invocation) ([]*v1.Con
 	return textBlocks("pong"), nil
 }
 
-func TestPhase1BenchGates(t *testing.T) {
+func TestFeedAndCatalogBenchGates(t *testing.T) {
 	if os.Getenv("YANSHI_BENCH_GATE") != "1" {
 		t.Skip("set YANSHI_BENCH_GATE=1 (make bench-gate) to enforce benchmark regression gate")
 	}

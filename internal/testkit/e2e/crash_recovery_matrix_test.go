@@ -1023,7 +1023,8 @@ func (p *plugpullRun) reconciler(arrived, release chan struct{}) effect.Reconcil
 				return effect.VerifiedApproval{}, err
 			}
 			return p.svc.EffectApproval.VerifyDispatch(ctx, p.svc.KernelKeys, p.transferProof.Token, p.transferCommand)
-		}, RecordEvidence: p.svc.RecordEffectEvidence,
+		}, StartRetry: p.svc.StartEffectRetry,
+		RecordEvidence: p.svc.RecordEffectEvidence,
 		OnOutcome: func(ctx context.Context, row effect.Effect, _ bool) {
 			if row.OutcomeKnowledge == effect.Unknown {
 				if err := p.svc.RecordEffectEvidence(ctx, plugpullEvidence(row, "unknown", effect.Unknown)); err != nil {

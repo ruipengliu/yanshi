@@ -390,12 +390,12 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 
 // forgetOnDevices 请求曾执行过该 Session 调用的设备清除本地记录。
 func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.State) error {
-	if j.Nodes == nil || j.Inbox == nil {
+	if st.Seq == 0 || j.Nodes == nil || j.Inbox == nil {
 		return nil
 	}
 	seen := map[string]bool{}
 	var nodes []string
-	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v1.Event) bool {
+	err := session.ScanLog(ctx, j.Store.History(), sid, func(e *v1.Event) bool {
 		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.NodeAdapterID {
 			if id := d.GetRecipient(); id != "" && !delegation.IsNode(id) && id != capname.UserNodeID && !seen[id] {
 				seen[id] = true
@@ -455,9 +455,12 @@ func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v1
 
 // deleteChildren 删除委托派生的子 Session：子 Session ID 记在父日志的 EffectDispatched 中（委托目标）。
 func (j *Janitor) deleteChildren(ctx context.Context, sid string, st *session.State, reason string) error {
+	if st.Seq == 0 {
+		return nil
+	}
 	var children []string
 	endUser := st.Created.GetEndUser()
-	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v1.Event) bool {
+	err := session.ScanLog(ctx, j.Store.History(), sid, func(e *v1.Event) bool {
 		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.ChildExecutionAdapterID {
 			var child string
 			if id := d.GetRecipient(); delegation.IsNode(id) {

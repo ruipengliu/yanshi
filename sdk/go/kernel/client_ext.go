@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/ruipengliu/yanshi/api/controljson"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -57,6 +59,34 @@ type SessionDetail struct {
 	Executions   []ExecutionView  `json:"executions"`
 	Closed       bool             `json:"closed"`
 	Parent       *ParentRef       `json:"parent,omitempty"`
+}
+
+// UnmarshalJSON accepts both numeric and decimal-string sequence numbers.
+func (s *SessionDetail) UnmarshalJSON(data []byte) error {
+	type detail SessionDetail
+	aux := struct {
+		*detail
+		Seq controljson.Uint64 `json:"seq"`
+	}{detail: (*detail)(s)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	s.Seq = uint64(aux.Seq)
+	return nil
+}
+
+// UnmarshalJSON preserves the revision limit across the full uint64 range.
+func (t *TargetSummary) UnmarshalJSON(data []byte) error {
+	type summary TargetSummary
+	aux := struct {
+		*summary
+		MaxRevisions controljson.Uint64 `json:"max_revisions"`
+	}{summary: (*summary)(t)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	t.MaxRevisions = uint64(aux.MaxRevisions)
+	return nil
 }
 
 // SessionSummary is an entry in GET /v1/sessions.
@@ -153,6 +183,48 @@ func (c *Client) GetSession(ctx context.Context, sessionID string) (*SessionDeta
 	return &out, nil
 }
 
+// GetInputStatus queries acceptance evidence at the returned session watermark.
+// A miss is meaningful only through that watermark.
+func (c *Client) GetInputStatus(ctx context.Context, sessionID, inputID string) (*v1.InputStatusResponse, error) {
+	if strings.TrimSpace(sessionID) == "" || inputID == "" {
+		return nil, ErrInvalidRequest
+	}
+	path := sessionPath(sessionID) + "/inputs?input_id=" + url.QueryEscape(inputID)
+	var raw json.RawMessage
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw, http.StatusOK); err != nil {
+		return nil, err
+	}
+	var out v1.InputStatusResponse
+	if protojson.Unmarshal(raw, &out) != nil || !completeInputEvidence(raw, out.ProtoReflect().Descriptor(), out.Found) {
+		return nil, ErrInvalidResponse
+	}
+	if out.Found && (out.InputId != inputID || out.ExecId == "" || out.EventId == "" || out.AcceptedSeq == 0 || out.AcceptedSeq > out.AsOfSeq) {
+		return nil, ErrInvalidResponse
+	}
+	return &out, nil
+}
+
+// 原始字段须完整，不能把解码后的默认值当成未发生写入的证据。
+func completeInputEvidence(raw json.RawMessage, desc protoreflect.MessageDescriptor, found bool) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	for i := range desc.Fields().Len() {
+		f := desc.Fields().Get(i)
+		rule := controljson.Field(f)
+		value, present := fields[string(f.Name())]
+		if rule.FoundOnly && !found || !present && rule.OmitEmpty {
+			continue
+		}
+		if !present || string(value) == "null" || f.Message() != nil && !completeInputEvidence(value, f.Message(), found) {
+			return false
+		}
+		delete(fields, string(f.Name()))
+	}
+	return len(fields) == 0
+}
+
 // ListSessions fetches a page of sessions from GET /v1/sessions.
 func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*SessionPage, error) {
 	q := url.Values{}
@@ -246,9 +318,9 @@ func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEven
 		path += "?" + q.Encode()
 	}
 	var raw struct {
-		Events          []json.RawMessage `json:"events"`
-		NextAfter       uint64            `json:"next_after"`
-		SupersededExecs []string          `json:"superseded_execs"`
+		Events          []json.RawMessage  `json:"events"`
+		NextAfter       controljson.Uint64 `json:"next_after"`
+		SupersededExecs []string           `json:"superseded_execs"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw, http.StatusOK); err != nil {
 		return nil, err
@@ -266,7 +338,7 @@ func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEven
 	}
 	return &EventPage{
 		Events:          events,
-		NextAfter:       raw.NextAfter,
+		NextAfter:       uint64(raw.NextAfter),
 		SupersededExecs: raw.SupersededExecs,
 	}, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,10 +20,8 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-// FakeProvider is a standalone, zero-PG, zero-internal reference implementation
-// of spi/storage.Provider. It proves that an external Go module importing only
-// spi/* and api/* can satisfy the full storage conformance suite as well as
-// server.App's serve, migrate, outbox rotate-epoch, reshard, and A2A claim flows.
+// FakeProvider is an in-memory fixture for testing an external provider with
+// only spi and api dependencies. It does not provide production isolation.
 type FakeProvider struct {
 	mu             sync.Mutex
 	MigrationsRun  int
@@ -713,8 +712,43 @@ func (b *FakeBackend) sessionLock(sid string) *sync.Mutex {
 	return m
 }
 
-// RunSessionTx serializes per-session transactions and snapshots/rolls back
-// effects, proposals, and events atomically if fn fails or a tombstone exists.
+// 与内存内核一样，每个会话事务暂存一次批量追加。回调失败时不发布唤醒、索引或信封。
+type fakeTxLog struct {
+	storage.EventLog
+	backend *FakeBackend
+	scope   storage.Scope
+	commit  func() error
+}
+
+func (l *fakeTxLog) stage(scope storage.Scope, seq uint64, n int, commit func() error) (uint64, error) {
+	if n <= 0 || seq > math.MaxUint64-uint64(n) {
+		return 0, storage.ErrInvalid
+	}
+	if l.commit != nil || scope.SessionID != l.scope.SessionID || (l.scope.EndUser != "" && scope != l.scope) {
+		return 0, storage.ErrInvalid
+	}
+	l.commit = commit
+	return seq + uint64(n), nil
+}
+
+func (l *fakeTxLog) Append(ctx context.Context, scope storage.Scope, seq uint64, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
+	return l.stage(scope, seq, len(events), func() error {
+		_, err := l.backend.Append(ctx, scope, seq, envelopes, events...)
+		return err
+	})
+}
+
+func (l *fakeTxLog) AppendAndEnqueue(ctx context.Context, scope storage.Scope, seq uint64, wake storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
+	return l.stage(scope, seq, len(events), func() error {
+		_, err := l.backend.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
+		return err
+	})
+}
+
+func (*fakeTxLog) Delete(context.Context, string) error { return storage.ErrUnsupported }
+
+// RunSessionTx serializes callbacks for one session and publishes the pending
+// event batch only after the callback succeeds.
 func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, tx storage.TxStores) error) error {
 	if err := scope.Validate(); err != nil {
 		return err
@@ -728,33 +762,32 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 		b.mu.Unlock()
 		return err
 	}
-	origLog := slices.Clone(b.logs[scope.SessionID])
 	origEffects := maps.Clone(b.effects)
 	origReceipts := cloneEffectReceiptsMap(b.effectReceipts)
 	origProposals := maps.Clone(b.proposals)
-	origOutbox := slices.Clone(b.outbox)
 	b.mu.Unlock()
 
+	pending := &fakeTxLog{EventLog: b, backend: b, scope: scope}
 	err := fn(ctx, storage.TxStores{
-		Log:          b,
-		Waking:       b,
+		Log:          pending,
+		Waking:       pending,
 		Effects:      fakeEffectBackend{b},
 		Proposals:    fakeProposalStore{b},
 		Deletions:    b,
 		Interactions: fakeInteractionIndex{b},
 	})
-	if err == nil {
+	if err == nil && pending.commit != nil {
+		err = pending.commit()
+	} else if err == nil {
 		b.mu.Lock()
 		err = b.checkWriteLocked(scope)
 		b.mu.Unlock()
 	}
 	if err != nil {
 		b.mu.Lock()
-		b.logs[scope.SessionID] = origLog
 		b.effects = origEffects
 		b.effectReceipts = origReceipts
 		b.proposals = origProposals
-		b.outbox = origOutbox
 		b.mu.Unlock()
 		return err
 	}

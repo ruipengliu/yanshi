@@ -158,23 +158,43 @@ func TestPlanScheduleCreateIdempotentAndCancel(t *testing.T) {
 		DueAt:      due,
 		By:         "end_user",
 	}
-	created, replay, err := transition.PlanScheduleCreate(st, spec, now)
-	if err != nil || replay || created == nil {
-		t.Fatalf("PlanScheduleCreate = (%v, %v, %v)", created, replay, err)
+	decision, err := transition.PlanScheduleCreate(st, spec, now)
+	if err != nil || !decision.Wake || len(decision.Events) != 1 || decision.Events[0].GetScheduleCreated() == nil {
+		t.Fatalf("create = %+v, %v", decision, err)
 	}
-	if err := st.Apply(&v1.Event{
-		Id: "ev4", SessionId: "ses_1", Seq: 4, Time: timestamppb.New(now),
-		Payload: &v1.Event_ScheduleCreated{ScheduleCreated: created},
-	}); err != nil {
+	e := decision.Events[0]
+	e.Id, e.SessionId, e.Seq, e.Time = "ev4", st.SessionID, 4, timestamppb.New(now)
+	if err := st.Apply(e); err != nil {
 		t.Fatal(err)
 	}
-	// Exact duplicate replays idempotently.
-	if _, replay, err := transition.PlanScheduleCreate(st, spec, now); err != nil || !replay {
-		t.Fatalf("duplicate PlanScheduleCreate = (replay=%v, err=%v), want (true, nil)", replay, err)
+	replay, err := transition.PlanScheduleCreate(st, spec, due.Add(time.Hour))
+	if err != nil || replay.Wake || len(replay.Events) != 0 {
+		t.Fatalf("replay = %+v, %v", replay, err)
 	}
-	// Cancel produces ScheduleCancelled event.
-	plan, err := transition.PlanScheduleCancel(st, "sched_1", "end_user")
-	if err != nil || len(plan.Events) != 1 || plan.Events[0].GetScheduleCancelled().GetScheduleId() != "sched_1" {
-		t.Fatalf("PlanScheduleCancel = (%+v, %v)", plan, err)
+	if transition.DueSchedule(st, spec.ScheduleID, due) != nil {
+		t.Fatal("fired while execution active")
+	}
+	decision, err = transition.PlanScheduleCancel(st, spec.ScheduleID, "end_user")
+	if err != nil || !decision.Wake || len(decision.Events) != 1 || decision.Events[0].GetScheduleCancelled().GetScheduleId() != spec.ScheduleID {
+		t.Fatalf("cancel = %+v, %v", decision, err)
+	}
+}
+
+func TestProposalDecisionBindsEvidenceAndWake(t *testing.T) {
+	st, exec := activeSessionState(t, time.Unix(1700000000, 0))
+	accepted := &v1.ProposalAccepted{ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}
+	if d := transition.ProposalDecision(st, exec, accepted, nil, nil); d.Wake || len(d.Events) != 1 || len(d.Events[0].GetEnvelope().GetMandatory()) != 0 {
+		t.Fatal("unexpected terminal proposal decision")
+	}
+	approval := &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{EffectId: "effect"}}}
+	accepted = &v1.ProposalAccepted{ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"effect"}}
+	d := transition.ProposalDecision(st, exec, accepted, []byte("test"), []*v1.Event{approval})
+	if !d.Wake || len(d.Events) != 2 || d.Events[0].GetProposalAccepted() != accepted || d.Events[1] != approval {
+		t.Fatal("proposal and approval must commit in order and wake together")
+	}
+	envelope := d.Events[0].GetEnvelope()
+	constraints := envelope.GetMandatory()
+	if envelope.GetExecId() != exec.ExecID || len(constraints) != 1 || constraints[0].GetKind() != session.EffectDisclosuresConstraint || string(constraints[0].GetValue()) != "test" {
+		t.Fatal("lost execution binding or disclosure evidence")
 	}
 }

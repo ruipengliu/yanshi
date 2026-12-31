@@ -1,4 +1,4 @@
-// Package session 把 Session 的纯 yanshi.v2 Event 日志投影为单一 Execution 状态机。
+// Package session 把 Session 的事件日志投影为单一 Execution 状态机。
 //
 // 投影是纯函数，并在投影过程中校验以下不变量：
 // 任何违反状态机的事件都会使 Apply 返回错误。
@@ -13,7 +13,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// State 是 Session 在某个 seq 处的纯 v2 投影。
+// State 是 Session 在某个 seq 处的投影。
 type State struct {
 	SessionID           string
 	Seq                 uint64

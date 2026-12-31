@@ -5,10 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -40,19 +40,14 @@ func (s *Server) executionStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ready, park := exec.ReadyToResume(st, s.Service.Store.Clock.Now())
-	var parkUntil *time.Time
-	if !park.IsZero() {
-		parkUntil = &park
+	out := &v1.ExecutionStatusResponse{
+		ExecId: exec.ExecID, Status: string(exec.Status), StateRev: exec.StateRev,
+		ExecEpoch: exec.ExecEpoch, ReadyToResume: ready, FailureCode: exec.FailureCode,
 	}
-	writeJSON(w, http.StatusOK, struct {
-		ExecutionID string                  `json:"exec_id"`
-		Status      session.ExecutionStatus `json:"status"`
-		StateRev    uint64                  `json:"state_rev,string"`
-		Epoch       uint64                  `json:"exec_epoch,string"`
-		Ready       bool                    `json:"ready_to_resume"`
-		ParkUntil   *time.Time              `json:"park_until,omitempty"`
-		FailureCode string                  `json:"failure_code,omitempty"`
-	}{exec.ExecID, exec.Status, exec.StateRev, exec.ExecEpoch, ready, parkUntil, exec.FailureCode})
+	if !park.IsZero() {
+		out.ParkUntil = timestamppb.New(park)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) executionDecide(w http.ResponseWriter, r *http.Request) {

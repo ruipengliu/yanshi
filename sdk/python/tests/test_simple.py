@@ -34,7 +34,7 @@ def test_simple_agent_streams_draft_and_commits_output() -> None:
             {
                 "sessionId": "s1",
                 "seq": "1",
-                "inputAccepted": {"execId": "e1", "input": [{"text": {"text": "hello"}}]},
+                "inputAccepted": {"execId": "e1", "input": [{"text": {"text": "he"}}, {"text": {"text": "llo"}}]},
             }
         ],
     }
@@ -44,4 +44,6 @@ def test_simple_agent_streams_draft_and_commits_output() -> None:
     assert lines[0] == {"delta": {"text": "working... "}}
     proposal = lines[-1]["proposal"]
     assert proposal["intents"][0]["kind"] == "EFFECT_KIND_OUTPUT"
+    assert proposal["intents"][0]["recipient"] == "end_user"
+    assert proposal["intents"][0]["safetyProjection"]["texts"] == ["reply:hello"]
     assert proposal["control"]["kind"] == "EXECUTION_CONTROL_KIND_DONE"

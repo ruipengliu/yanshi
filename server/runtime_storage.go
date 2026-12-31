@@ -34,58 +34,31 @@ func storesFromBackend(backend spistorage.Backend, clk clock.Clock, prod spi.Pro
 		clk = clock.Real{}
 	}
 	core := backend.CoreStores()
-	for _, req := range []struct {
-		name string
-		ok   bool
-	}{
-		{"Log", core.Log != nil},
-		{"Waking", core.Waking != nil},
-		{"Queue", core.Queue != nil},
-		{"Deletions", core.Deletions != nil},
-		{"Outbox", core.Outbox != nil},
-		{"Effects", core.Effects != nil},
-		{"Proposals", core.Proposals != nil},
-		{"SessionTx", core.SessionTx != nil},
-		{"Index", core.Index != nil},
-		{"ArtifactMeta", core.ArtifactMeta != nil},
-	} {
-		if !req.ok {
-			return wiring.Stores{}, fmt.Errorf("server: storage backend missing required CoreStores.%s (silent in-memory fallback is disabled)", req.name)
-		}
+	if err := core.ValidateForRoles(prod, roles); err != nil {
+		return wiring.Stores{}, fmt.Errorf("server: storage backend: %w", err)
 	}
-
-	if bool(prod) {
-		if core.InputIndex == nil {
-			return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.InputIndex required for idempotent input submission")
-		}
-		if core.Interactions == nil {
-			return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.Interactions required for interaction responses")
-		}
-		if roles[spi.RoleJanitor] && core.JanitorQueue == nil {
-			return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.JanitorQueue required by janitor role")
-		}
-	}
-
+	ledger, coord := core.Ledger(), core.Coordination()
+	projection, history, delivery := core.Projection(), core.History(), core.Delivery()
 	return wiring.Stores{
 		EventBus:         backend.EventBus(),
 		IsUnavailable:    backend.IsUnavailable,
-		SessionTx:        core.SessionTx,
-		Log:              core.Log,
-		Waking:           core.Waking,
-		Queue:            core.Queue,
-		Deletions:        core.Deletions,
-		Outbox:           core.Outbox,
-		Effects:          effect.NewLedger(core.Effects, clk, core.Deletions),
-		ProposalReceipts: effect.NewProposals(core.Proposals, clk, core.Deletions),
-		Index:            core.Index,
-		ArtifactMeta:     core.ArtifactMeta,
-		Dir:              core.Nodes,
-		Inbox:            core.Inbox,
-		Snapshots:        core.Snapshots,
-		InputAcceptances: core.InputIndex,
-		Interactions:     core.Interactions,
-		JanitorQueue:     core.JanitorQueue,
-		Archives:         core.Archives,
+		SessionTx:        ledger.SessionTx,
+		Log:              ledger.Log,
+		Waking:           ledger.Waking,
+		Queue:            coord.Queue,
+		Deletions:        ledger.Deletions,
+		Outbox:           delivery.Outbox,
+		Effects:          effect.NewLedger(ledger.Effects, clk, ledger.Deletions),
+		ProposalReceipts: effect.NewProposals(ledger.Proposals, clk, ledger.Deletions),
+		Index:            projection.Index,
+		ArtifactMeta:     history.ArtifactMeta,
+		Dir:              delivery.Nodes,
+		Inbox:            delivery.Inbox,
+		Snapshots:        projection.Snapshots,
+		InputAcceptances: projection.InputIndex,
+		Interactions:     projection.Interactions,
+		JanitorQueue:     coord.JanitorQueue,
+		Archives:         history.Archives,
 	}, nil
 }
 
@@ -118,7 +91,9 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles m
 	}
 	stores, err := storesFromBackend(backend, clk, spi.ProductionMode(cfg.IsProduction()), roles)
 	if err != nil {
-		_ = backend.Close()
+		if backend != nil {
+			_ = backend.Close()
+		}
 		return nil, nil, err
 	}
 	if customBus != nil && stores.EventBus == nil {

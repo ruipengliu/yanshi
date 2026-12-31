@@ -23,8 +23,8 @@ def latest_user_text(ctx: DecideContext) -> str:
                 text_obj = block.get("text")
                 if isinstance(text_obj, dict) and isinstance(text_obj.get("text"), str):
                     parts.append(text_obj["text"])
-        if parts:
-            last = "".join(parts)
+        if joined := "".join(parts):
+            last = joined
     return last
 
 

@@ -18,7 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
-// simDecider 通过同步 http.RoundTripper 提供确定性 v2 /negotiate 与 /decide，
+// simDecider 通过同步 http.RoundTripper 提供确定性 /negotiate 与 /decide，
 // 不启动后台 goroutine 或监听端口，保证同一种子执行轨迹逐字节可复现。
 type simDecider struct {
 	w       *World

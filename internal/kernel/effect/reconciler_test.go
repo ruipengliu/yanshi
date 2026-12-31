@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
-	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"testing"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
+	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -62,7 +63,7 @@ func reconcilerFixture(t *testing.T) (effect.Reconciler, effect.Effect, *clock.F
 		ParamsSHA256: digest, ProjectionSHA256: digest, ReconcileUntil: c.Now().Add(5 * time.Second), AcceptsLateEvidence: true}
 	a := &fakeAdapter{}
 	ledger, _ := effect.NewMem(c, nil)
-	return effect.Reconciler{Clock: c, Effects: ledger, Adapter: a,
+	return effect.Reconciler{Clock: c, Effects: ledger, Adapter: a, StartRetry: ledger.MarkDispatchStarted,
 		SessionStatus: func(context.Context, effect.Effect) (effect.SessionStatus, error) {
 			return effect.SessionStatus{Open: true}, nil
 		},
@@ -307,6 +308,7 @@ func TestReconcilerKeepsScheduleOnTransientRetryError(t *testing.T) {
 			case "mark_with_recheck_error":
 				r.Effects = &failingMark{Effects: r.Effects, err: errors.Join(effect.ErrTransition, transient)}
 			}
+			r.StartRetry = r.Effects.MarkDispatchStarted
 			ctx := t.Context()
 			if err := r.Step(ctx, 1); !errors.Is(err, transient) {
 				t.Fatalf("step error = %v, want transient error", err)
@@ -484,5 +486,21 @@ func TestRetryHandoffDeadline(t *testing.T) {
 	sent.LastRetryClaim--
 	if err := effect.CheckRetryHandoff(sent, now); !errors.Is(err, effect.ErrTransition) {
 		t.Fatalf("wrong claim: %v", err)
+	}
+}
+
+func TestRetryRequiresAuditTransaction(t *testing.T) {
+	r, e, _, a := reconcilerFixture(t)
+	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	e.IdempotencyWindowSeconds = 2
+	first := start(t, r, e)
+	r.StartRetry = nil
+	if err := r.Step(t.Context(), 1); !errors.Is(err, effect.ErrInvalid) {
+		t.Fatalf("missing retry transaction: %v", err)
+	}
+	row, err := r.Effects.Get(t.Context(), e.Key)
+	must(t, err)
+	if row.DeliveryNo != first.DeliveryNo || len(a.dispatched) != 0 {
+		t.Fatal("unaudited retry")
 	}
 }

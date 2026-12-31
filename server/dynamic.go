@@ -42,7 +42,7 @@ func (d *dynamicVerifier) Swap(v auth.Verifier) {
 	d.current.Store(&v)
 }
 
-func (d *dynamicVerifier) Verify(token string) (auth.Principal, error) {
+func (d *dynamicVerifier) Verify(ctx context.Context, token string) (auth.Principal, error) {
 	if d == nil {
 		return auth.Principal{}, auth.ErrUnauthenticated
 	}
@@ -50,7 +50,7 @@ func (d *dynamicVerifier) Verify(token string) (auth.Principal, error) {
 	if vp == nil || *vp == nil {
 		return auth.Principal{}, auth.ErrUnauthenticated
 	}
-	return (*vp).Verify(token)
+	return (*vp).Verify(ctx, token)
 }
 
 func (d *dynamicVerifier) UnwrapVerifier() auth.Verifier {

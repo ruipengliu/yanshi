@@ -3,10 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -15,52 +12,33 @@ import (
 )
 
 // CreateScheduleRequest 声明一次单次延时唤醒（WakeAt）。
-type CreateScheduleRequest struct {
-	ScheduleID string
-	Input      []*v1.ContentBlock
-	DueAt      time.Time
-	By         string
-}
-
-func scheduleTS(t time.Time) *timestamppb.Timestamp {
-	if t.IsZero() {
-		return nil
-	}
-	return timestamppb.New(t)
-}
+type CreateScheduleRequest = transition.ScheduleCreateSpec
 
 func (s *Service) CreateSchedule(ctx context.Context, sessionID string, req CreateScheduleRequest) (*session.Schedule, error) {
 	st, err := s.Load(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if st.Closed != nil {
-		return nil, fmt.Errorf("%w: session is closed", ErrConflict)
-	}
-	if st.Created.GetParent() != nil {
-		return nil, fmt.Errorf("%w: delegated sessions cannot create schedules", ErrInvalid)
-	}
-	spec := transition.ScheduleCreateSpec{ScheduleID: req.ScheduleID, Input: req.Input, DueAt: req.DueAt, By: req.By}
-	if err := transition.ValidateScheduleCreateSpec(spec); err != nil {
+	if err := transition.ValidateScheduleCreate(st, req); err != nil {
 		return nil, err
 	}
 	if err := s.checkInputPolicy(ctx, st.Created.GetBusinessLine(), st.Created.GetEndUser(), st.SessionID); err != nil {
 		return nil, err
 	}
-	if spec.ScheduleID == "" {
-		spec.ScheduleID = "sched_" + s.Store.IDs()
-		req.ScheduleID = spec.ScheduleID
+	if req.ScheduleID == "" {
+		req.ScheduleID = "sched_" + s.Store.IDs()
 	}
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
-		m, replay, err := transition.PlanScheduleCreate(st, spec, s.Store.Clock.Now())
-		if err != nil || replay {
-			return session.Decision{}, err
+		decision, err := transition.PlanScheduleCreate(st, req, s.Store.Clock.Now())
+		if err != nil || len(decision.Events) == 0 {
+			return decision, err
 		}
 		envelope, err := s.scheduleDisclosure(ctx, st, nil, req.By)
 		if err != nil {
 			return session.Decision{}, err
 		}
-		return session.Decision{Events: []*v1.Event{{Envelope: envelope, Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}}, Wake: true}, nil
+		decision.Events[0].Envelope = envelope
+		return decision, nil
 	})
 	if err != nil {
 		return nil, gone(sessionID, err)
@@ -84,15 +62,8 @@ func (s *Service) CancelSchedule(ctx context.Context, sessionID, scheduleID, by 
 	if err != nil {
 		return err
 	}
-	if !session.ScheduleBy(by) {
-		return fmt.Errorf("%w: invalid schedule cancellation by", ErrInvalid)
-	}
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
-		plan, err := transition.PlanScheduleCancel(st, scheduleID, by)
-		if err != nil {
-			return session.Decision{}, err
-		}
-		return session.Decision{Events: plan.Events, Wake: plan.Wake}, nil
+		return transition.PlanScheduleCancel(st, scheduleID, by)
 	})
 	if err != nil {
 		return gone(sessionID, err)
@@ -107,30 +78,23 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 	var denied error
 	err := s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		fired, denied = false, nil
-		item := st.Schedules[scheduleID]
-		now := s.Store.Clock.Now()
-		if item == nil || item.NextDue.IsZero() || item.NextDue.After(now) || hasActiveInputExecution(st) {
+		item := transition.DueSchedule(st, scheduleID, s.Store.Clock.Now())
+		if item == nil {
 			return session.Decision{}, nil
 		}
 		if st.Closed != nil {
-			return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleCancelled{ScheduleCancelled: &v1.ScheduleCancelled{ScheduleId: scheduleID, By: "service"}}}}}, nil
+			return transition.DropDueSchedule(scheduleID), nil
 		}
 		envelope, err := s.scheduleDisclosure(ctx, st, item, "")
 		if errors.Is(err, policy.ErrDenied) {
 			denied = err
-			return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleCancelled{ScheduleCancelled: &v1.ScheduleCancelled{ScheduleId: scheduleID, By: "service"}}}}}, nil
+			return transition.DropDueSchedule(scheduleID), nil
 		}
 		if err != nil {
 			return session.Decision{}, err
 		}
-		execID := "exec_" + s.Store.IDs()
-		due := item.NextDue
-		events := []*v1.Event{
-			{Envelope: envelope, Payload: &v1.Event_ScheduleFired{ScheduleFired: &v1.ScheduleFired{ScheduleId: scheduleID, DueAt: scheduleTS(due), ExecId: execID}}},
-			{Envelope: envelope, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: execID, Input: item.Created.GetInput(), InputId: session.ScheduleInputID(scheduleID, due), Schedule: &v1.ScheduleMark{ScheduleId: scheduleID, DueAt: scheduleTS(due)}}}},
-		}
 		fired, prev = true, st.Executions.LastRequestedAt()
-		return session.Decision{Events: events}, nil
+		return transition.FireDueSchedule(item, "exec_"+s.Store.IDs(), envelope), nil
 	})
 	if err != nil {
 		return err
@@ -190,8 +154,4 @@ func (s *Service) scheduleDisclosure(ctx context.Context, st *session.State, ite
 		req.Provenance = v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE
 	}
 	return session.TaintEnvelope(st, req.TaintContext), nil
-}
-
-func hasActiveInputExecution(st *session.State) bool {
-	return st.HasActiveInputExecution()
 }

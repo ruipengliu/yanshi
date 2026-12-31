@@ -375,7 +375,7 @@ func (s *Server) outboxAbsence(r *http.Request, line, sid string) error {
 	if !errors.Is(err, lifecycle.ErrNotFound) {
 		return err
 	}
-	scope, err := service.SessionScope(ctx, s.Service.Store.Log, sid)
+	scope, err := service.SessionScope(ctx, s.Service.Store, sid)
 	if err != nil {
 		return err
 	}
@@ -411,7 +411,7 @@ func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner
 	}
 	// 创建先写索引再写日志。空日志不能进入补读集合，随后产生的信封仍可从固定水位续读。
 	ids := response.SessionIds
-	created, err := eventlog.Creations(r.Context(), s.Service.Store.Log, ids)
+	created, err := eventlog.Creations(r.Context(), s.Service.Store.History(), ids)
 	if err != nil {
 		return nil, err
 	}
@@ -467,7 +467,7 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	if rem := snapshot - after; rem <= 256 && int(rem) < batch {
 		batch = int(rem)
 	}
-	rows, err := eventlog.ReadPage(ctx, store.Log, sid, after, batch)
+	rows, err := store.ReadHistoryPage(ctx, sid, after, batch)
 	if err != nil {
 		return nil, lifecycle.Scope{}, err
 	}

@@ -34,8 +34,9 @@ type InputStatus struct {
 }
 
 type InputCallEvidence struct {
-	WritesWithoutResult      int `json:"writes_without_result"`
-	WritesWithError          int `json:"writes_with_error"`
+	WritesWithoutResult int `json:"writes_without_result"`
+	WritesWithError     int `json:"writes_with_error"`
+	// 当前无后台转移事件，保留兼容字段，不能由挂起或未决效果推断。
 	WritesBackgrounded       int `json:"writes_backgrounded"`
 	ResumesWithPendingWrites int `json:"resumes_with_pending_writes"`
 }
@@ -132,7 +133,7 @@ func (s *Service) backfillDerived(ctx context.Context, index derivedIndex, sid s
 		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 			return err
 		}
-		events, err := s.Store.Log.Read(ctx, sid, after, int(min(inputStatusPageSize, through-after)))
+		events, err := s.Store.ReadHistoryPage(ctx, sid, after, int(min(inputStatusPageSize, through-after)))
 		if err == nil {
 			if len(events) == 0 || uint64(len(events)) > through-after {
 				err = gap
@@ -172,11 +173,11 @@ func (s *Service) inputExecEvidence(ctx context.Context, st *session.State, hit 
 	if exec == nil || hit.CausalRootSeq == 0 || hit.CausalRootSeq > hit.AcceptedSeq {
 		return InputStatus{}, fmt.Errorf("input index points to an invalid Execution %s", hit.ExecID)
 	}
-	var matched, since inputEvidenceScan
+	matched, since := inputEvidenceScan{execID: hit.ExecID}, inputEvidenceScan{execID: hit.ExecID}
 	var seen bool
 scan:
 	for after := hit.CausalRootSeq - 1; after < st.Seq; {
-		events, err := s.Store.Log.Read(ctx, st.SessionID, after, int(min(inputStatusPageSize, st.Seq-after)))
+		events, err := s.Store.ReadHistoryPage(ctx, st.SessionID, after, int(min(inputStatusPageSize, st.Seq-after)))
 		if err != nil {
 			return InputStatus{}, err
 		}
@@ -195,7 +196,11 @@ scan:
 			} else if in := e.GetInputAccepted(); in != nil && !in.GetSteered() {
 				break scan
 			}
-			seen = seen || after == hit.AcceptedSeq
+			if after == hit.AcceptedSeq {
+				seen = true
+				// 插话可能落在两个尝试之间，只继承判断前次挂起所需的事实。
+				since.epoch, since.suspended = matched.epoch, matched.suspended
+			}
 			matched.observe(e)
 			if seen && hit.Kind == "steered" {
 				since.observe(e)
@@ -217,22 +222,39 @@ scan:
 }
 
 type inputEvidenceScan struct {
-	facts   InputAcceptanceEvidence
-	pending map[string]struct{}
-	epoch   uint64
+	facts     InputAcceptanceEvidence
+	pending   map[string]struct{}
+	epoch     uint64
+	execID    string
+	suspended bool
 }
 
 func (s *inputEvidenceScan) observe(e *v1.Event) {
+	if id := e.GetEnvelope().GetExecId(); id != "" && id != s.execID {
+		return
+	}
 	switch p := e.GetPayload().(type) {
+	case *v1.Event_ExecutionSuspended:
+		m := p.ExecutionSuspended
+		if m.GetExecId() == s.execID && s.epoch != 0 && (m.GetExecEpoch() == 0 || m.GetExecEpoch() == s.epoch) {
+			s.suspended = true
+		}
 	case *v1.Event_ExecutionStarted:
+		if p.ExecutionStarted.GetExecId() != s.execID {
+			return
+		}
 		ep := p.ExecutionStarted.GetExecEpoch()
 		if s.epoch > 0 && ep > s.epoch {
-			s.facts.AttemptsWithoutPriorSuspend++
+			if !s.suspended {
+				s.facts.AttemptsWithoutPriorSuspend++
+			}
 			if len(s.pending) > 0 {
 				s.facts.Calls.ResumesWithPendingWrites++
 			}
 		}
-		s.epoch = ep
+		if ep > s.epoch {
+			s.epoch, s.suspended = ep, false
+		}
 	case *v1.Event_EffectDispatched:
 		if s.pending == nil {
 			s.pending = map[string]struct{}{}

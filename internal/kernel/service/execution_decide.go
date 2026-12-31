@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 const ExecutionStepAudience = "execution-step"
@@ -71,11 +72,11 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	for _, cap := range opts.Capabilities {
 		req.Capabilities = append(req.Capabilities, proto.CloneOf(cap))
 	}
-	facts, err := executionFactsFromState(ctx, s.Store.Log, st, st.SessionID, req.ConsumedSeq, req.FactsThrough)
+	facts, err := executionFactsFromState(ctx, s.Store.History(), st, st.SessionID, req.ConsumedSeq, req.FactsThrough)
 	if err != nil {
 		return nil, err
 	}
-	req.NewFacts, req.SupersededFacts = filterSupersededFacts(st, facts)
+	req.NewFacts, req.SupersededFacts = transition.FilterSupersededFacts(st, facts)
 	req.ActiveDataLabels, err = activeFactLabels(st, req.NewFacts)
 	if err != nil {
 		return nil, err

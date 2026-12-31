@@ -77,13 +77,12 @@ func TestDelegatorWriteSpanOutcome(t *testing.T) {
 			tracer, rec := tracing.NewRecorder()
 			svc := &service.Service{
 				Store:     store,
-				Effects:   ledger,
 				Artifacts: arts,
-				ExecutionTransaction: func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+				ExecutionDependencies: service.ExecutionDependencies{Effects: ledger, ExecutionTransaction: func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
 					return memTx.Run(ctx, scope.SessionID, func(tx context.Context) error {
 						return fn(tx, service.ExecutionStores{Store: store, Effects: ledger, Proposals: proposals})
 					})
-				},
+				}},
 			}
 			d := &Delegator{Service: svc, Tracer: tracer}
 			if err := d.result(ctx, sid, execID, effID, "done", tc.isErr); err != nil {

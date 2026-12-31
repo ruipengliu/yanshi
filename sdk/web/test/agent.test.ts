@@ -33,7 +33,7 @@ test("SimpleAgent handles negotiate and streaming NDJSON decide", async () => {
           {
             sessionId: "s1",
             seq: "1",
-            inputAccepted: { execId: "e1", input: [{ text: { text: "world" } }] },
+            inputAccepted: { execId: "e1", input: [{ text: { text: "he" } }, { text: { text: "llo" } }] },
           },
         ],
       }),
@@ -45,7 +45,12 @@ test("SimpleAgent handles negotiate and streaming NDJSON decide", async () => {
     .split("\n")
     .map((l) => JSON.parse(l) as Record<string, unknown>);
   assert.deepEqual(lines[0], { delta: { text: "draft:" } });
-  const proposal = lines[1]?.proposal as { intents?: Array<{ kind: string }>; control?: { kind: string } };
+  const proposal = lines[1]?.proposal as {
+    intents?: Array<{ kind: string; recipient: string; safetyProjection: { texts: string[] } }>;
+    control?: { kind: string };
+  };
   assert.equal(proposal.intents?.[0]?.kind, "EFFECT_KIND_OUTPUT");
+  assert.equal(proposal.intents?.[0]?.recipient, "end_user");
+  assert.deepEqual(proposal.intents?.[0]?.safetyProjection.texts, ["echo:hello"]);
   assert.equal(proposal.control?.kind, "EXECUTION_CONTROL_KIND_DONE");
 });

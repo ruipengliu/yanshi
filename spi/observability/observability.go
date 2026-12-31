@@ -16,7 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/spi"
 )
 
-// LogHandlerFactory builds an slog.Handler from YAML v2 strategies.observability.logging.
+// LogHandlerFactory builds an slog.Handler from YAML strategies.observability.logging.
 type LogHandlerFactory func(ctx context.Context, cfg spi.RawConfig, out io.Writer) (slog.Handler, error)
 
 // SpanRecord is a zero-PII completed execution span delivered to a SpanExporter.
@@ -60,13 +60,14 @@ type TracingOptions struct {
 	Logger     *slog.Logger
 }
 
-// SpanExporterFactory constructs a SpanExporter from YAML v2 strategies.observability.tracing.
+// SpanExporterFactory constructs a SpanExporter from YAML strategies.observability.tracing.
 // Returning (nil, nil) disables remote span export (e.g. provider: noop).
 type SpanExporterFactory func(ctx context.Context, cfg spi.RawConfig, opts TracingOptions) (SpanExporter, error)
 
-// MetricsExporter exposes or pushes process metrics (default prometheus-http).
+// MetricsExporter controls HTTP exposure or push delivery of built-in metrics.
+// The kernel owns collection. Exporters must preserve the zero-PII label set.
 type MetricsExporter interface {
-	// Handler returns an optional HTTP handler mounted at /metrics (nil for push-only exporters).
+	// Handler returns the handler for /metrics. A nil handler leaves that route unmounted.
 	Handler() http.Handler
 	// Shutdown flushes and stops any background push loops.
 	Shutdown(ctx context.Context) error
@@ -74,9 +75,13 @@ type MetricsExporter interface {
 
 // MetricsOptions provides runtime context to a MetricsExporterFactory.
 type MetricsOptions struct {
+	// Source serves a read-only Prometheus scrape of the current process and
+	// kernel metrics. A push exporter can issue an in-process GET even when
+	// no HTTP listener is configured.
+	Source     http.Handler
 	Production spi.ProductionMode
 	Logger     *slog.Logger
 }
 
-// MetricsExporterFactory constructs a MetricsExporter from YAML v2 strategies.observability.metrics.
+// MetricsExporterFactory constructs a MetricsExporter from YAML strategies.observability.metrics.
 type MetricsExporterFactory func(ctx context.Context, cfg spi.RawConfig, opts MetricsOptions) (MetricsExporter, error)

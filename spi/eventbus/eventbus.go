@@ -74,5 +74,5 @@ type OpenOptions struct {
 	Logger *slog.Logger
 }
 
-// Factory constructs an EventBus from YAML v2 strategy configuration.
+// Factory constructs an EventBus from YAML strategy configuration.
 type Factory func(ctx context.Context, cfg spi.RawConfig, opts OpenOptions) (Bus, error)

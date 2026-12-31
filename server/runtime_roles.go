@@ -29,7 +29,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/livebus"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
@@ -139,10 +138,9 @@ func buildLiveBus(ctx context.Context, reg *Registry, cfg *Config, local livebus
 
 func buildMetricsServer(ctx context.Context, ready http.Handler, metricsHandler http.Handler) *http.Server {
 	mux := http.NewServeMux()
-	if metricsHandler == nil {
-		metricsHandler = metrics.Handler()
+	if metricsHandler != nil {
+		mux.Handle("/metrics", metricsHandler)
 	}
-	mux.Handle("/metrics", metricsHandler)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("GET /readyz", ready)
@@ -195,8 +193,8 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 	return srv, rt, nil
 }
 
-func configureAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, kernel *wiring.Kernel, clk clock.Clock, logger *slog.Logger) error {
-	svc, b := kernel.Service, kernel.Stores
+func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, queue workqueue.Queue, clk clock.Clock, logger *slog.Logger) (service.AdmissionOptions, error) {
+	var opts service.AdmissionOptions
 	if reg != nil {
 		if factory, ok := reg.AdmissionFactory(cfg.Strategies.Admission.Provider); ok {
 			var nowFn func() time.Time
@@ -209,19 +207,19 @@ func configureAdmission(ctx context.Context, reg *Registry, cfg *Config, roles m
 				Logger:     logger,
 			})
 			if err != nil {
-				return fmt.Errorf("strategies.admission %q: %w", cfg.Strategies.Admission.Provider, err)
+				return service.AdmissionOptions{}, fmt.Errorf("strategies.admission %q: %w", cfg.Strategies.Admission.Provider, err)
 			}
 			if ctrl != nil {
-				svc.Admission = adaptSPIAdmission(ctrl)
+				opts.Admission = adaptSPIAdmission(ctrl)
 			}
-			return nil
+			return opts, nil
 		}
 	}
 
 	var ac queueAdmissionConfig
 	if cfg.Strategies.Admission.Provider == "" || cfg.Strategies.Admission.Provider == "queue" {
 		if err := cfg.Strategies.Admission.Config.AsRawConfig().Decode(&ac); err != nil {
-			return err
+			return service.AdmissionOptions{}, err
 		}
 	}
 	maxReady := 0
@@ -238,26 +236,26 @@ func configureAdmission(ctx context.Context, reg *Registry, cfg *Config, roles m
 	}
 	maxWait, err := ParseDuration(ac.MaxWait, 0)
 	if err != nil {
-		return err
+		return service.AdmissionOptions{}, err
 	}
 	resumeWait, err := ParseDuration(ac.ResumeWait, 0)
 	if err != nil {
-		return err
+		return service.AdmissionOptions{}, err
 	}
 	if cfg.IsProduction() && roles[spi.RoleGateway] && ac.MaxWait == "" && ac.ResumeWait == "" {
 		maxWait = defaultProdAdmissionMaxWait
 	}
 
-	svc.MaxReadyPerClass = maxReady
-	svc.MaxActivePerUser = maxActive
+	opts.MaxReadyPerClass = maxReady
+	opts.MaxActivePerUser = maxActive
 	if maxWait > 0 {
-		st, ok := b.Queue.(workqueue.Stats)
+		st, ok := queue.(workqueue.Stats)
 		if !ok {
-			return fmt.Errorf("admission.max_wait: storage %s work queue does not report its backlog", cfg.Strategies.Storage.Provider)
+			return service.AdmissionOptions{}, fmt.Errorf("admission.max_wait: storage %s work queue does not report its backlog", cfg.Strategies.Storage.Provider)
 		}
-		svc.Admission = &service.QueueAdmission{Stats: st, MaxWait: maxWait, ResumeWait: resumeWait, Clock: clk}
+		opts.Admission = &service.QueueAdmission{Stats: st, MaxWait: maxWait, ResumeWait: resumeWait, Clock: clk}
 	}
-	return nil
+	return opts, nil
 }
 
 func resolvedWorkers(cfg *Config, roles map[spi.Role]bool) (workers, interactive int) {

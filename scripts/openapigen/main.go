@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/ruipengliu/yanshi/api/controljson"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -41,14 +42,6 @@ type opSpec struct {
 	Response     proto.Message
 	ResponseMime string // 默认 application/json
 	SecurityOff  bool
-}
-
-// controlUint64StringFields 与 internal/gateway/httpapi/control_json.go 保持同源一致。
-var controlUint64StringFields = map[protoreflect.FullName]bool{
-	"yanshi.v1.ExecutionView.state_rev":          true,
-	"yanshi.v1.ExecutionView.exec_epoch":         true,
-	"yanshi.v1.InputStatusResponse.as_of_seq":    true,
-	"yanshi.v1.InputStatusResponse.accepted_seq": true,
 }
 
 func operations() []opSpec {
@@ -129,11 +122,13 @@ func operations() []opSpec {
 		},
 		{
 			Method: "GET", Path: "/v1/sessions/{id}/events", OperationID: "listEvents", Tag: "Events",
-			Summary: "Read paginated public session events",
+			Summary: "Read paginated public events or a service-only audit projection",
 			Params: []paramSpec{
 				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
 				{Name: "after", In: "query", SchemaType: "integer", Description: "Return events with seq > after"},
 				{Name: "limit", In: "query", SchemaType: "integer", Description: "Page size (1..256)"},
+				{Name: "event_view", In: "query", SchemaType: "string", Description: "Use audit.v1 with a service token for redacted audit events"},
+				{Name: "audit_through", In: "query", SchemaType: "integer", Description: "Pin the audit view to the first page high-water mark"},
 				{Name: "exclude_superseded", In: "query", SchemaType: "boolean", Description: "Exclude events from superseded redo branches"},
 			},
 			ResponseCode: "200", Response: &v1.ListEventsResponse{},
@@ -301,16 +296,16 @@ func operations() []opSpec {
 				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
 				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
 			},
-			ResponseCode: "200", Response: &v1.ExecutionView{},
+			ResponseCode: "200", Response: &v1.ExecutionStatusResponse{},
 		},
 		{
 			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/decide", OperationID: "decideExecution", Tag: "ExecutionProtocol",
-			Summary: "Run an execution decision turn (JSON or NDJSON stream)",
+			Summary: "Fetch the current execution decision request",
 			Params: []paramSpec{
 				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
 				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
 			},
-			Request: &v1.DecideRequest{}, ResponseCode: "200", Response: &v1.DecideStreamLine{},
+			ResponseCode: "200", Response: &v1.DecideRequest{},
 		},
 		{
 			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/proposals", OperationID: "submitExecutionProposal", Tag: "ExecutionProtocol",
@@ -346,27 +341,63 @@ func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) strin
 		return name
 	}
 	c.schemas[name] = "" // 防止自递归死循环
-	useSnake := isControlFile(m.ParentFile().Path())
+	control := controljson.IsControl(m)
+	request := controljson.IsRequest(m)
+	var required, foundOnly []string
 	var b bytes.Buffer
 	b.WriteString("      type: object\n")
+	if request {
+		b.WriteString("      additionalProperties: false\n")
+	}
 	fields := m.Fields()
 	if fields.Len() > 0 {
 		b.WriteString("      properties:\n")
 		for i := 0; i < fields.Len(); i++ {
 			f := fields.Get(i)
 			propName := f.JSONName()
-			if useSnake {
+			if control {
 				propName = string(f.Name())
+				rule := controljson.Field(f)
+				if !request && !rule.OmitEmpty {
+					if rule.FoundOnly {
+						foundOnly = append(foundOnly, propName)
+					} else {
+						required = append(required, propName)
+					}
+				}
 			}
 			fmt.Fprintf(&b, "        %s:\n", yamlKey(propName))
 			c.writeFieldSchema(&b, f, "          ")
 		}
+	}
+	if len(required) > 0 {
+		fmt.Fprintf(&b, "      required: [%s]\n", strings.Join(required, ", "))
+	}
+	if len(foundOnly) > 0 {
+		b.WriteString("      if:\n        properties:\n          found: {const: true}\n")
+		fmt.Fprintf(&b, "      then:\n        required: [%s]\n", strings.Join(foundOnly, ", "))
+		fmt.Fprintf(&b, "      else:\n        maxProperties: %d\n", len(required))
 	}
 	c.schemas[name] = b.String()
 	return name
 }
 
 func (c *schemaCollector) writeFieldSchema(b *bytes.Buffer, f protoreflect.FieldDescriptor, indent string) {
+	rule := controljson.Field(f)
+	description := rule.Description
+	if rule.SafeNumber {
+		description = strings.TrimSpace(fmt.Sprintf("%s Values above %d are decimal strings.", description, controljson.MaxSafeInteger))
+	}
+	if description != "" {
+		fmt.Fprintf(b, "%sdescription: %s\n", indent, yamlStr(description))
+	}
+	if rule.RawJSON {
+		return
+	}
+	if rule.Nullable {
+		fmt.Fprintf(b, "%soneOf:\n%s  - type: 'null'\n%s  -\n", indent, indent, indent)
+		indent += "    "
+	}
 	if f.IsMap() {
 		fmt.Fprintf(b, "%stype: object\n", indent)
 		fmt.Fprintf(b, "%sadditionalProperties:\n", indent)
@@ -389,10 +420,6 @@ func (c *schemaCollector) writeSingularSchema(b *bytes.Buffer, f protoreflect.Fi
 	case protoreflect.StringKind:
 		fmt.Fprintf(b, "%stype: string\n", indent)
 	case protoreflect.BytesKind:
-		if f.FullName() == "yanshi.v1.RespondInteractionRequest.response" {
-			fmt.Fprintf(b, "%sdescription: Arbitrary inline JSON payload\n", indent)
-			return
-		}
 		fmt.Fprintf(b, "%stype: string\n%sformat: byte\n", indent, indent)
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
 		fmt.Fprintf(b, "%stype: number\n", indent)
@@ -400,14 +427,21 @@ func (c *schemaCollector) writeSingularSchema(b *bytes.Buffer, f protoreflect.Fi
 		protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
 		fmt.Fprintf(b, "%stype: integer\n%sformat: int32\n", indent, indent)
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
-		if isControlFile(f.ParentFile().Path()) {
+		if controljson.IsControl(f) {
 			fmt.Fprintf(b, "%stype: integer\n%sformat: int64\n", indent, indent)
 		} else {
 			fmt.Fprintf(b, "%stype: string\n%sformat: int64\n", indent, indent)
 		}
 	case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
-		if isControlFile(f.ParentFile().Path()) && !controlUint64StringFields[f.FullName()] {
-			fmt.Fprintf(b, "%stype: integer\n%sformat: uint64\n", indent, indent)
+		if controljson.IsControl(f) {
+			switch {
+			case controljson.Field(f).SafeNumber:
+				fmt.Fprintf(b, "%soneOf:\n%s  - {type: integer, format: uint64, minimum: 0, maximum: %d}\n%s  - {type: string, format: uint64, pattern: '^[0-9]{16,20}$'}\n", indent, indent, controljson.MaxSafeInteger, indent)
+			case controljson.IsRequest(f.ContainingMessage()):
+				fmt.Fprintf(b, "%soneOf:\n%s  - {type: integer, format: uint64, minimum: 0, maximum: 18446744073709551615}\n%s  - {type: string, format: uint64, pattern: '^[0-9]+$'}\n", indent, indent, indent)
+			default:
+				fmt.Fprintf(b, "%stype: string\n%sformat: uint64\n%spattern: '^[0-9]{1,20}$'\n", indent, indent, indent)
+			}
 		} else {
 			fmt.Fprintf(b, "%stype: string\n%sformat: uint64\n", indent, indent)
 		}
@@ -430,10 +464,6 @@ func (c *schemaCollector) writeSingularSchema(b *bytes.Buffer, f protoreflect.Fi
 		ref := c.collectMessage(md)
 		fmt.Fprintf(b, "%s$ref: '#/components/schemas/%s'\n", indent, ref)
 	}
-}
-
-func isControlFile(path string) bool {
-	return strings.HasSuffix(path, "/control.proto") || path == "control.proto"
 }
 
 func shortName(d protoreflect.Descriptor) string {
@@ -471,14 +501,14 @@ func generate() []byte {
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString("# Generated by `make gen` from proto/yanshi/v1/control.proto. Do not edit manually.\n")
+	buf.WriteString("# Generated by `make gen` from proto/yanshi/v1/ and api/controljson. Do not edit manually.\n")
 	buf.WriteString("openapi: 3.1.0\n")
 	buf.WriteString("info:\n")
 	buf.WriteString("  title: Yanshi Control Plane API\n")
 	buf.WriteString("  version: 1.0.0\n")
 	buf.WriteString("  description: >-\n")
 	buf.WriteString("    Canonical HTTP/JSON and SSE control-plane contract generated directly from\n")
-	buf.WriteString("    proto/yanshi/v1/*.proto.\n")
+	buf.WriteString("    proto/yanshi/v1/*.proto and api/controljson.\n")
 	buf.WriteString("  license:\n")
 	buf.WriteString("    name: Apache-2.0\n")
 	buf.WriteString("security:\n")
@@ -519,12 +549,17 @@ func generate() []byte {
 					mime = "application/json"
 				}
 				buf.WriteString("      requestBody:\n")
-				buf.WriteString("        required: true\n")
+				optional := op.Request != nil && controljson.OptionalBody(op.Request.ProtoReflect().Descriptor())
+				fmt.Fprintf(&buf, "        required: %t\n", !optional)
 				buf.WriteString("        content:\n")
 				fmt.Fprintf(&buf, "          %s:\n", mime)
 				if op.Request != nil {
 					ref := shortName(op.Request.ProtoReflect().Descriptor())
-					fmt.Fprintf(&buf, "            schema:\n              $ref: '#/components/schemas/%s'\n", ref)
+					if optional {
+						fmt.Fprintf(&buf, "            schema:\n              oneOf:\n                - type: 'null'\n                - $ref: '#/components/schemas/%s'\n", ref)
+					} else {
+						fmt.Fprintf(&buf, "            schema:\n              $ref: '#/components/schemas/%s'\n", ref)
+					}
 				} else {
 					buf.WriteString("            schema:\n              type: string\n              format: binary\n")
 				}

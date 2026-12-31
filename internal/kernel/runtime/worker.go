@@ -1,4 +1,4 @@
-// Package runtime 是执行纯 yanshi.v2 Execution 的无状态确定性 Worker。
+// Package runtime 是推进 Execution 的无状态确定性 Worker。
 //
 // Worker 以 Step 为单位推进：每次 Step 同步完成一件事（认领、递增 ExecEpoch、
 // 一次远端 Decider 决策或一次待派发效果推进），内部不启动影响结果的 goroutine，

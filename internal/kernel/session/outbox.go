@@ -5,7 +5,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 )
 
-// SelectEnvelope 从事件应用前的合法投影选择纯 v2 出站信封；信封仅在整批校验通过后才可使用。
+// SelectEnvelope 从事件应用前的合法投影选择出站信封；信封仅在整批校验通过后才可使用。
 func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 	var kind outbox.Kind
 	var execID, callID, proposalID, effectID, reason string

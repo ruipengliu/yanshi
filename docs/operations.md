@@ -18,11 +18,22 @@ yanshi migrate -config yanshi.yaml
 - 服务统一使用 **YAML v1** 配置文件启动（严格拒绝未知字段）；纯开源生产自托管可直接通过 `yanshi init -profile selfhost` 生成配置模板（组合 `postgres` + `pg-live` + `s3` + `otlp-http`）：
 
 ```sh
-yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gateway,worker,reconciler,janitor]
+yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gateway,worker,janitor]
 ```
 
-- 通过 `spi/config` 动态源，`sources.targets` 与 `sources.businesslines` 支持原子快照热重载（包括 Kubernetes ConfigMap `..data` 软链轮询与 `SIGHUP` 立即触发）；校验失败时保留当前配置并累加 `yanshi_release_reload_errors_total`。已移除的 Target 版本保留为退役状态供在途会话收尾。
+- 内置角色为 `gateway`、`worker` 和 `janitor`。副作用对账随 `worker` 启动，没有独立的 `reconciler` 角色。
+- 通过 `spi/config` 动态源，`sources.targets` 与 `sources.businesslines` 支持原子快照热重载（包括 Kubernetes ConfigMap `..data` 软链轮询与 `SIGHUP` 立即触发）；校验失败时保留当前配置并累加 `yanshi_release_reload_errors_total`。已移除的 Target 版本保留为退役状态供在途会话收尾。Janitor 启动时复制各业务线的保留策略（`retention`），后续热重载不会更新该副本。变更后应滚动重启所有运行 `janitor` 的进程。
 - 外部策略评估通过统一的 `strategies.policy`（内置 `none` / `http`）接入，采用 Fail-Closed 语义：外部策略服务不可用时，执行与派发会挂起退避重试，绝不降级放行。
+
+内核统一采集进程指标。内置 Profile 显式选择 `prometheus-http`，在启用 `runtime.metrics_addr` 时暴露 `/metrics`。自定义导出器可通过 `MetricsOptions.Source` 在进程内抓取指标。若 `Handler()` 返回 `nil`，指标监听地址只提供健康与就绪探针。
+
+## 审计与证据范围
+
+设置服务令牌环境变量 `YANSHI_TOKEN` 后运行 `yanshi inspect -addr https://gateway -session "$SESSION_ID"`。只读视图 `event_view=audit.v1` 仅允许所属业务线的服务令牌。检视固定首页的 `audit_through`，沿 `next_after` 逐页核对会话指纹与序号，缺页、游标异常或旧网关缺少水位时拒绝出具报告。未进入因果树的事件仅保留序号等元数据。标识以指纹显示，不输出正文、审批摘要或自由文本原因。离线文件的覆盖范围标记为 `unverified`。
+
+连续性仅说明该水位前的审计投影已读完。派发记录证明已分配投递尝试，不能证明接收端已执行。旧日志未记录的重投、能力标识或投影摘要无法补推。输入状态的 `writes_backgrounded` 是兼容保留字段，当前没有独立的后台转移事件，零值不能证明未转入后台。
+
+归档提交结果未知时，系统保留独占冷对象。核对权威清单并排除在途事务后再处理孤立对象，不可按上传失败或对象年龄直接删除。
 
 ## 出站订阅与 PITR 恢复
 
@@ -55,6 +66,6 @@ SELECT pg_notification_queue_usage();
 
 ## 回归与形式化验证
 
-- `make bench-gate`：验证核心热路径（追加与入队事务、决策视图构造、长会话校验、快照压缩与恢复）的分配与回归门禁。
+- `make bench-gate`：验证核心热路径（追加与入队事务、决策视图构造、长会话校验、快照压缩与恢复）的分配与回归门禁。另由 `TestFeedAndCatalogBenchGates` 检查流式订阅的校验次数和目录工具调用的数据库往返次数。
 - `scripts/check-specs.sh`：运行五个核心安全性协议（含封存冷归档 `SealedArchive.tla`）的 TLA+ 有限模型检验，模型范围与不变量见 [形式化规约](specs/README.md)。
 - `make test` / `make sim-quick` / `make test-examples`：运行全量竞态测试、确定性故障注入模拟（含内存与 PostgreSQL 差分验证）及全部可运行示例回归。

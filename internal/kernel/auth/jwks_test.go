@@ -150,7 +150,7 @@ func TestJWKSRefreshAndRotation(t *testing.T) {
 		{"rsa", "rsa-1", jwt.SigningMethodRS256, rsaPriv},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := v.Verify(sign(tc.kid, tc.method, tc.key))
+			p, err := v.Verify(t.Context(), sign(tc.kid, tc.method, tc.key))
 			if err != nil {
 				t.Fatalf("verify failed: %v", err)
 			}
@@ -165,10 +165,10 @@ func TestJWKSRefreshAndRotation(t *testing.T) {
 	if err := v.RefreshJWKS(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.Verify(sign("ed-1", jwt.SigningMethodEdDSA, edPriv)); err == nil {
+	if _, err := v.Verify(t.Context(), sign("ed-1", jwt.SigningMethodEdDSA, edPriv)); err == nil {
 		t.Fatal("rotated-out key must fail")
 	}
-	if _, err := v.Verify(sign("ed-2", jwt.SigningMethodEdDSA, edPriv2)); err != nil {
+	if _, err := v.Verify(t.Context(), sign("ed-2", jwt.SigningMethodEdDSA, edPriv2)); err != nil {
 		t.Fatalf("new key failed: %v", err)
 	}
 
@@ -177,7 +177,7 @@ func TestJWKSRefreshAndRotation(t *testing.T) {
 	if err := v.RefreshJWKS(context.Background()); err == nil {
 		t.Fatal("expected HTTP 500 refresh error")
 	}
-	if _, err := v.Verify(sign("ed-2", jwt.SigningMethodEdDSA, edPriv2)); err != nil {
+	if _, err := v.Verify(t.Context(), sign("ed-2", jwt.SigningMethodEdDSA, edPriv2)); err != nil {
 		t.Fatalf("existing key should stay intact on failed refresh: %v", err)
 	}
 

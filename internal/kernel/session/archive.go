@@ -3,11 +3,13 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -34,7 +36,7 @@ var (
 // ArchiveBlobKey 生成不含原始会话 ID 的安全对象键（零 PII），兼容 fsblob 与 s3blob。
 func ArchiveBlobKey(sessionID string, throughSeq uint64) string {
 	sum := sha256.Sum256([]byte(sessionID))
-	return fmt.Sprintf("archives/%s/1-%d.yseg", hex.EncodeToString(sum[:16]), throughSeq)
+	return fmt.Sprintf("archives/%s/1-%d-%s.yseg", hex.EncodeToString(sum[:16]), throughSeq, rand.Text())
 }
 
 // ArchiveSession 将 sessionID 的 [1..throughSeq] 事件、封存快照与副作用摘要打包写入对象存储，
@@ -58,6 +60,9 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 	prev, hasPrev, err := s.Archives.GetManifest(ctx, sessionID)
 	if err != nil {
 		return storage.ArchiveManifest{}, false, err
+	}
+	if hasPrev && (prev.SessionID != sessionID || prev.ArchivedThroughSeq == 0) {
+		return storage.ArchiveManifest{}, false, ErrArchiveCorrupt
 	}
 	if hasPrev && prev.ArchivedThroughSeq >= throughSeq {
 		return prev, false, nil
@@ -122,13 +127,47 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 		SealedAt:           now,
 	}
 	if err := s.Archives.CommitArchiveAndPrune(ctx, manifest, snap); err != nil {
-		_ = s.Blobs.Delete(context.WithoutCancel(ctx), blobKey)
+		// 连接中断时提交可能还在进行。仅清理存储已明确拒绝的独占对象。
+		if errors.Is(err, storage.ErrConflict) || errors.Is(err, storage.ErrGone) || errors.Is(err, storage.ErrInvalid) || errors.Is(err, storage.ErrNotFound) {
+			post := context.WithoutCancel(ctx)
+			if current, found, checkErr := s.Archives.GetManifest(post, sessionID); checkErr == nil && (!found || current.BlobKey != blobKey) {
+				_ = s.Blobs.Delete(post, blobKey)
+			}
+		}
 		return storage.ArchiveManifest{}, false, err
 	}
 	if hasPrev && prev.BlobKey != "" && prev.BlobKey != blobKey {
 		_ = s.Blobs.Delete(context.WithoutCancel(ctx), prev.BlobKey)
 	}
 	return manifest, true, nil
+}
+
+// History 为仍需 Wait 等日志能力的读者保留原日志，只替换历史读取。
+func (s *Store) History() eventlog.Log {
+	if s.Archives == nil {
+		return s.Log
+	}
+	return historyLog{Log: s.Log, store: s}
+}
+
+type historyLog struct {
+	eventlog.Log
+	store *Store
+}
+
+func (h historyLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
+	return h.store.ReadHistoryPage(ctx, sid, after, limit)
+}
+
+// ReadCreations 优先复用热库批量查询，裁剪导致序号缺口时才逐会话回源。
+func (h historyLog) ReadCreations(ctx context.Context, ids []string) ([]*v1.Event, error) {
+	if _, ok := h.Log.(eventlog.CreationReader); ok {
+		rows, err := eventlog.Creations(ctx, h.Log, ids)
+		if !errors.Is(err, eventlog.ErrPruned) {
+			return rows, err
+		}
+	}
+	return eventlog.Creations(ctx, struct{ eventlog.Log }{h}, ids)
 }
 
 // ReadHistoryPage 读取会话事件页；当 after < archived_through_seq 时透明回源冷对象存储并严格校验 SHA-256。
@@ -140,35 +179,43 @@ func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, after uin
 	if err != nil {
 		return nil, err
 	}
+	if ok && (manifest.SessionID != sessionID || manifest.ArchivedThroughSeq == 0) {
+		return nil, ErrArchiveCorrupt
+	}
 	if !ok || after >= manifest.ArchivedThroughSeq {
 		return eventlog.ReadPage(ctx, s.Log, sessionID, after, limit)
 	}
+	return s.readArchivedPage(ctx, manifest, after, limit)
+}
+
+func (s *Store) readArchivedPage(ctx context.Context, manifest storage.ArchiveManifest, after uint64, limit int) ([]*v1.Event, error) {
+	sessionID := manifest.SessionID
 	seg, err := s.loadArchiveSegment(ctx, manifest)
 	if err != nil {
 		return nil, err
 	}
-	var out []*v1.Event
-	for _, ev := range seg.GetEvents() {
-		if ev.GetSeq() <= after {
-			continue
-		}
-		out = append(out, ev)
-		if limit > 0 && len(out) >= limit {
-			return out, nil
-		}
-	}
-	remaining := 0
+	// 日志已清理时，不能凭尚未清理的清单恢复会话。
+	anchor := manifest.ArchivedThroughSeq
+	n := anchor - after
 	if limit > 0 {
-		remaining = limit - len(out)
-		if remaining <= 0 {
-			return out, nil
-		}
+		n = min(n, uint64(limit))
 	}
-	hot, err := eventlog.ReadPage(ctx, s.Log, sessionID, manifest.ArchivedThroughSeq, remaining)
+	cold := seg.GetEvents()[after : after+n : after+n]
+	hotLimit := 0
+	if limit > 0 {
+		hotLimit = limit - len(cold) + 1
+	}
+	hot, err := eventlog.ReadPage(ctx, s.Log, sessionID, anchor-1, hotLimit)
 	if err != nil {
 		return nil, err
 	}
-	return append(out, hot...), nil
+	if len(hot) == 0 {
+		return nil, ErrGone
+	}
+	if !proto.Equal(hot[0], seg.GetEvents()[anchor-1]) {
+		return nil, ErrArchiveCorrupt
+	}
+	return append(cold, hot[1:]...), nil
 }
 
 // PurgeArchive 清除会话的冷归档对象与清单记录（供 Janitor 删除会话与防复活复查调用）。
@@ -180,7 +227,10 @@ func (s *Store) PurgeArchive(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	if ok && manifest.BlobKey != "" && s.Blobs != nil {
+	if ok && manifest.BlobKey != "" {
+		if s.Blobs == nil {
+			return ErrArchiveNotConfigured
+		}
 		if err := s.Blobs.Delete(ctx, manifest.BlobKey); err != nil && !errors.Is(err, blob.ErrNotFound) {
 			return err
 		}
@@ -192,11 +242,11 @@ func (s *Store) collectEventsThrough(ctx context.Context, sessionID string, thro
 	var all []*v1.Event
 	hotAfter := uint64(0)
 	if hasPrev && prev.ArchivedThroughSeq > 0 {
-		seg, err := s.loadArchiveSegment(ctx, prev)
+		events, err := s.readArchivedPage(ctx, prev, 0, int(min(prev.ArchivedThroughSeq, math.MaxInt)))
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, seg.GetEvents()...)
+		all = events
 		hotAfter = prev.ArchivedThroughSeq
 	}
 	for hotAfter < throughSeq {
@@ -263,7 +313,7 @@ func (s *Store) loadArchiveSegment(ctx context.Context, manifest storage.Archive
 		seg.GetSessionId() != manifest.SessionID ||
 		seg.GetFromSeq() != 1 ||
 		seg.GetToSeq() != manifest.ArchivedThroughSeq ||
-		uint64(len(seg.GetEvents())) != manifest.ArchivedThroughSeq {
+		uint64(len(seg.GetEvents())) != manifest.ArchivedThroughSeq || !eventlog.Contiguous(seg.GetEvents(), manifest.SessionID, 0) {
 		return nil, fmt.Errorf("%w: archive segment metadata mismatch", ErrArchiveCorrupt)
 	}
 	return seg, nil
@@ -282,7 +332,8 @@ func buildEffectDisclosures(st *State, events []*v1.Event) []*v1.EffectDisclosur
 				d = &v1.EffectDisclosureDigest{EffectId: id}
 				byID[id] = d
 			}
-			d.CapabilityId = disp.GetAdapterId()
+			d.CapabilityId = disp.GetCapabilityId()
+			d.ProjectionSha256 = disp.GetProjectionSha256()
 			d.ParamsSha256 = disp.GetParamsSha256()
 			d.ApprovalProofId = disp.GetApprovalProofId()
 		}

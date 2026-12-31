@@ -8,6 +8,7 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
@@ -58,7 +59,10 @@ func (w *Worker) takeoversExhausted(ctx context.Context, exec *session.Execution
 	starts := 0
 	for end := w.st.Seq; end > exec.ConsumedSeq; {
 		n := min(end-exec.ConsumedSeq, 32)
-		page, err := w.cfg.Store.Log.Read(ctx, w.st.SessionID, end-n, int(n))
+		page, err := w.cfg.Store.ReadHistoryPage(ctx, w.st.SessionID, end-n, int(n))
+		if errors.Is(err, eventlog.ErrInvalidPage) || errors.Is(err, session.ErrArchiveCorrupt) {
+			return false, errors.Join(errInvalidTakeoverLog, err)
+		}
 		if err != nil {
 			return false, err
 		}

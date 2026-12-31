@@ -41,6 +41,8 @@ export interface ClientConfig {
   hostApp?: string;
   /** Custom WebSocket factory; defaults to the global WebSocket. */
   webSocket?: WebSocketFactory;
+  /** Fetch implementation for HTTP input status queries. Defaults to global fetch. */
+  fetch?: typeof globalThis.fetch;
   /** Invoked after each successful handshake with the gateway-assigned label. */
   onConnected?: (label: string) => void;
   /** Invoked when the connection drops (reconnect runs automatically). */
@@ -71,10 +73,17 @@ export class RequestError extends Error {
     readonly code: string,
     message: string,
     readonly retryAt?: Date,
+    readonly reason = "",
+    readonly status?: number,
   ) {
     super(`${code}: ${message}`);
     this.name = "RequestError";
   }
+}
+
+/** Match a gateway code and optionally an exact reason. WebSocket errors carry only a code. */
+export function isStatus(error: unknown, code: string, reason = ""): boolean {
+  return !!code && error instanceof RequestError && error.code === code && (!reason || error.reason === reason);
 }
 
 /**

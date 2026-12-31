@@ -269,6 +269,17 @@ func (s *Store) readProjection(ctx context.Context, sid string, skipIfDeleted bo
 			}
 			p, err = ReadLogProjection(ctx, s.Log, snaps, sid)
 		}
+		// 无可用快照且热前缀已裁剪时，从逻辑日志重建。不能沿用失败查询的可见性证明。
+		if errors.Is(err, eventlog.ErrInvalidPage) && s.Archives != nil {
+			manifest, found, lookupErr := s.Archives.GetManifest(ctx, sid)
+			if lookupErr != nil {
+				return nil, nil, eventlog.Visibility{}, lookupErr
+			}
+			if found && manifest.SessionID == sid && manifest.ArchivedThroughSeq > 1 {
+				p = eventlog.Projection{}
+				p.Events, err = s.readArchivedPage(ctx, manifest, 0, 0)
+			}
+		}
 		if err != nil {
 			return nil, nil, eventlog.Visibility{}, err
 		}
@@ -310,7 +321,7 @@ func (s *Store) Sync(ctx context.Context, st *State) error {
 // SyncEvents 同步投影并返回本次成功重放的事件。事件与投影可能共享数据，调用方只读。
 // 重放失败时不返回部分批次，避免根据未校验完的事件发出提醒。
 func (s *Store) SyncEvents(ctx context.Context, st *State) ([]*v1.Event, error) {
-	events, err := eventlog.ReadAll(ctx, s.Log, st.SessionID, st.Seq)
+	events, err := s.ReadHistoryPage(ctx, st.SessionID, st.Seq, 0)
 	if err != nil {
 		return nil, err
 	}

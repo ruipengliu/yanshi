@@ -8,6 +8,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 func approvalSummary(row effect.Effect, deadline time.Time, names []string) (string, error) {
@@ -125,7 +126,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 				reason = "approval_timeout"
 			}
 			events = append(events, &v1.Event{
-				Envelope: executionEnvelope(st, st.Executions.Get(row.ExecID)),
+				Envelope: transition.ExecutionEnvelope(st, st.Executions.Get(row.ExecID)),
 				Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}},
 			})
 		}

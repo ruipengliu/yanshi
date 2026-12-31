@@ -8,16 +8,74 @@
 
 ---
 
-## Why Yanshi?
+## The 10-minute golden path
 
-Agent frameworks, models, and orchestration loops evolve every week. Production realities do not: processes crash mid-step, network replies vanish, tasks span hours or days, and untrusted inputs can induce unintended side effects.
+**The bank debited the account. The worker crashed before the receipt arrived. Should the agent send the command again?**
 
-Yanshi draws a strict line between **what changes fast** and **what must never break**:
+Run the [controlled approval example](examples/02-controlled-approval-go/README.md) from the repository root with Go 1.27.1+. It uses the real kernel, an in-memory store, a fake clock and a simulated bank. It needs no database, model key or external account.
 
-- **Your agent owns intelligence & domain logic** — prompts, LLM/model providers, reasoning loops, workflows, memory schemas, tools, and product UI, in any language or framework.
-- **Yanshi owns durable & safe execution** — fault-tolerant state progression, honest side-effect governance, non-bypassable approval/execution proofs and disclosure boundaries, multi-device node execution, and zero-PII observability.
+```bash
+go test -count=1 -v ./examples/02-controlled-approval-go -run '^TestControlledApprovalWorkflow$/^crash$'
+```
 
-Read [docs/vision.md](docs/vision.md) for the long-term vision, boundary philosophy, and guiding principles.
+1. **Submit** the same request twice with one `input_id`. Check that the second submission returns the original execution.
+2. **Approve** the high-risk proposal. The test acts as the human approver and first checks that the kernel blocks dispatch.
+3. **Lose the receipt** after the first debit by stopping the worker context. The kernel still reports `PENDING`.
+4. **Recover** over the same stores. The receiver supports lookup only. The reconciler uses `POLL_BY_EFFECT_ID` to retrieve the original receipt. The test counts **one debit, one lookup, zero resends**.
+5. **Inspect** the evidence. The Decider checks the receipt before proposing the final output. The test verifies the log through its head and prints the CLI tree. Here is an abbreviated view.
+
+```text
+Execution [done]
+├─ Input accepted
+├─ Proposal WAIT_EFFECTS
+│  └─ Effect
+│     ├─ Approval requested
+│     ├─ Approval approved
+│     ├─ Dispatch #1
+│     ├─ Receipt sha256:…  SUCCEEDED
+│     └─ Outcome SUCCEEDED
+└─ Proposal DONE
+   └─ Effect
+      └─ Output delivered
+```
+
+The demo simulates a worker failure in process. Its `log_contiguous` label covers the in-memory event sequence. The test observes the crash and the lookup separately. A dispatch record alone cannot prove external success.
+
+For a running gateway, set `YANSHI_TOKEN` to a service token and run `go run ./cmd/yanshi inspect -session "$SESSION_ID"`. Online inspection checks the redacted `audit.v1` view through a fixed watermark. Offline `-file` coverage remains `unverified`. Use `-json` for full fingerprints. Both views omit user content, tool arguments and approval text.
+
+## How to read the tree
+
+**Session → Execution → Proposal → Effect → Evidence**
+
+| Concept | Question it answers |
+| --- | --- |
+| Session | Which durable history contains this input? |
+| Execution | Which run accepted it, and which worker epoch owns the attempt? |
+| Proposal | What next step did the Decider propose against the facts it consumed? |
+| Effect | Which action did the kernel authorize and dispatch under a stable `effect_id`? |
+| Evidence | Which facts support the recorded outcome? If confirmation is unavailable at the deadline, the outcome remains `UNKNOWN`. |
+
+Three mechanisms connect these concepts. **Projection** reconstructs current state from history. **Transition** checks whether a proposed change is legal. **Transaction** commits the accepted facts and related ledger changes together. External actions happen outside that transaction, which is why the receipt matters.
+
+## Choose an SDK
+
+A session client submits input and observes results. A Decider serves negotiation and decision requests and returns proposals. Follow the SDK links for installation and examples. Run the checks below from the repository root.
+
+| SDK | Session client | Decider | Local setup and check |
+| --- | --- | --- | --- |
+| [Go](sdk/go/README.md) | `kernel.Client`, `AgentClient` | `DeciderHandler`, `SimpleDecider` | `go test ./sdk/go/kernel` |
+| [Python 3.12+](sdk/python/README.md) | `KernelClient` | ASGI `DeciderApp`, `SimpleAgent` | `cd sdk/python && uv run pytest tests` |
+| [TypeScript / Node 22+](sdk/web/README.md) | `Client` | Fetch `DeciderApp`, `SimpleAgent` | `make web` |
+
+Go's deprecated `SimpleAgent` remains an alias for `AgentClient`. See the [Go release notes](sdk/go/README.md#publishing-the-two-modules) for module tags and the checkout's local API replacement.
+
+Save one opaque input key before sending. After a timeout, look up that key in the same session. A hit proves acceptance only. A miss is bounded by `as_of_seq`. For a retry, reuse the original key and unchanged content. Match protocol codes and optional reasons. WebSocket errors carry only a code.
+
+| SDK | Generate key | Submit with key | Query | Match rejection |
+| --- | --- | --- | --- | --- |
+| Go | `kernel.NewInputID()` | `SubmitTextWithID` | `InputStatus` | `kernel.IsStatus` |
+| Python | `new_input_id()` | `submit_text(..., input_id=key)` | `input_status` | `is_status` |
+| TypeScript | `newInputId()` | `submitText(..., { inputId })` | `getInputStatus` | `isStatus` |
 
 ## Architecture at a Glance
 
@@ -32,9 +90,9 @@ flowchart LR
 
 - **Fail-closed by default**: missing keys, unknown mandatory constraints, unavailable external policy checks, or incompatible protocol negotiations halt execution before side effects occur.
 - **Zero-PII observability**: operational logs, metrics, and traces record controlled error codes rather than raw user payloads or error strings.
-- **Single binary, separable roles**: run all roles together locally or split `gateway`, `worker`, `reconciler`, and `janitor` across processes using the same binary and YAML v1 config.
+- **Single binary, separable roles**: run all roles together locally or split `gateway`, `worker`, and `janitor` across processes using the same binary and YAML v1 config. Effect reconciliation runs inside `worker`.
 
-## 60-Second Quickstart
+## Run the local gateway
 
 Build the single binary and start the zero-config local runtime (in-memory storage, loopback `auth=none`, filesystem blobs, and a built-in `assistant` v1 echo Decider when no `targets/` directory is present):
 
@@ -45,13 +103,13 @@ go build -o bin/yanshi ./cmd/yanshi
 # Terminal 1: start the local runtime (zero-config defaults to the local Profile)
 ./bin/yanshi serve
 
-# Terminal 2: verify a custom Decider against the kernel conformance suite
+# Terminal 2: with a Decider running on port 9090, verify it against the kernel conformance suite
 ./bin/yanshi conformance -decider-url http://127.0.0.1:9090
 ```
 
-CLI subcommands cover operational essentials only: `init`, `serve`, `migrate`, `outbox`, `keygen`, `token`, `conformance`, and `inspect`.
+CLI subcommands cover operational essentials only: `init`, `serve`, `migrate`, `outbox`, `keygen`, `token`, `conformance`, and `inspect`. Online inspection requires a service token and checks every page of the redacted audit view through a fixed sequence number. Offline files have unverified coverage.
 
-Self-hosted and custom cloud deployments use the layered **YAML v1** schema (`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`). Run `yanshi migrate -config yanshi.yaml` ahead of rollout, configure `sources` (`targets`, `businesslines` via local files or custom `spi/config` providers) and `strategies` (`storage`, `blob`, `auth`, `kms`, `secrets`, `policy`, `ratelimit`, `admission`, `livebus`, `observability`). External `spi/storage` backends never silently fall back to in-memory stores: omitting optional stores returns HTTP `501 Not Implemented`. Dynamic `spi/config` sources atomically hot-reload `targets` and `businesslines` without dropping in-flight sessions. Run `yanshi outbox rotate-epoch -config yanshi.yaml -yes` after PITR recovery before reopening traffic. See the [operations and verification guide](docs/operations.md) (Chinese).
+Self-hosted and custom cloud deployments use the layered **YAML v1** schema (`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`). Run `yanshi migrate -config yanshi.yaml` ahead of rollout, configure `sources` (`targets`, `businesslines` via local files or custom `spi/config` providers) and `strategies` (`storage`, `blob`, `auth`, `kms`, `secrets`, `policy`, `ratelimit`, `admission`, `livebus`, `observability`). External `spi/storage` backends never silently fall back to in-memory stores: omitting optional stores returns HTTP `501 Not Implemented`. Dynamic `spi/config` sources atomically hot-reload `targets` and `businesslines` without dropping in-flight sessions. Restart processes running `janitor` to pick up retention changes. Run `yanshi outbox rotate-epoch -config yanshi.yaml -yes` after PITR recovery before reopening traffic. See the [operations and verification guide](docs/operations.md) (Chinese).
 
 Custom distributions can keep this repository open-source and neutral by importing `spi/` and `server/` in an external Go module, registering custom strategies and a custom `Profile` onto `server.Registry`, and invoking `server.Main`.
 
@@ -77,10 +135,10 @@ Explore the repository directly — code, protocol definitions, and tests are th
 | `api/` | Generated Go contract types (`api/yanshi/v1`), OpenAPI 3.1 spec (`api/openapi/yanshi.v1.yaml`), and RFC 8785 JCS canonicalization helpers |
 | `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib + `api/` only; unified `spi/storage` without built-in backdoors) |
 | `server/` | Embeddable `Registry`, built-in `local` & `selfhost` profiles (`postgres`, `pg-live`, `s3`, `otlp-http`), YAML v1 loader, Fail-Closed preflight, and CLI runner |
-| `sdk/go/` | Go SDK for v1 Deciders (`DeciderHandler`, `ProposalBuilder`, optional `orchestrator.Workflow`), control-plane clients & `SimpleAgent`, guarded adapters (`adapter.NewProtectedHandler`), device nodes (`sdk/go/node`), and outbox consumers |
+| `sdk/go/` | Go SDK for v1 Deciders (`DeciderHandler`, `ProposalBuilder`, optional `orchestrator.Workflow`), `Client`, `AgentClient`, `SimpleDecider`, guarded adapters (`adapter.NewProtectedHandler`), device nodes (`sdk/go/node`), and outbox consumers |
 | `sdk/python/` | Python SDK for async v1 Deciders (`DeciderApp`, `SimpleAgent`, `ProposalBuilder`), control-plane clients, zero-dependency device nodes (`NodeClient`), guarded adapters, and outbox consumers |
 | `sdk/web/` | TypeScript SDK for browsers/Node.js v1 clients, Fetch-standard v1 Deciders (`DeciderApp`, `SimpleAgent`, `ProposalBuilder`), device nodes (`NodeAgent`), guarded adapters, and outbox consumers |
-| `examples/` | CI-guarded runnable examples: minimal Python agent, Go controlled approval workflow, TypeScript device node, and pure open-source `selfhost` Docker Compose stack |
+| `examples/` | CI-guarded runnable examples: minimal Python agent, Go controlled approval workflow, TypeScript device node, and preflight checks for the `selfhost` Docker Compose example |
 | `deploy/` | Distroless multi-stage `Dockerfile` for building the `yanshi` binary |
 
 **Recovering an outbox subscription.** Keep a separate checkpoint for each subscriber, business line, and event filter. Use [Go’s transactional store](sdk/go/outbox/checkpoint.go) or supply `OutboxRecovery` in [Python](sdk/python/src/yanshi/outbox.py) or [TypeScript](sdk/web/src/outbox.ts). Include retired accounts and previously known sessions in recovery. A missing listing alone cannot confirm deletion. Deduplicate live events by envelope ID. Complete handlers, recovery writes, and checkpoint saves before returning. Return `None` in Python or `undefined` in TypeScript. Signal failures by raising or rejecting. See the [shared recovery cases](testdata/outbox/recovery.json) for gaps, retries, and deletion.

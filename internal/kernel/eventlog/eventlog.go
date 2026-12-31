@@ -21,6 +21,9 @@ var ErrConflict error = spi.NewError("eventlog_conflict", "eventlog: append conf
 // ErrInvalidPage 表示读取不满足归属、序号或数量约束，不能发布其中任何事件。
 var ErrInvalidPage = storage.ErrInvalidPage
 
+// ErrPruned 表示批量创建事实查询遇到已裁剪的前缀，须从逻辑历史核实。
+var ErrPruned = errors.New("eventlog: pruned prefix")
+
 // ErrGone 表示会话已被删除，不能再追加新事件。
 var ErrGone = storage.ErrGone
 

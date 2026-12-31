@@ -326,7 +326,7 @@ func (w *Worker) watchSupersede(ctx context.Context, cancel context.CancelCauseF
 		if _, err := w.cfg.Store.Log.Wait(ctx, sid, after); err != nil {
 			return
 		}
-		events, err := eventlog.ReadAll(ctx, w.cfg.Store.Log, sid, after)
+		events, err := eventlog.ReadAll(ctx, w.cfg.Store.History(), sid, after)
 		if err != nil {
 			return
 		}

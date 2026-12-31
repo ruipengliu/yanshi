@@ -10,12 +10,11 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// CoreStores aggregates the canonical transactional and coordination store
-// contracts implemented by every Yanshi StorageProvider. Built-in drivers
-// (memory, postgres) and third-party drivers both expose CoreStores directly
-// without intermediate translation wrappers.
+// CoreStores retains the flat provider API. Its five group methods return
+// copies of the same store handles, without opening new connections or
+// creating independent transaction boundaries. See ValidateForRoles.
 type CoreStores struct {
-	// Required durable core ledger and coordination stores:
+	// Required for all server roles.
 	Log          EventLog
 	Waking       WakingLog
 	Queue        WorkQueue
@@ -27,11 +26,11 @@ type CoreStores struct {
 	Index        SessionIndex
 	ArtifactMeta ArtifactMetaStore
 
-	// Optional device-node, derived index, cache, and role stores:
-	Nodes        NodeDirectory         // optional; enables device node registration & discovery
-	Inbox        NodeInbox             // optional; enables durable device node invocation inbox
-	InputIndex   InputIndexStore       // optional; enables durable GET /v1/sessions/{id}/inputs
-	Interactions InteractionIndexStore // optional; enables durable interaction response indexing
+	// Optional or required by production mode and role selection.
+	Nodes        NodeDirectory         // paired with Inbox for device registration and discovery
+	Inbox        NodeInbox             // paired with Nodes for durable invocation delivery
+	InputIndex   InputIndexStore       // required in production for idempotent input submission
+	Interactions InteractionIndexStore // required in production for interaction responses
 	Snapshots    SnapshotStore         // optional projection cache; EventLog replay is used when nil
 	JanitorQueue WorkQueue             // optional; required when RoleJanitor runs in production
 	Archives     ArchiveStore          // optional; enables sealed cold log compaction & hydration

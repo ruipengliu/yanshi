@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
@@ -27,7 +26,7 @@ func (s *Service) ownsCreation(ctx context.Context, c *sessionCreation) (bool, e
 	if c.uncertainEventID == "" {
 		return c.progress == creationCommitted, nil
 	}
-	rows, err := eventlog.ReadPage(ctx, s.Store.Log, c.id, 0, 1)
+	rows, err := s.Store.ReadHistoryPage(ctx, c.id, 0, 1)
 	if err != nil || len(rows) == 0 {
 		return false, err
 	}

@@ -3,12 +3,15 @@ package kernel
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +22,35 @@ import (
 )
 
 // StatusError represents a gateway rejection without exposing the response body.
-type StatusError struct{ Status int }
+type StatusError struct {
+	Status int
+	// Code and Reason are machine-readable classifications, empty if unavailable.
+	Code   string
+	Reason string
+}
+
+// IsStatus matches a gateway code and, when nonempty, its precise reason.
+// Wrapped errors are supported. Missing codes never match.
+func IsStatus(err error, code, reason string) bool {
+	var status *StatusError
+	return code != "" && errors.As(err, &status) && status != nil && status.Code == code && (reason == "" || status.Reason == reason)
+}
+
+var classification = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+func statusError(resp *http.Response) *StatusError {
+	out := &StatusError{Status: resp.StatusCode}
+	const limit = 4096
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var body v1.ErrorResponse
+	if err == nil && len(raw) <= limit && protojson.Unmarshal(raw, &body) == nil && classification.MatchString(body.Code) {
+		out.Code = body.Code
+		if classification.MatchString(body.Reason) {
+			out.Reason = body.Reason
+		}
+	}
+	return out
+}
 
 func (e *StatusError) Error() string { return fmt.Sprintf("kernel HTTP status %d", e.Status) }
 
@@ -88,6 +119,7 @@ type TargetSummary struct {
 	Version      string   `json:"version"`
 	Default      bool     `json:"default,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	MaxRevisions uint64   `json:"max_revisions,omitempty"`
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -120,11 +152,11 @@ func (c *Client) send(req *http.Request, statuses ...int) (*http.Response, error
 		return nil, &TransportError{cause: err}
 	}
 	if !slices.Contains(statuses, resp.StatusCode) {
-		resp.Body.Close()
+		defer resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil, ErrInvalidResponse
 		}
-		return nil, &StatusError{Status: resp.StatusCode}
+		return nil, statusError(resp)
 	}
 	return resp, nil
 }
@@ -200,6 +232,29 @@ func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (s
 
 func sessionPath(sessionID string) string {
 	return "/v1/sessions/" + url.PathEscape(sessionID)
+}
+
+// NewInputID generates an opaque key. Save it before submitting and reuse it
+// only for the same session and unchanged input.
+func NewInputID() string {
+	var key [16]byte
+	rand.Read(key[:])
+	return "in_" + hex.EncodeToString(key[:])
+}
+
+// InputStatus looks up acceptance evidence through the returned watermark.
+// A miss cannot rule out a later acceptance of an in-flight request.
+func (c *Client) InputStatus(ctx context.Context, sessionID, inputID string) (*v1.InputStatusResponse, error) {
+	return c.GetInputStatus(ctx, sessionID, inputID)
+}
+
+// SubmitTextWithID submits text once with an explicit key, such as NewInputID().
+// After an ambiguous failure, query InputStatus before retrying with the same key.
+func (c *Client) SubmitTextWithID(ctx context.Context, sessionID, text, inputID string) (SubmitInputResponse, error) {
+	if inputID == "" || strings.TrimSpace(sessionID) == "" {
+		return SubmitInputResponse{}, ErrInvalidRequest
+	}
+	return c.SubmitInput(ctx, sessionID, SubmitInputRequest{Text: text, InputID: inputID})
 }
 
 // SubmitText sends one unkeyed text input. Use SubmitInput to bind retries.

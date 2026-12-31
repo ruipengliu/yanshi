@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/spi/storage"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestSealedArchivePruneHydrateCorruptAndPurge(t *testing.T) {
@@ -139,5 +141,55 @@ func TestSealedArchivePruneHydrateCorruptAndPurge(t *testing.T) {
 	}
 	if _, _, err := store.ArchiveSession(ctx, sid, 8); !errors.Is(err, storage.ErrGone) && !errors.Is(err, session.ErrArchiveCorrupt) {
 		t.Fatalf("archive on tombstoned session = %v, want ErrGone/ErrArchiveCorrupt", err)
+	}
+}
+
+type lostArchiveReply struct{ storage.ArchiveStore }
+
+func (l lostArchiveReply) CommitArchiveAndPrune(ctx context.Context, m storage.ArchiveManifest, snap *v1.SessionSnapshot) error {
+	if err := l.ArchiveStore.CommitArchiveAndPrune(ctx, m, snap); err != nil {
+		return err
+	}
+	return context.DeadlineExceeded
+}
+
+func TestArchiveLostCommitReply(t *testing.T) {
+	ctx := t.Context()
+	log := memlog.NewWithStores(lifecycle.NewMemDeletions(), nil)
+	blobs := artifact.NewMemBlobs()
+	store := session.Store{Log: log, Archives: lostArchiveReply{log}, Blobs: blobs, Clock: clock.Real{}, IDs: ids.Sequential("ev")}
+	const sid = "lost-reply"
+	if err := store.Commit(ctx, &session.State{SessionID: sid},
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "t", Version: "1"}}}},
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "effect", AdapterId: "adapter", CapabilityId: "capability", CapabilityVersion: "1", ProjectionSha256: "projection"}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.ArchiveSession(ctx, sid, 2); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lost reply: %v", err)
+	}
+	m, changed, err := store.ArchiveSession(ctx, sid, 2)
+	if err != nil || changed || m.BlobKey == session.ArchiveBlobKey(sid, 2) {
+		t.Fatal("unsafe archive retry")
+	}
+	if rows, err := store.ReadHistoryPage(ctx, sid, 0, 0); err != nil || len(rows) != 2 {
+		t.Fatalf("lost committed segment: %v", err)
+	}
+	rc, err := blobs.Get(ctx, m.BlobKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	raw, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seg := new(v1.SealedArchiveSegment)
+	if err := proto.Unmarshal(raw, seg); err != nil {
+		t.Fatal(err)
+	}
+	ds := seg.GetEffectDisclosures()
+	if len(ds) != 1 || ds[0].GetCapabilityId() != "capability" || ds[0].GetProjectionSha256() != "projection" {
+		t.Fatal("invalid disclosure digest")
 	}
 }

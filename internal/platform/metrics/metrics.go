@@ -13,7 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// Registry 是进程内全部指标的注册表；serve 在内部监听地址上通过 Handler 暴露它。
+// Registry 是进程内全部指标的注册表；导出器通过 Handler 读取，是否暴露 HTTP 端点由导出器决定。
 var Registry = prometheus.NewRegistry()
 
 func init() {

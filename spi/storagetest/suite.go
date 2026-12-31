@@ -1,6 +1,6 @@
 // Package storagetest exports the official Yanshi StorageProvider conformance
 // test suite. Any third-party or company-cloud database driver (MySQL, TiDB,
-// OceanBase, distributed KV, etc.) can validate all kernel consistency
+// OceanBase, distributed KV, etc.) can exercise storage consistency
 // invariants with a single test call:
 //
 //	func TestMyDriverConformance(t *testing.T) {
@@ -11,7 +11,7 @@
 //   - EventLog monotonic seq & optimistic concurrency conflict rejection
 //   - WakingLog atomic append+enqueue and admission bounds
 //   - WorkQueue priority ordering, lease mutual exclusion, expiry takeover, park/release/remove
-//   - Single-session ExecutionTx serialization & atomic rollback on failure
+//   - RunSessionTx serialization and rollback of effects, log, outbox and wakeups
 //   - Effects & ProposalReceipts persistence and cleanup
 //   - Deletion tombstones blocking dirty writes (EventLogTombstone.tla)
 //   - Outbox visibility, watermark cursor pagination, and epoch rotation (OutboxWatermark.tla)
@@ -57,6 +57,7 @@ func Run(t *testing.T, factory Factory) {
 	t.Helper()
 	t.Run("EventLogMonotonicAndConflict", func(t *testing.T) { testEventLog(t, factory) })
 	t.Run("WakingLogAtomicAppendAndAdmission", func(t *testing.T) { testWakingLog(t, factory) })
+	t.Run("SessionTxWakeRollback", func(t *testing.T) { testSessionTxWakeRollback(t, factory) })
 	t.Run("WorkQueueLeasesPriorityAndExpiry", func(t *testing.T) { testWorkQueue(t, factory) })
 	t.Run("SessionTxAtomicityAndRollback", func(t *testing.T) { testSessionTx(t, factory) })
 	t.Run("EffectsAndProposalReceipts", func(t *testing.T) { testEffectsAndProposals(t, factory) })
@@ -119,6 +120,9 @@ func openHarness(t *testing.T, factory Factory) (Harness, storage.CoreStores) {
 	}
 	t.Cleanup(func() { _ = h.Backend.Close() })
 	core := h.Backend.CoreStores()
+	if err := core.ValidateForRoles(false, nil); err != nil {
+		t.Fatalf("storagetest: %v", err)
+	}
 	return h, core
 }
 
@@ -224,6 +228,53 @@ func testWakingLog(t *testing.T, factory Factory) {
 	lease, err := core.Queue.Claim(ctx, "w1", time.Minute, storage.WorkPool{BusinessLines: []string{"bl"}})
 	if err != nil || lease.SessionID != sid1 {
 		t.Fatalf("Claim = (%+v, %v), want %s", lease, err, sid1)
+	}
+}
+
+func testSessionTxWakeRollback(t *testing.T, factory Factory) {
+	h, core := openHarness(t, factory)
+	ctx := t.Context()
+	ledger, coord, delivery := core.Ledger(), core.Coordination(), core.Delivery()
+	sid := h.sessionID("wake_rollback")
+	scope := storage.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u"}
+	wake := storage.Wake{Class: storage.WorkClass{BusinessLine: "bl", Priority: storage.PriorityInteractive}}
+	env := storage.OutboxEnvelope{EnvelopeID: outboxID(sid, 1, "execution_completed"), SessionID: sid, Seq: 1, Kind: "execution_completed", BusinessLine: "bl", EndUser: "u"}
+	abort := errors.New("abort session transaction")
+	run := func(result error) error {
+		return ledger.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
+			if err := tx.Validate(core.Interactions != nil); err != nil {
+				return err
+			}
+			if _, err := tx.Waking.AppendAndEnqueue(txCtx, scope, 0, wake, []storage.OutboxEnvelope{env}, sessionCreatedEvent("bl", "u")); err != nil {
+				return err
+			}
+			return result
+		})
+	}
+	if err := run(abort); !errors.Is(err, abort) {
+		t.Fatalf("abort = %v", err)
+	}
+	check := func(want int) {
+		t.Helper()
+		events, err := ledger.Log.Read(ctx, sid, 0, 0)
+		if err != nil || len(events) != want {
+			t.Fatalf("log count = %d, want %d, err = %v", len(events), want, err)
+		}
+		rows, err := delivery.Outbox.List(ctx, "bl")
+		if err != nil || len(rows) != want {
+			t.Fatalf("outbox count = %d, want %d, err = %v", len(rows), want, err)
+		}
+	}
+	check(0)
+	if _, err := coord.Queue.Claim(ctx, "worker", time.Minute, storage.WorkPool{}); !errors.Is(err, storage.ErrEmpty) {
+		t.Fatalf("wake survived rollback: %v", err)
+	}
+	if err := run(nil); err != nil {
+		t.Fatalf("retry = %v", err)
+	}
+	check(1)
+	if lease, err := coord.Queue.Claim(ctx, "worker", time.Minute, storage.WorkPool{}); err != nil || lease == nil || lease.SessionID != sid {
+		t.Fatalf("missing committed wake: %v", err)
 	}
 }
 
@@ -352,6 +403,9 @@ func testSessionTx(t *testing.T, factory Factory) {
 
 	// 1. Atomic rollback: update effect then fail append with stale seq=0.
 	err := core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
+		if err := tx.Validate(core.Interactions != nil); err != nil {
+			return err
+		}
 		if _, err := tx.Effects.Update(txCtx, key, func(e *storage.Effect, _ storage.PutEffectReceipt) error {
 			e.DispatchStage = storage.EffectDispatchStarted
 			e.DeliveryNo = 1
@@ -377,6 +431,9 @@ func testSessionTx(t *testing.T, factory Factory) {
 
 	// 2. Atomic commit succeeds on matching seq=1.
 	err = core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
+		if err := tx.Validate(core.Interactions != nil); err != nil {
+			return err
+		}
 		if _, err := tx.Effects.Update(txCtx, key, func(e *storage.Effect, _ storage.PutEffectReceipt) error {
 			e.DispatchStage = storage.EffectDispatchStarted
 			e.DeliveryNo = 1

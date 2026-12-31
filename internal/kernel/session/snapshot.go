@@ -64,7 +64,7 @@ func fromTS(t *timestamppb.Timestamp) time.Time {
 	return t.AsTime()
 }
 
-// Snapshot 返回纯 v2 投影快照。非提交边界返回 nil。
+// Snapshot 返回投影快照。非提交边界返回 nil。
 func (s *State) Snapshot() *v1.SessionSnapshot {
 	if s.pendingSchedule != nil {
 		return nil
@@ -151,7 +151,7 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	return snap
 }
 
-// FromSnapshot 由纯 v2 快照恢复投影；版本超出兼容窗口时返回错误，调用方退回完整回放。
+// FromSnapshot 由快照恢复投影；版本超出兼容窗口时返回错误，调用方退回完整回放。
 func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 	return fromSnapshotInRange(snap, MinCompatibleProjectionVersion, ProjectionVersion)
 }

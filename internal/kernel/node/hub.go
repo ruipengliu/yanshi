@@ -120,6 +120,9 @@ func (h *Hub) Connect(ctx context.Context, hello *v1.Hello) (*Conn, error) {
 			return nil, fmt.Errorf("hello: capabilities[%d].risk must be RISK_LOW or RISK_HIGH, got %d", i, risk)
 		}
 	}
+	if h.Dir == nil {
+		return nil, errors.New("node: device registration unavailable")
+	}
 	var selection *v1.DispatchSelection
 	if f := hello.GetDispatchFeatures(); slices.Contains(f.GetSupportedVersions(), 1) && f.ApprovalProof && f.ExecutionProof && f.OnlineExecutionCheck {
 		selection = &v1.DispatchSelection{Version: 1, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}

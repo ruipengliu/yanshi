@@ -1,0 +1,68 @@
+{
+  "session": {
+    "session_id": "s1",
+    "seq": "9007199254740993",
+    "business_line": "demo",
+    "end_user": "fixture",
+    "target": {"target_id": "bot", "version": "1"},
+    "executions": [
+      {
+        "exec_id": "e1",
+        "status": "running",
+        "state_rev": "9007199254740992",
+        "exec_epoch": "18446744073709551615",
+        "active": true,
+        "waiting": {"kind": "approval", "effect_id": "a", "deadline": "2030-01-01T00:00:00Z"},
+        "waiting_all": [
+          {"kind": "approval", "effect_id": "a", "deadline": "2030-01-01T00:00:00Z"},
+          {"kind": "approval", "effect_id": "b", "deadline": "2030-01-02T00:00:00Z"}
+        ]
+      }
+    ],
+    "closed": false,
+    "parent": null
+  },
+  "events": {
+    "events": [{"sessionId": "s1", "seq": "9007199254740993"}],
+    "next_after": "9007199254740993",
+    "superseded_execs": ["e0", "e2"]
+  },
+  "audit": {"events": [], "next_after": 9007199254740991, "audit_through": "18446744073709551615"},
+  "targets": {
+    "targets": [
+      {"business_line": "demo", "id": "bot", "version": "1", "max_revisions": "18446744073709551615"}
+    ]
+  },
+  "miss": {"found": false, "as_of_seq": "9007199254740993"},
+  "hit": {
+    "found": true,
+    "as_of_seq": "9007199254740993",
+    "input_id": "i1",
+    "exec_id": "e1",
+    "event_id": "ev1",
+    "accepted_seq": "9007199254740992",
+    "acceptance_kind": "steered",
+    "exec_status": "running",
+    "exec_epoch": "18446744073709551615",
+    "calls": {
+      "writes_without_result": 1,
+      "writes_with_error": 0,
+      "writes_backgrounded": 0,
+      "resumes_with_pending_writes": 0
+    },
+    "since_acceptance": {
+      "attempts_without_prior_suspend": 2,
+      "calls": {
+        "writes_without_result": 0,
+        "writes_with_error": 0,
+        "writes_backgrounded": 0,
+        "resumes_with_pending_writes": 0
+      }
+    }
+  },
+  "error": {
+    "error": "Message text may change",
+    "code": "conflict",
+    "reason": "input_accepted_more_than_once"
+  }
+}

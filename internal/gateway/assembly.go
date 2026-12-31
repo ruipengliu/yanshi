@@ -48,7 +48,7 @@ type Runtime struct {
 // New 在纯 L0 wiring.Kernel 之上装配网关运行面。
 func New(k *wiring.Kernel, opts Options) *Runtime {
 	kopts := k.Options()
-	feeds := &feed.Hub{Log: k.Stores.Log, Tracer: kopts.Observability.Tracer}
+	feeds := &feed.Hub{Log: k.Store.History(), Tracer: kopts.Observability.Tracer}
 
 	ch := &channel.Handler{
 		Service:      k.Service,

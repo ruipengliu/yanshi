@@ -191,7 +191,7 @@ func testResolver(t *testing.T, catalog TrustedAdapterCatalog) (*Resolver, *sess
 	st := &session.State{SessionID: "s", Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user"}, Target: &v1.TargetRef{TargetId: "assistant", Version: "1"}}
 	r := &Resolver{Clock: clk, Catalog: &capability.Catalog{Local: capability.NewRegistry(capability.ClockNow(clk))},
 		AdapterCatalog: catalog, Targets: targetLookup{targets}, TargetRegistry: targets}
-	svc := &service.Service{CapabilityScope: r.CapabilityScope}
+	svc := &service.Service{AuthorityDependencies: service.AuthorityDependencies{CapabilityScope: r.CapabilityScope}}
 	r.CurrentScope = svc.CurrentCapabilityScope
 	return r, st, &v1.EffectIntent{IntentId: "intent", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "book", CapabilityVersion: "v1", Recipient: "travel-agent", Resource: "tickets", ParamsJson: []byte(`{"amount":1}`)}
 }

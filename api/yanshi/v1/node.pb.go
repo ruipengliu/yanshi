@@ -1804,6 +1804,9 @@ type RespondInteraction struct {
 	InteractionId string                 `protobuf:"bytes,2,opt,name=interaction_id,json=interactionId,proto3" json:"interaction_id,omitempty"`
 	ResponseId    string                 `protobuf:"bytes,3,opt,name=response_id,json=responseId,proto3" json:"response_id,omitempty"`
 	PayloadJson   []byte                 `protobuf:"bytes,4,opt,name=payload_json,json=payloadJson,proto3" json:"payload_json,omitempty"`
+	// 旧客户端未传版本时仅兼容首版交互。
+	Version       uint64   `protobuf:"varint,5,opt,name=version,proto3" json:"version,omitempty"`
+	DataLabels    []string `protobuf:"bytes,6,rep,name=data_labels,json=dataLabels,proto3" json:"data_labels,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1862,6 +1865,20 @@ func (x *RespondInteraction) GetResponseId() string {
 func (x *RespondInteraction) GetPayloadJson() []byte {
 	if x != nil {
 		return x.PayloadJson
+	}
+	return nil
+}
+
+func (x *RespondInteraction) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *RespondInteraction) GetDataLabels() []string {
+	if x != nil {
+		return x.DataLabels
 	}
 	return nil
 }
@@ -2688,14 +2705,17 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"\fCloseSession\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"\x9e\x01\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"\xd9\x01\n" +
 	"\x12RespondInteraction\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12%\n" +
 	"\x0einteraction_id\x18\x02 \x01(\tR\rinteractionId\x12\x1f\n" +
 	"\vresponse_id\x18\x03 \x01(\tR\n" +
 	"responseId\x12!\n" +
-	"\fpayload_json\x18\x04 \x01(\fR\vpayloadJson\"J\n" +
+	"\fpayload_json\x18\x04 \x01(\fR\vpayloadJson\x12\x18\n" +
+	"\aversion\x18\x05 \x01(\x04R\aversion\x12\x1f\n" +
+	"\vdata_labels\x18\x06 \x03(\tR\n" +
+	"dataLabels\"J\n" +
 	"\fCancelEffect\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +

@@ -243,7 +243,7 @@ func (row *eventRow) decode(sessionID string, expected uint64) (*v1.Event, error
 		return nil, fmt.Errorf("%w: got %d, want %d", ErrUnsupportedEventSchema, row.schema.Int16, eventSchemaVersion)
 	}
 	if !row.seq.Valid || row.seq.Int64 <= 0 || uint64(row.seq.Int64) != expected {
-		return nil, errors.New("pglog: non-contiguous event rows")
+		return nil, fmt.Errorf("pglog: non-contiguous event rows: %w", eventlog.ErrInvalidPage)
 	}
 	e := &v1.Event{}
 	if err := (proto.UnmarshalOptions{NoLazyDecoding: true}).Unmarshal(row.data, e); err != nil {
@@ -315,6 +315,9 @@ func (l *Log) ReadCreations(ctx context.Context, ids []string) ([]*v1.Event, err
 		}
 		if !row.seq.Valid {
 			return nil, nil
+		}
+		if row.seq.Int64 > 1 {
+			return nil, eventlog.ErrPruned
 		}
 		return row.decode(sid, 1)
 	})

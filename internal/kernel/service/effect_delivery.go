@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
@@ -140,16 +141,9 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 		if err != nil {
 			return session.Decision{}, err
 		}
-		if sent.DeliveryNo < 0 || sent.DispatchEpoch < 0 {
-			return session.Decision{}, effect.ErrInvalid
-		}
-		event := &v1.Event{
-			Envelope: executionEnvelope(st, st.Executions.Get(sent.ExecID)),
-			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-				EffectId: sent.EffectID, AdapterId: sent.AdapterID, CapabilityVersion: sent.CapabilityVersion,
-				DeliveryNo: uint64(sent.DeliveryNo), DispatchEpoch: uint64(sent.DispatchEpoch),
-				ParamsSha256: sent.ParamsSHA256, ApprovalProofId: sent.ApprovalProofID, Recipient: sent.Recipient,
-			}},
+		event, err := dispatchEvent(transition.ExecutionEnvelope(st, st.Executions.Get(sent.ExecID)), sent)
+		if err != nil {
+			return session.Decision{}, err
 		}
 		return session.Decision{Events: []*v1.Event{event}}, nil
 	})
@@ -196,6 +190,48 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 	return nil, errors.Join(callErr, recErr)
 }
 
+// StartEffectRetry 与首投使用同一个提交边界。投递号记录已获准的尝试，不证明远端收到了请求。
+func (s *Service) StartEffectRetry(ctx context.Context, key effect.Key, d effect.Dispatch) (effect.Effect, error) {
+	if d.Claim <= 0 {
+		return effect.Effect{}, effect.ErrClaimLost
+	}
+	var sent effect.Effect
+	err := s.updateExecution(ctx, key.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		if !st.EffectStates.Get(key.EffectID).Dispatched {
+			return session.Decision{}, ErrConflict
+		}
+		row, err := stores.Effects.MarkDispatchStarted(ctx, key, d)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		exec := st.Executions.Get(row.ExecID)
+		if !executionSourceRunOpen(st, exec) || row.DeliveryNo < 2 || row.DispatchEpoch <= 0 {
+			return session.Decision{}, ErrConflict
+		}
+		sent = row
+		event, err := dispatchEvent(transition.ExecutionEnvelope(st, exec), row)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		return session.Decision{Events: []*v1.Event{event}}, nil
+	})
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	return sent, nil
+}
+
+func dispatchEvent(env *v1.EventEnvelope, row effect.Effect) (*v1.Event, error) {
+	if row.DeliveryNo <= 0 || row.DispatchEpoch <= 0 {
+		return nil, effect.ErrInvalid
+	}
+	return &v1.Event{Envelope: env, Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
+		DeliveryNo: uint64(row.DeliveryNo), DispatchEpoch: uint64(row.DispatchEpoch), ParamsSha256: row.ParamsSHA256,
+		ProjectionSha256: row.ProjectionSHA256, ApprovalProofId: row.ApprovalProofID, Recipient: row.Recipient,
+	}}}, nil
+}
+
 // CancelEffect 先提交取消事实，只有确认未派发才能释放占用。重复请求继续补做对账。
 func (s *Service) CancelEffect(ctx context.Context, sid, effectID string) error {
 	if _, err := s.Load(ctx, sid); err != nil {
@@ -205,7 +241,7 @@ func (s *Service) CancelEffect(ctx context.Context, sid, effectID string) error 
 }
 
 func (s *Service) cancelExecutionEffects(ctx context.Context, st *session.State, execID, reason string) error {
-	if st == nil || st.Closed != nil || s.Effects == nil || s.ExecutionTransaction == nil {
+	if st == nil || st.Closed != nil || !s.canWriteEffects() {
 		return nil
 	}
 	exec := st.Executions.Get(execID)
@@ -306,7 +342,7 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		if isReplay {
 			return session.Decision{}, nil
 		}
-		env := executionEnvelope(st, exec)
+		env := transition.ExecutionEnvelope(st, exec)
 		events := []*v1.Event{{
 			Envelope: env,
 			Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effectID, Reason: reason}},

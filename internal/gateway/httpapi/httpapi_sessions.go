@@ -227,14 +227,10 @@ func (s *Server) close(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Reason string `json:"reason"`
-	}
-	if r.ContentLength > 0 {
-		if err := decode(r, &req); err != nil {
-			s.fail(w, err)
-			return
-		}
+	var req v1.CloseSessionRequest
+	if err := decode(r, &req); err != nil {
+		s.fail(w, err)
+		return
 	}
 	if err := s.Service.Close(r.Context(), st.SessionID, actor(principal(r)), req.Reason); err != nil {
 		s.fail(w, err)

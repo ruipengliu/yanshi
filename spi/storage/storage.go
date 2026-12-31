@@ -1,13 +1,10 @@
 // Package storage defines the single public storage algebra for Yanshi.
 //
-// Both built-in reference backends (memory, postgres) and third-party database
-// drivers implement Provider and Backend directly against these primitives;
-// internal/kernel/* consumes them via zero-cost Go type aliases without
-// intermediate translation bridges.
-//
-// External drivers can validate all kernel consistency invariants (single-session
-// transactions, event ordering, workqueue leases, deletion tombstones, and outbox
-// epoch rotation) via spi/storagetest.Run.
+// Built-in and third-party backends expose the same CoreStores. Ledger,
+// Coordination, Projection, History and Delivery are views of one backend.
+// Group boundaries do not split a transaction. Use CoreStores.ValidateForRoles
+// for structural checks and spi/storagetest.Run to exercise consistency,
+// including atomic wakeups, rollback, tombstones and outbox visibility.
 package storage
 
 import (

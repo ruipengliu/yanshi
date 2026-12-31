@@ -1,24 +1,32 @@
-# Example 04: Pure Open-Source Self-Hosted Production Stack
+# Example 04 · Self-hosted Compose wiring
 
-Deploys a multi-instance Yanshi cluster using only open-source built-in providers (`profile: selfhost`):
+This example uses the production `selfhost` profile. It requires an existing Decider, signing keys and tenant configuration. The single-host demo uses plaintext PostgreSQL and plaintext upstreams inside the Compose network. Protect those links before deploying across hosts. Replace the demo credentials and pin image versions for deployments.
 
-- **Storage**: PostgreSQL 16 (`postgres`)
-- **Cross-instance Live Streaming**: PostgreSQL `LISTEN/NOTIFY` (`pg-live`)
-- **Artifact & Cold Archive Blobs**: S3-compatible object storage via pure-stdlib SigV4 (`s3`)
-- **Distributed Tracing**: Zero-PII OTLP/HTTP JSON exporter (`otlp-http`)
+## Prepare the workspace
 
-## Quick Start
+Work inside this directory. Set `YANSHI_PG_PASSWORD`, `YANSHI_S3_ACCESS_KEY_ID` and `YANSHI_S3_SECRET_ACCESS_KEY` in your deployment environment. The two Yanshi processes use the same PostgreSQL password via `PGPASSWORD`.
 
-```bash
-# 1. Generate a fresh selfhost config (or customize yanshi.selfhost.yaml)
-yanshi init -profile selfhost
+- Mount your JWT business-line definitions under `businesslines/`, targets pointing to the reachable Decider under `targets/`, and domain signing keys under `keys/{step,approval,execution}/`. Use `yanshi init -profile selfhost -dir /path/to/new/workspace` to inspect the template. Supply your own keys.
+- Provide a TLS certificate for both Compose aliases `minio-tls` and `jaeger-tls`. For local testing with OpenSSL 3, create a short-lived self-signed certificate in a new directory.
 
-# 2. Bring up PostgreSQL, MinIO, Jaeger, Gateway, and Worker/Janitor
-docker compose -f examples/04-selfhost-compose/docker-compose.selfhost.yaml up -d
+```sh
+mkdir -m 700 tls
+openssl req -x509 -newkey rsa:3072 -nodes -days 7 -subj /CN=minio-tls \
+  -addext 'subjectAltName=DNS:minio-tls,DNS:jaeger-tls' \
+  -keyout tls/tls.key -out tls/tls.crt
+export COMPOSE_FILE=docker-compose.selfhost.yaml
+docker compose up -d --wait postgres minio jaeger telemetry-storage-tls
 ```
 
-## Verify Config Preflight (CI-guarded)
+Create the private bucket `yanshi-artifacts` through the MinIO console at `http://127.0.0.1:9001`. The TLS proxy preserves the signed S3 Host header and forwards OTLP traces to Jaeger. Run migrations before starting the gateway and worker.
 
-```bash
-go test -race -v ./examples/04-selfhost-compose/...
+```sh
+docker compose run --rm yanshi-gateway migrate -config /etc/yanshi/yanshi.selfhost.yaml
+docker compose up -d yanshi-gateway yanshi-worker
 ```
+
+The worker also runs reconciliation and, in this example, the Janitor role. Jaeger's UI is available at `http://127.0.0.1:16686`.
+
+## Verify configuration
+
+Run `docker compose config --quiet` with the above `COMPOSE_FILE` and `go test -race -v .` in this directory. These checks cover Compose syntax, endpoint wiring and production preflight. They do not start the deployment or validate your keys.

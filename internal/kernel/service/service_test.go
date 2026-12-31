@@ -60,9 +60,9 @@ func TestInputPolicy(t *testing.T) {
 	svc := &service.Service{
 		Store:   store,
 		Targets: serviceTargets(t, "a"),
-		Policy: &policy.Evaluator{External: preparePolicy(func(spipolicy.Request) spipolicy.Decision {
+		AuthorityDependencies: service.AuthorityDependencies{Policy: &policy.Evaluator{External: preparePolicy(func(spipolicy.Request) spipolicy.Decision {
 			return spipolicy.Decision{Allow: allow}
-		})},
+		})}},
 	}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	head := func() uint64 { st, _ := svc.Load(ctx, sid); return st.Seq }

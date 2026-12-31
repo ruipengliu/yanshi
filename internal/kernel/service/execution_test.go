@@ -63,13 +63,16 @@ func executionService(t *testing.T) (*service.Service, string, *executionWake) {
 	ledger, receipts, tx := effect.NewMemWithTx(clk, deletions)
 	store := &session.Store{Log: log, IDs: gen, Clock: clk, Waking: wake, Outbox: notifications, Deletions: deletions}
 	s := &service.Service{
-		Store: store, Effects: ledger, ProposalReceipts: receipts, Deletions: deletions,
-		EffectApproval: effect.Approval{Clock: clk, IDs: gen},
-		// 复用内存事务的单会话限制与账本回滚。完整装配另验证日志及队列原子性。
-		ExecutionTransaction: func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
-			return tx.Run(ctx, scope.SessionID, func(ctx context.Context) error {
-				return f(ctx, service.ExecutionStores{Store: store, Proposals: receipts, Effects: ledger})
-			})
+		Store: store, Deletions: deletions,
+		AuthorityDependencies: service.AuthorityDependencies{EffectApproval: effect.Approval{Clock: clk, IDs: gen}},
+		ExecutionDependencies: service.ExecutionDependencies{
+			Effects: ledger, ProposalReceipts: receipts,
+			// 复用内存事务的单会话限制与账本回滚。完整装配另验证日志及队列原子性。
+			ExecutionTransaction: func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+				return tx.Run(ctx, scope.SessionID, func(ctx context.Context) error {
+					return f(ctx, service.ExecutionStores{Store: store, Proposals: receipts, Effects: ledger})
+				})
+			},
 		},
 	}
 	st := &session.State{SessionID: sid}

@@ -519,6 +519,7 @@ func (g *goldenPath) reconciler(p goldenPayment, holdRetry func(context.Context)
 			}
 			return g.svc.EffectApproval.VerifyDispatch(ctx, g.svc.KernelKeys, p.proof.Token, p.command)
 		},
+		StartRetry:     g.svc.StartEffectRetry,
 		RecordEvidence: g.svc.RecordEffectEvidence,
 		OnOutcome: func(ctx context.Context, row effect.Effect, closed bool) {
 			switch row.OutcomeKnowledge {

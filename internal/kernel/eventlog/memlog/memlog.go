@@ -222,7 +222,7 @@ func (l *Log) Delete(ctx context.Context, sessionID string) error {
 	if err := l.interactions.DeleteSession(ctx, sessionID); err != nil {
 		return err
 	}
-	delete(l.archives, sessionID)
+	// 清单保留到 PurgeArchive 成功删除冷对象，供清扫失败后重试。
 	if s := l.sessions[sessionID]; s != nil {
 		close(s.changed) // 唤醒等待者，使其重新检查
 		delete(l.sessions, sessionID)

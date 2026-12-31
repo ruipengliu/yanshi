@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/schedule"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 const nodeEffectCallPrefix = "effcall:"
@@ -41,7 +42,7 @@ func ParseNodeEffectCallID(callID string) (sessionID, effectID string, ok bool) 
 // RecordUnknownEffectOutcome 在对账器确认外部效果结局未知且会话仍未关闭时，将 OUTCOME_KNOWLEDGE_UNKNOWN
 // 写入会话事件流并唤醒正在等待该效果的 Execution。
 func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Effect) error {
-	if s == nil || s.Store == nil || s.Effects == nil || s.ExecutionTransaction == nil {
+	if !s.canWriteEffects() {
 		return ErrExecutionConfiguration
 	}
 	if err := s.checkExecutionDeletion(ctx, row.SessionID); err != nil {
@@ -68,7 +69,7 @@ func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Eff
 		}
 		return session.Decision{
 			Events: []*v1.Event{{
-				Envelope: executionEnvelope(st, st.Executions.Get(row.ExecID)),
+				Envelope: transition.ExecutionEnvelope(st, st.Executions.Get(row.ExecID)),
 				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId:          row.EffectID,
 					FactId:            factID,

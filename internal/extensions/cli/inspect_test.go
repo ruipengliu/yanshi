@@ -12,6 +12,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 )
 
 func TestInspectReportIsZeroPIIAndCapturesCausalTree(t *testing.T) {
@@ -120,7 +121,16 @@ func TestInspectReportIsZeroPIIAndCapturesCausalTree(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, output := range []string{textBuf.String(), string(jsonBytes)} {
+	var compact bytes.Buffer
+	if err := cli.RenderInspect(&compact, report); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"unverified", "Execution ", "Input accepted  seq=2", "Approval requested  seq=5", "Approval approved  seq=6", "Dispatch #1  epoch=1  seq=7", "Receipt sha256:abcdef123456  UNKNOWN", "Outcome UNKNOWN", "Output delivered  seq=10"} {
+		if !strings.Contains(compact.String(), want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	for _, output := range []string{textBuf.String(), string(jsonBytes), compact.String()} {
 		for _, secret := range []string{secretUserInput, secretApprovalMsg, secretOutputText, secretEndUser} {
 			if strings.Contains(output, secret) {
 				t.Fatalf("PII leaked into inspect output: found %q in:\n%s", secret, output)
@@ -129,16 +139,35 @@ func TestInspectReportIsZeroPIIAndCapturesCausalTree(t *testing.T) {
 	}
 
 	rendered := textBuf.String()
+	id := feed.AuditID
 	for _, want := range []string{
-		"session ses_demo bl=acme target=assistant@v1 seq=1..10 events=10",
-		"exec exec_1 [done] epoch=1 rev=2 seq=2..10",
-		"proposal prop_1 seq=4 rev=1 consumed=3 control=WAIT_EFFECTS",
-		"effect eff_pay adapter=http outcome=UNKNOWN deliveries=1 epoch=1 approval=approved evidence=sha256:abcdef123456",
-		"proposal prop_2 seq=9 rev=2 consumed=8 control=DONE",
-		"effect eff_out adapter=output outcome=SUCCEEDED",
+		"session " + id("ses_demo") + " bl=" + id("acme") + " target=" + id("assistant") + "@" + id("v1") + " seq=1..10 events=10",
+		"exec " + id("exec_1") + " [done] epoch=1 rev=2 seq=2..10",
+		"proposal " + id("prop_1") + " seq=4 rev=1 consumed=3 control=WAIT_EFFECTS",
+		"effect " + id("eff_pay") + " adapter=" + id("http") + " outcome=UNKNOWN deliveries=1 epoch=1 approval=approved evidence=sha256:abcdef123456",
+		"proposal " + id("prop_2") + " seq=9 rev=2 consumed=8 control=DONE",
+		"effect " + id("eff_out") + " adapter=output outcome=SUCCEEDED",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("rendered report missing %q:\n%s", want, rendered)
 		}
+	}
+}
+
+func TestInspectRejectsFreeText(t *testing.T) {
+	const private = "client-controlled-secret"
+	report := cli.BuildSessionReport([]*v1.Event{
+		{SessionId: private, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: private, ProposalId: private, FailureCode: private, EffectIds: []string{private}}}},
+		{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{EffectId: private, Reason: private}}},
+		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: private, EvidenceSha256: private}}},
+		{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{Reason: private}}},
+	})
+	var text bytes.Buffer
+	if err := cli.RenderSessionReport(&text, report); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(report)
+	if err != nil || !report.Closed || report.EvidenceScope != "unverified" || strings.Contains(text.String()+string(raw), private) {
+		t.Fatal("unsafe offline report")
 	}
 }

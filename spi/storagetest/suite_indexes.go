@@ -11,9 +11,6 @@ import (
 
 func testSessionIndex(t *testing.T, factory Factory) {
 	h, core := openHarness(t, factory)
-	if core.Index == nil {
-		t.Fatal("storagetest: CoreStores.Index is required")
-	}
 	ctx := t.Context()
 	now := h.now()
 	sid1 := h.sessionID("idx1")
@@ -86,9 +83,6 @@ func testSessionIndex(t *testing.T, factory Factory) {
 
 func testArtifactMeta(t *testing.T, factory Factory) {
 	h, core := openHarness(t, factory)
-	if core.ArtifactMeta == nil {
-		t.Fatal("storagetest: CoreStores.ArtifactMeta is required")
-	}
 	ctx := t.Context()
 	now := h.now()
 	sid := h.sessionID("art")

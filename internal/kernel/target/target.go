@@ -40,7 +40,7 @@ func Label(ref Ref) string {
 	return ref.ID + "@" + ref.Version
 }
 
-// DeciderEndpoint 描述 v2 决策服务（入口 A/B/C）的网络端点与重试/防抖约束。
+// DeciderEndpoint 描述决策服务（入口 A/B/C）的网络端点与重试/防抖约束。
 type DeciderEndpoint struct {
 	URL               string            `yaml:"url"`
 	NegotiatePath     string            `yaml:"negotiate_path,omitempty"`

@@ -313,6 +313,7 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 			}
 			return k.Service.AuthorizeEffectDispatch(ctx, e)
 		},
+		StartRetry:     k.Service.StartEffectRetry,
 		RecordEvidence: k.Service.RecordEffectEvidence,
 		FinishUnknown:  k.Service.FinishUnknownEffect,
 		SessionStatus:  k.Service.EffectSessionStatus,

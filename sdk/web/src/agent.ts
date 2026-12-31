@@ -32,7 +32,7 @@ export class SimpleAgent {
       decide: async (ctx, draft) => {
         const text = latestUserText(ctx);
         const reply = await handler(text, draft, ctx);
-        const intent = await outputIntent("out-1", "user", reply);
+        const intent = await outputIntent("out-1", "end_user", reply);
         return new ProposalBuilder(ctx).addIntent(intent).done();
       },
     });

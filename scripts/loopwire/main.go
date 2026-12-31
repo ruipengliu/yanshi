@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	"github.com/ruipengliu/yanshi/api/controljson"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -31,6 +32,10 @@ type schema struct {
 
 func generate() []byte {
 	s := schema{make(map[string]string), make(map[string]string), make(map[string]string)}
+	control := v1.File_yanshi_v1_control_proto.Messages()
+	for i := range control.Len() {
+		s.message(control.Get(i))
+	}
 	s.message((&v1.NegotiateRequest{}).ProtoReflect().Descriptor())
 	s.message((&v1.DecideRequest{}).ProtoReflect().Descriptor())
 	s.message((&v1.DecideStreamLine{}).ProtoReflect().Descriptor())
@@ -63,7 +68,36 @@ func generate() []byte {
 		fmt.Fprintf(&buf, "    %q: {%s},\n", name, s.enums[name])
 	}
 	buf.WriteString("}\n")
+	writeControlFields(&buf, control)
 	return buf.Bytes()
+}
+
+// HTTP 兼容字段保留 Python 客户端原有的整数类型。命中与未命中的必填字段也从同一张表导出。
+func writeControlFields(buf *bytes.Buffer, messages protoreflect.MessageDescriptors) {
+	buf.WriteString("\nCONTROL_NUMBERS = {\n")
+	for i := range messages.Len() {
+		m := messages.Get(i)
+		for j := range m.Fields().Len() {
+			f := m.Fields().Get(j)
+			if controljson.Field(f).SafeNumber {
+				fmt.Fprintf(buf, "    (%q, %q): %q,\n", m.Name(), f.Name(), f.JSONName())
+			}
+		}
+	}
+	buf.WriteString("}\n\nINPUT_STATUS_REQUIRED = {\n")
+	fields := (&v1.InputStatusResponse{}).ProtoReflect().Descriptor().Fields()
+	for _, found := range []string{"False", "True"} {
+		var names []string
+		for i := range fields.Len() {
+			f := fields.Get(i)
+			r := controljson.Field(f)
+			if !r.OmitEmpty && (!r.FoundOnly || found == "True") {
+				names = append(names, fmt.Sprintf("%q", f.Name()))
+			}
+		}
+		fmt.Fprintf(buf, "    %s: {%s},\n", found, strings.Join(names, ", "))
+	}
+	buf.WriteString("}\n")
 }
 
 func typeName(d protoreflect.Descriptor) string {

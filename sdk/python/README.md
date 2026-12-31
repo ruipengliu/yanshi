@@ -1,42 +1,43 @@
-# Yanshi Python SDK (`yanshi-sdk`)
+# Yanshi Python SDK
 
-Async pure-L0 Python SDK for building external Yanshi v1 Deciders.
+Use Python 3.12+ and run `uv sync` in this directory. Run `uv run pytest -v tests` to verify the SDK.
+In a separate virtual environment, install the local package with `uv pip install ./sdk/python` from the repository root.
 
-## Quickstart
+## Session client
 
 ```python
-from yanshi import DeciderApp, DecideContext, DraftStream, tool
+from yanshi import KernelClient, is_status, new_input_id
 
-@tool
-def lookup_order(order_id: str, include_items: bool = False) -> str:
-    """Fetch order details by ID."""
-    return order_id
-
-app = DeciderApp()
-
-@app.decide
-async def handle(ctx: DecideContext, draft: DraftStream):
-    reply = f"Echo: {ctx.last_user_text()}"
-    await draft.send_delta(text=reply)
-    return ctx.proposal().reply(reply).done()
+client = KernelClient(base_url, token_source=token_source)
+key = new_input_id()  # Persist before sending.
+exec_id = client.submit_text(session_id, text, input_id=key)
 ```
 
-Run with `uvicorn`:
+After a timeout call `client.input_status(session_id, key)` (also `get_input_status`) or
+`await client.ainput_status(session_id, key)`. A miss only covers events through the decimal string
+`as_of_seq`. Retry unchanged text with the saved key. Omitting the key generates one per text call.
+Use `submit_input` for typed blocks and the full acceptance receipt.
+Use `is_status(error, "conflict", "input_accepted_more_than_once")` for an exact match or omit the reason to match a code.
 
-```bash
-uvicorn app:app --host 127.0.0.1 --port 9090
+## Decider
+
+Save as `app.py` and run `uv run uvicorn app:app --host 127.0.0.1 --port 9090`.
+
+```python
+from yanshi import DraftStream, SimpleAgent
+
+agent = SimpleAgent()
+
+@agent.on_message
+async def reply(text: str, draft: DraftStream) -> str:
+    await draft.send_delta("Working…")
+    return "Received"
+
+app = agent.asgi()
 ```
 
-Verify protocol conformance against the Yanshi kernel runner:
-
-```bash
-go run ./cmd/yanshi conformance -decider-url http://127.0.0.1:9090
-```
-
-## Tests
-
-```bash
-uv run pytest -v
-```
+The ASGI app serves negotiation and decisions. The reply becomes one output proposal with DONE.
+Use `DeciderApp` and `ProposalBuilder` for custom intents and barriers.
+See the [runnable example](../../examples/01-minimal-python-agent/README.md).
 
 Licensed under [Apache-2.0](../../LICENSE).

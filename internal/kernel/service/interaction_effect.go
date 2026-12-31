@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -13,10 +15,13 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -35,43 +40,107 @@ type InteractionResponse struct {
 	DataLabels                                                                  []string
 }
 
-// FindInteractionResponse 查询已落盘的同幂等键交互响应，供 HTTP 内联重试复用已有响应工件引用而不重复写入工件。
-func (s *Service) FindInteractionResponse(ctx context.Context, sid, interactionID, responseID, responseSHA256 string) (InteractionResponse, bool, error) {
-	index := s.interactionIndex()
-	if s == nil || index == nil || s.Store == nil || s.Store.Log == nil {
-		return InteractionResponse{}, false, nil
+// InteractionSubmission 只接收传输层可声明的响应内容，身份取自认证主体。
+type InteractionSubmission struct {
+	InteractionID, ResponseID, ResponseRef, ResponseSHA256 string
+	Version                                                uint64
+	Inline                                                 []byte
+	DataLabels                                             []string
+	LegacyVersion                                          bool
+}
+
+// SubmitInteractionResponse 在写入工件前统一校验归属、策略和交互版本。提交时事务内再次核对索引与证据。
+func (s *Service) SubmitInteractionResponse(ctx context.Context, sid string, actor auth.Principal, req InteractionSubmission) (*v1.RespondInteractionResponse, error) {
+	if s == nil || s.Effects == nil {
+		return nil, ErrExecutionConfiguration
 	}
 	st, err := s.Load(ctx, sid)
 	if err != nil {
-		return InteractionResponse{}, false, err
+		return nil, err
 	}
-	indexed, err := index.Lookup(ctx, sid, interactionID, st.Seq)
-	if err != nil {
-		if errors.Is(err, interaction.ErrNotReady) {
-			return InteractionResponse{}, false, nil
+	if !actor.Allows(st.Created.GetBusinessLine(), st.Created.GetEndUser()) {
+		return nil, ErrNotFound
+	}
+	id := req.InteractionID
+	if id == "" || req.ResponseID == "" || (req.Version == 0 && !req.LegacyVersion) {
+		return nil, ErrInvalid
+	}
+	body := bytes.TrimSpace(req.Inline)
+	if len(body) > 64<<10 {
+		return nil, artifact.ErrTooLarge
+	}
+	if len(body) > 0 {
+		if req.ResponseRef != "" || req.ResponseSHA256 != "" || !json.Valid(body) {
+			return nil, ErrInvalid
 		}
-		return InteractionResponse{}, false, err
+		req.ResponseSHA256 = sha256Hex(body)
+	} else if req.ResponseRef == "" || req.ResponseSHA256 == "" {
+		return nil, ErrInvalid
 	}
-	if indexed.RespondedSeq == 0 || indexed.ResponseID != responseID || indexed.ResponseDigest != responseSHA256 {
-		return InteractionResponse{}, false, nil
+	if err := s.CheckInputPolicy(ctx, st); err != nil {
+		return nil, err
 	}
-	prior, err := readInteractionEvent(ctx, s.Store.Log, sid, indexed.RespondedSeq)
+	idx, err := s.lookupInteraction(ctx, st, id)
 	if err != nil {
-		return InteractionResponse{}, false, err
+		return nil, err
 	}
-	r := prior.GetInteractionResponded()
-	if r == nil {
-		return InteractionResponse{}, false, nil
+	if idx.OpenedSeq == 0 {
+		return nil, ErrNotFound
 	}
-	return InteractionResponse{
-		EffectID:       r.GetInteractionId(),
-		InteractionID:  r.GetInteractionId(),
-		ResponseID:     r.GetResponseId(),
-		Responder:      r.GetResponder(),
-		ResponseSHA256: r.GetResponseSha256(),
-		ResponseRef:    r.GetResponseRef(),
-		Version:        r.GetVersion(),
-	}, true, nil
+	// 无版本的旧帧只可回答首版，不能自动升级到新的交互。
+	if req.Version == 0 && idx.Version == 1 {
+		req.Version = idx.Version
+	}
+	if req.Version != idx.Version {
+		return nil, ErrConflict
+	}
+	responder, source := actor.EndUser, v1.Provenance_PROVENANCE_USER_DIRECT
+	if responder == "" {
+		row, err := s.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: id})
+		if err != nil {
+			return nil, interactionEffectError(err)
+		}
+		responder, source = row.Recipient, v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
+	}
+	if !responderAllowed(idx.ResponderScope, st.Created.GetEndUser(), responder) {
+		return nil, policy.ErrDenied
+	}
+	if _, err := policy.NormalizeLabels(req.DataLabels); err != nil {
+		return nil, err
+	}
+	if len(body) > 0 {
+		if idx.RespondedSeq != 0 {
+			if idx.ResponseID != req.ResponseID || idx.ResponseDigest != req.ResponseSHA256 {
+				return nil, ErrConflict
+			}
+			prior, err := readInteractionEvent(ctx, s.Store, sid, idx.RespondedSeq)
+			if err != nil {
+				return nil, err
+			}
+			req.ResponseRef = prior.GetInteractionResponded().GetResponseRef()
+			if req.ResponseRef == "" {
+				return nil, ErrConflict
+			}
+		} else {
+			if st.Closed != nil || idx.InvalidatedSeq != 0 || st.SupersededExecs[idx.ExecID] || (!idx.Deadline.IsZero() && !s.Store.Clock.Now().Before(idx.Deadline)) {
+				return nil, ErrConflict
+			}
+			if s.Artifacts == nil {
+				return nil, artifact.ErrUnavailable
+			}
+			meta, err := s.Artifacts.PutImmutable(ctx, sid, "interaction.json", "application/json", body)
+			if err != nil {
+				return nil, err
+			}
+			req.ResponseRef = artifact.URI(meta.ID)
+		}
+	}
+	err = s.RespondInteraction(ctx, sid, InteractionResponse{EffectID: id, InteractionID: id, Version: req.Version, ResponseID: req.ResponseID,
+		Responder: responder, Provenance: source, ResponseRef: req.ResponseRef, ResponseSHA256: req.ResponseSHA256, DataLabels: req.DataLabels})
+	if err != nil {
+		return nil, err
+	}
+	return &v1.RespondInteractionResponse{InteractionId: id, ResponseId: req.ResponseID, ResponseRef: req.ResponseRef, ResponseSha256: req.ResponseSHA256}, nil
 }
 
 // OpenInteraction 将端侧可见的开启事件与开始派发的账本记录原子提交。
@@ -163,16 +232,12 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if err != nil {
 			return session.Decision{}, err
 		}
-		if row.DeliveryNo < 0 || row.DispatchEpoch < 0 {
-			return session.Decision{}, effect.ErrInvalid
+		event, err := dispatchEvent(transition.ExecutionEnvelope(st, exec), row)
+		if err != nil {
+			return session.Decision{}, err
 		}
-		return session.Decision{Events: []*v1.Event{
-			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-				EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityVersion: row.CapabilityVersion,
-				DeliveryNo: uint64(row.DeliveryNo), DispatchEpoch: uint64(row.DispatchEpoch),
-				ParamsSha256: row.ParamsSHA256, ApprovalProofId: row.ApprovalProofID, Recipient: row.Recipient,
-			}}},
-			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
+		return session.Decision{Events: []*v1.Event{event,
+			{Envelope: transition.ExecutionEnvelope(st, exec), Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 				InteractionId: key.EffectID, ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
 				ResponderScope: slices.Clone(req.ResponderScope), Deadline: deadline, PayloadRef: req.PayloadRef,
 			}}},
@@ -232,15 +297,14 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if indexed.OpenedSeq == 0 || indexed.ExecID != row.ExecID {
 			return session.Decision{}, ErrConflict
 		}
-		if scope := indexed.ResponderScope; len(scope) > 0 &&
-			!slices.Contains(scope, resp.Responder) && (!userDevice || !slices.Contains(scope, user)) {
+		if !responderAllowed(indexed.ResponderScope, user, resp.Responder) {
 			return session.Decision{}, policy.ErrDenied
 		}
 		if indexed.RespondedSeq != 0 {
 			if indexed.ResponseDigest != resp.ResponseSHA256 || indexed.ResponseID != resp.ResponseID {
 				return session.Decision{}, ErrConflict
 			}
-			prior, err := readInteractionEvent(ctx, stores.Store.Log, sid, indexed.RespondedSeq)
+			prior, err := readInteractionEvent(ctx, stores.Store, sid, indexed.RespondedSeq)
 			if err != nil {
 				return session.Decision{}, err
 			}
@@ -275,7 +339,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		}
 		row, inserted, err := stores.Effects.RecordEvidence(ctx, effect.Evidence{
 			Key: key, ReceiverReceiptID: resp.ResponseID, AdapterID: row.AdapterID, Recipient: row.Recipient,
-			ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch, Outcome: effect.Succeeded, EvidenceRef: resp.ResponseRef,
+			ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch, Outcome: effect.Succeeded, EvidenceRef: resp.ResponseRef, EvidenceSHA256: resp.ResponseSHA256,
 		})
 		if err != nil {
 			return session.Decision{}, err
@@ -285,7 +349,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		}
 		var envelope *v1.EventEnvelope
 		if len(labels) > 0 || provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
-			envelope = executionEnvelope(st, exec)
+			envelope = transition.ExecutionEnvelope(st, exec)
 			declared := session.TaintEnvelope(st, policy.TaintContext{Labels: labels})
 			envelope.Provenance, envelope.DataLabels, envelope.Mandatory = provenance, declared.DataLabels, declared.Mandatory
 		}
@@ -294,13 +358,17 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		}
 		return session.Decision{Wake: true, Events: []*v1.Event{
 			{Envelope: envelope, Payload: &v1.Event_InteractionResponded{InteractionResponded: response}},
-			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			{Envelope: transition.ExecutionEnvelope(st, exec), Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 				EffectId: key.EffectID, FactId: resp.ResponseID, ReceiverReceiptId: resp.ResponseID,
 				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE, EvidenceRef: resp.ResponseRef,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE, EvidenceRef: resp.ResponseRef, EvidenceSha256: resp.ResponseSHA256,
 			}}},
 		}}, nil
 	})
+}
+
+func responderAllowed(scope []string, user, responder string) bool {
+	return responder != "" && (len(scope) == 0 || slices.Contains(scope, responder) || (user != "" && strings.HasPrefix(responder, user+"/") && slices.Contains(scope, user)))
 }
 
 func interactionEffectError(err error) error {

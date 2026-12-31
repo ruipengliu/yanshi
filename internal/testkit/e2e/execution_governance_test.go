@@ -967,7 +967,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 
 type approvalUser struct{}
 
-func (approvalUser) Verify(string) (auth.Principal, error) {
+func (approvalUser) Verify(context.Context, string) (auth.Principal, error) {
 	return auth.Principal{BusinessLine: "biz", EndUser: "user"}, nil
 }
 

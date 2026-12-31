@@ -191,7 +191,7 @@ func TestKernelTokenBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := identity.Verify(stepToken); !errors.Is(err, ErrUnauthenticated) {
+	if _, err := identity.Verify(t.Context(), stepToken); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("business identity accepted a kernel token: %v", err)
 	}
 }

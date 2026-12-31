@@ -265,7 +265,7 @@ func TestInputStatusReadRaces(t *testing.T) {
 	}
 }
 
-// 用纯 v2 执行与效果事件构造历史，再用独立的归约函数核对每个读取上界。
+// 用执行与效果事件构造历史，再用独立的归约函数核对每个读取上界。
 func TestInputStatusReplayAgreement(t *testing.T) {
 	for _, finish := range []string{"finish", "failed", "suspend"} {
 		t.Run(finish, func(t *testing.T) {

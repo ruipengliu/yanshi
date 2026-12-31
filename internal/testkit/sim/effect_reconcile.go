@@ -87,6 +87,7 @@ func (w *World) reconcileEffect(ctx context.Context, e *simEffect) error {
 		AuthorizeDispatch: func(ctx context.Context, _ effect.Effect) (effect.VerifiedApproval, error) {
 			return svc.EffectApproval.VerifyDispatch(ctx, svc.KernelKeys, e.proof.Token, e.command)
 		},
+		StartRetry:     svc.StartEffectRetry,
 		RecordEvidence: svc.RecordEffectEvidence,
 		OnOutcome: func(ctx context.Context, row effect.Effect, closed bool) {
 			if row.OutcomeKnowledge == effect.Unknown && !closed {
@@ -269,6 +270,18 @@ func (w *World) fingerprintEffect(ctx context.Context, e *simEffect, row effect.
 	}
 	if !statesEqual(loaded, projected) {
 		return fmt.Errorf("invariant: loaded effect session %s diverges from full replay at seq %d", sid, projected.Seq)
+	}
+	var attempts int64
+	for _, ev := range events {
+		if d := ev.GetEffectDispatched(); d != nil && d.GetEffectId() == row.EffectID {
+			attempts++
+			if d.GetDeliveryNo() != uint64(attempts) || d.GetDispatchEpoch() != uint64(row.DispatchEpoch) || d.GetParamsSha256() != row.ParamsSHA256 || d.GetProjectionSha256() != row.ProjectionSHA256 || d.GetCapabilityId() != row.CapabilityID {
+				return errors.New("invariant: dispatch binding diverged")
+			}
+		}
+	}
+	if attempts != row.DeliveryNo {
+		return errors.New("invariant: dispatch count diverged")
 	}
 	wantReceipts := 1
 	if e.unknown != nil {

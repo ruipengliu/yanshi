@@ -67,34 +67,37 @@ func (k *Kernel) checkChildDelegationLimits(ctx context.Context, st *session.Sta
 	return k.Authority.CheckChildDelegationLimits(ctx, st, excludeEffectID)
 }
 
-func (k *Kernel) configureEffectPolicyResolver() {
-	k.Service.ResolveEffect = k.Authority.WrapEffectPolicyResolver(k.opts.ResolveEffect, k.opts.EffectAdapters != nil)
-}
-
 func (k *Kernel) initAdapterFactories() {
 	services := AdapterServices{RecordEvidence: k.Service.RecordEffectEvidence}
 	k.opts.EffectAdapters = services.BuildClients(k.opts.EffectAdapters, k.opts.EffectAdapterFactories)
 }
 
-func (k *Kernel) initEffects() {
-	stores, opts := &k.Stores, &k.opts
+func (k *Kernel) serviceAuthority(svc *service.Service) service.AuthorityDependencies {
+	opts := &k.opts
+	approval := opts.Security.EffectApproval
+	if approval.Clock == nil {
+		approval.Clock = k.Store.Clock
+	}
+	if approval.IDs == nil {
+		approval.IDs = k.Store.IDs
+	}
+	if approval.Artifacts == nil {
+		approval.Artifacts = k.Stores.ArtifactMeta
+	}
 	k.Authority = &authority.Resolver{
 		Clock: opts.Clock, Catalog: k.Catalog, AdapterCatalog: opts.AdapterCatalog,
-		Targets: k.targets, TargetRegistry: opts.Targets, Policy: k.Service.Policy,
-		CurrentScope: k.Service.CurrentCapabilityScope,
+		Targets: k.targets, TargetRegistry: opts.Targets, Policy: k.disclosurePolicy(svc),
+		CurrentScope: svc.CurrentCapabilityScope, Effects: k.Stores.Effects,
+	}
+	// 配有工厂时也须收紧策略，即使客户端尚未构造。
+	hasAdapters := opts.EffectAdapters != nil || len(opts.EffectAdapterFactories) > 0
+	deps := service.AuthorityDependencies{
+		Policy: k.Authority.Policy, KernelKeys: opts.Security.KernelKeys, EffectApproval: approval,
+		ResolveEffect:  k.Authority.WrapEffectPolicyResolver(opts.ResolveEffect, hasAdapters),
+		ApprovalFields: maps.Clone(opts.ApprovalFields),
 	}
 	if opts.Targets != nil || opts.AdapterCatalog != nil {
-		k.Service.CapabilityScope = k.Authority.CapabilityScope
+		deps.CapabilityScope = k.Authority.CapabilityScope
 	}
-	if len(opts.ApprovalFields) > 0 {
-		k.Service.ApprovalFields = maps.Clone(opts.ApprovalFields)
-	}
-	k.initAdapterFactories()
-	k.configureEffectPolicyResolver()
-	if stores.Effects == nil {
-		return
-	}
-	stores.Effects = disclosureEffects{Effects: stores.Effects, checkRetry: k.Service.AuthorizeEffectRetry}
-	k.Service.Effects = stores.Effects
-	k.Authority.Effects = stores.Effects
+	return deps
 }

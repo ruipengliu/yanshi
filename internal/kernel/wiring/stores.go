@@ -279,56 +279,32 @@ func (s Stores) BuildExecutionTx(base *session.Store) service.ExecutionTransacti
 	}
 	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
 		return sessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
+			// 缺少事务视图时禁止借用事务外的存储，否则回滚无法覆盖全部写入。
+			if err := tx.Validate(s.Interactions != nil); err != nil {
+				return err
+			}
 			store := *base.TransactionView()
-			if tx.Log != nil {
-				store.Log = tx.Log
-			} else {
-				store.Log = s.Log
-			}
-			if tx.Waking != nil {
-				store.Waking = tx.Waking
-			} else {
-				store.Waking = s.Waking
-			}
-			txDel := s.Deletions
-			if tx.Deletions != nil {
-				txDel = tx.Deletions
-			}
-			store.Deletions = txDel
+			store.Log, store.Waking, store.Deletions = tx.Log, tx.Waking, tx.Deletions
 			if base.Snapshots != nil {
 				store.Snapshots = s.Snapshots
-			} else {
-				store.Snapshots = nil
 			}
 			txEffects := s.Effects
-			if tx.Effects != nil {
-				if l, ok := s.Effects.(*effect.Ledger); !ok || l.Backend() != tx.Effects {
-					txEffects = effect.NewLedger(tx.Effects, clk, txDel)
-				}
+			if l, ok := s.Effects.(*effect.Ledger); !ok || l.Backend() != tx.Effects {
+				txEffects = effect.NewLedger(tx.Effects, clk, tx.Deletions)
 			}
 			txProposals := s.ProposalReceipts
-			if tx.Proposals != nil {
-				if p, ok := s.ProposalReceipts.(*effect.Proposals); !ok || p.Backend() != tx.Proposals {
-					txProposals = effect.NewProposals(tx.Proposals, clk, txDel)
-				}
-			}
-			txInteractions := s.Interactions
-			if tx.Interactions != nil {
-				txInteractions = tx.Interactions
+			if p, ok := s.ProposalReceipts.(*effect.Proposals); !ok || p.Backend() != tx.Proposals {
+				txProposals = effect.NewProposals(tx.Proposals, clk, tx.Deletions)
 			}
 			return fn(txCtx, service.ExecutionStores{
 				Store:         &store,
 				Proposals:     txProposals,
 				Effects:       txEffects,
-				Interactions:  txInteractions,
+				Interactions:  tx.Interactions,
 				DeletionGuard: tx.DeletionGuard,
 			})
 		})
 	}
-}
-
-func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
-	return s.BuildExecutionTx(base)
 }
 
 // CheckTombstone 校验会话是否已被删除，已删除时返回 effect.ErrDeleted。

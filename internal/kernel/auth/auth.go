@@ -56,19 +56,19 @@ type verifiedIdentity struct {
 // ExternalVerifier 将外部 spi/auth.Authenticator 适配为可签发受信任 verifiedIdentity 的 Verifier，
 // 保持 OperationPrincipal 与 ClaimOperation 的防伪造不变量。
 type ExternalVerifier struct {
-	verify func(token string) (Principal, error)
+	verify func(ctx context.Context, token string) (Principal, error)
 }
 
 // NewExternalVerifier 构造可被 OperationPrincipal 识别的外部身份校验器。
-func NewExternalVerifier(fn func(token string) (Principal, error)) *ExternalVerifier {
+func NewExternalVerifier(fn func(ctx context.Context, token string) (Principal, error)) *ExternalVerifier {
 	return &ExternalVerifier{verify: fn}
 }
 
-func (v *ExternalVerifier) Verify(token string) (Principal, error) {
+func (v *ExternalVerifier) Verify(ctx context.Context, token string) (Principal, error) {
 	if v == nil || v.verify == nil {
 		return Principal{}, ErrUnauthenticated
 	}
-	p, err := v.verify(token)
+	p, err := v.verify(ctx, token)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -96,13 +96,16 @@ func (p Principal) Allows(businessLine, endUser string) bool {
 var ErrUnauthenticated = tracing.NewError("unauthenticated", "unauthenticated")
 
 type Verifier interface {
-	Verify(token string) (Principal, error)
+	Verify(ctx context.Context, token string) (Principal, error)
 }
 
 // Insecure 不校验令牌，所有调用方都是 Unrestricted；只允许在回环地址上使用。
 type Insecure struct{}
 
-func (Insecure) Verify(string) (Principal, error) {
+func (Insecure) Verify(ctx context.Context, _ string) (Principal, error) {
+	if err := ctx.Err(); err != nil {
+		return Principal{}, err
+	}
 	return Principal{Unrestricted: true, verified: &verifiedIdentity{}}, nil
 }
 
@@ -350,7 +353,10 @@ const (
 	ScopeService = "service"
 )
 
-func (v *JWT) Verify(token string) (Principal, error) {
+func (v *JWT) Verify(ctx context.Context, token string) (Principal, error) {
+	if err := ctx.Err(); err != nil {
+		return Principal{}, err
+	}
 	var c claims
 	var key *verifyKey
 	parser := jwt.NewParser(
@@ -438,7 +444,7 @@ func Middleware(v Verifier, next http.Handler) http.Handler {
 			http.Error(w, `{"error":"missing bearer token"}`, http.StatusUnauthorized)
 			return
 		}
-		p, err := v.Verify(token)
+		p, err := v.Verify(r.Context(), token)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
 			http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)

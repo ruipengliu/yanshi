@@ -47,5 +47,5 @@ type BuildOptions struct {
 	Logger     *slog.Logger
 }
 
-// Factory constructs a SecretStore from YAML v2 strategies.secrets configuration.
+// Factory constructs a SecretStore from YAML strategies.secrets configuration.
 type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (SecretStore, error)

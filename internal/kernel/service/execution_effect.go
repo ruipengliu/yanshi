@@ -14,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
@@ -66,7 +67,7 @@ func (s *Service) planEffects(ctx context.Context, st *session.State, p *v1.Prop
 	if err != nil {
 		return nil, nil, err
 	}
-	if conflict, err := checkCommitBarrier(ctx, s.Store.Log, st, exec, p); err != nil {
+	if conflict, err := checkCommitBarrier(ctx, s.Store.History(), st, exec, p); err != nil {
 		return nil, conflict, err
 	}
 	checked, err := s.checkProposalIntents(ctx, st, exec, p, digest, mandatory)
@@ -101,7 +102,7 @@ func (s *Service) bindEffects(ctx context.Context, st *session.State, exec *sess
 		ids[i] = item.effectID
 		plan.mapping[p.Intents[i].IntentId] = item.effectID
 	}
-	if err := recordProposalControl(&v1.ProposalAccepted{EffectIds: ids}, p.GetControl(), plan.mapping, st.EffectStates); err != nil {
+	if err := transition.ApplyProposalControl(&v1.ProposalAccepted{EffectIds: ids}, p.GetControl(), plan.mapping, st.EffectStates); err != nil {
 		return nil, err
 	}
 	// 所有本地校验先结束。第二轮才允许外部 Prepare，行序始终与提案一致。

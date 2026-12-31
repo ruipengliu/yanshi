@@ -54,13 +54,16 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 	store := &session.Store{Log: log, IDs: ids.Sequential("e"), Clock: clock.Real{}, Snapshots: snaps, SnapshotEvery: 8}
 	effects, proposals := effect.NewMem(store.Clock, nil)
 	var commitErr error
-	s := Service{Store: store, Effects: effects, ExecutionTransaction: func(ctx context.Context, _ lifecycle.Scope, fn func(context.Context, ExecutionStores) error) error {
-		snaps.inTx = true
-		defer func() { snaps.inTx = false }()
-		if err := fn(ctx, ExecutionStores{Store: store, Effects: effects, Proposals: proposals}); err != nil {
-			return err
-		}
-		return commitErr
+	s := Service{Store: store, ExecutionDependencies: ExecutionDependencies{
+		Effects: effects,
+		ExecutionTransaction: func(ctx context.Context, _ lifecycle.Scope, fn func(context.Context, ExecutionStores) error) error {
+			snaps.inTx = true
+			defer func() { snaps.inTx = false }()
+			if err := fn(ctx, ExecutionStores{Store: store, Effects: effects, Proposals: proposals}); err != nil {
+				return err
+			}
+			return commitErr
+		},
 	}}
 
 	input := func() *v1.Event {

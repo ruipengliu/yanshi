@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestSimpleAgentAsk(t *testing.T) {
@@ -46,5 +48,45 @@ func TestSimpleAgentAsk(t *testing.T) {
 	})
 	if err != nil || got != "hi world" || strings.Join(deltas, "") != "hi " {
 		t.Fatalf("WaitReply = (%q, %v, %v)", got, deltas, err)
+	}
+}
+
+type draftText struct{ strings.Builder }
+
+func (d *draftText) SendDelta(text, _ string) error {
+	_, err := d.WriteString(text)
+	return err
+}
+
+func TestSimpleDecider(t *testing.T) {
+	var legacy *SimpleAgent = NewAgentClient(&Client{}, "bot")
+	if legacy.TargetID != "bot" {
+		t.Fatal("session client alias")
+	}
+	handler := SimpleDecider(func(_ context.Context, text string, draft DraftWriter) (string, error) {
+		return "echo:" + text, draft.SendDelta("working", "")
+	})
+	input := &v1.InputAccepted{ExecId: "e1", Input: []*v1.ContentBlock{
+		{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "he"}}},
+		{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "llo"}}},
+	}}
+	req := &v1.DecideRequest{
+		ExecId: "e1", ExecEpoch: 1, FactsThrough: 1,
+		NewFacts: []*v1.Event{{Payload: &v1.Event_InputAccepted{InputAccepted: input}}},
+	}
+	var draft draftText
+	proposal, err := handler.Decide(t.Context(), req, &draft)
+	if draft.String() != "working" {
+		t.Fatal("draft not streamed")
+	}
+	if err != nil || len(proposal.GetIntents()) != 1 || proposal.Control.Kind != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
+		t.Fatal("expected one output and DONE", err)
+	}
+	out := proposal.Intents[0]
+	if out.Kind != v1.EffectKind_EFFECT_KIND_OUTPUT || out.Recipient != "end_user" || strings.Join(out.SafetyProjection.Texts, "") != "echo:hello" {
+		t.Fatal("wrong output")
+	}
+	if _, err := SimpleDecider(nil).Decide(t.Context(), req, nil); err == nil {
+		t.Fatal("missing handler")
 	}
 }

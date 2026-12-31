@@ -2,6 +2,7 @@
 
 import { fromJsonString, toJson } from "@bufbuild/protobuf";
 import { DiscoverOutboxResponseSchema, ReadOutboxResponseSchema, RecoverOutboxResponseSchema } from "./gen/yanshi/v1/outbox_pb.js";
+import { readBody } from "./http.js";
 import { canonicalizeJSON } from "./jcs.js";
 
 export class OutboxError extends Error {
@@ -139,27 +140,6 @@ function readyHeads(view: DiscoverOutboxResult): Map<string, string> {
     else if (status !== "OUTBOX_PARTITION_STATUS_UNAVAILABLE" || recoveryToken) throw new OutboxError("invalid partition status");
   }
   return ready;
-}
-
-async function readBody(response: Response, limit: number): Promise<string> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new OutboxError("empty outbox response");
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let raw = "";
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) return raw + decoder.decode();
-      limit -= value.byteLength;
-      if (limit < 0) throw new OutboxError("outbox response too large");
-      raw += decoder.decode(value, { stream: true });
-    }
-  } catch (error) {
-    void reader.cancel().catch(() => {});
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 function responseError(status: number, raw: string, pointRead: boolean): OutboxError {
