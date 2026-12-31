@@ -25,7 +25,7 @@ func (l *Log) CommitArchiveAndPrune(ctx context.Context, manifest storage.Archiv
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if manifest.SessionID == "" || manifest.ArchivedThroughSeq == 0 || manifest.BlobKey == "" || manifest.SHA256 == "" {
+	if manifest.SessionID == "" || manifest.ArchivedThroughSeq == 0 || manifest.BlobKey == "" || manifest.SHA256 == "" || manifest.SizeBytes <= 0 {
 		return fmt.Errorf("%w: invalid archive manifest", storage.ErrInvalid)
 	}
 	if sealedSnapshot.GetSessionId() != manifest.SessionID || sealedSnapshot.GetSeq() != manifest.ArchivedThroughSeq {

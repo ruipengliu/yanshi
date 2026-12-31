@@ -7,6 +7,7 @@ import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -129,30 +130,77 @@ class ExecutionChecker(Protocol):
     def check_execution(self, request: dict[str, Any]) -> dict[str, Any]: ...
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail-closed redirect blocker preventing credential forwarding on 3xx responses."""
+
+    def _reject(self, code: int) -> Any:
+        raise ExecutionDeniedError(f"execution check rejected redirect with HTTP {code}")
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        self._reject(code)
+
+    def http_error_301(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        self._reject(code)
+
+    def http_error_302(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        self._reject(code)
+
+    def http_error_303(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        self._reject(code)
+
+    def http_error_307(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        self._reject(code)
+
+    def http_error_308(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        self._reject(code)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_MAX_EXECUTION_CHECK_BYTES = 1 << 20
+
+
+def _validate_checker_url(url: str) -> str:
+    trimmed = url.strip()
+    if not trimmed or "\\" in trimmed:
+        raise ValueError("invalid execution check URL")
+    parsed = urllib.parse.urlsplit(trimmed)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("invalid execution check URL")
+    return trimmed
+
+
 class HTTPExecutionChecker:
     """HTTP client calling Yanshi's POST /v1/internal/effects/check-execution endpoint."""
 
     def __init__(self, url: str, token: str, timeout: float = 5.0) -> None:
-        self._url = url
+        self._url = _validate_checker_url(url)
         self._token = token
         self._timeout = timeout
 
     def check_execution(self, request: dict[str, Any]) -> dict[str, Any]:
         body = json.dumps(request).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
         req = urllib.request.Request(
             self._url,
             data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._token}",
-            },
+            headers=headers,
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
-                return decode_message(load_json(resp.read(1 << 20)), "ExecutionCheckResponse")
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
+                raw = resp.read(_MAX_EXECUTION_CHECK_BYTES + 1)
+                if len(raw) > _MAX_EXECUTION_CHECK_BYTES:
+                    raise ExecutionDeniedError("execution check response too large")
+                return decode_message(load_json(raw), "ExecutionCheckResponse")
+        except ExecutionDeniedError:
+            raise
         except urllib.error.HTTPError as exc:
-            raise ExecutionDeniedError(f"execution check rejected with HTTP {exc.code}") from exc
+            try:
+                raise ExecutionDeniedError(f"execution check rejected with HTTP {exc.code}") from exc
+            finally:
+                exc.close()
         except Exception as exc:
             raise ExecutionDeniedError("execution check failed") from exc
 

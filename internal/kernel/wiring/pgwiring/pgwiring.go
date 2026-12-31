@@ -4,6 +4,7 @@ package pgwiring
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -48,8 +49,13 @@ func (m pgSessionTx) WithLogOverride(log storage.EventLog, waking storage.Waking
 }
 
 func (m pgSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, tx storage.TxStores) error) error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
 	sid := scope.SessionID
 	return pg.BeginSessionTx(ctx, m.pool, sid, func(txCtx context.Context, _ pgx.Tx) error {
+		closed := &atomic.Bool{}
+		defer closed.Store(true)
 		var guard storage.DeletionGuard
 		if m.log.UsesPool(m.pool) && m.log.CoversDeletions(m.deletions) {
 			guard = m.log
@@ -58,7 +64,7 @@ func (m pgSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn f
 		if logView == nil {
 			logView = m.log
 		}
-		err := fn(txCtx, storage.TxStores{
+		txStores := wiring.GuardSessionTx(scope, closed, storage.TxStores{
 			Log:           logView,
 			Waking:        m.waking,
 			Effects:       m.effects,
@@ -66,7 +72,8 @@ func (m pgSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn f
 			Deletions:     m.deletions,
 			Interactions:  m.interactions,
 			DeletionGuard: guard,
-		})
+		}, nil)
+		err := fn(txCtx, txStores)
 		if err != nil {
 			return err
 		}
@@ -74,7 +81,7 @@ func (m pgSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn f
 		if guard != nil && state != nil && state.LiveSessions[sid] {
 			return nil
 		}
-		return wiring.CheckTombstone(txCtx, m.deletions, sid)
+		return wiring.CheckScopeTombstone(txCtx, m.deletions, scope)
 	})
 }
 

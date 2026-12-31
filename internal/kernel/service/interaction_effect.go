@@ -122,7 +122,7 @@ func (s *Service) SubmitInteractionResponse(ctx context.Context, sid string, act
 				return nil, ErrConflict
 			}
 		} else {
-			if st.Closed != nil || idx.InvalidatedSeq != 0 || st.SupersededExecs[idx.ExecID] || (!idx.Deadline.IsZero() && !s.Store.Clock.Now().Before(idx.Deadline)) {
+			if st.Closed != nil || idx.InvalidatedSeq != 0 || !interactionSourceOpen(st, idx.ExecID) || (!idx.Deadline.IsZero() && !s.Store.Clock.Now().Before(idx.Deadline)) {
 				return nil, ErrConflict
 			}
 			if s.Artifacts == nil {
@@ -318,7 +318,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if !ok || !track.Dispatched ||
 			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE ||
 			track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
-			indexed.InvalidatedSeq != 0 || st.SupersededExecs[indexed.ExecID] || indexed.Version != resp.Version {
+			indexed.InvalidatedSeq != 0 || !interactionSourceOpen(st, indexed.ExecID) || indexed.Version != resp.Version {
 			return session.Decision{}, ErrConflict
 		}
 		if resp.ResponseRef != "" {
@@ -376,6 +376,22 @@ func interactionEffectError(err error) error {
 		return errors.Join(ErrNotFound, err)
 	}
 	return err
+}
+
+func interactionSourceOpen(st *session.State, execID string) bool {
+	if st == nil {
+		return false
+	}
+	if execID == "" {
+		return true
+	}
+	if st.SupersededExecs[execID] {
+		return false
+	}
+	if exec := st.Executions.Get(execID); exec != nil {
+		return transition.ExecutionSourceRunOpen(st, exec)
+	}
+	return true
 }
 
 func interactionResponseTaintMatches(prior *v1.EventEnvelope, provenance v1.Provenance, labels []string) bool {

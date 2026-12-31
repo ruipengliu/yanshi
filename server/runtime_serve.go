@@ -46,10 +46,7 @@ type runtimeSetup struct {
 	targets         *target.MemRegistry
 	targetsFound    bool
 	lines           []auth.BusinessLine
-	clientAccess    *auth.ClientAccess
-	dynVerifier     *dynamicVerifier
-	dynNodeAuth     *dynamicNodeAuth
-	identityDomains *dynamicIdentityDomains
+	authz           *dynamicAuthz
 	jwtVerifier     *auth.JWT
 	jwtAudience     string
 	outboxTokens    *outbox.TokenCodec
@@ -252,6 +249,9 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 			return err
 		}
 		servers = append(servers, roleServer{"gateway", listeners.gateway, srv})
+		if setup.authz != nil {
+			setup.authz.OnReload(gw.DisconnectBusinessLines)
+		}
 		wg.Go(func() {
 			<-runCtx.Done()
 			gw.Shutdown()
@@ -313,18 +313,18 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 						return rerr
 					}
 				}
-				if setup.clientAccess != nil {
-					if err := setup.clientAccess.Reload(nextLines); err != nil {
-						return err
-					}
+				nextClientAccess, err := auth.NewClientAccess(nextLines)
+				if err != nil {
+					return err
 				}
-				setup.dynVerifier.Swap(nextJWT)
-				setup.dynNodeAuth.Swap(nextNodeAuth(nextJWT))
+				// 单次原子发布 verifier、nodeAuth、clientAccess 与 identityDomains。
+				setup.authz.Publish(nextJWT, nextNodeAuth(nextJWT), nextClientAccess, nextLines)
 				setup.jwtVerifier = nextJWT
 				startJWKS(nextJWT)
+			} else {
+				setup.authz.UpdateDomains(nextLines)
 			}
 			setup.lines = nextLines
-			setup.identityDomains.Update(nextLines)
 			logger.Info("businesslines config reloaded", "count", len(nextLines))
 			return nil
 		},
@@ -356,6 +356,29 @@ func nextNodeAuth(v auth.Verifier) node.Authenticator {
 
 func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, cs *catalogSources, logger *slog.Logger) (*runtimeSetup, error) {
 	var closers []namedCloser
+	var (
+		spiTraceExp spiobs.SpanExporter
+		metricsExp  spiobs.MetricsExporter
+		prepared    bool
+	)
+	defer func() {
+		if prepared {
+			return
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if metricsExp != nil {
+			_ = metricsExp.Shutdown(shutdownCtx)
+		}
+		if spiTraceExp != nil {
+			_ = spiTraceExp.Shutdown(shutdownCtx)
+		}
+		for i := len(closers) - 1; i >= 0; i-- {
+			if closers[i].fn != nil {
+				_ = closers[i].fn(shutdownCtx)
+			}
+		}
+	}()
 	prod := spi.ProductionMode(cfg.IsProduction())
 	clk := clock.Real{}
 
@@ -377,11 +400,9 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		nodeAuth           node.Authenticator
 		jwtVerifier        *auth.JWT
 		audience           string
-		clientAccess       *auth.ClientAccess
 		clientAccessPolicy auth.ClientAccessPolicy
+		customDomainFn     func(string) (string, bool)
 	)
-	identityDomains := newDynamicIdentityDomains(cfg.Strategies.Auth.Provider == "none", lines)
-	identityDomainFn := identityDomains.IdentityDomain
 
 	if reg != nil {
 		if authFactory, ok := reg.AuthFactory(cfg.Strategies.Auth.Provider); ok {
@@ -396,7 +417,7 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 			if res.Close != nil {
 				closers = append(closers, namedCloser{name: "auth", fn: res.Close})
 			}
-			v, na, ca, df, aerr := adaptSPIAuth(res)
+			v, na, ca, df, aerr := adaptSPIAuth(res, prod)
 			if aerr != nil {
 				return nil, aerr
 			}
@@ -405,7 +426,7 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 				clientAccessPolicy = ca
 			}
 			if df != nil {
-				identityDomainFn = df
+				customDomainFn = df
 			}
 		}
 	}
@@ -423,17 +444,25 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 			}
 		}
 		if cfg.Strategies.Auth.Provider == "jwt" {
-			clientAccess, err = auth.NewClientAccess(lines)
-			if err != nil {
-				return nil, err
+			ca, cerr := auth.NewClientAccess(lines)
+			if cerr != nil {
+				return nil, cerr
 			}
-			if clientAccess != nil {
-				clientAccessPolicy = clientAccess
+			if ca != nil {
+				clientAccessPolicy = ca
 			}
 		}
 	}
-	dynVerifier := newDynamicVerifier(verifier)
-	dynNodeAuth := newDynamicNodeAuth(nodeAuth)
+	trackLines := cfg.Strategies.Auth.Provider == "jwt"
+	authz := newDynamicAuthz(verifier, nodeAuth, clientAccessPolicy, cfg.Strategies.Auth.Provider == "none", trackLines, lines)
+	identityDomainFn := authz.IdentityDomain
+	if customDomainFn != nil {
+		identityDomainFn = customDomainFn
+	}
+	var effectiveClientAccess auth.ClientAccessPolicy
+	if trackLines || clientAccessPolicy != nil {
+		effectiveClientAccess = authz
+	}
 
 	kernelKeys, err := loadRoleKeysFromKMS(ctx, reg, cfg.Strategies.KMS, roles, prod, clk)
 	if err != nil {
@@ -459,12 +488,12 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		Targets: targets,
 		Security: wiring.SecurityOptions{
 			RequireControlledDispatch: cfg.IsProduction(),
-			Auth:                      dynVerifier,
-			ClientAccess:              clientAccessPolicy,
+			Auth:                      authz,
+			ClientAccess:              effectiveClientAccess,
 			SessionKeySecret:          sessionKeySecret,
 			KernelKeys:                kernelKeys,
 			OutboxTokens:              outboxTokens,
-			NodeAuth:                  dynNodeAuth,
+			NodeAuth:                  authz,
 			ExternalPolicy:            externalPolicy,
 			IdentityDomain:            identityDomainFn,
 		},
@@ -491,10 +520,6 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	}
 	slices.Sort(roleStrings)
 
-	var (
-		spiTraceExp spiobs.SpanExporter
-		metricsExp  spiobs.MetricsExporter
-	)
 	if reg != nil {
 		if traceProv := strings.TrimSpace(cfg.Strategies.Observability.Tracing.Provider); traceProv != "" {
 			traceFactory, ok := reg.TracingFactory(traceProv)
@@ -536,11 +561,12 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	case traceLogs:
 		opts.Observability.Tracer = tracing.New(logger)
 	}
+	prepared = true
 	return &runtimeSetup{
 		extRegs: extRegs, extClients: extClients,
 		opts: opts, targets: targets, targetsFound: targetsFound, lines: lines,
-		clientAccess: clientAccess, dynVerifier: dynVerifier, dynNodeAuth: dynNodeAuth,
-		identityDomains: identityDomains, jwtVerifier: jwtVerifier, jwtAudience: audience,
+		authz:       authz,
+		jwtVerifier: jwtVerifier, jwtAudience: audience,
 		outboxTokens: outboxTokens, spiSpanExporter: spiTraceExp, metricsExporter: metricsExp,
 		closers: closers, kernelKeys: kernelKeys,
 	}, nil

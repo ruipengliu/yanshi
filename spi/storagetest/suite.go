@@ -473,6 +473,151 @@ func testSessionTx(t *testing.T, factory Factory) {
 	if maxActive.Load() > 1 {
 		t.Fatalf("concurrent RunSessionTx overlapped on same session: maxActive=%d", maxActive.Load())
 	}
+
+	// 4. Interaction index rollback on explicit error, log conflict, and panic (Repro C).
+	if core.Interactions != nil {
+		sidInter := h.sessionID("tx-inter")
+		scopeInter := storage.Scope{SessionID: sidInter, BusinessLine: "bl", EndUser: "u1"}
+		evCreated := sessionCreatedEvent("bl", "u1")
+
+		// 4a. Explicit error rollback leaves interaction watermark at 0 and log empty.
+		wantErr := errors.New("explicit rollback")
+		err = core.SessionTx.RunSessionTx(ctx, scopeInter, func(txCtx context.Context, tx storage.TxStores) error {
+			if err := tx.Interactions.IndexAppend(txCtx, sidInter, 0, []*v1.Event{evCreated}); err != nil {
+				return err
+			}
+			if _, err := tx.Log.Append(txCtx, scopeInter, 0, nil, evCreated); err != nil {
+				return err
+			}
+			return wantErr
+		})
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("explicit rollback err = %v, want %v", err, wantErr)
+		}
+		wm, err := core.Interactions.Watermark(ctx, sidInter)
+		if err != nil || wm != 0 {
+			t.Fatalf("interaction watermark after error rollback = (%d, %v), want (0, nil)", wm, err)
+		}
+		evts, err := core.Log.Read(ctx, sidInter, 0, 0)
+		if err != nil || len(evts) != 0 {
+			t.Fatalf("events after error rollback = (%d, %v), want (0, nil)", len(evts), err)
+		}
+
+		// 4b. Panic inside callback rolls back effects, proposals, interactions, and staged log.
+		keyPanic := storage.Key{SessionID: sidInter, EffectID: h.childID("eff", sidInter, "p1")}
+		panicEffect := baseEffect
+		panicEffect.Key = keyPanic
+		func() {
+			defer func() { _ = recover() }()
+			_ = core.SessionTx.RunSessionTx(ctx, scopeInter, func(txCtx context.Context, tx storage.TxStores) error {
+				if err := tx.Effects.Insert(txCtx, panicEffect); err != nil {
+					return err
+				}
+				if err := tx.Interactions.IndexAppend(txCtx, sidInter, 0, []*v1.Event{evCreated}); err != nil {
+					return err
+				}
+				if _, err := tx.Log.Append(txCtx, scopeInter, 0, nil, evCreated); err != nil {
+					return err
+				}
+				panic("simulated callback panic")
+			})
+		}()
+		if wm, err := core.Interactions.Watermark(ctx, sidInter); err != nil || wm != 0 {
+			t.Fatalf("interaction watermark after panic = (%d, %v), want (0, nil)", wm, err)
+		}
+		if _, err := core.Effects.Get(ctx, keyPanic); !errors.Is(err, storage.ErrNotFound) {
+			t.Fatalf("effect after panic err = %v, want ErrNotFound", err)
+		}
+		if evts, err := core.Log.Read(ctx, sidInter, 0, 0); err != nil || len(evts) != 0 {
+			t.Fatalf("events after panic = (%d, %v), want (0, nil)", len(evts), err)
+		}
+	}
+
+	// 5. Cross-session confinement, read-only deletions, nested tx, and expired-handle rejection.
+	otherSid := h.sessionID("tx-other")
+	var leakedTx storage.TxStores
+	var leakedCtx context.Context
+	err = core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
+		leakedTx = tx
+		leakedCtx = txCtx
+		if _, err := tx.Log.Read(txCtx, otherSid, 0, 0); err == nil {
+			t.Fatal("cross-session tx.Log.Read must fail")
+		}
+		if err := tx.Log.Delete(txCtx, sid); err == nil {
+			t.Fatal("tx.Log.Delete inside transaction must fail")
+		}
+		if _, err := tx.Effects.Get(txCtx, storage.Key{SessionID: otherSid, EffectID: "e1"}); err == nil {
+			t.Fatal("cross-session tx.Effects.Get must fail")
+		}
+		if _, err := tx.Proposals.GetProposalReceipt(txCtx, otherSid, "p1"); err == nil {
+			t.Fatal("cross-session tx.Proposals.GetProposalReceipt must fail")
+		}
+		if _, err := tx.Deletions.Mark(txCtx, &storage.SessionTombstone{SessionID: sid, BusinessLine: "bl"}); err == nil {
+			t.Fatal("tx.Deletions.Mark inside transaction must fail")
+		}
+		if core.Interactions != nil {
+			if _, err := tx.Interactions.Watermark(txCtx, otherSid); err == nil {
+				t.Fatal("cross-session tx.Interactions.Watermark must fail")
+			}
+		}
+		if err := core.SessionTx.RunSessionTx(txCtx, scope, func(context.Context, storage.TxStores) error { return nil }); err == nil {
+			t.Fatal("nested RunSessionTx must fail")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("confinement tx err = %v", err)
+	}
+	// Expired handles/context after RunSessionTx returns must fail closed.
+	if _, err := leakedTx.Log.Read(leakedCtx, sid, 0, 0); err == nil {
+		t.Fatal("expired tx.Log.Read must fail")
+	}
+	if _, err := leakedTx.Effects.Get(leakedCtx, key); err == nil {
+		t.Fatal("expired tx.Effects.Get must fail")
+	}
+	if _, err := leakedTx.Deletions.Get(leakedCtx, sid); err == nil {
+		t.Fatal("expired tx.Deletions.Get must fail")
+	}
+	if core.Interactions != nil {
+		if _, err := leakedTx.Interactions.Watermark(leakedCtx, sid); err == nil {
+			t.Fatal("expired tx.Interactions.Watermark must fail")
+		}
+	}
+
+	// 6. Concurrent rollback on sidA must not disturb committed mutations on sidB.
+	// Uses concurrent goroutines without a blocking handshake inside tx so global-lock
+	// memory implementations do not deadlock while per-session backends exercise true overlap.
+	sidA := h.sessionID("tx-iso-a")
+	sidB := h.sessionID("tx-iso-b")
+	scopeA := storage.Scope{SessionID: sidA, BusinessLine: "bl", EndUser: "u1"}
+	scopeB := storage.Scope{SessionID: sidB, BusinessLine: "bl", EndUser: "u2"}
+	keyB := storage.Key{SessionID: sidB, EffectID: h.childID("eff", sidB, "b1")}
+	effB := baseEffect
+	effB.Key = keyB
+	var errB error
+	var wgIso sync.WaitGroup
+	wgIso.Go(func() {
+		_ = core.SessionTx.RunSessionTx(ctx, scopeA, func(txCtx context.Context, tx storage.TxStores) error {
+			effA := baseEffect
+			effA.Key = storage.Key{SessionID: sidA, EffectID: h.childID("eff", sidA, "a1")}
+			_ = tx.Effects.Insert(txCtx, effA)
+			time.Sleep(15 * time.Millisecond)
+			return errors.New("abort sidA")
+		})
+	})
+	wgIso.Go(func() {
+		time.Sleep(5 * time.Millisecond)
+		errB = core.SessionTx.RunSessionTx(ctx, scopeB, func(txCtx context.Context, tx storage.TxStores) error {
+			return tx.Effects.Insert(txCtx, effB)
+		})
+	})
+	wgIso.Wait()
+	if errB != nil {
+		t.Fatalf("sidB commit err = %v", errB)
+	}
+	if _, err := core.Effects.Get(ctx, keyB); err != nil {
+		t.Fatalf("sidB committed effect lost after sidA rollback: %v", err)
+	}
 }
 
 func testEffectsAndProposals(t *testing.T, factory Factory) {

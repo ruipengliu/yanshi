@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,11 +27,15 @@ type SessionTxState struct {
 	LockedSessions        map[string]bool
 	LiveSessions          map[string]bool
 	onCommit              []func()
+	closed                atomic.Bool
 }
 
-// SessionState 返回绑定到 pool 的当前事务状态；未加入或连接池不匹配时返回 nil。
+// SessionState 返回绑定到 pool 的活跃事务状态；未加入、连接池不匹配或事务已关闭时返回 nil。
 func SessionState(ctx context.Context, pool *pgxpool.Pool) *SessionTxState {
 	if scope, ok := ctx.Value(transactionKey{}).(transactionScope); ok && scope.pool == pool {
+		if scope.state != nil && scope.state.closed.Load() {
+			return nil
+		}
 		return scope.state
 	}
 	return nil
@@ -105,6 +110,7 @@ func BeginSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string, fn func
 	}
 	begin := "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT yanshi_lock_session('" + sessionLockKey(sid) + "')"
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
+		defer state.closed.Store(true)
 		txCtx := context.WithValue(txscope.Bind(ctx, sid), transactionKey{}, transactionScope{pool: pool, tx: tx, state: state})
 		return fn(txCtx, tx)
 	})

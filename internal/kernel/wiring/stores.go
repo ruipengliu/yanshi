@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"sync/atomic"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -118,10 +120,33 @@ func (m memSessionTx) WithLogOverride(log eventlog.Log, waking eventlog.WakingLo
 }
 
 func (m memSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, tx storage.TxStores) error) error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
 	sid := scope.SessionID
 	return m.tx.Run(ctx, sid, func(txCtx context.Context) error {
+		closed := &atomic.Bool{}
+		memInter, hasMemInter := m.interactions.(*interaction.Mem)
+		var (
+			interSnapTaken bool
+			interSnap      interaction.SessionSnapshot
+			committed      bool
+		)
+		beforeInterWrite := func() {
+			if hasMemInter && !interSnapTaken {
+				interSnap = memInter.SnapshotSession(sid)
+				interSnapTaken = true
+			}
+		}
+		defer func() {
+			closed.Store(true)
+			if !committed && interSnapTaken {
+				memInter.RestoreSession(sid, interSnap)
+			}
+		}()
+
 		pending := &memExecutionAppend{sid: sid}
-		txStores := storage.TxStores{
+		rawTx := storage.TxStores{
 			Log:          memExecutionLog{m.log, pending},
 			Effects:      m.effects,
 			Proposals:    m.proposals,
@@ -129,17 +154,21 @@ func (m memSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 			Interactions: m.interactions,
 		}
 		if m.waking != nil {
-			txStores.Waking = memExecutionWaking{m.waking, pending}
+			rawTx.Waking = memExecutionWaking{m.waking, pending}
 		}
+		txStores := GuardSessionTx(scope, closed, rawTx, beforeInterWrite)
 		if err := fn(txCtx, txStores); err != nil {
 			return err
 		}
-		if err := CheckTombstone(txCtx, m.deletions, sid); err != nil {
+		if err := CheckScopeTombstone(txCtx, m.deletions, scope); err != nil {
 			return err
 		}
 		if pending.commit != nil {
-			return pending.commit()
+			if err := pending.commit(); err != nil {
+				return err
+			}
 		}
+		committed = true
 		return nil
 	})
 }
@@ -328,8 +357,8 @@ func (a *memExecutionAppend) stage(sid string, seq uint64, events int, write fun
 	if sid != a.sid || a.commit != nil {
 		return 0, fmt.Errorf("%w: memory execution transaction requires a single append to its session", effect.ErrInvalid)
 	}
-	if events < 0 {
-		return 0, fmt.Errorf("%w: negative event count", effect.ErrInvalid)
+	if events <= 0 || seq > math.MaxUint64-uint64(events) {
+		return 0, fmt.Errorf("%w: invalid event batch count or sequence overflow", effect.ErrInvalid)
 	}
 	a.commit = write
 	return seq + uint64(events), nil

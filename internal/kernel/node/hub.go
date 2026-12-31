@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -70,6 +71,10 @@ type Conn struct {
 	EndUser           string
 	// Expires 是接入凭证的到期时间，网关在此刻断开；零值表示不过期。
 	Expires time.Time
+	// AuthzVersion 是握手认证时绑定的授权版本号。
+	AuthzVersion uint64
+	// Claims 保存外部认证器核验的不可变声明，用于会话通道目录鉴权。
+	Claims *auth.ExternalClaims
 	// ClientOnly 表示只作会话客户端，未登记为 Node。
 	ClientOnly bool
 	gen        uint64
@@ -106,7 +111,7 @@ func (h *Hub) Connect(ctx context.Context, hello *v1.Hello) (*Conn, error) {
 		}
 		label := SanitizeLabel(hello.GetLabel())
 		return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine,
-			EndUser: id.EndUser, Expires: id.Expires, ClientOnly: true}, nil
+			EndUser: id.EndUser, Expires: id.Expires, AuthzVersion: id.AuthzVersion, Claims: id.Claims, ClientOnly: true}, nil
 	}
 	id, err := h.Auth.Authenticate(ctx, hello)
 	if err != nil {
@@ -152,7 +157,7 @@ func (h *Hub) Connect(ctx context.Context, hello *v1.Hello) (*Conn, error) {
 	}
 	h.log().Info("node connected", "capabilities", len(hello.GetCapabilities()))
 	return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine, EndUser: id.EndUser,
-		Expires: id.Expires, gen: gen, DispatchSelection: selection}, nil
+		Expires: id.Expires, AuthzVersion: id.AuthzVersion, Claims: id.Claims, gen: gen, DispatchSelection: selection}, nil
 }
 
 func (h *Hub) Disconnect(ctx context.Context, c *Conn) {

@@ -33,7 +33,19 @@ yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gate
 
 连续性仅说明该水位前的审计投影已读完。派发记录证明已分配投递尝试，不能证明接收端已执行。旧日志未记录的重投、能力标识或投影摘要无法补推。输入状态的 `writes_backgrounded` 是兼容保留字段，当前没有独立的后台转移事件，零值不能证明未转入后台。
 
-归档提交结果未知时，系统保留独占冷对象。核对权威清单并排除在途事务后再处理孤立对象，不可按上传失败或对象年龄直接删除。
+### 封存冷归档启用边界与人工对账
+
+- **调用入口与启用前置条件**：当前服务端进程不包含后台自动封存循环，仅提供显式调用入口 `Store.ArchiveSession`。在持久化冷对象上传/清理对账表落地前，`PurgeArchive` 仅清除当前权威清单 `session_archives` 引用的对象键，无法枚举上传中途崩溃、旧段删除失败或提交回包丢失遗留的孤立对象。若业务合规要求完整的对象级物理清除证明，在具备持久化对象对账能力前不应启用生产自动封存。
+- **未知提交与人工对账**：归档提交结果未知时，系统刻意保留独占随机键冷对象以防误删已提交段。人工清理 `archives/` 下孤立对象前，必须先核对主库权威表 `session_archives` 的全部活跃 `blob_key`，并确认无在途 `CommitArchiveAndPrune` 事务；严禁仅凭上传失败日志或对象创建时间盲删。
+- **冷段大小硬上限与升级盘点**：`Store.ArchiveSession` 与透明回放默认强制执行 `DefaultMaxArchiveSegmentBytes`（64 MiB，可通过 `Store.MaxArchiveSegmentBytes` 调整）硬上限并核验清单 `size_bytes` 与实测字节数。上线或收紧上限前，请先盘点既有冷段大小：
+
+```sql
+SELECT session_id, archived_through_seq, size_bytes
+FROM session_archives
+ORDER BY size_bytes DESC LIMIT 20;
+```
+
+  超限冷段会显式返回 `ErrArchiveTooLarge`（同时匹配 `ErrArchiveUnavailable`），绝不截断读取或自动删除旧段；如需读取超限历史段，应通过离线迁移重分段或临时提高上限处理。
 
 ## 出站订阅与 PITR 恢复
 

@@ -75,7 +75,7 @@ func (c *rttCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEnd
 func checkWorkerTurnRTTBudget(t *testing.T) {
 	t.Helper()
 	if os.Getenv("YANSHI_TEST_PG") == "" {
-		return
+		t.Fatal("YANSHI_TEST_PG is required when YANSHI_BENCH_GATE=1")
 	}
 	checkCase := func(name string, maxRTTs int, withOutput bool) {
 		ctx := t.Context()

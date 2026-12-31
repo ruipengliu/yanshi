@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,10 +97,26 @@ func buildAuthenticator(cfg *Config, lines []auth.BusinessLine, clk clock.Clock)
 	}
 }
 
+func isNilPolicyEvaluator(ev spipolicy.Evaluator) bool {
+	if ev == nil {
+		return true
+	}
+	v := reflect.ValueOf(ev)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
 func buildPolicyEvaluator(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (spipolicy.Evaluator, error) {
 	provider := strings.TrimSpace(spec.Provider)
 	if provider == "" || provider == "none" {
 		return nil, nil
+	}
+	if reg == nil {
+		return nil, fmt.Errorf("unknown strategies.policy provider %q", spec.Provider)
 	}
 	factory, ok := reg.PolicyFactory(provider)
 	if !ok {
@@ -116,6 +133,9 @@ func buildPolicyEvaluator(ctx context.Context, reg *Registry, spec StrategySpec,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("strategies.policy %q: %w", provider, err)
+	}
+	if isNilPolicyEvaluator(ev) {
+		return nil, fmt.Errorf("strategies.policy %q returned nil evaluator", provider)
 	}
 	return ev, nil
 }

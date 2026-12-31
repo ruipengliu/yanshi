@@ -77,7 +77,7 @@ test("DeciderApp negotiates v1 profile and rejects unknown mandatory kinds fail-
   );
   assert.equal(rejectResp.status, 422);
   const rejBody = (await rejectResp.json()) as Record<string, unknown>;
-  assert.equal(rejBody.rejectionCode, "unsupported_mandatory_kind");
+  assert.equal(rejBody.rejectionCode, "unsupported_mandatory_kinds");
 });
 
 test("DeciderApp handles unary JSON and streaming NDJSON decisions with JCS digests", async () => {
@@ -184,3 +184,240 @@ for (const vector of resultCases) {
     assert.equal(ctx.successfulInlineResult("pay") !== undefined, vector.accepted);
   });
 }
+
+const negotiationCases = JSON.parse(readFileSync(new URL("../../../../testdata/decider/negotiation.json", import.meta.url), "utf8")) as {
+  name: string;
+  tier?: string;
+  mandatory?: string[];
+  request: Record<string, unknown>;
+  bytes?: number;
+  status: number;
+  code?: string;
+}[];
+
+for (const tc of negotiationCases) {
+  test("negotiation contract: " + tc.name, async () => {
+    const app = new DeciderApp({
+      decide: async (ctx) => new ProposalBuilder(ctx).done(),
+      guaranteeTier: tc.tier ?? TIER_L0_MEDIATED,
+      supportedMandatoryKinds: tc.mandatory,
+      validateMandatory: tc.mandatory ? () => true : undefined,
+    });
+    let body = JSON.stringify(tc.request);
+    if (tc.bytes && body.length < tc.bytes) {
+      body = body + " ".repeat(tc.bytes - body.length);
+    }
+    const resp = await app.fetch(
+      new Request("http://decider.local/negotiate", {
+        method: "POST",
+        headers: { "Content-Type": CONTENT_TYPE_JSON },
+        body,
+      }),
+    );
+    assert.equal(resp.status, tc.status);
+    if (tc.code) {
+      const doc = (await resp.json()) as Record<string, unknown>;
+      assert.equal(doc.rejectionCode, tc.code);
+    }
+  });
+}
+
+const decideCases = JSON.parse(readFileSync(new URL("../../../../testdata/decider/decide.json", import.meta.url), "utf8")) as {
+  name: string;
+  request: Record<string, unknown>;
+  status: number;
+}[];
+
+for (const tc of decideCases) {
+  test("decide contract: " + tc.name, async () => {
+    const app = new DeciderApp({
+      decide: async (ctx) => new ProposalBuilder(ctx).done(),
+    });
+    const resp = await app.fetch(
+      new Request("http://decider.local/decide", {
+        method: "POST",
+        headers: { "Content-Type": CONTENT_TYPE_JSON },
+        body: JSON.stringify(tc.request),
+      }),
+    );
+    assert.equal(resp.status, tc.status);
+  });
+}
+
+const streamCases = JSON.parse(readFileSync(new URL("../../../../testdata/decider/stream.json", import.meta.url), "utf8")) as {
+  name: string;
+  accept: string;
+  size?: number;
+  stream: boolean;
+  terminal: boolean;
+  overflow?: boolean;
+}[];
+
+for (const tc of streamCases) {
+  test("stream contract: " + tc.name, async () => {
+    let overflow = false;
+    const app = new DeciderApp({
+      decide: async (ctx, draft) => {
+        draft.sendDelta("ok");
+        if (tc.size) {
+          try {
+            draft.sendDelta("x".repeat(tc.size));
+          } catch (err) {
+            if (err instanceof RangeError) overflow = true;
+            else throw err;
+          }
+        }
+        return new ProposalBuilder(ctx).done();
+      },
+    });
+    const resp = await app.fetch(
+      new Request("http://decider.local/decide", {
+        method: "POST",
+        headers: { "Content-Type": CONTENT_TYPE_JSON, Accept: tc.accept },
+        body: JSON.stringify(sampleDecidePayload()),
+      }),
+    );
+    assert.equal(resp.status, 200);
+    const text = await resp.text();
+    assert.ok(Buffer.byteLength(text, "utf8") <= 8 * 1024 * 1024);
+    assert.equal(resp.headers.get("content-type") === CONTENT_TYPE_NDJSON, tc.stream);
+    assert.equal(text.includes('"proposalId"'), tc.terminal);
+    assert.equal(overflow, tc.overflow ?? false);
+  });
+}
+
+test("DeciderApp enforces fail-closed mandatory validation across config, malformed facts, async validators, and outgoing proposals", async () => {
+  let called = 0;
+
+  // 1. Declared mandatory kinds without validator -> 503 on both /negotiate and /decide
+  const noValidatorApp = new DeciderApp({
+    decide: async (ctx) => {
+      called++;
+      return new ProposalBuilder(ctx).done();
+    },
+    supportedMandatoryKinds: ["known"],
+  });
+  assert.equal(
+    (
+      await noValidatorApp.fetch(
+        new Request("http://decider.local/negotiate", {
+          method: "POST",
+          headers: { "Content-Type": CONTENT_TYPE_JSON },
+          body: JSON.stringify({ protocolMajor: 1, supportedMandatoryKinds: ["known"] }),
+        }),
+      )
+    ).status,
+    503,
+  );
+  const knownFact = sampleDecidePayload();
+  (knownFact.newFacts[1] as Record<string, unknown>).envelope = {
+    mandatory: [{ kind: "known", version: 1, value: "" }],
+  };
+  assert.equal(
+    (
+      await noValidatorApp.fetch(
+        new Request("http://decider.local/decide", {
+          method: "POST",
+          headers: { "Content-Type": CONTENT_TYPE_JSON },
+          body: JSON.stringify(knownFact),
+        }),
+      )
+    ).status,
+    503,
+  );
+  assert.equal(called, 0);
+
+  // 2. Malformed mandatory container (object instead of array) -> 400, never calls decideFn
+  const strictApp = new DeciderApp({
+    decide: async (ctx) => {
+      called++;
+      return new ProposalBuilder(ctx).done();
+    },
+    supportedMandatoryKinds: ["known"],
+    validateMandatory: () => true,
+  });
+  const malformedFact = sampleDecidePayload();
+  (malformedFact.newFacts[1] as Record<string, unknown>).envelope = {
+    mandatory: { kind: "known", version: 1 },
+  };
+  assert.equal(
+    (
+      await strictApp.fetch(
+        new Request("http://decider.local/decide", {
+          method: "POST",
+          headers: { "Content-Type": CONTENT_TYPE_JSON },
+          body: JSON.stringify(malformedFact),
+        }),
+      )
+    ).status,
+    400,
+  );
+  assert.equal(called, 0);
+
+  // 3. Async validator returning Promise<false> or rejecting Promise -> 422, never calls decideFn
+  for (const mode of ["false", "reject"] as const) {
+    const asyncApp = new DeciderApp({
+      decide: async (ctx) => {
+        called++;
+        return new ProposalBuilder(ctx).done();
+      },
+      supportedMandatoryKinds: ["known"],
+      validateMandatory: async () => {
+        if (mode === "false") return false;
+        throw new Error("denied");
+      },
+    });
+    assert.equal(
+      (
+        await asyncApp.fetch(
+          new Request("http://decider.local/decide", {
+            method: "POST",
+            headers: { "Content-Type": CONTENT_TYPE_JSON },
+            body: JSON.stringify(knownFact),
+          }),
+        )
+      ).status,
+      422,
+    );
+    assert.equal(called, 0);
+  }
+
+  // 4. Outgoing invalid proposal (empty object, wrong binding, invalid intent mandatory) -> 500
+  const emptyPropApp = new DeciderApp({
+    decide: async () => ({}) as never,
+  });
+  assert.equal(
+    (
+      await emptyPropApp.fetch(
+        new Request("http://decider.local/decide", {
+          method: "POST",
+          headers: { "Content-Type": CONTENT_TYPE_JSON },
+          body: JSON.stringify(sampleDecidePayload()),
+        }),
+      )
+    ).status,
+    500,
+  );
+
+  const badIntentMandatoryApp = new DeciderApp({
+    decide: async (ctx) => {
+      const out = await outputIntent("out_1", "user:u1", "hi");
+      out.mandatory = [{ kind: "undeclared.kind", version: 1 }];
+      return new ProposalBuilder(ctx).addIntent(out).done();
+    },
+    supportedMandatoryKinds: ["known"],
+    validateMandatory: () => true,
+  });
+  assert.equal(
+    (
+      await badIntentMandatoryApp.fetch(
+        new Request("http://decider.local/decide", {
+          method: "POST",
+          headers: { "Content-Type": CONTENT_TYPE_JSON },
+          body: JSON.stringify(sampleDecidePayload()),
+        }),
+      )
+    ).status,
+    500,
+  );
+});

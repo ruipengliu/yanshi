@@ -51,12 +51,15 @@ func Exec(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgc
 	return pool.Exec(ctx, sql, args...)
 }
 
-// CheckPool 拒绝在已有事务中跨库调用；不能把事务的一部分静默独立提交。
+// CheckPool 拒绝在已有事务中跨库调用或使用已结束的事务上下文；不能把事务的一部分静默独立提交。
 func CheckPool(ctx context.Context, pool *pgxpool.Pool) error {
 	if pool != nil {
 		if scope, ok := ctx.Value(transactionKey{}).(transactionScope); ok {
 			if scope.pool != pool {
 				return fmt.Errorf("pg: transaction belongs to another pool")
+			}
+			if scope.state != nil && scope.state.closed.Load() {
+				return pgx.ErrTxClosed
 			}
 			return nil
 		}

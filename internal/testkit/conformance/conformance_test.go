@@ -278,3 +278,41 @@ func TestConformanceReportOmitsRemoteValues(t *testing.T) {
 		})
 	}
 }
+
+func TestConformanceSeparatesLocalScopeAndUntestedRemote(t *testing.T) {
+	// 即使远端完全不可达，本地 step_token_snapshot_gate 也仅标记为 ScopeLocal，
+	// 并在 UntestedRemote 诚实声明未验证远端快照上传能力。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "not implemented", http.StatusNotImplemented)
+	}))
+	t.Cleanup(srv.Close)
+
+	var out bytes.Buffer
+	report, err := Run(t.Context(), Options{DeciderURL: srv.URL, Out: &out, Timeout: 2 * time.Second})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if report.Passed() {
+		t.Fatal("broken remote decider must not pass conformance")
+	}
+	var sawLocal bool
+	for _, c := range report.Cases {
+		if c.Name == "step_token_snapshot_gate" {
+			sawLocal = true
+			if c.Scope != ScopeLocal {
+				t.Fatalf("step_token_snapshot_gate scope = %q, want %q", c.Scope, ScopeLocal)
+			}
+		} else if c.Scope != ScopeRemote {
+			t.Fatalf("case %s scope = %q, want %q", c.Name, c.Scope, ScopeRemote)
+		}
+	}
+	if !sawLocal {
+		t.Fatal("missing step_token_snapshot_gate case")
+	}
+	if len(report.UntestedRemote) == 0 || report.UntestedRemote[0] != "step_token_snapshot_upload" {
+		t.Fatalf("UntestedRemote = %v, want step_token_snapshot_upload", report.UntestedRemote)
+	}
+	if !strings.Contains(out.String(), "[scope=local]") || !strings.Contains(out.String(), "Untested remote capabilities: step_token_snapshot_upload") {
+		t.Fatalf("text report missing scope/untested markers:\n%s", out.String())
+	}
+}

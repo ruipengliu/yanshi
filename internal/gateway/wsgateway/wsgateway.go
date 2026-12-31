@@ -46,19 +46,38 @@ type Gateway struct {
 
 	mu          sync.Mutex
 	stopping    bool
-	active      map[*conn]context.CancelFunc
+	active      map[*conn]activeConn
 	connections sync.WaitGroup
+}
+
+type activeConn struct {
+	cancel       context.CancelFunc
+	businessLine string
 }
 
 // Shutdown 封住新握手，取消并等待已接入的连接。HTTP Server.Shutdown 不会处理升级后的 WebSocket。
 func (g *Gateway) Shutdown() {
 	g.mu.Lock()
 	g.stopping = true
-	for _, cancel := range g.active {
-		cancel()
+	for _, ac := range g.active {
+		ac.cancel()
 	}
 	g.mu.Unlock()
 	g.connections.Wait()
+}
+
+// DisconnectBusinessLines 在业务线热更新变更或移除时主动断开受影响的活跃连接，迫使端侧重连重验。
+func (g *Gateway) DisconnectBusinessLines(changed map[string]bool) {
+	if g == nil || len(changed) == 0 {
+		return
+	}
+	g.mu.Lock()
+	for _, ac := range g.active {
+		if ac.businessLine != "" && changed[ac.businessLine] {
+			ac.cancel()
+		}
+	}
+	g.mu.Unlock()
 }
 
 func (g *Gateway) track(c *conn, cancel context.CancelFunc) bool {
@@ -68,11 +87,20 @@ func (g *Gateway) track(c *conn, cancel context.CancelFunc) bool {
 		return false
 	}
 	if g.active == nil {
-		g.active = make(map[*conn]context.CancelFunc)
+		g.active = make(map[*conn]activeConn)
 	}
-	g.active[c] = cancel
+	g.active[c] = activeConn{cancel: cancel}
 	g.connections.Add(1)
 	return true
+}
+
+func (g *Gateway) bindBusinessLine(c *conn, bl string) {
+	g.mu.Lock()
+	if ac, ok := g.active[c]; ok {
+		ac.businessLine = bl
+		g.active[c] = ac
+	}
+	g.mu.Unlock()
 }
 
 func (g *Gateway) untrack(c *conn) {
@@ -231,6 +259,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = ws.Close(websocket.StatusPolicyViolation, nodeCloseReason(err))
 		return
 	}
+	g.bindBusinessLine(c, nc.BusinessLine)
 	if g.AcquireStream != nil && nc.EndUser != "" {
 		releaseStream, allowed := g.AcquireStream(nc.BusinessLine, nc.EndUser)
 		if !allowed {
@@ -275,7 +304,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var channelDone <-chan struct{}
 	if g.Channel != nil {
 		cc = g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
-			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind()},
+			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(),
+			AuthzVersion: nc.AuthzVersion, Claims: nc.Claims},
 			func(m *v1.GatewayMessage) error { return c.send(ctx, m) })
 		handle, channelDone = cc.Handle, cc.Done()
 	}

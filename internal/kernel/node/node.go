@@ -38,6 +38,10 @@ type Identity struct {
 	EndUser      string
 	// Expires 是凭证到期时间，网关在此刻断开连接；零值表示不过期。
 	Expires time.Time
+	// AuthzVersion 是握手认证时绑定的授权版本号。
+	AuthzVersion uint64
+	// Claims 保存外部认证器核验的不可变声明（保持结构体可比较性）。
+	Claims *auth.ExternalClaims
 }
 
 type Authenticator interface {
@@ -53,13 +57,13 @@ func (a TokenAuth) Authenticate(ctx context.Context, h *v1.Hello) (Identity, err
 	if err != nil {
 		return Identity{}, err
 	}
-	if p.Service() {
-		return Identity{}, errors.New("a node must act for an end user; service tokens are not accepted")
+	if p.Unrestricted || p.Service() || p.BusinessLine == "" || p.EndUser == "" {
+		return Identity{}, errors.New("a node must act for an end user; service or unrestricted tokens are not accepted")
 	}
 	if (h.GetBusinessLine() != "" && h.GetBusinessLine() != p.BusinessLine) || (h.GetEndUser() != "" && h.GetEndUser() != p.EndUser) {
 		return Identity{}, errors.New("hello identity does not match token")
 	}
-	return Identity{BusinessLine: p.BusinessLine, EndUser: p.EndUser, Expires: p.Expires}, nil
+	return Identity{BusinessLine: p.BusinessLine, EndUser: p.EndUser, Expires: p.Expires, AuthzVersion: p.AuthzVersion(), Claims: p.ExternalClaims()}, nil
 }
 
 // InsecureDevAuth 信任 Hello 中自报的身份，仅用于开发（serve -auth none，仅限回环地址）。

@@ -172,6 +172,7 @@ func (e *Evaluator) CheckWindow(ctx context.Context, req DisclosureRequest) erro
 }
 
 // CheckInput 在输入准入边界调用统一外部策略 SPI（未配置时默认放行）。
+// 输入阶段仅支持 Allow/Reason；返回无法兑现的 RequireApproval 或 Labels 时按 Fail-Closed 拒绝。
 func (e *Evaluator) CheckInput(ctx context.Context, businessLine, endUser, sessionID string) error {
 	if e == nil || e.External == nil {
 		return nil
@@ -182,15 +183,22 @@ func (e *Evaluator) CheckInput(ctx context.Context, businessLine, endUser, sessi
 		SessionID: sessionID,
 	}, spipolicy.Decision{Allow: true})
 	if err != nil {
+		if errors.Is(err, spipolicy.ErrRejected) {
+			return fmt.Errorf("%w: policy evaluator rejected input", ErrDenied)
+		}
 		return fmt.Errorf("%w: %w", ErrCheckUnavailable, err)
 	}
 	if !dec.Allow {
 		return fmt.Errorf("%w: %s", ErrDenied, dec.Reason)
 	}
+	if dec.RequireApproval || len(dec.Labels) > 0 {
+		return fmt.Errorf("%w: input stage cannot honor approval or label tightening", ErrDenied)
+	}
 	return nil
 }
 
 // CheckRelay 在外部非敏感数据转发边界调用统一外部策略 SPI（未配置时默认拒绝）。
+// 转发阶段以 base.Allow=false 请求显式许可，仅支持 Allow/Reason；若放行同时附加 RequireApproval 或 Labels 则按 Fail-Closed 拒绝。
 func (e *Evaluator) CheckRelay(ctx context.Context, businessLine, endUser, sessionID, destination string) (bool, error) {
 	if e == nil || e.External == nil {
 		return false, nil
@@ -202,9 +210,18 @@ func (e *Evaluator) CheckRelay(ctx context.Context, businessLine, endUser, sessi
 		Destination: destination,
 	}, spipolicy.Decision{Allow: false})
 	if err != nil {
+		if errors.Is(err, spipolicy.ErrRejected) {
+			return false, nil
+		}
 		return false, fmt.Errorf("%w: %w", ErrCheckUnavailable, err)
 	}
-	return dec.Allow, nil
+	if !dec.Allow {
+		return false, nil
+	}
+	if dec.RequireApproval || len(dec.Labels) > 0 {
+		return false, fmt.Errorf("%w: relay stage cannot honor approval or label tightening", ErrDenied)
+	}
+	return true, nil
 }
 
 func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureRequest) (DisclosureDecision, error) {
@@ -255,8 +272,11 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 			LocalDestination: req.Local,
 		}, base)
 		if err != nil {
-			if errors.Is(err, spipolicy.ErrUnavailable) {
+			if errors.Is(err, spipolicy.ErrUnavailable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return deny("policy evaluator unavailable", fmt.Errorf("%w: %w", ErrCheckUnavailable, err))
+			}
+			if errors.Is(err, spipolicy.ErrRejected) {
+				return denied("policy evaluator rejected disclosure")
 			}
 			return deny("policy evaluator failed", err)
 		}

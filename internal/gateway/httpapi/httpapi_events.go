@@ -173,7 +173,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 
-	ctx := r.Context()
+	ctx, streamCancel := context.WithCancel(r.Context())
+	defer streamCancel()
+	untrack := s.trackStream(principal(r).BusinessLine, streamCancel)
+	defer untrack()
 	// 令牌到期时断开，客户端带新令牌与 Last-Event-ID 重连。
 	if exp := principal(r).Expires; !exp.IsZero() {
 		var cancel context.CancelFunc

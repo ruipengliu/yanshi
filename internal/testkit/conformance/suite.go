@@ -57,17 +57,27 @@ func reportDetail(err error) string {
 	return tracing.ErrorCode(err)
 }
 
+// Scope 标明一致性场景实际验证的是远端 Decider 还是本地 harness 网关能力。
+type Scope string
+
+const (
+	ScopeRemote Scope = "remote"
+	ScopeLocal  Scope = "local"
+)
+
 // CaseResult 记录单个一致性场景的执行结果。
 type CaseResult struct {
-	Name     string
-	Passed   bool
-	Duration time.Duration
-	Detail   string
+	Name     string        `json:"name"`
+	Scope    Scope         `json:"scope"`
+	Passed   bool          `json:"passed"`
+	Duration time.Duration `json:"duration"`
+	Detail   string        `json:"detail,omitempty"`
 }
 
-// Report 汇总所有一致性场景的结论。
+// Report 汇总所有一致性场景的结论，并诚实列明未针对远端 Decider 实测的能力。
 type Report struct {
-	Cases []CaseResult
+	Cases          []CaseResult `json:"cases"`
+	UntestedRemote []string     `json:"untested_remote,omitempty"`
 }
 
 // Passed 当且仅当存在用例且全部通过时返回 true。
@@ -167,18 +177,22 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	defer h.close()
 
 	cases := []struct {
-		name string
-		fn   func(context.Context) error
+		name  string
+		scope Scope
+		fn    func(context.Context) error
 	}{
-		{"negotiate", h.testNegotiate},
-		{"mandatory_constraint_negotiation_reject", h.testMandatoryConstraintReject},
-		{"single_turn_execution", h.testSingleTurnExecution},
-		{"idempotent_decide_replay", h.testIdempotentDecideReplay},
-		{"multi_turn_followup", h.testMultiTurnFollowup},
-		{"exact_snapshot_continuity", h.testExactSnapshotContinuity},
-		{"step_token_snapshot_gate", h.testStepTokenSnapshotGate},
+		{"negotiate", ScopeRemote, h.testNegotiate},
+		{"mandatory_constraint_negotiation_reject", ScopeRemote, h.testMandatoryConstraintReject},
+		{"single_turn_execution", ScopeRemote, h.testSingleTurnExecution},
+		{"idempotent_decide_replay", ScopeRemote, h.testIdempotentDecideReplay},
+		{"multi_turn_followup", ScopeRemote, h.testMultiTurnFollowup},
+		{"exact_snapshot_continuity", ScopeRemote, h.testExactSnapshotContinuity},
+		{"step_token_snapshot_gate", ScopeLocal, h.testStepTokenSnapshotGate},
 	}
-	report := &Report{Cases: make([]CaseResult, 0, len(cases))}
+	report := &Report{
+		Cases:          make([]CaseResult, 0, len(cases)),
+		UntestedRemote: []string{"step_token_snapshot_upload"},
+	}
 	for _, tc := range cases {
 		cctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 		start := time.Now()
@@ -186,6 +200,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		cancel()
 		res := CaseResult{
 			Name:     tc.name,
+			Scope:    tc.scope,
 			Passed:   err == nil,
 			Duration: time.Since(start),
 		}
@@ -199,11 +214,17 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				status = "FAIL"
 			}
 			line := fmt.Sprintf("[%s] %s (%s)", status, res.Name, res.Duration.Round(time.Millisecond))
+			if res.Scope == ScopeLocal {
+				line += " [scope=local]"
+			}
 			if res.Detail != "" {
 				line += ": " + res.Detail
 			}
 			_, _ = fmt.Fprintln(opts.Out, line)
 		}
+	}
+	if opts.Out != nil && len(report.UntestedRemote) > 0 {
+		_, _ = fmt.Fprintf(opts.Out, "Untested remote capabilities: %s\n", strings.Join(report.UntestedRemote, ", "))
 	}
 	return report, nil
 }

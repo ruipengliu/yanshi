@@ -1,7 +1,17 @@
 // Pure-L0 TypeScript DeciderApp implementing Yanshi v1 POST /negotiate and POST /decide
 // (both unary application/json and streaming application/x-ndjson) using standard Fetch Request/Response.
 
-import { OutcomeKnowledge } from "./gen/yanshi/v1/event_pb.js";
+import { fromJson, toJson, type DescMessage, type JsonValue } from "@bufbuild/protobuf";
+import { ExecutionControlKind, OutcomeKnowledge, type MandatoryConstraint } from "./gen/yanshi/v1/event_pb.js";
+import {
+  CommitBarrier,
+  DecideRequestSchema,
+  EffectKind,
+  NegotiateRequestSchema,
+  ProposalSchema,
+  type DecideRequest,
+  type Proposal,
+} from "./gen/yanshi/v1/execution_pb.js";
 import { canonicalizeJSON } from "./jcs.js";
 
 export const PROTOCOL_MAJOR = 1;
@@ -16,6 +26,7 @@ export const MAX_EXACT_SNAPSHOT_BYTES = 64 * 1024;
 export const MAX_DECIDE_BODY_BYTES = 8 * 1024 * 1024;
 
 const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
@@ -30,31 +41,84 @@ function bytesToBase64(bytes: Uint8Array): string {
   return globalThis.btoa(bin);
 }
 
-function base64ToBytes(raw: string): Uint8Array {
-  if (!raw) return new Uint8Array(0);
-  const bin = globalThis.atob(raw);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-function toNonNegInt(value: unknown): number {
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
-  if (typeof value === "string" && /^\d+$/.test(value)) {
-    const n = Number(value);
-    if (Number.isSafeInteger(n) && n >= 0) return n;
-  }
-  return -1;
+function knownTier(tier: string): boolean {
+  return tier === TIER_L0_MEDIATED || tier === TIER_STEP_CHECKPOINT;
 }
 
 function supportsAll(have: readonly string[], needed: readonly string[]): boolean {
   const available = new Set(have);
   const requested = new Set(needed);
-  if (available.has("") || available.size !== have.length || requested.size !== needed.length) return false;
+  if (available.has("") || requested.has("") || available.size !== have.length || requested.size !== needed.length) {
+    return false;
+  }
   for (const item of requested) {
     if (!available.has(item)) return false;
   }
   return true;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+/**
+ * Verifies a raw JSON value has no camelCase/snake_case alias collisions,
+ * conflicting oneof members, or malformed non-array list containers before
+ * strict ProtoJSON decoding via @bufbuild/protobuf.
+ */
+function assertStrictProtoJSONObject(desc: DescMessage, value: unknown): void {
+  if (!isPlainObject(value)) {
+    throw new Error(`expected JSON object for ${desc.typeName}`);
+  }
+  const seenOneofs = new Set<string>();
+  for (const field of desc.fields) {
+    const hasJson = Object.prototype.hasOwnProperty.call(value, field.jsonName);
+    const hasProto = field.name !== field.jsonName && Object.prototype.hasOwnProperty.call(value, field.name);
+    if (hasJson && hasProto) {
+      throw new Error(`duplicate field alias for ${desc.typeName}.${field.name}`);
+    }
+    if (!hasJson && !hasProto) continue;
+    const raw = hasJson ? value[field.jsonName] : value[field.name];
+    if (raw === null || raw === undefined) continue;
+
+    if (field.oneof) {
+      if (seenOneofs.has(field.oneof.name)) {
+        throw new Error(`multiple oneof fields set for ${desc.typeName}.${field.oneof.name}`);
+      }
+      seenOneofs.add(field.oneof.name);
+    }
+
+    if (field.fieldKind === "message") {
+      // Well-known wrappers/timestamps/durations serialize as primitives; only validate regular message descriptors.
+      if (!field.message.typeName.startsWith("google.protobuf.")) {
+        assertStrictProtoJSONObject(field.message, raw);
+      }
+    } else if (field.fieldKind === "list") {
+      if (!Array.isArray(raw)) {
+        throw new Error(`expected JSON array for ${desc.typeName}.${field.name}`);
+      }
+      if (field.listKind === "message" && !field.message.typeName.startsWith("google.protobuf.")) {
+        for (const item of raw) {
+          assertStrictProtoJSONObject(field.message, item);
+        }
+      }
+    } else if (field.fieldKind === "map") {
+      if (!isPlainObject(raw)) {
+        throw new Error(`expected JSON object for map ${desc.typeName}.${field.name}`);
+      }
+      if (field.mapKind === "message" && !field.message.typeName.startsWith("google.protobuf.")) {
+        for (const item of Object.values(raw)) {
+          assertStrictProtoJSONObject(field.message, item);
+        }
+      }
+    }
+  }
+}
+
+export interface MandatoryConstraintJSON {
+  kind: string;
+  version: number;
+  value?: string;
 }
 
 export interface SafetyProjectionJSON {
@@ -80,6 +144,9 @@ export interface EffectIntentJSON {
   resource?: string;
   paramsJson?: string;
   safetyProjection?: SafetyProjectionJSON;
+  compensationOf?: string;
+  mandatory?: MandatoryConstraintJSON[];
+  optionalMeta?: Record<string, string>;
   targetEffectId?: string;
   artifactRefs?: string[];
   dataLabels?: string[];
@@ -109,6 +176,8 @@ export interface ProposalJSON {
   bizStateVersion?: string;
   intents?: EffectIntentJSON[];
   control: WaitOrDoneJSON;
+  mandatory?: MandatoryConstraintJSON[];
+  optionalMeta?: Record<string, string>;
 }
 
 export interface DraftDeltaJSON {
@@ -159,6 +228,13 @@ export async function capabilityIntent(
     throw new Error("capabilityIntent requires intentId, capabilityId, and capabilityVersion");
   }
   const { canonical, sha256 } = await jcsSha256(params);
+  const safetyProjection: SafetyProjectionJSON = {
+    recipient: projection?.recipient ?? recipient,
+    payloadSha256: projection?.payloadSha256 ?? sha256,
+  };
+  if (projection?.texts !== undefined) safetyProjection.texts = projection.texts;
+  if (projection?.artifactRefs !== undefined) safetyProjection.artifactRefs = projection.artifactRefs;
+  if (projection?.externalUrls !== undefined) safetyProjection.externalUrls = projection.externalUrls;
   return {
     intentId,
     kind: "EFFECT_KIND_CAPABILITY",
@@ -167,13 +243,7 @@ export async function capabilityIntent(
     recipient,
     resource,
     paramsJson: bytesToBase64(textEncoder.encode(canonical)),
-    safetyProjection: {
-      recipient: projection?.recipient ?? recipient,
-      payloadSha256: projection?.payloadSha256 ?? sha256,
-      texts: projection?.texts,
-      artifactRefs: projection?.artifactRefs,
-      externalUrls: projection?.externalUrls,
-    },
+    safetyProjection,
   };
 }
 
@@ -192,6 +262,7 @@ export function cancelIntent(intentId: string, targetEffectId: string): EffectIn
 /** Parsed, validated view of a Yanshi v1 DecideRequest. */
 export class DecideContext {
   readonly raw: Record<string, unknown>;
+  readonly proto: DecideRequest;
   readonly sessionId: string;
   readonly execId: string;
   readonly bizVersion: string;
@@ -199,6 +270,10 @@ export class DecideContext {
   readonly stateRev: number;
   readonly factsThrough: number;
   readonly consumedSeq: number;
+  readonly execEpochBigInt: bigint;
+  readonly stateRevBigInt: bigint;
+  readonly factsThroughBigInt: bigint;
+  readonly consumedSeqBigInt: bigint;
   readonly stepToken: string;
   readonly exactSnapshot: Uint8Array;
   readonly exactSnapshotArtifactRef: string;
@@ -212,6 +287,7 @@ export class DecideContext {
 
   private constructor(init: {
     raw: Record<string, unknown>;
+    proto: DecideRequest;
     sessionId: string;
     execId: string;
     bizVersion: string;
@@ -219,6 +295,10 @@ export class DecideContext {
     stateRev: number;
     factsThrough: number;
     consumedSeq: number;
+    execEpochBigInt: bigint;
+    stateRevBigInt: bigint;
+    factsThroughBigInt: bigint;
+    consumedSeqBigInt: bigint;
     stepToken: string;
     exactSnapshot: Uint8Array;
     exactSnapshotArtifactRef: string;
@@ -231,6 +311,7 @@ export class DecideContext {
     traceparent: string;
   }) {
     this.raw = init.raw;
+    this.proto = init.proto;
     this.sessionId = init.sessionId;
     this.execId = init.execId;
     this.bizVersion = init.bizVersion;
@@ -238,6 +319,10 @@ export class DecideContext {
     this.stateRev = init.stateRev;
     this.factsThrough = init.factsThrough;
     this.consumedSeq = init.consumedSeq;
+    this.execEpochBigInt = init.execEpochBigInt;
+    this.stateRevBigInt = init.stateRevBigInt;
+    this.factsThroughBigInt = init.factsThroughBigInt;
+    this.consumedSeqBigInt = init.consumedSeqBigInt;
     this.stepToken = init.stepToken;
     this.exactSnapshot = init.exactSnapshot;
     this.exactSnapshotArtifactRef = init.exactSnapshotArtifactRef;
@@ -251,29 +336,18 @@ export class DecideContext {
   }
 
   static fromPayload(data: unknown, traceparent = ""): DecideContext {
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
-      throw new Error("invalid decide request object");
-    }
-    const req = data as Record<string, unknown>;
-    const sessionId = typeof req.sessionId === "string" ? req.sessionId : "";
-    const execId = typeof req.execId === "string" ? req.execId : "";
-    const bizVersion = typeof req.bizVersion === "string" ? req.bizVersion : "";
-    const execEpoch = toNonNegInt(req.execEpoch ?? 0);
-    const stateRev = toNonNegInt(req.stateRev ?? 0);
-    const factsThrough = toNonNegInt(req.factsThrough ?? 0);
-    const consumedSeq = toNonNegInt(req.consumedSeq ?? 0);
-    const snapB64 = typeof req.exactSnapshot === "string" ? req.exactSnapshot : "";
-    const exactSnapshot = base64ToBytes(snapB64);
-    const exactSnapshotArtifactRef = typeof req.exactSnapshotArtifactRef === "string" ? req.exactSnapshotArtifactRef : "";
+    assertStrictProtoJSONObject(DecideRequestSchema, data);
+    const msg = fromJson(DecideRequestSchema, data as JsonValue, { ignoreUnknownFields: false });
+
+    const { sessionId, execId, bizVersion, execEpoch, stateRev, factsThrough, consumedSeq } = msg;
+    const exactSnapshot = msg.exactSnapshot;
+    const exactSnapshotArtifactRef = msg.exactSnapshotArtifactRef;
 
     if (
       !sessionId ||
       !execId ||
       !bizVersion ||
-      execEpoch <= 0 ||
-      stateRev < 0 ||
-      factsThrough < 0 ||
-      consumedSeq < 0 ||
+      execEpoch <= 0n ||
       consumedSeq > factsThrough ||
       (exactSnapshot.length > 0 && exactSnapshotArtifactRef !== "") ||
       exactSnapshot.length > MAX_EXACT_SNAPSHOT_BYTES
@@ -281,25 +355,23 @@ export class DecideContext {
       throw new Error("invalid decide envelope");
     }
 
-    const newFacts = Array.isArray(req.newFacts) ? (req.newFacts as Record<string, unknown>[]) : [];
-    const supersededFacts = Array.isArray(req.supersededFacts) ? (req.supersededFacts as Record<string, unknown>[]) : [];
-
-    // Verify contiguous fact + superseded window from consumedSeq + 1 through factsThrough.
+    // Verify contiguous fact + superseded window from consumedSeq + 1 through factsThrough using exact uint64 bigint.
     let seq = consumedSeq;
     let fi = 0;
     let si = 0;
-    while (fi < newFacts.length || si < supersededFacts.length) {
+    while (fi < msg.newFacts.length || si < msg.supersededFacts.length) {
       if (seq >= factsThrough) throw new Error("decide facts exceed upper bound");
-      const span = si < supersededFacts.length ? supersededFacts[si] : undefined;
-      const fact = fi < newFacts.length ? newFacts[fi] : undefined;
-      const spanFrom = span ? toNonNegInt(span.fromSeq ?? 0) : -1;
-      if (span && spanFrom === seq + 1) {
-        const spanEnd = toNonNegInt(span.throughSeq ?? 0);
-        if (!(seq < spanEnd && spanEnd <= factsThrough)) throw new Error("invalid superseded fact range");
-        seq = spanEnd;
+      const span = si < msg.supersededFacts.length ? msg.supersededFacts[si] : undefined;
+      const fact = fi < msg.newFacts.length ? msg.newFacts[fi] : undefined;
+      const next = seq + 1n;
+      if (span && span.fromSeq === next) {
+        if (!(seq < span.throughSeq && span.throughSeq <= factsThrough)) {
+          throw new Error("invalid superseded fact range");
+        }
+        seq = span.throughSeq;
         si++;
-      } else if (fact && toNonNegInt(fact.seq ?? 0) === seq + 1 && fact.sessionId === sessionId) {
-        seq++;
+      } else if (fact && fact.seq === next && fact.sessionId === sessionId) {
+        seq = next;
         fi++;
       } else {
         throw new Error("invalid decide fact sequence");
@@ -307,24 +379,30 @@ export class DecideContext {
     }
     if (seq !== factsThrough) throw new Error("incomplete decide fact sequence");
 
+    const normalized = toJson(DecideRequestSchema, msg) as Record<string, unknown>;
     return new DecideContext({
-      raw: req,
+      raw: normalized,
+      proto: msg,
       sessionId,
       execId,
       bizVersion,
-      execEpoch,
-      stateRev,
-      factsThrough,
-      consumedSeq,
-      stepToken: typeof req.stepToken === "string" ? req.stepToken : "",
+      execEpoch: Number(execEpoch),
+      stateRev: Number(stateRev),
+      factsThrough: Number(factsThrough),
+      consumedSeq: Number(consumedSeq),
+      execEpochBigInt: execEpoch,
+      stateRevBigInt: stateRev,
+      factsThroughBigInt: factsThrough,
+      consumedSeqBigInt: consumedSeq,
+      stepToken: msg.stepToken,
       exactSnapshot,
       exactSnapshotArtifactRef,
-      bizStateVersion: typeof req.bizStateVersion === "string" ? req.bizStateVersion : "",
-      newFacts,
-      effectResults: Array.isArray(req.effectResults) ? (req.effectResults as Record<string, unknown>[]) : [],
-      capabilities: Array.isArray(req.capabilities) ? (req.capabilities as Record<string, unknown>[]) : [],
-      activeDataLabels: Array.isArray(req.activeDataLabels) ? (req.activeDataLabels as string[]) : [],
-      supersededFacts,
+      bizStateVersion: msg.bizStateVersion,
+      newFacts: Array.isArray(normalized.newFacts) ? (normalized.newFacts as Record<string, unknown>[]) : [],
+      effectResults: Array.isArray(normalized.effectResults) ? (normalized.effectResults as Record<string, unknown>[]) : [],
+      capabilities: Array.isArray(normalized.capabilities) ? (normalized.capabilities as Record<string, unknown>[]) : [],
+      activeDataLabels: [...msg.activeDataLabels],
+      supersededFacts: Array.isArray(normalized.supersededFacts) ? (normalized.supersededFacts as Record<string, unknown>[]) : [],
       traceparent,
     });
   }
@@ -450,13 +528,14 @@ export class ProposalBuilder {
     }
     const id =
       this.proposalIdValue ??
-      "ts_" + (await sha256Hex(textEncoder.encode(`${this.ctx.execId}:${this.ctx.execEpoch}:${this.ctx.stateRev}`))).slice(0, 24);
+      "ts_" +
+        (await sha256Hex(textEncoder.encode(`${this.ctx.execId}:${this.ctx.execEpochBigInt}:${this.ctx.stateRevBigInt}`))).slice(0, 24);
     const out: ProposalJSON = {
       proposalId: id,
       execId: this.ctx.execId,
-      execEpoch: String(this.ctx.execEpoch),
-      expectedStateRev: String(this.ctx.stateRev),
-      consumedSeq: String(this.ctx.factsThrough),
+      execEpoch: this.ctx.execEpochBigInt.toString(),
+      expectedStateRev: this.ctx.stateRevBigInt.toString(),
+      consumedSeq: this.ctx.factsThroughBigInt.toString(),
       barrier: this.barrierValue,
       control: this.controlValue,
     };
@@ -483,20 +562,76 @@ export interface DraftStream {
 
 export type DecideHandler = (ctx: DecideContext, draft: DraftStream) => Promise<ProposalJSON | ProposalBuilder>;
 
+export type MandatoryValidator = (kind: string, version: number, valueB64: string) => boolean | void | Promise<boolean | void>;
+
 export interface DeciderAppOptions {
   decide: DecideHandler;
   guaranteeTier?: string;
+  /** Supported semantics when supportedSemantics is omitted; otherwise required semantics subset. */
   requiredSemantics?: readonly string[];
+  /** Explicit supported semantics set (defaults to requiredSemantics ?? STANDARD_SEMANTICS). */
+  supportedSemantics?: readonly string[];
   supportedMandatoryKinds?: readonly string[];
-  validateMandatory?: (kind: string, version: number, valueB64: string) => void;
+  optionalMandatoryKinds?: readonly string[];
+  validateMandatory?: MandatoryValidator;
 }
 
 function acceptsNDJSON(acceptHeader: string | null): boolean {
   if (!acceptHeader) return false;
-  return acceptHeader
-    .split(",")
-    .map((part) => part.split(";")[0]?.trim().toLowerCase())
-    .includes(CONTENT_TYPE_NDJSON);
+  for (const rawPart of acceptHeader.split(",")) {
+    const segments = rawPart
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (segments.length === 0) continue;
+    if (segments[0]!.toLowerCase() !== CONTENT_TYPE_NDJSON) continue;
+    let q = 1;
+    let valid = true;
+    for (let i = 1; i < segments.length; i++) {
+      const seg = segments[i]!;
+      const eq = seg.indexOf("=");
+      if (eq <= 0) {
+        valid = false;
+        break;
+      }
+      const key = seg.slice(0, eq).trim().toLowerCase();
+      const val = seg.slice(eq + 1).trim();
+      if (key === "q") {
+        if (!/^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(val)) {
+          valid = false;
+          break;
+        }
+        q = Number(val);
+      }
+    }
+    if (valid && q > 0) return true;
+  }
+  return false;
+}
+
+function isKnownCommitBarrier(b: CommitBarrier): boolean {
+  return b === CommitBarrier.STATE_ONLY || b === CommitBarrier.NO_UNCONSUMED_FACTS || b === CommitBarrier.NO_UNCONSUMED_CONTROL_FACTS;
+}
+
+function isKnownControlKind(k: ExecutionControlKind): boolean {
+  return (
+    k === ExecutionControlKind.CONTINUE ||
+    k === ExecutionControlKind.WAIT_EFFECTS ||
+    k === ExecutionControlKind.WAIT_TIMER ||
+    k === ExecutionControlKind.DONE ||
+    k === ExecutionControlKind.FAIL
+  );
+}
+
+function isKnownEffectKind(k: EffectKind): boolean {
+  return (
+    k === EffectKind.CAPABILITY ||
+    k === EffectKind.OUTPUT ||
+    k === EffectKind.INTERACTION ||
+    k === EffectKind.SCHEDULE ||
+    k === EffectKind.CHILD_EXECUTION ||
+    k === EffectKind.CANCEL
+  );
 }
 
 /**
@@ -506,16 +641,110 @@ function acceptsNDJSON(acceptHeader: string | null): boolean {
 export class DeciderApp {
   private readonly decideFn: DecideHandler;
   private readonly guaranteeTier: string;
+  private readonly supportedSemantics: readonly string[];
   private readonly requiredSemantics: readonly string[];
   private readonly supportedMandatoryKinds: readonly string[];
-  private readonly validateMandatory?: (kind: string, version: number, valueB64: string) => void;
+  private readonly optionalMandatoryKinds: readonly string[];
+  private readonly validateMandatory?: MandatoryValidator;
 
   constructor(opts: DeciderAppOptions) {
     this.decideFn = opts.decide;
     this.guaranteeTier = opts.guaranteeTier ?? TIER_L0_MEDIATED;
-    this.requiredSemantics = opts.requiredSemantics ?? STANDARD_SEMANTICS;
-    this.supportedMandatoryKinds = opts.supportedMandatoryKinds ?? [];
+    if (opts.supportedSemantics !== undefined) {
+      this.supportedSemantics = [...opts.supportedSemantics];
+      this.requiredSemantics = [...(opts.requiredSemantics ?? [])];
+    } else {
+      this.supportedSemantics = [...(opts.requiredSemantics ?? STANDARD_SEMANTICS)];
+      this.requiredSemantics = [];
+    }
+    this.supportedMandatoryKinds = [...(opts.supportedMandatoryKinds ?? [])];
+    this.optionalMandatoryKinds = [...(opts.optionalMandatoryKinds ?? [])];
     this.validateMandatory = opts.validateMandatory;
+  }
+
+  private hasDeclaredMandatory(): boolean {
+    return this.supportedMandatoryKinds.length > 0 || this.optionalMandatoryKinds.length > 0;
+  }
+
+  private acceptedMandatory(): string[] | null {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const list of [this.supportedMandatoryKinds, this.optionalMandatoryKinds]) {
+      for (const k of list) {
+        if (!k || seen.has(k)) return null;
+        seen.add(k);
+        out.push(k);
+      }
+    }
+    return out;
+  }
+
+  private async allowsConstraints(constraints: readonly MandatoryConstraint[]): Promise<boolean> {
+    if (constraints.length === 0) return true;
+    if (!this.validateMandatory) return false;
+    const allowed = this.acceptedMandatory();
+    if (!allowed) return false;
+    const allowedSet = new Set(allowed);
+    for (const c of constraints) {
+      if (!c.kind || !allowedSet.has(c.kind) || !Number.isInteger(c.version) || c.version <= 0 || c.version > 0xffffffff) {
+        return false;
+      }
+      try {
+        const res = await this.validateMandatory(c.kind, c.version, bytesToBase64(c.value));
+        if (res !== undefined && res !== true) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private async validateProposal(ctx: DecideContext, proposal: unknown): Promise<Proposal | null> {
+    let parsed: Proposal;
+    try {
+      assertStrictProtoJSONObject(ProposalSchema, proposal);
+      parsed = fromJson(ProposalSchema, proposal as JsonValue, { ignoreUnknownFields: false });
+    } catch {
+      return null;
+    }
+
+    if (
+      !parsed.proposalId ||
+      parsed.execId !== ctx.execId ||
+      parsed.execEpoch !== ctx.execEpochBigInt ||
+      parsed.expectedStateRev !== ctx.stateRevBigInt ||
+      parsed.consumedSeq < ctx.consumedSeqBigInt ||
+      parsed.consumedSeq > ctx.factsThroughBigInt ||
+      !isKnownCommitBarrier(parsed.barrier) ||
+      !parsed.control ||
+      !isKnownControlKind(parsed.control.kind) ||
+      (parsed.newExactSnapshot.length > 0 && parsed.newExactSnapshotArtifactRef !== "") ||
+      parsed.newExactSnapshot.length > MAX_EXACT_SNAPSHOT_BYTES
+    ) {
+      return null;
+    }
+
+    if (!(await this.allowsConstraints(parsed.mandatory))) {
+      return null;
+    }
+
+    for (const intent of parsed.intents) {
+      if (!intent.intentId || !isKnownEffectKind(intent.kind)) {
+        return null;
+      }
+      if (intent.kind === EffectKind.CAPABILITY && (!intent.capabilityId || !intent.capabilityVersion)) {
+        return null;
+      }
+      if (intent.kind === EffectKind.CANCEL && !intent.targetEffectId) {
+        return null;
+      }
+      if (!(await this.allowsConstraints(intent.mandatory))) {
+        return null;
+      }
+    }
+    return parsed;
   }
 
   /** Standard Fetch entrypoint compatible with Node, Deno, Bun, and Workers. */
@@ -534,43 +763,72 @@ export class DeciderApp {
   };
 
   private async handleNegotiate(request: Request): Promise<Response> {
+    if (this.hasDeclaredMandatory() && !this.validateMandatory) {
+      return new Response("mandatory validator required", { status: 503 });
+    }
     const raw = await readBoundedText(request, MAX_NEGOTIATE_BYTES);
     if (raw === null) return new Response("request body too large", { status: 413 });
-    let body: Record<string, unknown>;
+    let parsed: unknown;
     try {
-      body = JSON.parse(raw) as Record<string, unknown>;
+      parsed = JSON.parse(raw);
     } catch {
       return new Response("invalid negotiate JSON", { status: 400 });
     }
-    const major = toNonNegInt(body.protocolMajor ?? 0);
-    const reqTier = typeof body.guaranteeTier === "string" ? body.guaranteeTier : "";
-    const reqSemantics = Array.isArray(body.requiredSemantics) ? (body.requiredSemantics as string[]) : [];
-    const reqMandatory = Array.isArray(body.supportedMandatoryKinds) ? (body.supportedMandatoryKinds as string[]) : [];
 
-    let rejectionCode = "";
-    if (major !== PROTOCOL_MAJOR) {
-      rejectionCode = "unsupported_protocol_major";
-    } else if (reqTier && reqTier !== this.guaranteeTier) {
-      rejectionCode = "unsupported_guarantee_tier";
-    } else if (!supportsAll(this.requiredSemantics, reqSemantics)) {
-      rejectionCode = "unsupported_semantics";
-    } else if (!supportsAll(this.supportedMandatoryKinds, reqMandatory)) {
-      rejectionCode = "unsupported_mandatory_kind";
+    let req: ReturnType<typeof fromJson<typeof NegotiateRequestSchema>>;
+    try {
+      assertStrictProtoJSONObject(NegotiateRequestSchema, parsed);
+      req = fromJson(NegotiateRequestSchema, parsed as JsonValue, { ignoreUnknownFields: false });
+    } catch {
+      return new Response("invalid negotiate request", { status: 400 });
     }
 
-    const resp: Record<string, unknown> = {
-      protocolMajor: PROTOCOL_MAJOR,
-      protocolMinor: PROTOCOL_MINOR,
-      supportedMandatoryKinds: [...this.supportedMandatoryKinds],
-      guaranteeTier: this.guaranteeTier,
-      requiredSemantics: [...this.requiredSemantics],
-    };
+    const reqTier = req.guaranteeTier;
+    const reqSemantics = req.requiredSemantics;
+    const reqMandatory = req.supportedMandatoryKinds;
+    const allMandatory = this.acceptedMandatory();
+
+    let rejectionCode = "";
+    if (req.protocolMajor !== PROTOCOL_MAJOR) {
+      rejectionCode = "unsupported_protocol";
+    } else if (!knownTier(this.guaranteeTier) || (reqTier !== "" && reqTier !== this.guaranteeTier)) {
+      rejectionCode = "unsupported_guarantee_tier";
+    } else if (!supportsAll(this.supportedSemantics, reqSemantics) || !supportsAll(this.supportedSemantics, this.requiredSemantics)) {
+      rejectionCode = "unsupported_required_semantics";
+    } else if (!allMandatory || !supportsAll(reqMandatory, this.supportedMandatoryKinds) || !supportsAll(allMandatory, reqMandatory)) {
+      rejectionCode = "unsupported_mandatory_kinds";
+    }
+
     if (rejectionCode) {
-      resp.rejectionCode = rejectionCode;
+      const resp: Record<string, unknown> = {
+        protocolMajor: PROTOCOL_MAJOR,
+        protocolMinor: PROTOCOL_MINOR,
+        guaranteeTier: this.guaranteeTier,
+        rejectionCode,
+      };
       return new Response(JSON.stringify(resp), {
         status: 422,
         headers: { "Content-Type": CONTENT_TYPE_JSON },
       });
+    }
+
+    const peerMandatorySet = new Set(reqMandatory);
+    const negotiatedMandatory = allMandatory!.filter((k) => peerMandatorySet.has(k));
+    const negotiatedSemantics = [...reqSemantics];
+    for (const s of this.requiredSemantics) {
+      if (!negotiatedSemantics.includes(s)) negotiatedSemantics.push(s);
+    }
+
+    const resp: Record<string, unknown> = {
+      protocolMajor: PROTOCOL_MAJOR,
+      protocolMinor: Math.min(req.protocolMinor, PROTOCOL_MINOR),
+      guaranteeTier: this.guaranteeTier,
+    };
+    if (negotiatedMandatory.length > 0) {
+      resp.supportedMandatoryKinds = negotiatedMandatory;
+    }
+    if (negotiatedSemantics.length > 0) {
+      resp.requiredSemantics = negotiatedSemantics;
     }
     return new Response(JSON.stringify(resp), {
       status: 200,
@@ -579,6 +837,9 @@ export class DeciderApp {
   }
 
   private async handleDecide(request: Request): Promise<Response> {
+    if (this.hasDeclaredMandatory() && !this.validateMandatory) {
+      return new Response("mandatory validator required", { status: 503 });
+    }
     const raw = await readBoundedText(request, MAX_DECIDE_BODY_BYTES);
     if (raw === null) return new Response("request body too large", { status: 413 });
     let parsed: unknown;
@@ -595,34 +856,36 @@ export class DeciderApp {
       return new Response(err instanceof Error ? err.message : "invalid decide request", { status: 400 });
     }
 
-    // Fail-closed validation of mandatory constraints on incoming facts.
-    for (const fact of ctx.newFacts) {
-      const env = fact?.envelope as Record<string, unknown> | undefined;
-      const mandatory = Array.isArray(env?.mandatory) ? (env.mandatory as Record<string, unknown>[]) : [];
-      for (const c of mandatory) {
-        const kind = typeof c?.kind === "string" ? c.kind : "";
-        if (!kind || !this.supportedMandatoryKinds.includes(kind)) {
-          return new Response(`unsupported mandatory constraint: ${kind}`, { status: 422 });
-        }
-        if (this.validateMandatory) {
-          try {
-            this.validateMandatory(kind, toNonNegInt(c.version ?? 0), typeof c.value === "string" ? c.value : "");
-          } catch {
-            return new Response(`invalid mandatory constraint: ${kind}`, { status: 422 });
-          }
-        }
+    // Fail-closed validation of mandatory constraints on incoming facts (typed ProtoJSON).
+    for (const fact of ctx.proto.newFacts) {
+      const mandatory = fact.envelope?.mandatory ?? [];
+      if (!(await this.allowsConstraints(mandatory))) {
+        return new Response("unsupported or invalid mandatory constraint", { status: 422 });
       }
     }
 
     const wantStream = acceptsNDJSON(request.headers.get("accept"));
-    const deltas: DraftDeltaJSON[] = [];
+    const deltaLines: string[] = [];
+    let streamBytes = 0;
+    let sealed = false;
+    let streamFailed = false;
     const draft: DraftStream = {
       sendDelta(text: string, reasoning = "") {
+        if (sealed || streamFailed) {
+          throw new Error("draft stream is closed");
+        }
         if (!wantStream || (!text && !reasoning)) return;
         const frame: DraftDeltaJSON = {};
         if (text) frame.text = text;
         if (reasoning) frame.reasoning = reasoning;
-        deltas.push(frame);
+        const line = JSON.stringify({ delta: frame }) + "\n";
+        const lineBytes = textEncoder.encode(line).byteLength;
+        if (streamBytes + lineBytes > MAX_DECIDE_BODY_BYTES) {
+          streamFailed = true;
+          throw new RangeError("draft stream exceeds 8 MiB limit");
+        }
+        deltaLines.push(line);
+        streamBytes += lineBytes;
       },
     };
 
@@ -630,19 +893,45 @@ export class DeciderApp {
     try {
       result = await this.decideFn(ctx, draft);
     } catch {
+      sealed = true;
       return new Response("decision failed", { status: 500 });
+    } finally {
+      sealed = true;
     }
-    const proposal = result instanceof ProposalBuilder ? await result.build() : result;
 
-    if (wantStream && deltas.length > 0) {
-      const lines = deltas.map((d) => JSON.stringify({ delta: d }));
-      lines.push(JSON.stringify({ proposal }));
-      return new Response(lines.join("\n") + "\n", {
+    let proposal: unknown;
+    let proposalJSON: string;
+    let proposalWire: unknown;
+    try {
+      proposal = result instanceof ProposalBuilder ? await result.build() : result;
+      proposalJSON = JSON.stringify(proposal);
+      if (typeof proposalJSON !== "string") {
+        return new Response("invalid proposal", { status: 500 });
+      }
+      proposalWire = JSON.parse(proposalJSON);
+    } catch {
+      return new Response("invalid proposal", { status: 500 });
+    }
+
+    const validated = await this.validateProposal(ctx, proposalWire);
+    if (!validated) {
+      return new Response("invalid proposal", { status: 500 });
+    }
+
+    if (wantStream && deltaLines.length > 0) {
+      const terminalLine = `{"proposal":${proposalJSON}}\n`;
+      const terminalBytes = textEncoder.encode(terminalLine).byteLength;
+      const body =
+        !streamFailed && streamBytes + terminalBytes <= MAX_DECIDE_BODY_BYTES ? deltaLines.join("") + terminalLine : deltaLines.join("");
+      return new Response(body, {
         status: 200,
         headers: { "Content-Type": CONTENT_TYPE_NDJSON },
       });
     }
-    return new Response(JSON.stringify(proposal), {
+    if (textEncoder.encode(proposalJSON).byteLength > MAX_DECIDE_BODY_BYTES) {
+      return new Response("invalid proposal", { status: 500 });
+    }
+    return new Response(proposalJSON, {
       status: 200,
       headers: { "Content-Type": CONTENT_TYPE_JSON },
     });
@@ -655,7 +944,32 @@ async function readBoundedText(request: Request, maxBytes: number): Promise<stri
     const n = Number(cl);
     if (Number.isFinite(n) && n > maxBytes) return null;
   }
-  const buf = new Uint8Array(await request.arrayBuffer());
-  if (buf.byteLength > maxBytes) return null;
-  return new TextDecoder().decode(buf);
+  if (!request.body) {
+    return "";
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return textDecoder.decode(merged);
 }

@@ -145,7 +145,7 @@ func checkStreamingCheckCeiling(t *testing.T) {
 // 2. 工具调用（Capability Intent -> DispatchEffectWithState -> 本地执行 -> RecordEffectEvidence）PostgreSQL RTT 门禁。
 func checkCatalogToolEffectRTTGate(t *testing.T) {
 	if os.Getenv("YANSHI_TEST_PG") == "" {
-		t.Skip("YANSHI_TEST_PG not set")
+		t.Fatal("YANSHI_TEST_PG is required when YANSHI_BENCH_GATE=1")
 	}
 	ctx := t.Context()
 	origPool, notifier := pgtest.Fresh(t)

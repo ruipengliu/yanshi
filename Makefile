@@ -170,10 +170,24 @@ sim-quick:
 	$(MAKE) sim SIM_SEEDS=400 SIM_PGSEEDS=20
 
 # 核心热路径微基准与结构性零退化门禁（不含 -race，避免竞态插桩干扰分配计数）。
+# 强制校验每个必需 (package, test) 均实际运行、未被跳过且通过，防止零匹配或缺 PG 静默绿灯。
 bench-gate: deps-up
-	YANSHI_BENCH_GATE=1 go test -v -run '^Test(BenchGate|ProposalCheckAllocations|FeedAndCatalogBenchGates)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
-	YANSHI_BENCH_GATE=1 go test -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot|HistoryRecovery)Memory$$' ./internal/kernel/service ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
-	go test -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./internal/kernel/effect
+	YANSHI_BENCH_GATE=1 go run ./scripts/benchgatecheck \
+		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestBenchGate \
+		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestProposalCheckAllocations \
+		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestFeedAndCatalogBenchGates \
+		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestFeedAndCatalogBenchGates/StreamingFeedCheckCeiling \
+		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestFeedAndCatalogBenchGates/CatalogToolEffectRTTGate \
+		-- -v -run '^Test(BenchGate|ProposalCheckAllocations|FeedAndCatalogBenchGates)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
+	YANSHI_BENCH_GATE=1 go run ./scripts/benchgatecheck \
+		-require github.com/ruipengliu/yanshi/internal/kernel/service=TestHistoryRecoveryMemory \
+		-require github.com/ruipengliu/yanshi/internal/kernel/session=TestEffectProjectionMemory \
+		-require github.com/ruipengliu/yanshi/internal/kernel/policy=TestAuthorityBatchMemory \
+		-require github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec=TestCompressedSnapshotMemory \
+		-- -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot|HistoryRecovery)Memory$$' ./internal/kernel/service ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
+	go run ./scripts/benchgatecheck \
+		-require github.com/ruipengliu/yanshi/internal/kernel/effect=TestMemTxOnlyBacksUpTouchedRows \
+		-- -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./internal/kernel/effect
 	go test -run '^$$' -bench='^Benchmark(HistoryRecovery|BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
 
 build: build-yanshi

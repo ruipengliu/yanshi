@@ -24,14 +24,35 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-const sealedArchiveSegmentVersion = 1
+const (
+	sealedArchiveSegmentVersion = 1
+	// DefaultMaxArchiveSegmentBytes 是单个冷归档段的默认读写硬上限（64 MiB），防止恶意或异常大段引发 OOM。
+	DefaultMaxArchiveSegmentBytes int64 = 64 << 20
+)
+
+type archiveTooLargeError struct{}
+
+func (archiveTooLargeError) Error() string { return "session: sealed archive exceeds size limit" }
+func (archiveTooLargeError) Unwrap() error { return ErrArchiveUnavailable }
 
 // 封存冷归档错误哨兵（Fail-Closed：摘要失配或冷段丢失绝不静默返回残缺历史）。
 var (
 	ErrArchiveCorrupt       = errors.New("session: sealed archive corrupt")
 	ErrArchiveUnavailable   = errors.New("session: sealed archive unavailable")
+	ErrArchiveTooLarge      = error(archiveTooLargeError{})
 	ErrArchiveNotConfigured = errors.New("session: cold archive not configured")
 )
+
+func (s *Store) maxArchiveSegmentBytes() int64 {
+	if s != nil && s.MaxArchiveSegmentBytes > 0 {
+		return s.MaxArchiveSegmentBytes
+	}
+	return DefaultMaxArchiveSegmentBytes
+}
+
+func isBlobNotFound(err error) bool {
+	return errors.Is(err, blob.ErrNotFound) || errors.Is(err, storage.ErrNotFound)
+}
 
 // ArchiveBlobKey 生成不含原始会话 ID 的安全对象键（零 PII），兼容 fsblob 与 s3blob。
 func ArchiveBlobKey(sessionID string, throughSeq uint64) string {
@@ -105,6 +126,9 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 	if err != nil {
 		return storage.ArchiveManifest{}, false, err
 	}
+	if int64(len(raw)) > s.maxArchiveSegmentBytes() {
+		return storage.ArchiveManifest{}, false, fmt.Errorf("%w: segment size %d exceeds limit %d", ErrArchiveTooLarge, len(raw), s.maxArchiveSegmentBytes())
+	}
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
 	blobKey := ArchiveBlobKey(sessionID, throughSeq)
@@ -112,8 +136,8 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 	if err := s.Blobs.Put(ctx, blobKey, bytes.NewReader(raw)); err != nil {
 		return storage.ArchiveManifest{}, false, fmt.Errorf("%w: put blob: %w", ErrArchiveUnavailable, err)
 	}
-	// Fail-Closed：裁剪热事件之前必须回读对象存储并校验 SHA-256。
-	if err := s.verifyArchiveBlob(ctx, blobKey, digest); err != nil {
+	// Fail-Closed：裁剪热事件之前必须回读对象存储并校验大小与 SHA-256。
+	if err := s.verifyArchiveBlob(ctx, blobKey, digest, int64(len(raw))); err != nil {
 		_ = s.Blobs.Delete(context.WithoutCancel(ctx), blobKey)
 		return storage.ArchiveManifest{}, false, err
 	}
@@ -231,7 +255,7 @@ func (s *Store) PurgeArchive(ctx context.Context, sessionID string) error {
 		if s.Blobs == nil {
 			return ErrArchiveNotConfigured
 		}
-		if err := s.Blobs.Delete(ctx, manifest.BlobKey); err != nil && !errors.Is(err, blob.ErrNotFound) {
+		if err := s.Blobs.Delete(ctx, manifest.BlobKey); err != nil && !isBlobNotFound(err) {
 			return err
 		}
 	}
@@ -269,15 +293,22 @@ func (s *Store) collectEventsThrough(ctx context.Context, sessionID string, thro
 	return all, nil
 }
 
-func (s *Store) verifyArchiveBlob(ctx context.Context, blobKey, wantSHA256 string) error {
+func (s *Store) verifyArchiveBlob(ctx context.Context, blobKey, wantSHA256 string, wantSize int64) error {
 	rc, err := s.Blobs.Get(ctx, blobKey)
 	if err != nil {
+		if isBlobNotFound(err) {
+			return fmt.Errorf("%w: verify read-back missing", ErrArchiveCorrupt)
+		}
 		return fmt.Errorf("%w: verify read-back: %w", ErrArchiveUnavailable, err)
 	}
 	defer func() { _ = rc.Close() }()
 	h := sha256.New()
-	if _, err := io.Copy(h, rc); err != nil {
+	n, err := io.Copy(h, io.LimitReader(rc, wantSize+1))
+	if err != nil {
 		return fmt.Errorf("%w: verify read-back: %w", ErrArchiveUnavailable, err)
+	}
+	if n != wantSize {
+		return fmt.Errorf("%w: read-back size mismatch", ErrArchiveCorrupt)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA256 {
 		return fmt.Errorf("%w: read-back digest mismatch", ErrArchiveCorrupt)
@@ -289,17 +320,33 @@ func (s *Store) loadArchiveSegment(ctx context.Context, manifest storage.Archive
 	if s.Blobs == nil {
 		return nil, ErrArchiveUnavailable
 	}
+	maxBytes := s.maxArchiveSegmentBytes()
+	if manifest.SizeBytes <= 0 {
+		return nil, fmt.Errorf("%w: invalid manifest size %d", ErrArchiveCorrupt, manifest.SizeBytes)
+	}
+	if manifest.SizeBytes > maxBytes {
+		return nil, fmt.Errorf("%w: declared size %d exceeds limit %d", ErrArchiveTooLarge, manifest.SizeBytes, maxBytes)
+	}
 	rc, err := s.Blobs.Get(ctx, manifest.BlobKey)
 	if err != nil {
-		if errors.Is(err, blob.ErrNotFound) {
+		if isBlobNotFound(err) {
 			return nil, fmt.Errorf("%w: archive blob missing", ErrArchiveCorrupt)
 		}
 		return nil, fmt.Errorf("%w: %w", ErrArchiveUnavailable, err)
 	}
 	defer func() { _ = rc.Close() }()
-	raw, err := io.ReadAll(rc)
+	raw, err := io.ReadAll(io.LimitReader(rc, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrArchiveUnavailable, err)
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("%w: actual size exceeds limit %d", ErrArchiveTooLarge, maxBytes)
+	}
+	if int64(len(raw)) < manifest.SizeBytes {
+		return nil, fmt.Errorf("%w: archive blob truncated", ErrArchiveCorrupt)
+	}
+	if int64(len(raw)) > manifest.SizeBytes {
+		return nil, fmt.Errorf("%w: archive blob size mismatch", ErrArchiveCorrupt)
 	}
 	sum := sha256.Sum256(raw)
 	if hex.EncodeToString(sum[:]) != manifest.SHA256 {

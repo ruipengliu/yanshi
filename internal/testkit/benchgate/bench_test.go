@@ -318,7 +318,10 @@ func TestBenchGate(t *testing.T) {
 	}
 
 	// 3. PostgreSQL WorkQueue 在 5000 条不可认领行 + 1000 条到期停放行存在下平均 Claim 耗时 < 50ms。
-	if os.Getenv("YANSHI_TEST_PG") != "" {
+	if os.Getenv("YANSHI_TEST_PG") == "" {
+		t.Fatal("YANSHI_TEST_PG is required when YANSHI_BENCH_GATE=1")
+	}
+	{
 		pool, _ := pgtest.Fresh(t)
 		clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 		q := pgqueue.New(pool, clk, pgqueue.Sessions)

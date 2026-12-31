@@ -49,7 +49,7 @@ func (l *Log) GetManifest(ctx context.Context, sessionID string) (storage.Archiv
 // CommitArchiveAndPrune 在单会话咨询锁事务内原子检查墓碑、写入锚点快照、提交归档清单并裁剪热事件前缀（保留 seq == ArchivedThroughSeq 单条锚点）。
 func (l *Log) CommitArchiveAndPrune(ctx context.Context, manifest storage.ArchiveManifest, sealedSnapshot *v1.SessionSnapshot) error {
 	if manifest.SessionID == "" || manifest.ArchivedThroughSeq == 0 || manifest.ArchivedThroughSeq > math.MaxInt64 ||
-		manifest.BlobKey == "" || manifest.SHA256 == "" || manifest.SizeBytes < 0 {
+		manifest.BlobKey == "" || manifest.SHA256 == "" || manifest.SizeBytes <= 0 {
 		return fmt.Errorf("%w: invalid archive manifest", storage.ErrInvalid)
 	}
 	if sealedSnapshot.GetSessionId() != manifest.SessionID || sealedSnapshot.GetSeq() != manifest.ArchivedThroughSeq {

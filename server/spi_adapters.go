@@ -22,30 +22,54 @@ import (
 
 // --- Auth & TenantDirectory adapters ---
 
-func toKernelPrincipal(p spiauth.Principal) auth.Principal {
-	endUser := p.Tenant.EndUser
+func toKernelPrincipal(p spiauth.Principal, prod spi.ProductionMode) (auth.Principal, error) {
+	if p.Unrestricted {
+		if bool(prod) {
+			return auth.Principal{}, auth.ErrUnauthenticated
+		}
+		if p.IsService || p.Tenant.BusinessLine != "" || p.Tenant.EndUser != "" {
+			return auth.Principal{}, auth.ErrUnauthenticated
+		}
+		return auth.Principal{Unrestricted: true}.WithExternalClaims(
+			p.Subject, p.ClientID, p.Tenant.IdentityDomain, p.Scopes,
+		), nil
+	}
+	if p.Tenant.BusinessLine == "" {
+		return auth.Principal{}, auth.ErrUnauthenticated
+	}
 	if p.IsService {
-		endUser = ""
+		if p.Tenant.EndUser != "" {
+			return auth.Principal{}, auth.ErrUnauthenticated
+		}
+		return auth.Principal{
+			BusinessLine: p.Tenant.BusinessLine,
+		}.WithExternalClaims(p.Subject, p.ClientID, p.Tenant.IdentityDomain, p.Scopes), nil
+	}
+	if p.Tenant.EndUser == "" {
+		return auth.Principal{}, auth.ErrUnauthenticated
 	}
 	return auth.Principal{
 		BusinessLine: p.Tenant.BusinessLine,
-		EndUser:      endUser,
-		Unrestricted: p.Unrestricted,
-	}
+		EndUser:      p.Tenant.EndUser,
+	}.WithExternalClaims(p.Subject, p.ClientID, p.Tenant.IdentityDomain, p.Scopes), nil
 }
 
 func toSPIPrincipal(p auth.Principal) spiauth.Principal {
 	return spiauth.Principal{
 		Tenant: spi.TenantContext{
-			BusinessLine: p.BusinessLine,
-			EndUser:      p.EndUser,
+			BusinessLine:   p.BusinessLine,
+			EndUser:        p.EndUser,
+			IdentityDomain: p.IdentityDomain(),
 		},
+		Subject:      p.Subject(),
 		IsService:    p.Service(),
 		Unrestricted: p.Unrestricted,
+		ClientID:     p.ClientID(),
+		Scopes:       p.Scopes(),
 	}
 }
 
-func adaptSPIAuth(res spiauth.Result) (auth.Verifier, node.Authenticator, auth.ClientAccessPolicy, func(string) (string, bool), error) {
+func adaptSPIAuth(res spiauth.Result, prod spi.ProductionMode) (auth.Verifier, node.Authenticator, auth.ClientAccessPolicy, func(string) (string, bool), error) {
 	if res.Authenticator == nil {
 		return nil, nil, nil, nil, errors.New("strategies.auth factory returned nil Authenticator")
 	}
@@ -54,7 +78,11 @@ func adaptSPIAuth(res spiauth.Result) (auth.Verifier, node.Authenticator, auth.C
 		if err != nil {
 			return auth.Principal{}, auth.ErrUnauthenticated
 		}
-		return toKernelPrincipal(p), nil
+		kp, err := toKernelPrincipal(p, prod)
+		if err != nil {
+			return auth.Principal{}, auth.ErrUnauthenticated
+		}
+		return kp, nil
 	})
 	var nodeAuth node.Authenticator
 	if res.NodeAuthenticator != nil {
@@ -84,7 +112,7 @@ type spiNodeAuthAdapter struct {
 
 func (a spiNodeAuthAdapter) Authenticate(ctx context.Context, h *v1.Hello) (node.Identity, error) {
 	p, err := a.na.VerifyNode(ctx, h.GetToken())
-	if err != nil || p.IsService || p.Tenant.BusinessLine == "" || p.Tenant.EndUser == "" {
+	if err != nil || p.Unrestricted || p.IsService || p.Tenant.BusinessLine == "" || p.Tenant.EndUser == "" {
 		return node.Identity{}, auth.ErrUnauthenticated
 	}
 	if h.GetBusinessLine() != "" && h.GetBusinessLine() != p.Tenant.BusinessLine {
@@ -96,6 +124,7 @@ func (a spiNodeAuthAdapter) Authenticate(ctx context.Context, h *v1.Hello) (node
 	return node.Identity{
 		BusinessLine: p.Tenant.BusinessLine,
 		EndUser:      p.Tenant.EndUser,
+		Claims:       auth.NewExternalClaims(p.Subject, p.ClientID, p.Tenant.IdentityDomain, p.Scopes),
 	}, nil
 }
 
@@ -218,7 +247,7 @@ func (a spiBlobStoreAdapter) Put(ctx context.Context, key string, r io.Reader) e
 func (a spiBlobStoreAdapter) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	rc, err := a.s.Get(ctx, key)
 	if errors.Is(err, spiblob.ErrNotFound) {
-		return nil, artifact.ErrNotFound
+		return nil, errors.Join(artifact.ErrNotFound, spiblob.ErrNotFound)
 	}
 	return rc, err
 }
@@ -226,7 +255,7 @@ func (a spiBlobStoreAdapter) Get(ctx context.Context, key string) (io.ReadCloser
 func (a spiBlobStoreAdapter) Copy(ctx context.Context, src, dst string) error {
 	err := a.s.Copy(ctx, src, dst)
 	if errors.Is(err, spiblob.ErrNotFound) {
-		return artifact.ErrNotFound
+		return errors.Join(artifact.ErrNotFound, spiblob.ErrNotFound)
 	}
 	return err
 }
@@ -234,7 +263,7 @@ func (a spiBlobStoreAdapter) Copy(ctx context.Context, src, dst string) error {
 func (a spiBlobStoreAdapter) Delete(ctx context.Context, key string) error {
 	err := a.s.Delete(ctx, key)
 	if errors.Is(err, spiblob.ErrNotFound) {
-		return artifact.ErrNotFound
+		return errors.Join(artifact.ErrNotFound, spiblob.ErrNotFound)
 	}
 	return err
 }

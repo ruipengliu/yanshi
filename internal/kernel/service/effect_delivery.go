@@ -119,7 +119,7 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 			return session.Decision{}, ErrInvalid
 		}
 		exec := st.Executions.Get(row.ExecID)
-		if exec != nil && !executionSourceRunOpen(st, exec) {
+		if row.ExecID != "" && !executionSourceRunOpen(st, exec) {
 			return session.Decision{}, ErrConflict
 		}
 		setExecutionTrace(span, exec)

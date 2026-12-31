@@ -47,6 +47,8 @@ type Store struct {
 	// Archives 与 Blobs 非空时启用封存冷归档与透明历史回放（Fail-Closed SHA-256 校验）。
 	Archives storage.ArchiveStore
 	Blobs    blob.Store
+	// MaxArchiveSegmentBytes 限制单个冷归档段的读写硬上限；<= 0 时使用 DefaultMaxArchiveSegmentBytes。
+	MaxArchiveSegmentBytes int64
 	// 仅事务视图可绑定路由层已核验的异库用户，不能把凭据沿用到其它会话。
 	remoteOwner lifecycle.Scope
 }
@@ -73,6 +75,17 @@ func (s *Store) WithRemoteOwner(verified lifecycle.Scope) *Store {
 func IntegratedSnapshots(log eventlog.Log, snaps Snapshots) bool {
 	if snaps == nil {
 		return true
+	}
+	for {
+		u, wrapped := log.(interface{ UnwrapLog() eventlog.Log })
+		if !wrapped || u == nil {
+			break
+		}
+		next := u.UnwrapLog()
+		if next == nil || next == log {
+			break
+		}
+		log = next
 	}
 	intg, ok := snaps.(interface{ IntegratedWithLog(eventlog.Log) bool })
 	return ok && intg.IntegratedWithLog(log)

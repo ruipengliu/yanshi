@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -67,6 +68,43 @@ type Server struct {
 	// RateLimiter 非 nil 时对已鉴权的业务请求施加每用户/每业务线令牌桶与并发流上限。
 	RateLimiter Limiter
 	Logger      *slog.Logger
+
+	streamsMu     sync.Mutex
+	activeStreams map[*sseStream]struct{}
+}
+
+type sseStream struct {
+	businessLine string
+	cancel       context.CancelFunc
+}
+
+func (s *Server) trackStream(businessLine string, cancel context.CancelFunc) func() {
+	entry := &sseStream{businessLine: businessLine, cancel: cancel}
+	s.streamsMu.Lock()
+	if s.activeStreams == nil {
+		s.activeStreams = make(map[*sseStream]struct{})
+	}
+	s.activeStreams[entry] = struct{}{}
+	s.streamsMu.Unlock()
+	return func() {
+		s.streamsMu.Lock()
+		delete(s.activeStreams, entry)
+		s.streamsMu.Unlock()
+	}
+}
+
+// DisconnectBusinessLines 在业务线热更新变更或移除时主动断开受影响的 SSE 流，迫使客户端重连重验。
+func (s *Server) DisconnectBusinessLines(changed map[string]bool) {
+	if s == nil || len(changed) == 0 {
+		return
+	}
+	s.streamsMu.Lock()
+	for entry := range s.activeStreams {
+		if entry.businessLine != "" && changed[entry.businessLine] {
+			entry.cancel()
+		}
+	}
+	s.streamsMu.Unlock()
 }
 
 // routes 是需要鉴权的业务接口；授权矩阵测试据此检查每个接口都被覆盖。
@@ -193,11 +231,15 @@ func ClassifyClientRoute(pattern string) (group string, serviceOnly bool, known 
 func (s *Server) enforceClientAccess(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	group, serviceOnly, known := ClassifyClientRoute(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
+		p := principal(r)
+		if checker, ok := s.Auth.(auth.AuthzVersionChecker); ok && !p.Unrestricted && !checker.IsAuthzCurrent(p) {
+			writeJSON(w, http.StatusUnauthorized, newErrorResponse(auth.ErrUnauthenticated.Error(), codeUnauthenticated, ""))
+			return
+		}
 		if s.ClientAccess == nil {
 			next(w, r)
 			return
 		}
-		p := principal(r)
 		if p.Unrestricted || p.Service() {
 			next(w, r)
 			return

@@ -21,6 +21,15 @@ var (
 )
 
 // Stage identifies which kernel boundary is being evaluated.
+//
+// Per-stage return semantics:
+//   - StageInput: consumes Allow and Reason. Returning RequireApproval=true or
+//     non-empty Labels cannot be honored at input admission and fails closed.
+//   - StageRelay: evaluates explicit consent to relay untrusted external data
+//     (base.Allow is false). Consumes Allow and Reason; returning Allow=true
+//     with RequireApproval=true or non-empty Labels fails closed.
+//   - StageOutput / StageDisclosure: consumes Allow, RequireApproval, Labels,
+//     and Reason, and may only monotonically tighten the kernel's baseline.
 type Stage string
 
 const (

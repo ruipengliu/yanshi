@@ -50,6 +50,10 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 	kopts := k.Options()
 	feeds := &feed.Hub{Log: k.Store.History(), Tracer: kopts.Observability.Tracer}
 
+	var authzChecker auth.AuthzVersionChecker
+	if checker, ok := kopts.Security.Auth.(auth.AuthzVersionChecker); ok {
+		authzChecker = checker
+	}
 	ch := &channel.Handler{
 		Service:      k.Service,
 		Live:         kopts.Observability.Live,
@@ -58,6 +62,7 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		IDs:          kopts.IDs("conn"),
 		Logger:       kopts.Observability.Logger,
 		ClientAccess: kopts.Security.ClientAccess,
+		AuthzChecker: authzChecker,
 	}
 	ws := &wsgateway.Gateway{
 		CheckExecution: func(ctx context.Context, nc *node.Conn, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
@@ -146,6 +151,19 @@ func (r *Runtime) SetRateLimiter(rl httpapi.Limiter) {
 	}
 	if r.WS != nil {
 		r.WS.AcquireStream = rl.AcquireStream
+	}
+}
+
+// DisconnectBusinessLines 在业务线热更新变更或移除时主动断开受影响的 WS 与 SSE 长连接。
+func (r *Runtime) DisconnectBusinessLines(changed map[string]bool) {
+	if r == nil || len(changed) == 0 {
+		return
+	}
+	if r.WS != nil {
+		r.WS.DisconnectBusinessLines(changed)
+	}
+	if r.HTTP != nil {
+		r.HTTP.DisconnectBusinessLines(changed)
 	}
 }
 

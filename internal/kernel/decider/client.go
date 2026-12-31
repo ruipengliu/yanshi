@@ -168,9 +168,12 @@ type Client struct {
 }
 
 // ErrRequestTooLarge 表示编码后的请求超过 Go 和 Python 决策端共同的接收上限。
-var ErrRequestTooLarge = tracing.NewError("decider_request_too_large", "execution request exceeds HTTP size limit")
-
-var ErrInvalidProposal = tracing.NewError("decider_invalid_proposal", "execution loop returned invalid proposal")
+var (
+	ErrRequestTooLarge = tracing.NewError("decider_request_too_large", "execution request exceeds HTTP size limit")
+	ErrInvalidProposal = tracing.NewError("decider_invalid_proposal", "execution loop returned invalid proposal")
+	ErrRequestFailed   = tracing.NewError("decider_request_failed", "execution endpoint request failed")
+	ErrResponseSize    = tracing.NewError("decider_response_size", "invalid execution response size")
+)
 
 func (c Client) httpClient() *http.Client {
 	if c.HTTP != nil {
@@ -412,7 +415,7 @@ func (c Client) postNegotiation(ctx context.Context, payload *v1.NegotiateReques
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, negotiation.MaxBodyBytes+1))
 	if err != nil || len(raw) > negotiation.MaxBodyBytes {
-		return nil, 0, fmt.Errorf("invalid execution response size")
+		return nil, 0, ErrResponseSize
 	}
 	return raw, resp.StatusCode, nil
 }
@@ -443,7 +446,7 @@ func (c Client) doPost(ctx context.Context, path string, payload proto.Message, 
 		if ctx.Err() != nil {
 			return nil, context.Cause(ctx)
 		}
-		return nil, errors.New("execution endpoint request failed")
+		return nil, ErrRequestFailed
 	}
 	return resp, nil
 }

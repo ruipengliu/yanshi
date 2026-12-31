@@ -121,10 +121,13 @@ func (c *PolicyClient) Evaluate(ctx context.Context, req spipolicy.Request, base
 	tracing.InjectHTTP(ctx, httpReq.Header)
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
-		return spipolicy.Decision{Allow: false}, fmt.Errorf("%w: upstream error", ErrPolicyHook)
+		return spipolicy.Decision{Allow: false}, fmt.Errorf("%w: %w: upstream error", ErrPolicyHook, spipolicy.ErrUnavailable)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode >= http.StatusInternalServerError || resp.StatusCode == http.StatusTooManyRequests {
+			return spipolicy.Decision{Allow: false}, fmt.Errorf("%w: %w: status %d", ErrPolicyHook, spipolicy.ErrUnavailable, resp.StatusCode)
+		}
 		return spipolicy.Decision{Allow: false}, fmt.Errorf("%w: status %d", ErrPolicyHook, resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPolicyRespBytes+1))

@@ -2,6 +2,7 @@ package interaction
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 
@@ -170,4 +171,55 @@ func (m *Mem) HasSession(_ context.Context, sid string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.sessions[sid] != nil, nil
+}
+
+// SessionSnapshot 保存单个会话在内存交互索引中的深拷贝快照，供内存事务失败或 panic 时原子回滚。
+type SessionSnapshot struct {
+	exists     bool
+	through    uint64
+	rows       map[string]Row
+	executions map[string]string
+	pending    map[string]map[string]bool
+}
+
+// SnapshotSession 捕获 sid 的交互索引快照（不影响其他会话）。
+func (m *Mem) SnapshotSession(sid string) SessionSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.sessions[sid]
+	if s == nil {
+		return SessionSnapshot{}
+	}
+	rows := make(map[string]Row, len(s.rows))
+	for k, v := range s.rows {
+		v.ResponderScope = slices.Clone(v.ResponderScope)
+		rows[k] = v
+	}
+	pending := make(map[string]map[string]bool, len(s.pending))
+	for k, v := range s.pending {
+		pending[k] = maps.Clone(v)
+	}
+	return SessionSnapshot{
+		exists:     true,
+		through:    s.through,
+		rows:       rows,
+		executions: maps.Clone(s.executions),
+		pending:    pending,
+	}
+}
+
+// RestoreSession 将 sid 的交互索引恢复到先前捕获的快照。
+func (m *Mem) RestoreSession(sid string, snap SessionSnapshot) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !snap.exists {
+		delete(m.sessions, sid)
+		return
+	}
+	m.sessions[sid] = &memSession{
+		through:    snap.through,
+		rows:       snap.rows,
+		executions: snap.executions,
+		pending:    snap.pending,
+	}
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -17,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ExecutionLoop 是单个外部 v1 Decider 的调用契约。
@@ -461,6 +461,9 @@ func needsStreamBuffer(labels []string) bool {
 	return slices.ContainsFunc(labels, func(l string) bool { return l != policy.UntrustedExternal })
 }
 
+// ErrExternalExecutionFailed 表示外部决策端点执行步骤失败（受控零敏感信息哨兵）。
+var ErrExternalExecutionFailed = tracing.NewError("external_execution_failed", "external execution loop step failed")
+
 func sanitizeV2Error(err error) error {
 	if err == nil {
 		return nil
@@ -468,6 +471,8 @@ func sanitizeV2Error(err error) error {
 	for _, sentinel := range []error{
 		context.Canceled, context.DeadlineExceeded, policy.ErrDenied,
 		policy.ErrCheckUnavailable, session.ErrGone, session.ErrInvalid,
+		decider.ErrRequestTooLarge, decider.ErrInvalidProposal,
+		decider.ErrRequestFailed, decider.ErrResponseSize,
 	} {
 		if errors.Is(err, sentinel) {
 			return sentinel
@@ -475,22 +480,13 @@ func sanitizeV2Error(err error) error {
 	}
 	var contract *v1.ContractDecodeError
 	if errors.As(err, &contract) {
-		return errors.New("execution loop returned invalid proposal")
+		return decider.ErrInvalidProposal
 	}
-	msg := err.Error()
-	if strings.HasPrefix(msg, "execution loop returned invalid proposal") {
-		return errors.New("execution loop returned invalid proposal")
+	var status *decider.StatusError
+	if errors.As(err, &status) {
+		return &decider.StatusError{Status: status.Status}
 	}
-	if strings.HasPrefix(msg, "execution endpoint returned status ") ||
-		msg == "execution endpoint request failed" ||
-		msg == "invalid execution response size" {
-		return err
-	}
-	if len(msg) > 96 || strings.ContainsAny(msg, "{}\"\n\r") ||
-		strings.Contains(msg, "proto") || strings.Contains(msg, "json") || strings.Contains(msg, "unmarshal") {
-		return errors.New("external execution loop step failed")
-	}
-	return err
+	return ErrExternalExecutionFailed
 }
 
 func (w *Worker) parkExecution(ctx context.Context, exec *session.Execution, until time.Time) error {

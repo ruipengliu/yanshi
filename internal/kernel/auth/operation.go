@@ -25,13 +25,13 @@ func OperationPrincipal(ctx context.Context, verifier Verifier) (Principal, bool
 	case *JWT:
 		if v != nil && p.verified != nil && p.verified.issuer == v &&
 			p.BusinessLine == p.verified.businessLine && p.EndUser == p.verified.endUser &&
-			p.Expires.Equal(p.verified.expires) && !p.Unrestricted {
+			p.Expires.Equal(p.verified.expires) && p.claims == p.verified.claims && !p.Unrestricted {
 			return p, true
 		}
 	case *ExternalVerifier:
 		if v != nil && p.verified != nil && p.verified.issuer == v &&
 			p.BusinessLine == p.verified.businessLine && p.EndUser == p.verified.endUser &&
-			p.Expires.Equal(p.verified.expires) && !p.Unrestricted {
+			p.Expires.Equal(p.verified.expires) && p.claims == p.verified.claims && !p.Unrestricted {
 			return p, true
 		}
 	case Insecure:

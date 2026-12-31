@@ -101,7 +101,7 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 		return nil, ErrInvalid
 	}
 	exec := st.Executions.Get(row.ExecID)
-	if st.Closed != nil || exec == nil || executionAborted(exec.Status) || st.EffectStates.Get(effectID).Dispatched {
+	if !executionSourceRunOpen(st, exec) || st.EffectStates.Get(effectID).Dispatched {
 		return nil, nil
 	}
 	if row.AdapterID != effect.OutputAdapterID || row.OutcomeKnowledge != effect.Pending || row.CancelDisposition != effect.CancelNone {
@@ -199,7 +199,7 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		advanced = nil
 		curExec := st.Executions.Get(row.ExecID)
-		if st.Closed != nil || st.Seq < checkedAt || curExec == nil || executionAborted(curExec.Status) {
+		if st.Seq < checkedAt || !executionSourceRunOpen(st, curExec) {
 			return session.Decision{}, ErrConflict
 		}
 		track, ok := st.EffectStates.Lookup(effectID)
@@ -275,7 +275,7 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		cancelled = nil
 		exec := st.Executions.Get(execID)
-		if st.Closed != nil || exec == nil || executionAborted(exec.Status) {
+		if !executionSourceRunOpen(st, exec) {
 			return session.Decision{}, ErrConflict
 		}
 		track, ok := st.EffectStates.Lookup(effectID)

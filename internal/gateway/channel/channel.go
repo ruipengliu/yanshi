@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/gateway/errclass"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -34,6 +35,8 @@ type Identity struct {
 	DeviceID     string
 	Label        string
 	Kind         string
+	AuthzVersion uint64
+	Claims       *auth.ExternalClaims
 }
 
 type Handler struct {
@@ -46,14 +49,18 @@ type Handler struct {
 	IDs          ids.Generator
 	Logger       *slog.Logger
 	ClientAccess auth.ClientAccessPolicy
+	// AuthzChecker 非 nil 时在每次请求与订阅前复核当前授权版本是否仍有效。
+	AuthzChecker auth.AuthzVersionChecker
 	// AllowRequest 非 nil 时在处理客户端请求（NodeMessage_Request）前执行限流检查。
 	AllowRequest func(businessLine, endUser string) bool
 }
 
-var errForbidden = errors.New("forbidden")
+var errForbidden = errclass.ErrForbidden
 
 func clientPrincipal(id Identity) auth.Principal {
-	return auth.Principal{BusinessLine: id.BusinessLine, EndUser: id.EndUser}
+	return auth.Principal{BusinessLine: id.BusinessLine, EndUser: id.EndUser}.
+		WithAuthzVersion(id.AuthzVersion).
+		WithClaims(id.Claims)
 }
 
 func (h *Handler) log() *slog.Logger {
@@ -139,7 +146,13 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 
 func (c *Conn) subscribe(sub *v1.Subscribe) {
 	sid := sub.GetSessionId()
-	if c.h.ClientAccess != nil && !c.h.ClientAccess.AllowsRoute(clientPrincipal(c.id), auth.RouteSessionsStream) {
+	p := clientPrincipal(c.id)
+	if c.h.AuthzChecker != nil && !c.h.AuthzChecker.IsAuthzCurrent(p) {
+		c.ended(sid, "unauthenticated")
+		c.cancel()
+		return
+	}
+	if c.h.ClientAccess != nil && !c.h.ClientAccess.AllowsRoute(p, auth.RouteSessionsStream) {
 		c.ended(sid, "forbidden")
 		return
 	}

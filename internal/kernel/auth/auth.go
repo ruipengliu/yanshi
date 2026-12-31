@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,22 +35,109 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
+// ExternalClaims 保存由外部认证器（spi/auth）核验并透传的不可变身份声明。
+// 通过不可变指针挂载在 Principal / node.Identity / channel.Identity 上，保持结构体可比较性。
+type ExternalClaims struct {
+	subject        string
+	clientID       string
+	identityDomain string
+	scopes         []string
+}
+
+// NewExternalClaims 构造不可变外部身份声明；全部字段为空时返回 nil。
+func NewExternalClaims(subject, clientID, identityDomain string, scopes []string) *ExternalClaims {
+	if subject == "" && clientID == "" && identityDomain == "" && len(scopes) == 0 {
+		return nil
+	}
+	return &ExternalClaims{
+		subject:        subject,
+		clientID:       clientID,
+		identityDomain: identityDomain,
+		scopes:         slices.Clone(scopes),
+	}
+}
+
+func (c *ExternalClaims) Subject() string {
+	if c == nil {
+		return ""
+	}
+	return c.subject
+}
+
+func (c *ExternalClaims) ClientID() string {
+	if c == nil {
+		return ""
+	}
+	return c.clientID
+}
+
+func (c *ExternalClaims) IdentityDomain() string {
+	if c == nil {
+		return ""
+	}
+	return c.identityDomain
+}
+
+func (c *ExternalClaims) Scopes() []string {
+	if c == nil || len(c.scopes) == 0 {
+		return nil
+	}
+	return slices.Clone(c.scopes)
+}
+
 // Principal 是已验证的调用方身份。
 type Principal struct {
 	BusinessLine string
-	// EndUser 为空表示服务令牌：可访问该 BusinessLine 下所有 EndUser 的资源。
+	// EndUser 为空且 BusinessLine 非空表示服务令牌：可访问该 BusinessLine 下所有 EndUser 的资源。
 	EndUser string
 	// Unrestricted 只用于 -auth none 的开发模式：信任请求中自报的身份。
 	Unrestricted bool
 	// Expires 是令牌到期时间，长连接在此刻断开；零值表示不过期。
-	Expires  time.Time
-	verified *verifiedIdentity
+	Expires      time.Time
+	authzVersion uint64
+	claims       *ExternalClaims
+	verified     *verifiedIdentity
 }
+
+// AuthzVersion 返回签发或核验此身份时绑定的热更新授权版本号（0 表示静态未版本化）。
+func (p Principal) AuthzVersion() uint64 { return p.authzVersion }
+
+// WithAuthzVersion 返回绑定指定授权版本的 Principal 副本。
+func (p Principal) WithAuthzVersion(v uint64) Principal {
+	p.authzVersion = v
+	return p
+}
+
+// AuthzVersionChecker 校验身份在当前最新授权版本下是否仍然有效（防热更新期间跨版本交错与撤销密钥继续放行）。
+type AuthzVersionChecker interface {
+	IsAuthzCurrent(p Principal) bool
+}
+
+// ExternalClaims 返回经认证器核验的不可变外部声明指针（可能为 nil）。
+func (p Principal) ExternalClaims() *ExternalClaims { return p.claims }
+
+// WithClaims 返回挂载指定不可变外部声明的 Principal 副本。
+func (p Principal) WithClaims(c *ExternalClaims) Principal {
+	p.claims = c
+	return p
+}
+
+// WithExternalClaims 返回挂载经核验外部声明的 Principal 副本。
+func (p Principal) WithExternalClaims(subject, clientID, identityDomain string, scopes []string) Principal {
+	p.claims = NewExternalClaims(subject, clientID, identityDomain, scopes)
+	return p
+}
+
+func (p Principal) Subject() string        { return p.claims.Subject() }
+func (p Principal) ClientID() string       { return p.claims.ClientID() }
+func (p Principal) IdentityDomain() string { return p.claims.IdentityDomain() }
+func (p Principal) Scopes() []string       { return p.claims.Scopes() }
 
 type verifiedIdentity struct {
 	issuer                any
 	businessLine, endUser string
 	expires               time.Time
+	claims                *ExternalClaims
 	operationIssued       atomic.Bool
 }
 
@@ -72,24 +160,28 @@ func (v *ExternalVerifier) Verify(ctx context.Context, token string) (Principal,
 	if err != nil {
 		return Principal{}, err
 	}
+	if !p.Unrestricted && p.BusinessLine == "" {
+		return Principal{}, ErrUnauthenticated
+	}
 	p.verified = &verifiedIdentity{
 		issuer:       v,
 		businessLine: p.BusinessLine,
 		endUser:      p.EndUser,
 		expires:      p.Expires,
+		claims:       p.claims,
 	}
 	return p, nil
 }
 
-// Service 报告 p 是否为服务令牌。
-func (p Principal) Service() bool { return !p.Unrestricted && p.EndUser == "" }
+// Service 报告 p 是否为服务令牌。零值 Principal 不视为服务令牌。
+func (p Principal) Service() bool { return !p.Unrestricted && p.BusinessLine != "" && p.EndUser == "" }
 
 // Allows 报告 p 能否访问属于 (businessLine, endUser) 的资源。
 func (p Principal) Allows(businessLine, endUser string) bool {
 	if p.Unrestricted {
 		return true
 	}
-	return p.BusinessLine == businessLine && (p.EndUser == "" || p.EndUser == endUser)
+	return p.BusinessLine != "" && p.BusinessLine == businessLine && (p.EndUser == "" || p.EndUser == endUser)
 }
 
 // ErrUnauthenticated 表示令牌缺失或无效。

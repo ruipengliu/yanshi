@@ -2,15 +2,13 @@ package channel
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/gateway/errclass"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -27,6 +25,9 @@ func (h *Handler) Request(ctx context.Context, id Identity, req *v1.ClientReques
 func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, resp *v1.ClientResponse) error {
 	by := "end_user:" + id.EndUser
 	p := clientPrincipal(id)
+	if h.AuthzChecker != nil && !h.AuthzChecker.IsAuthzCurrent(p) {
+		return fmt.Errorf("%w: authorization version invalidated", errForbidden)
+	}
 	switch op := req.GetOp().(type) {
 	case *v1.ClientRequest_CreateSession:
 		if h.ClientAccess != nil && !h.ClientAccess.AllowsSessionCreation(p) {
@@ -89,30 +90,17 @@ func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, re
 	return fmt.Errorf("%w: unknown request", service.ErrInvalid)
 }
 
-// clientError 与 HTTP API 的状态码一一对应（httpapi.Server.fail）。
+// clientError 与 HTTP API 共用受控错误分类表（errclass.Classify），绝不透传包装后的原始错误文本。
 func (h *Handler) clientError(err error) *v1.ClientError {
-	e := &v1.ClientError{Code: "internal", Message: err.Error()}
-	var ov *service.OverloadedError
-	switch {
-	case errors.Is(err, service.ErrNotFound):
-		e.Code = "not_found"
-	case errors.Is(err, policy.ErrDenied), errors.Is(err, errForbidden):
-		e.Code, e.Message = "forbidden", "forbidden"
-	case errors.Is(err, artifact.ErrTooLarge):
-		e.Code, e.Message = "too_large", "payload too large"
-	case errors.Is(err, artifact.ErrUnavailable):
-		e.Code, e.Message = "unavailable", "unavailable"
-	case errors.Is(err, service.ErrInvalid):
-		e.Code = "invalid"
-	case errors.Is(err, service.ErrConflict):
-		e.Code = "conflict"
-	case errors.Is(err, service.ErrInputIndexNotReady), errors.Is(err, service.ErrInteractionIndexNotReady),
-		errors.Is(err, policy.ErrCheckUnavailable):
-		e.Code = "unavailable"
-	case errors.As(err, &ov):
-		e.Code, e.RetryAt = "unavailable", timestamppb.New(ov.RetryAt)
+	res := errclass.Classify(err)
+	e := &v1.ClientError{Code: res.WSCode, Message: res.WSMessage}
+	if res.HasRetryAt {
+		e.RetryAt = timestamppb.New(res.RetryAt)
 	}
-	if e.Code == "internal" {
+	if res.StorageUnavailable {
+		h.log().Warn("storage client request unavailable", "err_code", tracing.ErrorCode(err))
+	}
+	if res.Internal {
 		h.log().Error("client request failed", "err_code", tracing.ErrorCode(err))
 		e.Message = "internal error"
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -210,12 +211,8 @@ func (s *Service) recheckExecutionDeletion(ctx context.Context, sid string, writ
 }
 
 func executionSourceRunOpen(st *session.State, exec *session.Execution) bool {
-	if st == nil || exec == nil || st.Closed != nil || st.SupersededExecs[exec.ExecID] {
+	if !transition.ExecutionSourceRunOpen(st, exec) || st.Closed != nil {
 		return false
 	}
-	switch exec.Status {
-	case session.ExecutionFailed, session.ExecutionInterrupted, session.ExecutionClosed:
-		return false
-	}
-	return true
+	return !executionAborted(exec.Status)
 }

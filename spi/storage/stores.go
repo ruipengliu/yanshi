@@ -177,6 +177,18 @@ type WorkQueue interface {
 }
 
 // TxStores exposes the stores bound to an active single-session atomic transaction.
+//
+// Portable SessionTxManager subset:
+//   - Scoped to a single session (scope.SessionID; paired BusinessLine/EndUser when set).
+//   - Callbacks run synchronously without nested transactions; all TxStores handles and the
+//     transaction context become invalid as soon as RunSessionTx returns.
+//   - At most one Log.Append or Waking.AppendAndEnqueue may be issued at callback end;
+//     Effects and Proposals provide read-your-own-writes inside the callback, while staged
+//     Log backends only expose appended events after commit succeeds.
+//   - Deletions is read-only inside a transaction and Log.Delete is forbidden; non-atomic
+//     mutations must fail before modifying state.
+//   - Returning an error or panicking atomically rolls back all in-transaction mutations
+//     (Effects, Proposals, Interactions, staged Log/Outbox/WorkQueue).
 type TxStores struct {
 	Log           EventLog
 	Waking        WakingLog
@@ -188,7 +200,8 @@ type TxStores struct {
 }
 
 // SessionTxManager serializes concurrent execution commits for the same session,
-// checks deletion tombstones before commit, and guarantees atomic rollback on error.
+// checks session and end-user deletion tombstones before commit, and guarantees
+// atomic rollback on error or panic.
 type SessionTxManager interface {
 	RunSessionTx(ctx context.Context, scope Scope, fn func(ctx context.Context, tx TxStores) error) error
 }

@@ -105,7 +105,7 @@ func TestWorkerGenerationMonotonicityAndNonEmptyEnd(t *testing.T) {
 		}
 	}
 	for range 4 {
-		if _, err := w.Step(ctx); err != nil && !errors.Is(err, transient) {
+		if _, err := w.Step(ctx); err != nil && !errors.Is(err, ErrExternalExecutionFailed) {
 			t.Fatal(err)
 		}
 		drainDeltas()
