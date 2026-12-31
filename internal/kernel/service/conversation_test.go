@@ -7,13 +7,13 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 func TestConversationRespectsRedo(t *testing.T) {
@@ -47,10 +47,10 @@ func TestConversationRespectsRedo(t *testing.T) {
 type conversationLog struct {
 	eventlog.Log
 	after   uint64
-	rewrite func([]*v2.Event) []*v2.Event
+	rewrite func([]*v1.Event) []*v1.Event
 }
 
-func (l conversationLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l conversationLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	page, err := l.Log.Read(ctx, sid, after, limit)
 	if err == nil && after == l.after {
 		page = l.rewrite(page)
@@ -72,14 +72,14 @@ func TestConversationValidatesHistoryBeforeRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := s.Store.Log
-	for name, rewrite := range map[string]func([]*v2.Event) []*v2.Event{
-		"gap": func(rows []*v2.Event) []*v2.Event { return rows[1:] },
-		"foreign": func(rows []*v2.Event) []*v2.Event {
+	for name, rewrite := range map[string]func([]*v1.Event) []*v1.Event{
+		"gap": func(rows []*v1.Event) []*v1.Event { return rows[1:] },
+		"foreign": func(rows []*v1.Event) []*v1.Event {
 			rows[1] = proto.CloneOf(rows[1])
 			rows[1].SessionId = "other"
 			return rows
 		},
-		"missing": func([]*v2.Event) []*v2.Event { return nil },
+		"missing": func([]*v1.Event) []*v1.Event { return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s.Store.Log = conversationLog{Log: log, rewrite: rewrite}
@@ -93,7 +93,7 @@ func TestConversationValidatesHistoryBeforeRelease(t *testing.T) {
 	if facts, err := s.Conversation(denied, st); !errors.Is(err, service.ErrNotFound) || facts != nil {
 		t.Fatal("access denied but released")
 	}
-	if _, err := s.Submit(ctx, sid, model.TextBlocks("next")); err != nil {
+	if _, err := s.Submit(ctx, sid, testTextBlocks("next")); err != nil {
 		t.Fatal(err)
 	}
 	if facts, err := s.Conversation(ctx, cold); !errors.Is(err, service.ErrConflict) || facts != nil {
@@ -114,11 +114,17 @@ func TestConversationRelayPerDestination(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.CreatedEnvelope = &v2.EventEnvelope{DataLabels: []string{policy.UntrustedExternal}}
-	for _, allowed := range []string{"", "bl/a", "bl/model-gateway"} {
-		s.AcceptRelay = func(_ context.Context, line, dest string) (bool, error) { return line == "bl" && dest == allowed, nil }
+	st.CreatedEnvelope = &v1.EventEnvelope{DataLabels: []string{policy.UntrustedExternal}}
+	for _, allowed := range []string{"", "bl/a", "bl/" + service.ExecutionStepAudience} {
+		s.Policy = &policy.Evaluator{External: preparePolicy(func(r spipolicy.Request) spipolicy.Decision {
+			if r.Stage == spipolicy.StageRelay {
+				return spipolicy.Decision{Allow: r.Tenant.BusinessLine == "bl" && r.Destination == allowed}
+			}
+			return spipolicy.Decision{Allow: true}
+		})}
 		for dest, check := range map[string]func(context.Context, *session.State) error{
-			"bl/a": s.AuthorizeDecisionHistory, "bl/model-gateway": s.AuthorizeModelHistory,
+			"bl/a":                                s.AuthorizeDecisionHistory,
+			"bl/" + service.ExecutionStepAudience: s.AuthorizeStepHistory,
 		} {
 			err := check(ctx, st)
 			if (allowed == dest && err != nil) || (allowed != dest && !errors.Is(err, policy.ErrDenied)) {

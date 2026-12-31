@@ -30,7 +30,7 @@ _NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
 
 @dataclass(frozen=True)
 class ArtifactMeta:
-    """Metadata returned by Yanshi's ``/v2/sessions/{id}/artifacts`` and ``/v2/artifacts/{id}/meta`` endpoints."""
+    """Metadata returned by Yanshi's ``/v1/sessions/{id}/artifacts`` and ``/v1/artifacts/{id}/meta`` endpoints."""
 
     id: str
     session_id: str
@@ -43,7 +43,7 @@ class ArtifactMeta:
 
 @dataclass(frozen=True)
 class ArtifactDownload:
-    """Verified artifact payload downloaded from ``GET /v2/artifacts/{id}``."""
+    """Verified artifact payload downloaded from ``GET /v1/artifacts/{id}``."""
 
     id: str
     name: str
@@ -95,7 +95,7 @@ class ArtifactClient:
         if not session_id or not name:
             raise ValueError("session_id and name are required")
         qs = urllib.parse.urlencode({"name": name})
-        url = f"{self._base}/v2/sessions/{urllib.parse.quote(session_id, safe='')}/artifacts?{qs}"
+        url = f"{self._base}/v1/sessions/{urllib.parse.quote(session_id, safe='')}/artifacts?{qs}"
         req = urllib.request.Request(
             url,
             data=data,
@@ -125,7 +125,7 @@ class ArtifactClient:
         """List artifacts belonging to ``session_id``."""
         if not session_id:
             raise ValueError("session_id is required")
-        url = f"{self._base}/v2/sessions/{urllib.parse.quote(session_id, safe='')}/artifacts"
+        url = f"{self._base}/v1/sessions/{urllib.parse.quote(session_id, safe='')}/artifacts"
         req = urllib.request.Request(
             url,
             headers=self._headers(token=token, traceparent=traceparent),
@@ -155,7 +155,7 @@ class ArtifactClient:
         """Fetch metadata for ``artifact_id`` without downloading content."""
         if not artifact_id:
             raise ValueError("artifact_id is required")
-        url = f"{self._base}/v2/artifacts/{urllib.parse.quote(artifact_id, safe='')}/meta"
+        url = f"{self._base}/v1/artifacts/{urllib.parse.quote(artifact_id, safe='')}/meta"
         req = urllib.request.Request(
             url,
             headers=self._headers(token=token, traceparent=traceparent),
@@ -185,7 +185,7 @@ class ArtifactClient:
         """Download artifact bytes and fail closed if ``X-Yanshi-Artifact-SHA256`` is missing or mismatches."""
         if not artifact_id:
             raise ValueError("artifact_id is required")
-        url = f"{self._base}/v2/artifacts/{urllib.parse.quote(artifact_id, safe='')}"
+        url = f"{self._base}/v1/artifacts/{urllib.parse.quote(artifact_id, safe='')}"
         req = urllib.request.Request(
             url,
             headers=self._headers(token=token, traceparent=traceparent),

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
@@ -16,7 +16,7 @@ func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- in.Wait(ctx, "a:b", "node:12", 0) }()
 		synctest.Wait()
-		if err := in.Put(ctx, "a", "node:12", &v2.Invoke{CallId: "c"}); err != nil {
+		if err := in.Put(ctx, "a", "node:12", &v1.DispatchInvoke{CallId: "c"}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -25,7 +25,7 @@ func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
 			t.Fatal("another end user signaled the waiter")
 		default:
 		}
-		if err := in.Put(ctx, "a:b", "node:12", &v2.Invoke{CallId: "c"}); err != nil {
+		if err := in.Put(ctx, "a:b", "node:12", &v1.DispatchInvoke{CallId: "c"}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()

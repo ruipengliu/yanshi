@@ -8,24 +8,24 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 func TestDisclosureInputBinding(t *testing.T) {
-	st := &session.State{SessionID: "s", Seq: 10, Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
-	input := func(seq uint64, id string) *v2.Event {
-		return &v2.Event{Seq: seq, SessionId: "s", Envelope: &v2.EventEnvelope{}, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{InputId: id}}}
+	st := &session.State{SessionID: "s", Seq: 10, Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+	input := func(seq uint64, id string) *v1.Event {
+		return &v1.Event{Seq: seq, SessionId: "s", Envelope: &v1.EventEnvelope{}, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{InputId: id}}}
 	}
-	st.ContextFacts = []*v2.Event{input(2, "a"), input(3, "c"), input(5, "d"), input(9, "b")}
+	st.ContextFacts = []*v1.Event{input(2, "a"), input(3, "c"), input(5, "d"), input(9, "b")}
 	refs := []policy.SourceRef{
 		{Kind: "input", ID: "a"}, {Kind: "input", ID: "b"}, {Kind: "input", ID: "c"}, {Kind: "input", ID: "d"},
 		{Kind: "input", ID: "b", Epoch: 3, VersionRef: "new"},
 		{Kind: "input", ID: "outside"}, {BusinessLine: "other", Kind: "input", ID: "a"},
 		{Kind: "file", ID: "a"},
 	}
-	b := disclosureBinding{Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, SessionSeq: 10, Taint: policy.TaintContext{Sources: slices.Clone(refs)}}
+	b := disclosureBinding{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, SessionSeq: 10, Taint: policy.TaintContext{Sources: slices.Clone(refs)}}
 	incomplete := b
 	incomplete.Taint.Sources = refs[1:]
 	if _, err := encodeDisclosure(st, "effect", incomplete); !errors.Is(err, policy.ErrDenied) {

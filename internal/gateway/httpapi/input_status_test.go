@@ -8,10 +8,9 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func TestInputStatusHTTP(t *testing.T) {
@@ -19,12 +18,12 @@ func TestInputStatusHTTP(t *testing.T) {
 	s := env.api.Service
 	s.InputAcceptances = inputindex.NewMem()
 	ctx := t.Context()
-	res, err := s.SubmitWithID(ctx, env.sid, "lookup", model.TextBlocks("插话"))
+	res, err := s.SubmitWithID(ctx, env.sid, "lookup", testTextBlocks("插话"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	api := env.api.Handler()
-	base := "/v2/sessions/" + env.sid
+	base := "/v1/sessions/" + env.sid
 	get := func(path, principal string, want int) map[string]any {
 		t.Helper()
 		req := httptest.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
@@ -74,16 +73,16 @@ func TestInputStatusHTTP(t *testing.T) {
 	}
 	addSteered := func(count int, repeatedID string) {
 		t.Helper()
-		events := make([]*v2.Event, 0, count+1)
+		events := make([]*v1.Event, 0, count+1)
 		for i := range count {
 			id := ""
 			if repeatedID != "" {
 				id = fmt.Sprint(i)
 			}
-			events = append(events, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: res.ExecID, InputId: id, Steered: true}}})
+			events = append(events, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: res.ExecID, InputId: id, Steered: true}}})
 		}
 		if repeatedID != "" {
-			events = append(events, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: res.ExecID, InputId: repeatedID, Steered: true}}})
+			events = append(events, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: res.ExecID, InputId: repeatedID, Steered: true}}})
 		}
 		if err := s.Store.Commit(ctx, st, events...); err != nil {
 			t.Fatal(err)

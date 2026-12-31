@@ -4,7 +4,7 @@ import (
 	"context"
 	"maps"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -55,7 +55,7 @@ func (o Options) WithAdapterPolicy(catalog TrustedAdapterCatalog, tighten servic
 	return o
 }
 
-func (k *Kernel) ResolveEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
+func (k *Kernel) ResolveEffect(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 	return k.Authority.ResolveEffect(ctx, st, intent)
 }
 
@@ -80,7 +80,7 @@ func (k *Kernel) initEffects() {
 	stores, opts := &k.Stores, &k.opts
 	k.Authority = &authority.Resolver{
 		Clock: opts.Clock, Catalog: k.Catalog, AdapterCatalog: opts.AdapterCatalog,
-		Targets: k.targets, TargetRegistry: opts.Targets, AcceptRelay: opts.Security.AcceptRelay,
+		Targets: k.targets, TargetRegistry: opts.Targets, Policy: k.Service.Policy,
 		CurrentScope: k.Service.CurrentCapabilityScope,
 	}
 	if opts.Targets != nil || opts.AdapterCatalog != nil {
@@ -93,9 +93,6 @@ func (k *Kernel) initEffects() {
 	k.configureEffectPolicyResolver()
 	if stores.Effects == nil {
 		return
-	}
-	if stores.Budgets != nil {
-		stores.Effects = budgetReconcileEffects{Effects: stores.Effects, holdUnknown: k.Service.HoldUnknownEffectBudget}
 	}
 	stores.Effects = disclosureEffects{Effects: stores.Effects, checkRetry: k.Service.AuthorizeEffectRetry}
 	k.Service.Effects = stores.Effects

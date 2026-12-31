@@ -8,16 +8,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/effecttest"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 func TestPostgres(t *testing.T) {
@@ -65,7 +63,7 @@ func TestProposalJoinsTransaction(t *testing.T) {
 	}
 }
 
-func TestSlotFenceAndReconcileStats(t *testing.T) {
+func TestReconcileStats(t *testing.T) {
 	ctx := t.Context()
 	pool, notifier := pgtest.Fresh(t)
 	clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -73,10 +71,6 @@ func TestSlotFenceAndReconcileStats(t *testing.T) {
 	ledger, proposals := pgeffect.New(pool, clk, d)
 	gen := ids.Sequential("sf")
 	sid, err := gen.Session("user")
-	if err != nil {
-		t.Fatal(err)
-	}
-	slot, err := shard.SessionSlotOf(sid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,9 +98,9 @@ func TestSlotFenceAndReconcileStats(t *testing.T) {
 			AdapterID:                effect.NodeAdapterID,
 			CapabilityID:             "cap-1",
 			CapabilityVersion:        "v1",
-			IdempotencyMode:          v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
+			IdempotencyMode:          v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
 			IdempotencyWindowSeconds: 60,
-			ReconcileMode:            v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+			ReconcileMode:            v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
 			DispatchStage:            effect.Ready,
 			ParamsSHA256:             strings.Repeat("c", 64),
 			ProjectionSHA256:         strings.Repeat("d", 64),
@@ -143,28 +137,9 @@ func TestSlotFenceAndReconcileStats(t *testing.T) {
 	if stats.Pending != 0 || stats.Unknown != 1 || !stats.Oldest.IsZero() {
 		t.Fatalf("unexpected ReconcileStats after unknown: %+v", stats)
 	}
-	// 写入 slot_fences 后，effects 与 proposal_receipts 写入均应返回 shard.ErrSlotFenced，且 ReconcileStats 应忽略已围栏槽位。
-	if err := pg.SetSlotFences(ctx, pool, []int{slot}, shard.SlotFenced, 1); err != nil {
-		t.Fatal(err)
-	}
-	stats, err = ledger.ReconcileStats(ctx)
-	if err != nil {
-		t.Fatalf("ReconcileStats after fence failed: %v", err)
-	}
-	if stats.Pending != 0 || stats.Unknown != 0 || !stats.Oldest.IsZero() {
-		t.Fatalf("expected fenced slot excluded from ReconcileStats, got %+v", stats)
-	}
-	if _, err := ledger.BumpAuthorizationEpoch(ctx, effect.Key{SessionID: sid, EffectID: effID}); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
-		t.Fatalf("expected fenced unavailable error on effect update, got %v", err)
-	}
 	pid2, err := gen.ForSession("prop", sid)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := proposals.PutProposalReceipt(ctx, effect.ProposalReceipt{
-		SessionID: sid, ProposalID: pid2, ProposalDigest: strings.Repeat("e", 64), AcceptedSeq: 2, ResultJSON: []byte("null"),
-	}); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
-		t.Fatalf("expected fenced unavailable error on proposal receipt, got %v", err)
 	}
 	// 非 read committed 事务仍应被拒绝。
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {

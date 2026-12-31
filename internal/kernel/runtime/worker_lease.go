@@ -37,7 +37,6 @@ func (w *Worker) drop() {
 	w.claimStart = time.Time{}
 	w.generationSeq = 0
 	w.readDeadline = time.Time{}
-	w.callToolRetryAt = time.Time{}
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
 }
 
@@ -73,9 +72,6 @@ func (w *Worker) park(ctx context.Context, until time.Time) error {
 	now, active := w.now(), w.st.Active() != nil
 	if due, ok := w.st.NextScheduleDue(); ok && due.Before(until) && (!active || due.After(now)) {
 		until = due
-	}
-	if !active && !w.callToolRetryAt.IsZero() && !until.After(now) {
-		until = now.Add(max(w.cfg.IdleWait, time.Millisecond))
 	}
 	if err := w.suspendRunning(ctx, "backoff", until); err != nil {
 		if errors.Is(err, session.ErrGone) {

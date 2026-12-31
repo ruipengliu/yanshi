@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -51,7 +51,7 @@ func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
 				Key: key, ExecID: "exec", AdapterID: "adapter", CapabilityID: "tool", CapabilityVersion: "v1",
 				Recipient: "recipient", Resource: "resource", DispatchStage: effect.Ready,
 				ParamsSHA256: digest, ProjectionSHA256: digest, ReconcileUntil: clk.Now().Add(time.Hour),
-				ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+				ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
 			})
 			executionMust(t, err)
 			_, err = ledger.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: clk.Now()})
@@ -86,7 +86,7 @@ type slowReconcileSnapshots struct {
 	reads []context.Context
 }
 
-func (s *slowReconcileSnapshots) Get(ctx context.Context, sid string) (*v2.SessionSnapshot, error) {
+func (s *slowReconcileSnapshots) Get(ctx context.Context, sid string) (*v1.SessionSnapshot, error) {
 	s.reads = append(s.reads, ctx)
 	time.Sleep(30 * time.Millisecond)
 	return s.Snapshots.Get(ctx, sid)
@@ -135,13 +135,13 @@ func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
 					Key: key, ExecID: "exec", AdapterID: "adapter", CapabilityID: "tool", CapabilityVersion: "v1",
 					Recipient: "recipient", Resource: "resource", DispatchStage: effect.Ready,
 					ParamsSHA256: digest, ProjectionSHA256: digest, ReconcileUntil: clk.Now().Add(time.Hour),
-					ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+					ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
 				}
 				if dispatch {
-					row.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+					row.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 					row.IdempotencyWindowSeconds = 60
 					if name == "dispatch" {
-						row.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_NONE
+						row.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_NONE
 					}
 				}
 				// 此用例只测调用预算，披露策略由独立用例覆盖。

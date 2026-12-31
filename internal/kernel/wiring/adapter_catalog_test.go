@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 func adapterMust(t *testing.T, err error) {
@@ -32,13 +33,13 @@ func adapterMust(t *testing.T, err error) {
 func registration() AdapterRegistration {
 	return AdapterRegistration{
 		AdapterID: "booking", ReceiverID: "receiver", BusinessLine: "biz", TargetID: "assistant", TargetVersion: "1",
-		Recipient: "travel-agent", Resource: "tickets", PolicyVersion: "p1", Risk: v2.Risk_RISK_LOW, ApprovalMode: ApprovalModeAlways,
+		Recipient: "travel-agent", Resource: "tickets", PolicyVersion: "p1", Risk: v1.Risk_RISK_LOW, ApprovalMode: ApprovalModeAlways,
 		ApprovalParams: []string{"amount"}, OptionalApprovalParams: []string{"currency"},
 		Description: "Book", ParamsSchemaJSON: []byte(`{"type":"object"}`),
-		Spec: &v2.AdapterCapabilitySpec{
+		Spec: &v1.AdapterCapabilitySpec{
 			CapabilityId: "book", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
-			IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_NONE,
-			CancelMode: v2.CancelMode_CANCEL_MODE_NONE, AllowedDataLabels: []string{policy.UntrustedExternal, "sensitivity:private"},
+			IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE, ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_NONE,
+			CancelMode: v1.CancelMode_CANCEL_MODE_NONE, AllowedDataLabels: []string{policy.UntrustedExternal, "sensitivity:private"},
 		},
 	}
 }
@@ -50,7 +51,7 @@ func mustCatalog(t *testing.T, regs ...AdapterRegistration) *StaticAdapterCatalo
 	return c
 }
 
-func adapterKernel(t *testing.T, opts Options) (*Kernel, *session.State, *v2.EffectIntent) {
+func adapterKernel(t *testing.T, opts Options) (*Kernel, *session.State, *v1.EffectIntent) {
 	t.Helper()
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "assistant", Version: "1", Default: true,
@@ -68,18 +69,18 @@ func adapterKernel(t *testing.T, opts Options) (*Kernel, *session.State, *v2.Eff
 	adapterMust(t, err)
 	st, err := k.Service.Load(ctx, sid)
 	adapterMust(t, err)
-	adapterMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "1"}}}))
+	adapterMust(t, k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "1"}}}))
 	raw := []byte(`{"amount":1}`)
 	digest, err := jcs.ParamsSHA256(raw)
 	adapterMust(t, err)
-	return k, st, &v2.EffectIntent{IntentId: "intent", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "book", CapabilityVersion: "v1",
-		Recipient: "travel-agent", Resource: "tickets", ParamsJson: raw, SafetyProjection: &v2.SafetyProjection{Recipient: "travel-agent", PayloadSha256: digest}}
+	return k, st, &v1.EffectIntent{IntentId: "intent", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "book", CapabilityVersion: "v1",
+		Recipient: "travel-agent", Resource: "tickets", ParamsJson: raw, SafetyProjection: &v1.SafetyProjection{Recipient: "travel-agent", PayloadSha256: digest}}
 }
 
-func submitAdapter(ctx context.Context, k *Kernel, st *session.State, in *v2.EffectIntent) (effect.Effect, error) {
-	resp, err := k.Service.SubmitProposal(ctx, st.SessionID, &v2.Proposal{
-		ProposalId: "proposal", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}, Intents: []*v2.EffectIntent{in},
+func submitAdapter(ctx context.Context, k *Kernel, st *session.State, in *v1.EffectIntent) (effect.Effect, error) {
+	resp, err := k.Service.SubmitProposal(ctx, st.SessionID, &v1.Proposal{
+		ProposalId: "proposal", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: st.Seq, Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}, Intents: []*v1.EffectIntent{in},
 	}, nil)
 	if err != nil {
 		return effect.Effect{}, err
@@ -91,7 +92,7 @@ func TestAdapterClientAloneRejectsProposal(t *testing.T) {
 	for _, override := range []bool{false, true} {
 		opts := Options{EffectAdapters: map[string]effect.AdapterClient{"travel-agent": &controlledRecorder{}}}
 		if override {
-			opts.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+			opts.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 				t.Fatal("unregistered capability reached override")
 				return service.EffectPolicy{}, nil
 			}
@@ -108,13 +109,13 @@ func TestAdapterClientAloneRejectsProposal(t *testing.T) {
 	}
 }
 
-type checkAdapterWrite struct{ t *testing.T }
+type allowRelayExternal struct{}
 
-func (h checkAdapterWrite) TightenDisclosure(_ context.Context, req policy.DisclosureRequest, d policy.DisclosureDecision) (policy.DisclosureDecision, error) {
-	if req.ReadOnly {
-		h.t.Fatal("adapter classified as read-only")
+func (allowRelayExternal) Evaluate(_ context.Context, req spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+	if req.Stage == spipolicy.StageRelay {
+		return spipolicy.Decision{Allow: true}, nil
 	}
-	return d, nil
+	return base, nil
 }
 
 func TestAdapterApprovalModes(t *testing.T) {
@@ -135,7 +136,7 @@ func TestAdapterApprovalModes(t *testing.T) {
 			r := registration()
 			r.ApprovalMode = tc.mode
 			k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), Security: SecurityOptions{
-				AcceptRelay: func(context.Context, string, string) (bool, error) { return true, nil }, DisclosureHooks: []policy.RiskHook{checkAdapterWrite{t}},
+				ExternalPolicy: allowRelayExternal{},
 			}})
 			in.DataLabels = tc.labels
 			row, err := submitAdapter(t.Context(), k, st, in)
@@ -148,7 +149,7 @@ func TestAdapterApprovalModes(t *testing.T) {
 }
 
 func TestAdapterPolicyWithoutCatalogStillTightens(t *testing.T) {
-	opts := Options{}.WithAdapterPolicy(nil, func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	opts := Options{}.WithAdapterPolicy(nil, func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		t.Fatal("未登记能力不应进入附加策略")
 		return service.EffectPolicy{}, nil
 	})
@@ -163,15 +164,15 @@ func TestAdapterPolicyOverride(t *testing.T) {
 	r := registration()
 	r.ApprovalMode = ApprovalModeExempt
 	var override service.EffectPolicy
-	k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), ResolveEffect: func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), ResolveEffect: func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return override, nil
 	}})
-	override = service.EffectPolicy{RequiredParams: []string{"amount", "extra"}, BudgetCharges: map[string]int64{"calls": 3}, ReconcileUntil: k.now().Add(time.Minute)}
+	override = service.EffectPolicy{RequiredParams: []string{"amount", "extra"}, ReconcileUntil: k.now().Add(time.Minute)}
 	p, err := k.Service.ResolveEffect(ctx, st, in)
 	adapterMust(t, err)
 	if p.AdapterID != r.AdapterID || p.ReceiverID != r.ReceiverID || p.ExitKind != policy.ExitCapabilityAdapter || p.LocalDestination ||
 		p.AllowWithoutApproval || p.AllowUntrusted || !proto.Equal(p.Capability, r.Spec) || !slices.Equal(p.RequiredParams, []string{"amount", "extra"}) ||
-		p.BudgetCharges["calls"] != 3 || !p.ReconcileUntil.Equal(override.ReconcileUntil) {
+		!p.ReconcileUntil.Equal(override.ReconcileUntil) {
 		t.Fatalf("override %+v", p)
 	}
 	r.ApprovalMode = ApprovalModeAlways
@@ -192,10 +193,10 @@ func TestAdapterPolicyOverride(t *testing.T) {
 type controlledRecorder struct {
 	effect.AdapterClient
 	rows      []effect.Effect
-	envelopes []*v2.ControlledDispatch
+	envelopes []*v1.ControlledDispatch
 }
 
-func (c *controlledRecorder) DispatchControlled(_ context.Context, row effect.Effect, d *v2.ControlledDispatch) (*effect.Evidence, error) {
+func (c *controlledRecorder) DispatchControlled(_ context.Context, row effect.Effect, d *v1.ControlledDispatch) (*effect.Evidence, error) {
 	c.rows = append(c.rows, row)
 	c.envelopes = append(c.envelopes, d)
 	return nil, nil
@@ -204,7 +205,7 @@ func (c *controlledRecorder) DispatchControlled(_ context.Context, row effect.Ef
 func TestAdapterControlledDispatchAndRetry(t *testing.T) {
 	ctx := t.Context()
 	r := registration()
-	r.Spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	r.Spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	r.Spec.IdempotencyWindowSeconds = 180
 	client := &controlledRecorder{}
 	k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), EffectAdapters: map[string]effect.AdapterClient{r.AdapterID: client}})
@@ -231,7 +232,7 @@ func TestAdapterControlledDispatchAndRetry(t *testing.T) {
 	}
 	for i, sent := range client.rows {
 		d := client.envelopes[i]
-		adapterMust(t, v2.ValidateControlledDispatch(d))
+		adapterMust(t, v1.ValidateControlledDispatch(d))
 		if sent.Key != row.Key || d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) ||
 			d.Request.DeliveryNo != uint64(i+1) || d.Command.ReceiverId != r.ReceiverID || d.Command.AdapterId != r.AdapterID ||
 			d.Authorization.GetApproved() == nil || d.Authorization.GetExecutionProof() == "" {
@@ -265,9 +266,9 @@ func TestAdapterRelayCannotExpandLabels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := registration()
 			r.ApprovalMode = tc.mode
-			opts := Options{Security: SecurityOptions{AcceptRelay: func(context.Context, string, string) (bool, error) { return true, nil }}}
+			opts := Options{Security: SecurityOptions{ExternalPolicy: allowRelayExternal{}}}
 			if tc.narrow {
-				opts.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+				opts.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 					spec := proto.CloneOf(r.Spec)
 					spec.AllowedDataLabels = []string{"sensitivity:private"}
 					return service.EffectPolicy{Capability: spec, AllowUntrusted: true, AllowWithoutApproval: true, LocalDestination: true}, nil
@@ -303,7 +304,7 @@ func (b *bareRecorder) Dispatch(context.Context, effect.Effect) (*effect.Evidenc
 func TestAdapterLateClientCannotBypassCatalog(t *testing.T) {
 	ctx := t.Context()
 	clients := map[string]effect.AdapterClient{}
-	resolve := func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	resolve := func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{AdapterID: "x", Capability: registration().Spec, AllowWithoutApproval: true, LocalDestination: true,
 			ReconcileUntil: time.Unix(1700003600, 0)}, nil
 	}
@@ -365,7 +366,7 @@ func TestAdapterControlledRetryNeedsBusinessLineSigner(t *testing.T) {
 	ctx := t.Context()
 	r := registration()
 	r.ApprovalMode = ApprovalModeExempt
-	r.Spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	r.Spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	r.Spec.IdempotencyWindowSeconds = 180
 	client := &controlledRecorder{}
 	k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), EffectAdapters: map[string]effect.AdapterClient{r.AdapterID: client}})
@@ -405,7 +406,7 @@ func TestRetryChecksAtHandoff(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			ctx := t.Context()
 			r := registration()
-			r.Spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+			r.Spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 			r.Spec.IdempotencyWindowSeconds = 180
 			client := &retryRecorder{}
 			k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), EffectAdapters: map[string]effect.AdapterClient{r.AdapterID: client}})

@@ -3,7 +3,7 @@ package session
 import (
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestRedoSupersedesAndSurvivesSnapshot(t *testing.T) {
@@ -18,7 +18,7 @@ func TestRedoSupersedesAndSurvivesSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	redo := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2", RedoOf: "r1", InputId: "redo1", Input: textBlocks("hi")}}}
+	redo := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r2", RedoOf: "r1", InputId: "redo1", Input: textBlocks("hi")}}}
 	redo.SessionId, redo.Seq = st.SessionID, st.Seq+1
 	if err := st.Apply(redo); err != nil {
 		t.Fatalf("apply redo: %v", err)
@@ -30,13 +30,13 @@ func TestRedoSupersedesAndSurvivesSnapshot(t *testing.T) {
 	if err != nil || !Equal(st, restored) || !restored.SupersededExecs["r1"] {
 		t.Fatalf("snapshot lost superseded exec: %v", err)
 	}
-	if !restored.EventSuperseded(&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: "r1"}}}) {
+	if !restored.EventSuperseded(&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "r1"}}}) {
 		t.Fatal("EventSuperseded did not match superseded execution")
 	}
-	if restored.EventSuperseded(&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: "r2"}}}) {
+	if restored.EventSuperseded(&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "r2"}}}) {
 		t.Fatal("EventSuperseded matched active execution")
 	}
-	if err := restored.Apply(&v2.Event{SessionId: restored.SessionID, Seq: restored.Seq + 1, Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "r2"}}}); err != nil {
+	if err := restored.Apply(&v1.Event{SessionId: restored.SessionID, Seq: restored.Seq + 1, Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "r2"}}}); err != nil {
 		t.Fatalf("interrupt redo: %v", err)
 	}
 	if !restored.SupersededExecs["r1"] {

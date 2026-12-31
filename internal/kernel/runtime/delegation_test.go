@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
@@ -19,15 +19,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type namedCap string
 
 func (c namedCap) Spec() capability.Spec {
-	return capability.Spec{Name: string(c), Risk: v2.Risk_RISK_LOW}
+	return capability.Spec{Name: string(c), Risk: v1.Risk_RISK_LOW}
 }
-func (namedCap) Invoke(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
+func (namedCap) Invoke(context.Context, capability.Invocation) ([]*v1.ContentBlock, error) {
 	return nil, nil
 }
 
@@ -38,12 +37,12 @@ func TestExecutionCapabilityScopeNarrowing(t *testing.T) {
 	readVer := runtime.ToolVersion(capability.Tool{Spec: namedCap("read").Spec()})
 	st := &session.State{
 		SessionID: "ses_v1_000_000_s",
-		Target:    &v2.TargetRef{TargetId: "child", Version: "1"},
-		Created:   &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"},
+		Target:    &v1.TargetRef{TargetId: "child", Version: "1"},
+		Created:   &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"},
 	}
 	st.CreatedEnvelope = session.TaintEnvelope(st, policy.TaintContext{
 		RestrictCapabilities: true,
-		CapabilityScope:      []*v2.CapabilityVersion{readVer},
+		CapabilityScope:      []*v1.CapabilityVersion{readVer},
 	})
 	tools, err := runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, nil)
 	if err != nil {
@@ -66,13 +65,13 @@ func TestDispatchableExecutionToolsEmptyScope(t *testing.T) {
 	ctx := t.Context()
 	catalog := &capability.Catalog{Local: capability.NewRegistry(namedCap("read"))}
 	tgt := &target.Target{Capabilities: []string{"read"}}
-	st := &session.State{Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+	st := &session.State{Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
 	svc := &service.Service{}
 	tools, err := runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
 	if err != nil || len(tools) != 1 || tools[0].Spec.Name != "read" {
 		t.Fatalf("unrestricted tools = %v, %v", tools, err)
 	}
-	svc.CapabilityScope = func(context.Context, *session.State) ([]*v2.CapabilityVersion, error) {
+	svc.CapabilityScope = func(context.Context, *session.State) ([]*v1.CapabilityVersion, error) {
 		return nil, nil
 	}
 	tools, err = runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
@@ -104,21 +103,21 @@ func TestDelegationLimitsDepthAndFanout(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+		if err := k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: execID, BizVersion: "1", ExecEpoch: 1,
 		}}}); err != nil {
 			return err
 		}
 		params := []byte(`{"target":"child","task":"work"}`)
 		sum := sha256.Sum256(params)
-		_, err = k.Service.SubmitProposal(ctx, sid, &v2.Proposal{
+		_, err = k.Service.SubmitProposal(ctx, sid, &v1.Proposal{
 			ProposalId: "p_" + intentID, ExecId: execID, ExecEpoch: 1, ConsumedSeq: st.Seq,
-			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
-			Intents: []*v2.EffectIntent{{
-				IntentId: intentID, Kind: v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
+			Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+			Intents: []*v1.EffectIntent{{
+				IntentId: intentID, Kind: v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
 				CapabilityId: "child", CapabilityVersion: "1", Recipient: "child", Resource: "child", ParamsJson: params,
-				SafetyProjection: &v2.SafetyProjection{Recipient: "child", PayloadSha256: hex.EncodeToString(sum[:])},
+				SafetyProjection: &v1.SafetyProjection{Recipient: "child", PayloadSha256: hex.EncodeToString(sum[:])},
 			}},
 		}, nil)
 		return err
@@ -128,7 +127,7 @@ func TestDelegationLimitsDepthAndFanout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sub, err := k.Service.Submit(ctx, top, model.TextBlocks("root"))
+	sub, err := k.Service.Submit(ctx, top, rtTextBlocks("root"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,14 +137,14 @@ func TestDelegationLimitsDepthAndFanout(t *testing.T) {
 	st, _ := k.Service.Load(ctx, top)
 	params := []byte(`{"target":"child","task":"work2"}`)
 	sum := sha256.Sum256(params)
-	_, err = k.Service.SubmitProposal(ctx, top, &v2.Proposal{
+	_, err = k.Service.SubmitProposal(ctx, top, &v1.Proposal{
 		ProposalId: "p_c2", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: st.Seq,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
-		Intents: []*v2.EffectIntent{{
-			IntentId: "c2", Kind: v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Intents: []*v1.EffectIntent{{
+			IntentId: "c2", Kind: v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
 			CapabilityId: "child", CapabilityVersion: "1", Recipient: "child", Resource: "child", ParamsJson: params,
-			SafetyProjection: &v2.SafetyProjection{Recipient: "child", PayloadSha256: hex.EncodeToString(sum[:])},
+			SafetyProjection: &v1.SafetyProjection{Recipient: "child", PayloadSha256: hex.EncodeToString(sum[:])},
 		}},
 	}, nil)
 	if !errors.Is(err, service.ErrInvalid) || !strings.Contains(err.Error(), "fanout") {
@@ -154,12 +153,12 @@ func TestDelegationLimitsDepthAndFanout(t *testing.T) {
 
 	deep, err := k.Service.Create(ctx, service.CreateRequest{
 		BusinessLine: "bl", EndUser: "u", TargetID: "parent",
-		Parent: &v2.ParentRef{SessionId: top, ExecId: sub.ExecID, EffectId: "c1", Ancestors: []*v2.TargetRef{{TargetId: "parent", Version: "1"}}},
+		Parent: &v1.ParentRef{SessionId: top, ExecId: sub.ExecID, EffectId: "c1", Ancestors: []*v1.TargetRef{{TargetId: "parent", Version: "1"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	deepSub, err := k.Service.Submit(ctx, deep, model.TextBlocks("nested"))
+	deepSub, err := k.Service.Submit(ctx, deep, rtTextBlocks("nested"))
 	if err != nil {
 		t.Fatal(err)
 	}

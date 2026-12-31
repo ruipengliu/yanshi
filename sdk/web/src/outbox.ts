@@ -1,7 +1,7 @@
 // Resumable Outbox v2 HTTP client and consumer for TypeScript (browser and Node 22+).
 
 import { fromJsonString, toJson } from "@bufbuild/protobuf";
-import { DiscoverOutboxResponseSchema, ReadOutboxResponseSchema, RecoverOutboxResponseSchema } from "./gen/yanshi/v2/outbox_pb.js";
+import { DiscoverOutboxResponseSchema, ReadOutboxResponseSchema, RecoverOutboxResponseSchema } from "./gen/yanshi/v1/outbox_pb.js";
 import { canonicalizeJSON } from "./jcs.js";
 
 export class OutboxError extends Error {
@@ -320,7 +320,7 @@ export class OutboxClient {
   }
 
   async #get(handle: string, operation: "" | "events" | "recovery", q: URLSearchParams): Promise<unknown> {
-    let path = `${this.#baseUrl}/v2/outbox/partitions`;
+    let path = `${this.#baseUrl}/v1/outbox/partitions`;
     if (operation) {
       if (!HANDLE_RE.test(handle)) throw new OutboxError("invalid partition handle");
       path += `/${handle}/${operation}`;

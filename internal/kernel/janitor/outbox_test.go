@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
 func TestSweepMaintainsOutboxPublicationRetention(t *testing.T) {
@@ -21,7 +21,7 @@ func TestSweepMaintainsOutboxPublicationRetention(t *testing.T) {
 	if err := e.core.Service.Close(ctx, sid, "service", "test"); err != nil {
 		t.Fatal(err)
 	}
-	j := e.core.Janitor("j", nil, nil, 0)
+	j := e.core.Janitor("j", nil)
 	if err := j.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -48,11 +48,11 @@ type fakeBatchOutbox struct {
 	onCall int
 }
 
-func (f *fakeBatchOutbox) Maintain(context.Context, clock.Clock, int) error {
+func (f *fakeBatchOutbox) Maintain(context.Context, func() time.Time, int) error {
 	return errors.New("expected MaintainBatch to be called")
 }
 
-func (f *fakeBatchOutbox) MaintainBatch(context.Context, clock.Clock, int) (int, error) {
+func (f *fakeBatchOutbox) MaintainBatch(context.Context, func() time.Time, int) (int, error) {
 	idx := f.calls
 	f.calls++
 	if f.cancel != nil && f.calls == f.onCall {
@@ -85,7 +85,7 @@ func TestSweepMaintainBatchLoop(t *testing.T) {
 			if tc.cancel > 0 {
 				fb.cancel = cancel
 			}
-			j := e.core.Janitor("j", nil, nil, 0)
+			j := e.core.Janitor("j", nil)
 			j.Outbox = fb
 			err := j.Sweep(ctx)
 			if tc.cancel == 0 && err != nil {

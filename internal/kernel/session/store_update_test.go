@@ -8,7 +8,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
@@ -58,7 +58,7 @@ func TestUpdateRedecidesAfterConflict(t *testing.T) {
 				return Decision{}, err
 			}
 		}
-		return Decision{Events: []*v2.Event{steered("r1")}}, nil
+		return Decision{Events: []*v1.Event{steered("r1")}}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +78,7 @@ func TestUpdateStopsOnDecideError(t *testing.T) {
 	calls := 0
 	err := store.Update(context.Background(), st, func(*State) (Decision, error) {
 		calls++
-		return Decision{Events: []*v2.Event{steered("r1")}}, boom
+		return Decision{Events: []*v1.Event{steered("r1")}}, boom
 	})
 	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the decide error itself", err)
@@ -111,7 +111,7 @@ func TestUpdateReturnsInvalid(t *testing.T) {
 	calls := 0
 	err := store.Update(context.Background(), st, func(*State) (Decision, error) {
 		calls++
-		return Decision{Events: []*v2.Event{completed("r2", 1)}}, nil
+		return Decision{Events: []*v1.Event{completed("r2", 1)}}, nil
 	})
 	if !errors.Is(err, ErrInvalid) || calls != 1 || head(t, log) != 3 {
 		t.Fatalf("err = %v, calls = %d, log head = %d; want ErrInvalid after 1 call, nothing written", err, calls, head(t, log))
@@ -137,7 +137,7 @@ func TestUpdateWake(t *testing.T) {
 		store, st := updateFixture(t, log)
 		store.Waking = log.Waking(q)
 		if err := store.Update(ctx, st, func(*State) (Decision, error) {
-			return Decision{Events: []*v2.Event{steered("r1")}, Wake: true}, nil
+			return Decision{Events: []*v1.Event{steered("r1")}, Wake: true}, nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +151,7 @@ func TestUpdateWake(t *testing.T) {
 		store, st := updateFixture(t, log)
 		store.Waking = log.Waking(q)
 		if err := store.Update(ctx, st, func(*State) (Decision, error) {
-			return Decision{Events: []*v2.Event{steered("r1")}}, nil
+			return Decision{Events: []*v1.Event{steered("r1")}}, nil
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestUpdateWake(t *testing.T) {
 		log := memlog.New()
 		store, st := updateFixture(t, log)
 		err := store.Update(ctx, st, func(*State) (Decision, error) {
-			return Decision{Events: []*v2.Event{steered("r1")}, Wake: true}, nil
+			return Decision{Events: []*v1.Event{steered("r1")}, Wake: true}, nil
 		})
 		if !errors.Is(err, ErrNoWaking) || head(t, log) != 3 {
 			t.Fatalf("err = %v, log head = %d; want ErrNoWaking and nothing written", err, head(t, log))
@@ -182,7 +182,7 @@ func TestUpdateGoneAfterDeletion(t *testing.T) {
 		if err := log.Delete(ctx, "s"); err != nil {
 			return Decision{}, err
 		}
-		return Decision{Events: []*v2.Event{steered("r1")}}, nil
+		return Decision{Events: []*v1.Event{steered("r1")}}, nil
 	})
 	if !errors.Is(err, ErrGone) || calls != 1 || head(t, log) != 0 {
 		t.Fatalf("err = %v, calls = %d, log head = %d; want ErrGone after 1 call, empty log", err, calls, head(t, log))
@@ -192,7 +192,7 @@ func TestUpdateGoneAfterDeletion(t *testing.T) {
 // alwaysConflicting 每次追加都先让日志前进一条（别的写入方抢先），再报告冲突。
 type alwaysConflicting struct{ *memlog.Log }
 
-func (l alwaysConflicting) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, _ ...*v2.Event) (uint64, error) {
+func (l alwaysConflicting) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, _ ...*v1.Event) (uint64, error) {
 	if _, err := l.Log.Append(ctx, scope, expected, nil, steered("r1")); err != nil {
 		return 0, err
 	}
@@ -207,7 +207,7 @@ func TestUpdateTooManyConflicts(t *testing.T) {
 	calls := 0
 	err := store.Update(ctx, st, func(*State) (Decision, error) {
 		calls++
-		return Decision{Events: []*v2.Event{steered("r1")}}, nil
+		return Decision{Events: []*v1.Event{steered("r1")}}, nil
 	})
 	if !errors.Is(err, ErrTooManyConflicts) {
 		t.Fatalf("err = %v, want ErrTooManyConflicts", err)
@@ -228,7 +228,7 @@ func TestCommitDecisionReturnsConflictWithoutSync(t *testing.T) {
 	if err := store.Commit(t.Context(), st.Clone(), steered("r1")); err != nil {
 		t.Fatal(err)
 	}
-	err := store.CommitDecision(t.Context(), st, Decision{Events: []*v2.Event{steered("r1")}})
+	err := store.CommitDecision(t.Context(), st, Decision{Events: []*v1.Event{steered("r1")}})
 	if !errors.Is(err, eventlog.ErrConflict) || st.Seq != 3 || head(t, log) != 4 {
 		t.Fatalf("single attempt got err=%v seq=%d head=%d", err, st.Seq, head(t, log))
 	}

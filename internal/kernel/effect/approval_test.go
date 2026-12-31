@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
@@ -41,7 +41,7 @@ func approvalFixture(t *testing.T) (effect.Approval, *auth.KernelKeyring, effect
 	raw := []byte(`{"amount":"10","memo":"refund"}`)
 	sha, err := jcs.ParamsSHA256(raw)
 	must(t, err)
-	p := &v2.SafetyProjection{Recipient: target.Recipient, PayloadSha256: sha}
+	p := &v1.SafetyProjection{Recipient: target.Recipient, PayloadSha256: sha}
 	return effect.Approval{Clock: c, IDs: gen, Artifacts: artifact.NewMemMeta()}, r,
 		effect.ApprovalInput{ApprovalTarget: target, ParamsJSON: raw, RequiredParams: []string{"amount"}, Projection: p}, c
 }
@@ -97,9 +97,9 @@ func TestPreparedApprovalAndProjection(t *testing.T) {
 	artID, err := a.IDs.ForSession("art", in.SessionID)
 	must(t, err)
 	must(t, a.Artifacts.Create(ctx, &artifact.Meta{ID: artID, SessionID: in.SessionID}))
-	in.Prepared = &v2.PrepareResponse{
+	in.Prepared = &v1.PrepareResponse{
 		ImmutableCommand: []byte("abc"), DisplayManifestJcs: []byte(`{"amount":"10"}`), ResourceVersion: "version-1",
-		SafetyProjection: &v2.SafetyProjection{Recipient: in.Recipient,
+		SafetyProjection: &v1.SafetyProjection{Recipient: in.Recipient,
 			PayloadSha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
 			ArtifactRefs:  []string{artifact.URI(artID)}, ExternalUrls: []string{"https://example.com/ref"}},
 	}
@@ -139,7 +139,7 @@ func TestPreparedApprovalAndProjection(t *testing.T) {
 	}
 	p.ArtifactRefs = nil
 	contentErr := errors.New("content rejected")
-	a.CheckContent = func(context.Context, *v2.SafetyProjection) error { return contentErr }
+	a.CheckContent = func(context.Context, *v1.SafetyProjection) error { return contentErr }
 	if _, err := a.Bind(ctx, in); !errors.Is(err, contentErr) {
 		t.Fatalf("content check = %v", err)
 	}
@@ -187,7 +187,7 @@ func TestApprovalConsumption(t *testing.T) {
 			DispatchStage: effect.AwaitingApproval, ParamsSHA256: binding.ParamsSHA256, ProjectionSHA256: binding.ProjectionSHA256,
 			ReconcileUntil: c.Now().Add(time.Minute)}
 		if keyed {
-			e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+			e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 			e.IdempotencyWindowSeconds = 20
 		}
 		_, err = ledger.Create(ctx, e)

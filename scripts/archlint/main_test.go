@@ -27,20 +27,20 @@ func TestForbiddenImports(t *testing.T) {
 		imports []string
 		reason  string
 	}{
-		{"internal/extensions/rogue/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/sandbox", "internal/kernel/workqueue"}, "扩展适配器不得依赖内核装配或执行设施"},
-		{"internal/gateway/httpapi/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/sandbox", "internal/kernel/effect/pgeffect"}, "网关不得依赖内核装配、执行或效果存储实现"},
+		{"internal/extensions/rogue/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/workqueue"}, "扩展适配器不得依赖内核装配或执行设施"},
+		{"internal/gateway/httpapi/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/effect/pgeffect"}, "网关不得依赖内核装配、执行或效果存储实现"},
 		{"internal/gateway/bad.go", []string{"internal/kernel/runtime"}, "网关不得依赖内核装配、执行或效果存储实现"},
 		{"internal/kernel/policy/bad.go", []string{authority, wiring, "internal/kernel/service", "internal/kernel/session", "internal/kernel/runtime", "internal/kernel/delegation"}, "L0 披露裁决（policy）不得依赖上层内核包"},
 		{"internal/kernel/authority/bad.go", []string{wiring}, "效果策略（authority）不得依赖装配层"},
-		{"internal/kernel/authority/reverse.go", []string{"internal/gateway", "internal/extensions/mcp", "internal/testkit/sim"}, "L1 (kernel) 不得反向导入上层"},
+		{"internal/kernel/authority/reverse.go", []string{"internal/gateway", "internal/extensions/httpadapter", "internal/testkit/sim"}, "L1 (kernel) 不得反向导入上层"},
 		{"internal/platform/clock/clock.go", []string{"internal/kernel/session"}, "违反五层单向依赖：platform (L0) 不得导入 kernel (L1)"},
 		{"internal/platform/clock/clock_test.go", []string{"internal/gateway/httpapi"}, "L0 (platform) 不得反向导入上层"},
 		{"internal/kernel/session/state.go", []string{"internal/kernel/effect", "internal/kernel/effect/pgeffect"}, "会话投影不得依赖效果账本"},
-		{"internal/kernel/service/storage.go", []string{"internal/platform/pg", "internal/kernel/effect/pgeffect", "internal/kernel/eventlog/pglog", "internal/kernel/usage/pgusage"}, "应用服务不得依赖 PostgreSQL 实现"},
+		{"internal/kernel/service/storage.go", []string{"internal/platform/pg", "internal/kernel/effect/pgeffect", "internal/kernel/eventlog/pglog"}, "应用服务不得依赖 PostgreSQL 实现"},
 		{"internal/kernel/service/svc.go", []string{"internal/gateway/httpapi"}, "L1 (kernel) 不得反向导入上层"},
-		{"internal/kernel/service/svc_test.go", []string{"internal/extensions/a2a"}, "L1 (kernel) 不得反向导入上层"},
-		{"internal/gateway/httpapi/server.go", []string{"internal/extensions/mcp"}, "违反五层单向依赖：gateway (L2) 不得导入 extensions (L3)"},
-		{"internal/extensions/a2a/adapter.go", []string{"internal/testkit/sim"}, "违反五层单向依赖：extensions (L3) 不得导入 testkit (L4)"},
+		{"internal/kernel/service/svc_test.go", []string{"internal/extensions/httpadapter"}, "L1 (kernel) 不得反向导入上层"},
+		{"internal/gateway/httpapi/server.go", []string{"internal/extensions/httpadapter"}, "违反五层单向依赖：gateway (L2) 不得导入 extensions (L3)"},
+		{"internal/extensions/httpadapter/adapter.go", []string{"internal/testkit/sim"}, "违反五层单向依赖：extensions (L3) 不得导入 testkit (L4)"},
 		{"cmd/yanshi/main.go", []string{"internal/testkit/sim"}, "生产命令 cmd 不得导入 testkit"},
 		{"api/jcs/jcs.go", []string{"internal/platform/clock"}, "公开契约模块 api 不得导入仓库内其他包"},
 		{"sdk/go/adapter/proof.go", []string{"internal/kernel/auth"}, "公开 SDK 不得导入 internal 或 cmd"},
@@ -71,13 +71,13 @@ func TestAllowedImports(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root, "go.mod", "module "+fixtureModule+"\n")
 	for p, imports := range map[string][]string{
-		"spi/config/source.go":               {fixtureModule + "/spi", fixtureModule + "/api/yanshi/v2"},
-		"internal/kernel/service/svc.go":     {fixtureModule + "/spi/config", fixtureModule + "/internal/platform/clock", fixtureModule + "/api/yanshi/v2"},
-		"internal/gateway/httpapi/server.go": {fixtureModule + "/internal/platform/metrics", fixtureModule + "/internal/kernel/service"},
-		"internal/extensions/a2a/http.go":    {fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/sdk/go/adapter"},
-		"internal/testkit/sim/sim.go":        {fixtureModule + "/internal/extensions/a2a", fixtureModule + "/internal/kernel/wiring"},
-		"server/app.go":                      {fixtureModule + "/spi/config", fixtureModule + "/internal/kernel/wiring", fixtureModule + "/internal/testkit/conformance"},
-		"cmd/yanshi/main.go":                 {fixtureModule + "/server", fixtureModule + "/internal/extensions/console", fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/internal/testkit/conformance"},
+		"spi/config/source.go":                    {fixtureModule + "/spi", fixtureModule + "/api/yanshi/v1"},
+		"internal/kernel/service/svc.go":          {fixtureModule + "/spi/config", fixtureModule + "/internal/platform/clock", fixtureModule + "/api/yanshi/v1"},
+		"internal/gateway/httpapi/server.go":      {fixtureModule + "/internal/platform/metrics", fixtureModule + "/internal/kernel/service"},
+		"internal/extensions/httpadapter/http.go": {fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/sdk/go/adapter"},
+		"internal/testkit/sim/sim.go":             {fixtureModule + "/internal/extensions/httpadapter", fixtureModule + "/internal/kernel/wiring"},
+		"server/app.go":                           {fixtureModule + "/spi/config", fixtureModule + "/internal/kernel/wiring", fixtureModule + "/internal/testkit/conformance"},
+		"cmd/yanshi/main.go":                      {fixtureModule + "/server", fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/internal/testkit/conformance"},
 	} {
 		writeImportFixture(t, root, p, imports...)
 	}
@@ -155,7 +155,7 @@ func TestOwnership(t *testing.T) {
 		{"internal/extensions/rogue", "o.EffectAdapters = clients", "EffectAdapters"},
 		{"internal/gateway/httpapi", "_ = Options{EffectAdapters: clients}", "EffectAdapters"},
 		{"internal/gateway", "o.EffectAdapterFactories[id] = factory", "EffectAdapterFactories"},
-		{"internal/extensions/mcp", "_ = Options{EffectAdapterFactories: factories}", "EffectAdapterFactories"},
+		{"internal/extensions/httpadapter", "_ = Options{EffectAdapterFactories: factories}", "EffectAdapterFactories"},
 	} {
 		t.Run(tc.dir+"/"+tc.field, func(t *testing.T) {
 			file := tc.dir + "/bad.go"
@@ -171,8 +171,7 @@ func TestAllowedUses(t *testing.T) {
 	for file, body := range map[string]string{
 		"internal/gateway/assembly.go": `import "github.com/example/yanshi/internal/kernel/wiring"
 var core *wiring.Kernel`,
-		"internal/extensions/cli/run.go":     `import _ "github.com/example/yanshi/internal/kernel/runtime"`,
-		"internal/extensions/console/run.go": `import _ "github.com/example/yanshi/internal/kernel/node"`,
+		"internal/extensions/cli/run.go": `import _ "github.com/example/yanshi/internal/kernel/runtime"`,
 		"internal/kernel/service/service.go": `type Service struct { ResolveEffect func() }
 func use(s Service){ s.ResolveEffect() }`,
 		"internal/gateway/httpapi/helper_test.go": `func setup(){svc.ResolveEffect = nil}`,

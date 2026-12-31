@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
@@ -32,7 +32,7 @@ func (r SkipReason) Valid() bool {
 // Source 只提供读权。Access 须检查授权、删除、期限及当前来源撤权，且在这些屏障不可确认时返回错误。
 type Source interface {
 	Access(context.Context, Cut) (SkipReason, error)
-	Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error)
+	Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error)
 }
 
 type Result struct {
@@ -60,14 +60,14 @@ func access(ctx context.Context, src Source, cut Cut) (SkipReason, error) {
 	return reason, err
 }
 
-func readPrefix(ctx context.Context, src Source, cut Cut) ([]*v2.Event, SkipReason, error) {
+func readPrefix(ctx context.Context, src Source, cut Cut) ([]*v1.Event, SkipReason, error) {
 	if src == nil || cut.SessionID == "" || cut.ThroughSeq == 0 {
 		return nil, "", errors.New("replay: session ID and positive through_seq are required")
 	}
 	if skip, err := access(ctx, src, cut); err != nil || skip != "" {
 		return nil, skip, err
 	}
-	var events []*v2.Event
+	var events []*v1.Event
 	for after := uint64(0); after < cut.ThroughSeq; {
 		if err := ctx.Err(); err != nil {
 			return nil, "", err

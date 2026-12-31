@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
@@ -42,7 +42,7 @@ func TestSessionStreamCommitsOnlyCompleteFrames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Last-Event-ID") != "41" || r.Header.Get("Authorization") != "Bearer current" || r.URL.Path != "/v2/sessions/s/stream" {
+				if r.Header.Get("Last-Event-ID") != "41" || r.Header.Get("Authorization") != "Bearer current" || r.URL.Path != "/v1/sessions/s/stream" {
 					t.Error("wrong resume request")
 				}
 				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -51,7 +51,7 @@ func TestSessionStreamCommitsOnlyCompleteFrames(t *testing.T) {
 			defer srv.Close()
 			c := kernel.Client{BaseURL: srv.URL, TokenSource: func(context.Context) (string, error) { return "current", nil }}
 			count := 0
-			last, err := c.StreamSession(t.Context(), "s", 41, kernel.StreamHandler{Event: func(e *v2.Event) error {
+			last, err := c.StreamSession(t.Context(), "s", 41, kernel.StreamHandler{Event: func(e *v1.Event) error {
 				count++
 				if e.GetSeq() != 42 || e.GetOutputDelivered().GetExecId() != "e" {
 					t.Errorf("invalid event")
@@ -80,9 +80,9 @@ func TestSessionStreamControlFramesDoNotAdvanceCursor(t *testing.T) {
 	var order string
 	last, err := c.StreamSession(t.Context(), "s", 41, kernel.StreamHandler{
 		Ready:     func() { order += "ready" },
-		Event:     func(*v2.Event) error { t.Fatal("unexpected event"); return nil },
-		Delta:     func(d *v2.LiveDelta) error { order += d.GetText(); return nil },
-		Cancelled: func(m *v2.StreamCancelled) error { order += m.GetCancelId(); return nil },
+		Event:     func(*v1.Event) error { t.Fatal("unexpected event"); return nil },
+		Delta:     func(d *v1.LiveDelta) error { order += d.GetText(); return nil },
+		Cancelled: func(m *v1.StreamCancelled) error { order += m.GetCancelId(); return nil },
 	})
 	if !errors.Is(err, kernel.ErrTokenExpired) || last != 41 || order != "readyhic" {
 		t.Fatalf("cursor=%d callbacks=%q err=%v", last, order, err)
@@ -99,7 +99,7 @@ func TestSessionStreamRejectsWrongTransport(t *testing.T) {
 		c := kernel.Client{BaseURL: srv.URL}
 		last, err := c.StreamSession(t.Context(), "s", 8, kernel.StreamHandler{
 			Ready: func() { t.Fatal("not an SSE stream") },
-			Event: func(*v2.Event) error { t.Fatal("unexpected event"); return nil },
+			Event: func(*v1.Event) error { t.Fatal("unexpected event"); return nil },
 		})
 		srv.Close()
 		if last != 8 || err == nil || strings.Contains(err.Error(), "secret-marker") {
@@ -136,13 +136,13 @@ func TestSessionStreamFraming(t *testing.T) {
 			defer srv.Close()
 			c := kernel.Client{BaseURL: srv.URL}
 			last, err := c.StreamSession(t.Context(), "s", 1, kernel.StreamHandler{
-				Event: func(*v2.Event) error {
+				Event: func(*v1.Event) error {
 					if !tc.valid {
 						t.Error("invalid event delivered")
 					}
 					return nil
 				},
-				Delta: func(*v2.LiveDelta) error { t.Error("invalid delta delivered"); return nil },
+				Delta: func(*v1.LiveDelta) error { t.Error("invalid delta delivered"); return nil },
 			})
 			if tc.valid {
 				if last != 42 || !errors.Is(err, io.ErrUnexpectedEOF) {
@@ -160,16 +160,16 @@ func TestSessionGatewayUsesCurrentCredentials(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tokens <- r.Header.Get("Authorization")
 		switch r.Method + " " + r.URL.Path {
-		case "POST /v2/sessions/s/inputs":
+		case "POST /v1/sessions/s/inputs":
 			raw, _ := io.ReadAll(r.Body)
 			if !strings.Contains(string(raw), `"content":[{"text":{"text":"body"}}]`) || !strings.Contains(string(raw), `"input_id":"stable"`) {
 				t.Error("missing typed content or stable input id")
 			}
 			w.WriteHeader(202)
 			_, _ = io.WriteString(w, `{"exec_id":"e","steered":true,"duplicate":true}`)
-		case "POST /v2/sessions/s/executions/e/interrupt":
+		case "POST /v1/sessions/s/executions/e/interrupt":
 			w.WriteHeader(204)
-		case "POST /v2/sessions/s/approvals/a":
+		case "POST /v1/sessions/s/approvals/a":
 			raw, _ := io.ReadAll(r.Body)
 			if !strings.Contains(string(raw), `"approve":false`) {
 				t.Error("missing decision")
@@ -183,7 +183,7 @@ func TestSessionGatewayUsesCurrentCredentials(t *testing.T) {
 	defer srv.Close()
 	versions := []string{"one", "two", "three", ""}
 	c := kernel.Client{BaseURL: srv.URL, Token: "stale", TokenSource: func(context.Context) (string, error) { v := versions[0]; versions = versions[1:]; return v, nil }}
-	out, err := c.SubmitInput(t.Context(), "s", kernel.SubmitInputRequest{InputID: "stable", Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "body"}}}}})
+	out, err := c.SubmitInput(t.Context(), "s", kernel.SubmitInputRequest{InputID: "stable", Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "body"}}}}})
 	if err != nil || !out.Steered || !out.Duplicate || out.ExecID != "e" {
 		t.Fatalf("invalid input receipt: %v", err)
 	}

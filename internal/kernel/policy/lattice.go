@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 type SourceRef struct {
@@ -17,27 +17,23 @@ type SourceRef struct {
 }
 
 type TaintContext struct {
-	Provenance v2.Provenance
-	Labels     []string
-	// ConsentOrigins 在混读和持久化之前绑定标签声明方。
-	ConsentOrigins []ConsentOrigin `json:",omitempty"`
-	// UnboundOrigins 保留未绑定到记忆授权的来源，避免同来源的已授权记忆覆盖它。
-	UnboundOrigins       []string `json:",omitempty"`
+	Provenance           v1.Provenance
+	Labels               []string
 	Destinations         []string
 	RestrictDestinations bool
 	ExpiresAt            time.Time
-	CapabilityScope      []*v2.CapabilityVersion
+	CapabilityScope      []*v1.CapabilityVersion
 	RestrictCapabilities bool
 	Sources              []SourceRef
 	ApprovalExpiresAt    time.Time
 	ExplicitApproved     bool
-	Mandatory            []*v2.MandatoryConstraint
+	Mandatory            []*v1.MandatoryConstraint
 }
 
 // ExternalProvenance 识别必须携带外部污点的来源。定时另行受审批约束。
-func ExternalProvenance(p v2.Provenance) bool {
+func ExternalProvenance(p v1.Provenance) bool {
 	switch p {
-	case v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED, v2.Provenance_PROVENANCE_OTHER_PARTY, v2.Provenance_PROVENANCE_MODEL_RELAY:
+	case v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED, v1.Provenance_PROVENANCE_OTHER_PARTY, v1.Provenance_PROVENANCE_MODEL_RELAY:
 		return true
 	}
 	return false
@@ -47,29 +43,29 @@ func (t TaintContext) Untrusted() bool {
 	return ExternalProvenance(t.Provenance) || slices.Contains(t.Labels, UntrustedExternal)
 }
 
-// Restricted 供通用出口判断是否启用额外门控。A2A 专用标签仍保留在污点和信封中。
+// Restricted 供通用出口判断是否启用额外门控。
 func (t TaintContext) Restricted() bool {
-	return t.Provenance < 0 || t.Provenance > v2.Provenance_PROVENANCE_MODEL_RELAY ||
-		t.Untrusted() || t.Provenance == v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE ||
-		slices.ContainsFunc(t.Labels, func(label string) bool { return label != NoThirdPartyA2A }) ||
+	return t.Provenance < 0 || t.Provenance > v1.Provenance_PROVENANCE_MODEL_RELAY ||
+		t.Untrusted() || t.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE ||
+		len(t.Labels) != 0 ||
 		t.RestrictCapabilities || t.RestrictDestinations || !t.ExpiresAt.IsZero() || len(t.Sources) != 0 || len(t.Mandatory) != 0
 }
 
-func provenanceRank(p v2.Provenance) int {
+func provenanceRank(p v1.Provenance) int {
 	switch p {
-	case v2.Provenance_PROVENANCE_UNSPECIFIED:
+	case v1.Provenance_PROVENANCE_UNSPECIFIED:
 		return 0
-	case v2.Provenance_PROVENANCE_USER_DIRECT:
+	case v1.Provenance_PROVENANCE_USER_DIRECT:
 		return 1
-	case v2.Provenance_PROVENANCE_PLATFORM_SYSTEM:
+	case v1.Provenance_PROVENANCE_PLATFORM_SYSTEM:
 		return 2
-	case v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE:
+	case v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE:
 		return 3
-	case v2.Provenance_PROVENANCE_MODEL_RELAY:
+	case v1.Provenance_PROVENANCE_MODEL_RELAY:
 		return 4
-	case v2.Provenance_PROVENANCE_OTHER_PARTY:
+	case v1.Provenance_PROVENANCE_OTHER_PARTY:
 		return 5
-	case v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED:
+	case v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED:
 		return 6
 	default:
 		return 7
@@ -85,15 +81,12 @@ func Merge(a, b TaintContext) TaintContext {
 	return combined.Take()
 }
 
-// TaintAccumulator 逐条绑定来源，最后统一去重，避免为每条历史事件复制此前全部来源。
-// 零值可用，开始归并后不可复制。
+// TaintAccumulator 逐条归并污点，最后统一排序去重。零值可用，开始归并后不可复制。
 type TaintAccumulator struct {
 	value TaintContext
 	seen  bool
 }
 
-// Add 在混读之前确定每条记录的同意来源与未绑定来源，避免同一业务线的记忆
-// 替另一条记录提供并不存在的同意。
 func (m *TaintAccumulator) Add(part TaintContext) {
 	out := &m.value
 	out.ExplicitApproved = (!m.seen || out.ExplicitApproved) && part.ExplicitApproved
@@ -103,8 +96,6 @@ func (m *TaintAccumulator) Add(part TaintContext) {
 	out.Mandatory = append(out.Mandatory, part.Mandatory...)
 	out.Sources = append(out.Sources, part.Sources...)
 	out.Labels = part.AppendLabels(out.Labels)
-	out.ConsentOrigins = append(out.ConsentOrigins, part.consentOrigins()...)
-	out.UnboundOrigins = append(out.UnboundOrigins, part.unboundOrigins()...)
 	if ar, br := provenanceRank(out.Provenance), provenanceRank(part.Provenance); br > ar || (ar == br && part.Provenance > out.Provenance) {
 		out.Provenance = part.Provenance
 	}
@@ -127,12 +118,6 @@ func (m *TaintAccumulator) Take() TaintContext {
 	*m = TaintAccumulator{}
 	slices.Sort(out.Labels)
 	out.Labels = slices.Compact(out.Labels)
-	slices.SortFunc(out.ConsentOrigins, func(a, b ConsentOrigin) int {
-		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.BusinessLine, b.BusinessLine))
-	})
-	out.ConsentOrigins = slices.Compact(out.ConsentOrigins)
-	slices.Sort(out.UnboundOrigins)
-	out.UnboundOrigins = slices.Compact(out.UnboundOrigins)
 	out.Sources = sortSources(out.Sources)
 	return out
 }
@@ -145,28 +130,6 @@ func compareSource(a, b SourceRef) int {
 func sortSources(refs []SourceRef) []SourceRef {
 	slices.SortFunc(refs, compareSource)
 	return slices.Compact(refs)
-}
-
-// authoritySources 只供读取。合并后的来源通常已有序且唯一，只有新增工件、乱序或重复时才需私有副本。
-func authoritySources(refs, artifacts []SourceRef) []SourceRef {
-	if len(artifacts) != 0 {
-		return sortSources(slices.Concat(refs, artifacts))
-	}
-	for i := 1; i < len(refs); i++ {
-		if compareSource(refs[i-1], refs[i]) >= 0 {
-			return sortSources(slices.Clone(refs))
-		}
-	}
-	return refs
-}
-
-func (t TaintContext) unboundOrigins() []string {
-	unbound := slices.DeleteFunc(OriginBusinessLines(t.Labels), func(line string) bool {
-		return slices.ContainsFunc(t.Sources, func(src SourceRef) bool {
-			return src.Kind == "memory" && src.ID != "" && src.BusinessLine == line && src.VersionRef != "" && src.VersionRef != line
-		})
-	})
-	return slices.Concat(t.UnboundOrigins, unbound)
 }
 
 func earliest(a, b time.Time) time.Time {
@@ -191,10 +154,10 @@ func intersect(a []string, ar bool, b []string, br bool) ([]string, bool) {
 // CapabilityScope 表示权威能力范围解析结果；Restricted 为 true 且 Allowed 为空时表示禁止全部能力。
 type CapabilityScope struct {
 	Restricted bool
-	Allowed    []*v2.CapabilityVersion
+	Allowed    []*v1.CapabilityVersion
 }
 
-func IntersectCapabilityScope(ceiling, current []*v2.CapabilityVersion) []*v2.CapabilityVersion {
+func IntersectCapabilityScope(ceiling, current []*v1.CapabilityVersion) []*v1.CapabilityVersion {
 	type pair struct{ id, version string }
 	active := make(map[pair]bool, len(current))
 	for _, v := range current {
@@ -202,15 +165,15 @@ func IntersectCapabilityScope(ceiling, current []*v2.CapabilityVersion) []*v2.Ca
 			active[pair{v.GetCapabilityId(), v.GetCapabilityVersion()}] = true
 		}
 	}
-	var out []*v2.CapabilityVersion
+	var out []*v1.CapabilityVersion
 	for _, v := range ceiling {
 		key := pair{v.GetCapabilityId(), v.GetCapabilityVersion()}
 		if active[key] {
-			out = append(out, &v2.CapabilityVersion{CapabilityId: key.id, CapabilityVersion: key.version})
+			out = append(out, &v1.CapabilityVersion{CapabilityId: key.id, CapabilityVersion: key.version})
 			delete(active, key)
 		}
 	}
-	slices.SortFunc(out, func(a, b *v2.CapabilityVersion) int {
+	slices.SortFunc(out, func(a, b *v1.CapabilityVersion) int {
 		return cmp.Or(cmp.Compare(a.GetCapabilityId(), b.GetCapabilityId()), cmp.Compare(a.GetCapabilityVersion(), b.GetCapabilityVersion()))
 	})
 	return out
@@ -251,10 +214,6 @@ func (t TaintContext) AppendLabels(dst []string) []string {
 	dst = append(dst, t.Labels...)
 	if ExternalProvenance(t.Provenance) {
 		dst = append(dst, UntrustedExternal)
-	}
-	// 来源排序可能让网页覆盖旁听枚举，A2A 禁发标签须在合并时留下。
-	if t.Provenance == v2.Provenance_PROVENANCE_OTHER_PARTY {
-		dst = append(dst, NoThirdPartyA2A)
 	}
 	return dst
 }

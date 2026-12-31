@@ -12,7 +12,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 )
@@ -47,8 +47,8 @@ type AdapterRegistration struct {
 	Recipient, Resource, Operation         string
 	Description                            string
 	ParamsSchemaJSON                       []byte
-	Spec                                   *v2.AdapterCapabilitySpec
-	Risk                                   v2.Risk
+	Spec                                   *v1.AdapterCapabilitySpec
+	Risk                                   v1.Risk
 	ReadOnly                               bool
 	ApprovalMode                           ApprovalMode
 	ApprovalParams, OptionalApprovalParams []string
@@ -69,7 +69,7 @@ type TrustedAdapterCatalog interface {
 func ValidateAdapterRegistration(reg AdapterRegistration) error {
 	switch reg.AdapterID {
 	case "", effect.OutputAdapterID, effect.CapabilityAdapterID, effect.InteractionAdapterID, effect.ScheduleAdapterID,
-		effect.ChildExecutionAdapterID, effect.CancelAdapterID, effect.NodeAdapterID, effect.SandboxAdapterID:
+		effect.ChildExecutionAdapterID, effect.CancelAdapterID, effect.NodeAdapterID:
 		return ErrInvalidAdapterRegistration
 	}
 	if reg.ReceiverID == "" || reg.PolicyVersion == "" || reg.ReconcileTTL < 0 ||
@@ -83,29 +83,24 @@ func ValidateAdapterRegistration(reg AdapterRegistration) error {
 		}
 	}
 	switch reg.Risk {
-	case v2.Risk_RISK_LOW, v2.Risk_RISK_HIGH:
+	case v1.Risk_RISK_LOW, v1.Risk_RISK_HIGH:
 	default:
 		return ErrInvalidAdapterRegistration
 	}
 	switch reg.ApprovalMode {
 	case ApprovalModeAlways:
 	case ApprovalModeTaintGated:
-		if reg.Risk == v2.Risk_RISK_HIGH {
+		if reg.Risk == v1.Risk_RISK_HIGH {
 			return ErrInvalidAdapterRegistration
 		}
 	case ApprovalModeExempt:
-		if reg.Risk != v2.Risk_RISK_LOW {
+		if reg.Risk != v1.Risk_RISK_LOW {
 			return ErrInvalidAdapterRegistration
 		}
 	default:
 		return ErrInvalidAdapterRegistration
 	}
-	if reg.AdapterID == effect.ThirdPartyA2AAdapterID {
-		if reg.ApprovalMode != ApprovalModeAlways || reg.ExitKind != 0 && reg.ExitKind != policy.ExitThirdPartyA2A ||
-			reg.LocalDestination != nil && *reg.LocalDestination {
-			return ErrInvalidAdapterRegistration
-		}
-	} else if reg.ExitKind != 0 && reg.ExitKind != policy.ExitCapabilityAdapter {
+	if reg.ExitKind != 0 && reg.ExitKind != policy.ExitCapabilityAdapter {
 		return ErrInvalidAdapterRegistration
 	}
 	names := slices.Concat(reg.ApprovalParams, reg.OptionalApprovalParams)
@@ -117,13 +112,13 @@ func ValidateAdapterRegistration(reg AdapterRegistration) error {
 	// 严格解码会将未指定模式补成 NONE，必须先检查原始声明。
 	s := reg.Spec
 	if s == nil || s.CapabilityId == "" || s.CapabilityVersion == "" || s.CanonicalizerVersion == "" ||
-		s.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED ||
-		s.ReconcileMode == v2.ReconcileMode_RECONCILE_MODE_UNSPECIFIED ||
-		s.CancelMode == v2.CancelMode_CANCEL_MODE_UNSPECIFIED ||
-		(s.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY) != (s.IdempotencyWindowSeconds > 0) {
+		s.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED ||
+		s.ReconcileMode == v1.ReconcileMode_RECONCILE_MODE_UNSPECIFIED ||
+		s.CancelMode == v1.CancelMode_CANCEL_MODE_UNSPECIFIED ||
+		(s.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY) != (s.IdempotencyWindowSeconds > 0) {
 		return ErrInvalidAdapterRegistration
 	}
-	if s.RequiresPrepare && (reg.Preparer == nil || reg.AdapterID == effect.ThirdPartyA2AAdapterID || len(names) > 0) {
+	if s.RequiresPrepare && (reg.Preparer == nil || len(names) > 0) {
 		return ErrInvalidAdapterRegistration
 	}
 	for i, label := range s.AllowedDataLabels {
@@ -133,7 +128,7 @@ func ValidateAdapterRegistration(reg AdapterRegistration) error {
 	}
 	raw, err := proto.Marshal(s)
 	if err == nil {
-		_, err = v2.DecodeAdapterCapabilitySpecProto(raw)
+		_, err = v1.DecodeAdapterCapabilitySpecProto(raw)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidAdapterRegistration, err)
@@ -241,12 +236,12 @@ func (c *StaticAdapterCatalog) Resolve(ctx context.Context, q AdapterLookup) (Ad
 	return match.clone(), nil
 }
 
-func (r AdapterRegistration) version() *v2.CapabilityVersion {
-	return &v2.CapabilityVersion{CapabilityId: r.Spec.CapabilityId, CapabilityVersion: r.Spec.CapabilityVersion}
+func (r AdapterRegistration) version() *v1.CapabilityVersion {
+	return &v1.CapabilityVersion{CapabilityId: r.Spec.CapabilityId, CapabilityVersion: r.Spec.CapabilityVersion}
 }
 
 func (r AdapterRegistration) allowed(scope policy.CapabilityScope) bool {
-	return !scope.Restricted || slices.ContainsFunc(scope.Allowed, func(v *v2.CapabilityVersion) bool {
+	return !scope.Restricted || slices.ContainsFunc(scope.Allowed, func(v *v1.CapabilityVersion) bool {
 		return v.GetCapabilityId() == r.Spec.CapabilityId && v.GetCapabilityVersion() == r.Spec.CapabilityVersion
 	})
 }

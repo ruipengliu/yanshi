@@ -8,94 +8,11 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
-
-type batchStubOutbox struct {
-	outbox.Store
-	pruned        int
-	err           error
-	maintainCalls int
-}
-
-func (b *batchStubOutbox) Maintain(context.Context, clock.Clock, int) error {
-	b.maintainCalls++
-	return b.err
-}
-
-func (b *batchStubOutbox) MaintainBatch(context.Context, clock.Clock, int) (int, error) {
-	return b.pruned, b.err
-}
-
-type legacyStubOutbox struct {
-	outbox.Store
-	called int
-	err    error
-}
-
-func (l *legacyStubOutbox) Maintain(context.Context, clock.Clock, int) error {
-	l.called++
-	return l.err
-}
-
-func TestRoutedOutboxMaintainBatch(t *testing.T) {
-	ctx := t.Context()
-	clk := clock.NewFake(time.Unix(1700000000, 0))
-	loc, err := shard.ParseDeployment([]byte(`{
-		"version": "v1",
-		"table": {"shards": [0, 1], "ranges": [{"first": 0, "last": 511, "shard": 0}, {"first": 512, "last": 1023, "shard": 1}]}
-	}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s0 := Memory(clk)
-	s1 := Memory(clk)
-	b0 := &batchStubOutbox{Store: s0.Outbox, pruned: 350}
-	b1 := &batchStubOutbox{Store: s1.Outbox, pruned: 700}
-	s0.Outbox = b0
-	s1.Outbox = b1
-
-	sharded, err := Sharded(ctx, loc, map[int]Stores{0: s0, 1: s1}, ShardOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	bm, ok := sharded.Outbox.(interface {
-		MaintainBatch(context.Context, clock.Clock, int) (int, error)
-	})
-	if !ok {
-		t.Fatal("routedOutbox does not implement MaintainBatch")
-	}
-	total, err := bm.MaintainBatch(ctx, clk, 1000)
-	if err != nil || total != 1050 {
-		t.Fatalf("MaintainBatch = %d, %v, want 1050, nil", total, err)
-	}
-
-	// 验证未实现 MaintainBatch 的分片会回退到 Maintain 且不破坏汇总。
-	leg := &legacyStubOutbox{Store: Memory(clk).Outbox}
-	s1.Outbox = leg
-	shardedFallback, err := Sharded(ctx, loc, map[int]Stores{0: s0, 1: s1}, ShardOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	total, err = shardedFallback.Outbox.(interface {
-		MaintainBatch(context.Context, clock.Clock, int) (int, error)
-	}).MaintainBatch(ctx, clk, 1000)
-	if err != nil || total != 350 || leg.called != 1 {
-		t.Fatalf("fallback MaintainBatch = %d, %v (called=%d), want 350, nil (called=1)", total, err, leg.called)
-	}
-
-	// 验证任一分片出错时错误向上传播。
-	boom := errors.New("prune failed")
-	b0.err = boom
-	if _, err := bm.MaintainBatch(ctx, clk, 1000); !errors.Is(err, boom) {
-		t.Fatalf("expected error %v, got %v", boom, err)
-	}
-}
 
 func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -159,11 +76,5 @@ func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 	}
 	if got := loop.(*targetLoopClient).client.HTTP; got != defaultTargetHTTPClient {
 		t.Fatalf("decider.Client.HTTP = %p, want defaultTargetHTTPClient %p", got, defaultTargetHTTPClient)
-	}
-
-	// 验证 LeaseTTL == 0 时保留 Heartbeat == 0（确定性模拟依赖）。
-	ctrl := k.ControllerConfig("c1", nil, nil)
-	if ctrl.Heartbeat != 0 {
-		t.Fatalf("Heartbeat = %v, want 0 when LeaseTTL == 0", ctrl.Heartbeat)
 	}
 }

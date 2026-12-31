@@ -11,13 +11,12 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 const (
-	executionCheckRoute = "POST /v2/internal/effects/check-execution"
+	executionCheckRoute = "POST /v1/internal/effects/check-execution"
 	checkProtobuf       = "application/x-protobuf"
 	checkJSON           = "application/json"
 )
@@ -79,9 +78,9 @@ func (s *Server) checkExecution(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	decodeCheck := v2.DecodeExecutionCheckRequestJSON
+	decodeCheck := v1.DecodeExecutionCheckRequestJSON
 	if content == checkProtobuf {
-		decodeCheck = v2.DecodeExecutionCheckRequestProto
+		decodeCheck = v1.DecodeExecutionCheckRequestProto
 	}
 	req, err := decodeCheck(raw)
 	if err != nil {
@@ -95,7 +94,7 @@ func (s *Server) checkExecution(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		// 服务层仅将无法作出权威裁决的故障作为错误返回。避免混合策略错误被映射成 403。
-		s.fail(w, errors.Join(shard.ErrUnavailable, err))
+		s.fail(w, errors.Join(errCheckUnavailable, err))
 		return
 	}
 	responseType, marshal := checkJSON, protojson.Marshal

@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,11 +10,11 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -21,61 +22,70 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 // TestInvalidSwitchesAreRejected：TargetSwitched 必须携带目标 target_id。
 func TestInvalidSwitchesAreRejected(t *testing.T) {
-	created := &v2.Event{
+	created := &v1.Event{
 		SessionId: "ses_v1_000_000_s", Seq: 1,
-		Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-			BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "a", Version: "1"},
+		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "a", Version: "1"},
 		}},
 	}
-	empty := &v2.Event{
+	empty := &v1.Event{
 		SessionId: "ses_v1_000_000_s", Seq: 2,
-		Payload: &v2.Event_TargetSwitched{TargetSwitched: &v2.TargetSwitched{
-			From: &v2.TargetRef{TargetId: "a", Version: "1"},
-			To:   &v2.TargetRef{},
+		Payload: &v1.Event_TargetSwitched{TargetSwitched: &v1.TargetSwitched{
+			From: &v1.TargetRef{TargetId: "a", Version: "1"},
+			To:   &v1.TargetRef{},
 		}},
 	}
-	if _, err := session.Reduce([]*v2.Event{created, empty}); err == nil {
+	if _, err := session.Reduce([]*v1.Event{created, empty}); err == nil {
 		t.Fatal("TargetSwitched with empty target_id accepted")
 	}
 }
 
-type failingModerator struct{}
+type failingInputPolicy struct{}
 
-func (failingModerator) Check(context.Context, moderation.Request) (moderation.Verdict, error) {
-	return moderation.Verdict{}, errors.New("timeout")
+func (failingInputPolicy) Evaluate(context.Context, spipolicy.Request, spipolicy.Decision) (spipolicy.Decision, error) {
+	return spipolicy.Decision{}, errors.New("timeout")
 }
 
-// TestInputModeration：违规输入（新 Execution 与插话）被拒绝且不写入日志；内容安全服务不可用时不放行。
-func TestInputModeration(t *testing.T) {
+// TestInputPolicy：被外部策略拒绝的输入（新 Execution 与插话）不写入日志；策略服务不可用时不放行。
+func TestInputPolicy(t *testing.T) {
 	ctx := context.Background()
 	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
 	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"), Moderator: moderation.Mock{}}
+	allow := false
+	svc := &service.Service{
+		Store:   store,
+		Targets: serviceTargets(t, "a"),
+		Policy: &policy.Evaluator{External: preparePolicy(func(spipolicy.Request) spipolicy.Decision {
+			return spipolicy.Decision{Allow: allow}
+		})},
+	}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	head := func() uint64 { st, _ := svc.Load(ctx, sid); return st.Seq }
 	before := head()
-	if _, err := svc.Submit(ctx, sid, model.TextBlocks("帮我写【违规测试】")); !errors.Is(err, moderation.ErrRejected) {
+	if _, err := svc.Submit(ctx, sid, testTextBlocks("被拒绝")); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("blocked input accepted: %v", err)
 	}
 	if head() != before {
 		t.Fatal("blocked input was written to the log")
 	}
-	if _, err := svc.Submit(ctx, sid, model.TextBlocks("你好")); err != nil {
+	allow = true
+	if _, err := svc.Submit(ctx, sid, testTextBlocks("你好")); err != nil {
 		t.Fatal(err)
 	}
 	// 插话同样检查。
+	allow = false
 	before = head()
-	if _, err := svc.Submit(ctx, sid, model.TextBlocks("[moderation-test]")); !errors.Is(err, moderation.ErrRejected) || head() != before {
+	if _, err := svc.Submit(ctx, sid, testTextBlocks("插话")); !errors.Is(err, policy.ErrDenied) || head() != before {
 		t.Fatalf("blocked steer: %v", err)
 	}
-	svc.Moderator = failingModerator{}
-	if _, err := svc.Submit(ctx, sid, model.TextBlocks("你好")); !errors.Is(err, moderation.ErrUnavailable) || head() != before {
-		t.Fatalf("input passed while moderation was unavailable: %v", err)
+	svc.Policy.External = failingInputPolicy{}
+	if _, err := svc.Submit(ctx, sid, testTextBlocks("你好")); !errors.Is(err, policy.ErrCheckUnavailable) || head() != before {
+		t.Fatalf("input passed while policy was unavailable: %v", err)
 	}
 }
 
@@ -104,10 +114,10 @@ func TestDecideAfterRunEnded(t *testing.T) {
 			KernelKeys:     keys,
 			EffectApproval: effect.Approval{Clock: clk, IDs: ids.Sequential("ap")},
 		},
-		ResolveEffect: func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+		ResolveEffect: func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 			return service.EffectPolicy{
 				AdapterID: "adapter", RequiredParams: []string{"message"}, ReconcileUntil: clk.Now().Add(time.Hour),
-				Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"},
+				Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"},
 			}, nil
 		},
 	})
@@ -116,7 +126,7 @@ func TestDecideAfterRunEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := svc.Submit(ctx, sid, model.TextBlocks("写文件"))
+	res, err := svc.Submit(ctx, sid, testTextBlocks("写文件"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +134,7 @@ func TestDecideAfterRunEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := core.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+	if err := core.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 		ExecId: res.ExecID, ExecEpoch: 1, BizVersion: "v1",
 	}}}); err != nil {
 		t.Fatal(err)
@@ -134,14 +144,14 @@ func TestDecideAfterRunEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply, err := svc.SubmitProposal(ctx, sid, &v2.Proposal{
+	reply, err := svc.SubmitProposal(ctx, sid, &v1.Proposal{
 		ProposalId: "p1", ExecId: res.ExecID, ExecEpoch: 1, ConsumedSeq: st.Seq,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"send"}},
-		Intents: []*v2.EffectIntent{{
-			IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1",
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"send"}},
+		Intents: []*v1.EffectIntent{{
+			IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1",
 			Recipient: "recipient", Resource: "resource", ParamsJson: params,
-			SafetyProjection: &v2.SafetyProjection{Recipient: "recipient", PayloadSha256: hash, Texts: []string{"ok"}},
+			SafetyProjection: &v1.SafetyProjection{Recipient: "recipient", PayloadSha256: hash, Texts: []string{"ok"}},
 		}},
 	}, nil)
 	if err != nil {
@@ -165,32 +175,30 @@ func TestDecideAfterRunEnded(t *testing.T) {
 	}
 }
 
-// TestUIContextLimits：每条输入至多一个界面上下文，字段不超过上限，且须伴随用户的话；违规的界面内容同样被拒绝。
-func TestUIContextLimits(t *testing.T) {
+// TestStructuredContextLimits：每条输入至多一个结构化上下文，字段不超过上限，且须伴随用户的话。
+func TestStructuredContextLimits(t *testing.T) {
 	ctx := context.Background()
 	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
 	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"), Moderator: moderation.Mock{}}
+	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
-	ui := func(u *v2.UIContext) *v2.ContentBlock {
-		return &v2.ContentBlock{Kind: &v2.ContentBlock_UiContext{UiContext: u}}
+	sc := func(c *v1.StructuredContext) *v1.ContentBlock {
+		return &v1.ContentBlock{Kind: &v1.ContentBlock_Context{Context: c}}
 	}
-	text := model.TextBlocks("这个是什么？")
+	text := testTextBlocks("这个是什么？")
 	for name, c := range map[string]struct {
-		input []*v2.ContentBlock
+		input []*v1.ContentBlock
 		want  error
 	}{
-		"only ui context": {[]*v2.ContentBlock{ui(&v2.UIContext{Screen: "s"})}, service.ErrInvalid},
-		"two":             {append([]*v2.ContentBlock{ui(&v2.UIContext{}), ui(&v2.UIContext{})}, text...), service.ErrInvalid},
-		"content too long": {append([]*v2.ContentBlock{ui(&v2.UIContext{Content: strings.Repeat("长", service.MaxUIContextContent+1)})}, text...),
-			service.ErrInvalid},
-		"blocked content": {append([]*v2.ContentBlock{ui(&v2.UIContext{Content: "【违规测试】"})}, text...), moderation.ErrRejected},
+		"only context": {[]*v1.ContentBlock{sc(&v1.StructuredContext{SchemaUri: "yanshi://ui/v1", Data: []byte(`{}`)})}, service.ErrInvalid},
+		"two":          {append([]*v1.ContentBlock{sc(&v1.StructuredContext{}), sc(&v1.StructuredContext{})}, text...), service.ErrInvalid},
+		"too large":    {append([]*v1.ContentBlock{sc(&v1.StructuredContext{Data: bytes.Repeat([]byte("a"), service.MaxStructuredContextBytes+1)})}, text...), service.ErrInvalid},
 	} {
 		if _, err := svc.Submit(ctx, sid, c.input); !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}
-	ok := append([]*v2.ContentBlock{ui(&v2.UIContext{Screen: "订单详情", Content: strings.Repeat("长", service.MaxUIContextContent)})}, text...)
+	ok := append([]*v1.ContentBlock{sc(&v1.StructuredContext{SchemaUri: "yanshi://ui/v1", MediaType: "application/json", Data: bytes.Repeat([]byte("a"), service.MaxStructuredContextBytes)})}, text...)
 	if _, err := svc.Submit(ctx, sid, ok); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +214,7 @@ func TestSubmitWithIDIsIdempotent(t *testing.T) {
 	head := func() uint64 { st, _ := svc.Load(ctx, sid); return st.Seq }
 	submit := func(id, text string) *service.SubmitResult {
 		t.Helper()
-		res, err := svc.SubmitWithID(ctx, sid, id, model.TextBlocks(text))
+		res, err := svc.SubmitWithID(ctx, sid, id, testTextBlocks(text))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,4 +253,4 @@ func TestSubmitWithIDIsIdempotent(t *testing.T) {
 	}
 }
 
-func text(s string) []*v2.ContentBlock { return model.TextBlocks(s) }
+func text(s string) []*v1.ContentBlock { return testTextBlocks(s) }

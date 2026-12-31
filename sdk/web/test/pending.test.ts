@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
-import { EventSchema, OutcomeKnowledge } from "../src/gen/yanshi/v2/event_pb.js";
+import { EventSchema, OutcomeKnowledge } from "../src/gen/yanshi/v1/event_pb.js";
 import { PendingTracker, type PendingItem } from "../src/view.js";
 
 test("PendingTracker tracks approvals, interactions, and 3-state effect ledger", () => {

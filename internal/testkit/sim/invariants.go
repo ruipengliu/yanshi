@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
@@ -20,7 +20,7 @@ import (
 type simSessionCache struct {
 	syncedGen         uint64
 	seq               uint64
-	events            []*v2.Event
+	events            []*v1.Event
 	state             session.State
 	expectedEnvelopes map[string]outbox.Envelope
 	endUser           string
@@ -184,12 +184,85 @@ func (w *World) CheckInvariants() error {
 		if c.state.Closed != nil && active > 0 {
 			return fmt.Errorf("invariant: closed session %s retains active execution", sid)
 		}
+		if err := checkExecutionBarrierInvariants(sid, c.events); err != nil {
+			return err
+		}
 	}
 	if err := w.checkOutbox(); err != nil {
 		return err
 	}
-	if err := w.checkUsage(); err != nil {
+	if err := w.checkEndUserDeleted(true); err != nil {
 		return err
 	}
 	return w.checkDeleted(true)
+}
+
+// checkExecutionBarrierInvariants 对照 docs/specs/ExecutionBarrier.tla 核验模拟轨迹：
+// FencedEpochCommit（exec_epoch 严格单调与 state_rev 连续递增）、
+// BarrierSafety（终态提交消费水位完整）、IdempotentProposalReplay（proposal_id 唯一提交）。
+func checkExecutionBarrierInvariants(sid string, events []*v1.Event) error {
+	type execTrack struct {
+		epoch       uint64
+		stateRev    uint64
+		consumedSeq uint64
+		terminated  bool
+	}
+	execs := make(map[string]*execTrack)
+	seenProposals := make(map[string]uint64)
+	for _, e := range events {
+		switch p := e.GetPayload().(type) {
+		case *v1.Event_ExecutionStarted:
+			m := p.ExecutionStarted
+			tr := execs[m.GetExecId()]
+			if tr == nil {
+				tr = &execTrack{}
+				execs[m.GetExecId()] = tr
+			}
+			if tr.terminated {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s exec %s started after termination at seq %d", sid, m.GetExecId(), e.GetSeq())
+			}
+			if m.GetExecEpoch() <= tr.epoch {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s exec %s non-monotonic epoch %d <= %d at seq %d", sid, m.GetExecId(), m.GetExecEpoch(), tr.epoch, e.GetSeq())
+			}
+			tr.epoch = m.GetExecEpoch()
+		case *v1.Event_ExecutionInterrupted:
+			if tr := execs[p.ExecutionInterrupted.GetExecId()]; tr != nil {
+				tr.terminated = true
+			}
+		case *v1.Event_ProposalAccepted:
+			m := p.ProposalAccepted
+			tr := execs[m.GetExecId()]
+			if tr == nil {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s proposal for unknown exec %s at seq %d", sid, m.GetExecId(), e.GetSeq())
+			}
+			if tr.terminated {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s exec %s proposal after termination at seq %d", sid, m.GetExecId(), e.GetSeq())
+			}
+			if m.GetExecEpoch() != tr.epoch {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s exec %s fenced epoch commit got %d want %d at seq %d", sid, m.GetExecId(), m.GetExecEpoch(), tr.epoch, e.GetSeq())
+			}
+			if m.GetStateRev() != tr.stateRev+1 {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s exec %s non-contiguous state_rev got %d want %d at seq %d", sid, m.GetExecId(), m.GetStateRev(), tr.stateRev+1, e.GetSeq())
+			}
+			if m.GetConsumedSeq() < tr.consumedSeq || m.GetConsumedSeq() >= e.GetSeq() {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s exec %s invalid consumed_seq %d (prev=%d, commit=%d)", sid, m.GetExecId(), m.GetConsumedSeq(), tr.consumedSeq, e.GetSeq())
+			}
+			if prevSeq, dup := seenProposals[m.GetProposalId()]; dup {
+				return fmt.Errorf("invariant(ExecutionBarrier): session %s duplicate proposal_id %s committed at seq %d and %d", sid, m.GetProposalId(), prevSeq, e.GetSeq())
+			}
+			seenProposals[m.GetProposalId()] = e.GetSeq()
+			tr.stateRev = m.GetStateRev()
+			tr.consumedSeq = m.GetConsumedSeq()
+			if m.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE ||
+				m.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
+				// 仅外部 Decider 提交的正式提案（含 ProposalSha256）经 CommitBarrier 约束消费至 commitSeq-1；
+				// 内核合成失败事件（如 barrier_exhausted / target_error）诚实保留已消费水位。
+				if m.GetProposalSha256() != "" && m.GetConsumedSeq() != e.GetSeq()-1 {
+					return fmt.Errorf("invariant(ExecutionBarrier): session %s exec %s terminal commit skipped unconsumed facts (consumed=%d commit=%d)", sid, m.GetExecId(), m.GetConsumedSeq(), e.GetSeq())
+				}
+				tr.terminated = true
+			}
+		}
+	}
+	return nil
 }

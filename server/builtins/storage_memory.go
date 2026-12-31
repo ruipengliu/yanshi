@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi"
@@ -26,7 +25,6 @@ func (MemoryStorageProvider) Open(_ context.Context, _ spi.RawConfig, opts stora
 	return &memoryBackend{
 		stores: stores,
 		clk:    clk,
-		claims: a2a.AsSPIClaimStore(&a2a.MemStore{}, nil),
 	}, nil
 }
 
@@ -41,28 +39,16 @@ func (MemoryStorageProvider) RotateOutboxEpoch(_ context.Context, _ spi.RawConfi
 	return fmt.Errorf("outbox rotate-epoch requires a durable storage backend (got %q)", "memory")
 }
 
-func (MemoryStorageProvider) Reshard(_ context.Context, _ spi.RawConfig, _ storage.OpenOptions) (storage.Resharder, error) {
-	return nil, storage.ErrUnsupported
-}
-
-func (MemoryStorageProvider) OpenClaimStore(_ context.Context, _ spi.RawConfig, _ storage.ClaimStoreOptions) (storage.ClaimStore, error) {
-	return a2a.AsSPIClaimStore(&a2a.MemStore{}, nil), nil
-}
-
 type memoryBackend struct {
 	stores wiring.Stores
 	clk    clock.Clock
-	claims storage.ClaimStore
 }
 
 func (b *memoryBackend) Close() error                  { return nil }
 func (b *memoryBackend) Health() storage.HealthChecker { return storage.StaticHealth{} }
 func (b *memoryBackend) EventBus() eventbus.Bus        { return b.stores.EventBus }
-func (b *memoryBackend) ShardCount() int               { return b.stores.ShardCount() }
-func (b *memoryBackend) RoutingDigest() string         { return "" }
 func (b *memoryBackend) IsUnavailable(error) bool      { return false }
-func (b *memoryBackend) WiringStores() wiring.Stores   { return b.stores }
+func (b *memoryBackend) NativeStores() wiring.Stores   { return b.stores }
 func (b *memoryBackend) CoreStores() storage.CoreStores {
-	return wrapCoreStores(b.stores, b.clk, nil, b.claims)
+	return wrapCoreStores(b.stores, b.clk)
 }
-func (b *memoryBackend) SwapShards([]byte) (string, string, error) { return "", "", nil }

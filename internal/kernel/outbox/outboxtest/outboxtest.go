@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -40,10 +40,10 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 		return outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.ExecutionCompleted), BusinessLine: "bl", EndUser: "u",
 			SessionID: sid, Seq: seq, Kind: outbox.ExecutionCompleted, ExecID: "r", TargetID: "agent", TargetVersion: "v1"}
 	}
-	event := func() *v2.Event {
-		return &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+	event := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "r", ExecEpoch: 1, ProposalId: "p", StateRev: 1, ConsumedSeq: 1,
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 		}}}
 	}
 	class := workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}
@@ -53,7 +53,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 			name = "AppendAndEnqueue"
 		}
 		t.Run(name, func(t *testing.T) {
-			appendEvents := func(ctx context.Context, s Stores, sid string, seq uint64, env []outbox.Envelope, events ...*v2.Event) error {
+			appendEvents := func(ctx context.Context, s Stores, sid string, seq uint64, env []outbox.Envelope, events ...*v1.Event) error {
 				var err error
 				if wake {
 					_, err = s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), seq, workqueue.Wake{Class: class}, env, events...)
@@ -189,8 +189,8 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 					SessionID: "ses_v1_000_000_s", Seq: 3, Kind: outbox.OutputBlocked, ExecID: "r1",
 				}
 				if err := appendEvents(ctx, s, "ses_v1_000_000_s", 0, []outbox.Envelope{del, blk},
-					&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{}`)}}},
-					&v2.Event{Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{ExecId: "r1", ProposalId: "p2", EffectId: "e2", Reason: "moderation_blocked"}}},
+					&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{}`)}}},
+					&v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{ExecId: "r1", ProposalId: "p2", EffectId: "e2", Reason: "moderation_blocked"}}},
 				); err != nil {
 					t.Fatal(err)
 				}
@@ -289,10 +289,10 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 		store := &session.Store{Log: s.Log, Waking: s.Waking, Outbox: s.Outbox, Deletions: s.Deletions,
 			IDs: ids.Sequential("e"), Clock: clock.Real{}}
 		st := &session.State{SessionID: "ses_v1_000_000_s"}
-		batch := []*v2.Event{
-			{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "agent", Version: "v1"}}}},
-			{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r"}}},
-			{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "r", BizVersion: "v1", ExecEpoch: 1}}},
+		batch := []*v1.Event{
+			{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "agent", Version: "v1"}}}},
+			{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}},
+			{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "r", BizVersion: "v1", ExecEpoch: 1}}},
 			event(),
 		}
 		if err := store.Update(ctx, st, func(*session.State) (session.Decision, error) {
@@ -316,10 +316,10 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 			store := &session.Store{Log: s.Log, Waking: s.Waking, Outbox: s.Outbox, Deletions: s.Deletions,
 				IDs: ids.Sequential("e"), Clock: clock.Real{}}
 			st := &session.State{SessionID: "ses_v1_000_000_s"}
-			base := []*v2.Event{
-				{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "agent", Version: "v1"}}}},
-				{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r"}}},
-				{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "r", BizVersion: "v1", ExecEpoch: 1}}},
+			base := []*v1.Event{
+				{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "agent", Version: "v1"}}}},
+				{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}},
+				{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "r", BizVersion: "v1", ExecEpoch: 1}}},
 			}
 			if err := store.Commit(ctx, st, base...); err != nil {
 				t.Fatal(err)
@@ -335,7 +335,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 				store.Log = lostResponse{Log: s.Log}
 			}
 			err := store.Update(ctx, st, func(*session.State) (session.Decision, error) {
-				return session.Decision{Events: []*v2.Event{event()}}, nil
+				return session.Decision{Events: []*v1.Event{event()}}, nil
 			})
 			if !errors.Is(err, session.ErrGone) {
 				t.Fatalf("late commit=%v", err)
@@ -349,7 +349,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 
 type lostResponse struct{ eventlog.Log }
 
-func (l lostResponse) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l lostResponse) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	_, err := l.Log.Append(ctx, scope, seq, envelopes, events...)
 	if err != nil {
 		return 0, err

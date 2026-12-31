@@ -12,11 +12,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
+	"github.com/ruipengliu/yanshi/internal/kernel/schedule"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 const nodeEffectCallPrefix = "effcall:"
@@ -53,7 +52,7 @@ func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Eff
 			return session.Decision{}, nil
 		}
 		track := st.EffectStates.Get(row.EffectID)
-		if !track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+		if !track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
 			return session.Decision{}, nil
 		}
 		factID, err := executionID("fact", st.SessionID, row.EffectID, "unknown")
@@ -61,21 +60,21 @@ func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Eff
 			return session.Decision{}, err
 		}
 		cancel := effectCancellation(row.CancelDisposition)
-		if cancel == v2.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
-			cancel = v2.CancelDisposition_CANCEL_DISPOSITION_NONE
+		if cancel == v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
+			cancel = v1.CancelDisposition_CANCEL_DISPOSITION_NONE
 		}
 		if row.DispatchEpoch < 0 {
 			return session.Decision{}, effect.ErrInvalid
 		}
 		return session.Decision{
-			Events: []*v2.Event{{
+			Events: []*v1.Event{{
 				Envelope: executionEnvelope(st, st.Executions.Get(row.ExecID)),
-				Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId:          row.EffectID,
 					FactId:            factID,
 					ReceiverReceiptId: "reconcile:unknown",
 					DispatchEpoch:     uint64(row.DispatchEpoch),
-					OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+					OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
 					CancelDisposition: cancel,
 				}},
 			}},
@@ -118,7 +117,7 @@ func (s *Service) ApproveEffect(ctx context.Context, sid, effectID, approver str
 			command.ParamsJSON = []byte(row.ParamsJSON)
 		}
 		if command.Projection == nil && len(row.SafetyProjectionProto) > 0 {
-			proj := &v2.SafetyProjection{}
+			proj := &v1.SafetyProjection{}
 			if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), proj); err != nil {
 				return effect.ApprovalProof{}, fmt.Errorf("%w: invalid safety projection", ErrInvalid)
 			}
@@ -175,7 +174,7 @@ func ApprovalInputFromEffect(st *session.State, row effect.Effect) (effect.Appro
 		ParamsJSON:     []byte(row.ParamsJSON),
 	}
 	if len(row.SafetyProjectionProto) > 0 {
-		proj := &v2.SafetyProjection{}
+		proj := &v1.SafetyProjection{}
 		if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), proj); err != nil {
 			return effect.ApprovalInput{}, fmt.Errorf("%w: invalid safety projection", ErrInvalid)
 		}
@@ -186,7 +185,7 @@ func ApprovalInputFromEffect(st *session.State, row effect.Effect) (effect.Appro
 			return effect.ApprovalInput{}, fmt.Errorf("%w: incomplete or ambiguous prepared command", ErrInvalid)
 		}
 		cmd.RequiresPrepare = true
-		cmd.Prepared = &v2.PrepareResponse{
+		cmd.Prepared = &v1.PrepareResponse{
 			ImmutableCommand: []byte(row.PreparedCommand), DisplayManifestJcs: []byte(row.DisplayManifestJCS),
 			ResourceVersion: row.ResourceVersion, SafetyProjection: cmd.Projection,
 		}
@@ -260,10 +259,8 @@ func (s *Service) DispatchScheduleEffect(ctx context.Context, sid, effectID stri
 		Action     string `json:"action"`
 		ScheduleID string `json:"schedule_id"`
 		Text       string `json:"text"`
-		TimeZone   string `json:"time_zone"`
-		RRule      string `json:"rrule"`
 		At         string `json:"at"`
-		Until      string `json:"until"`
+		DueAt      string `json:"due_at"`
 		By         string `json:"by"`
 	}
 	if len(row.ParamsJSON) > 0 {
@@ -293,21 +290,20 @@ func (s *Service) DispatchScheduleEffect(ctx context.Context, sid, effectID stri
 			case "cancel":
 				execErr = s.CancelSchedule(callCtx, sid, params.ScheduleID, params.By)
 			case "create":
-				var until time.Time
-				if params.Until != "" {
-					until, execErr = time.Parse(time.RFC3339Nano, params.Until)
-					if execErr != nil {
-						execErr = fmt.Errorf("%w: invalid until", ErrInvalid)
-					}
+				rawDue := params.DueAt
+				if rawDue == "" {
+					rawDue = params.At
+				}
+				var dueAt time.Time
+				dueAt, execErr = schedule.ParseDueAt(rawDue, s.Store.Clock.Now())
+				if execErr != nil {
+					execErr = fmt.Errorf("%w: %w", ErrInvalid, execErr)
 				}
 				if execErr == nil {
 					_, execErr = s.CreateSchedule(callCtx, sid, CreateScheduleRequest{
 						ScheduleID: params.ScheduleID,
-						Input:      model.TextBlocks(params.Text),
-						At:         params.At,
-						RRule:      params.RRule,
-						TimeZone:   params.TimeZone,
-						Until:      until,
+						Input:      []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: params.Text}}}},
+						DueAt:      dueAt,
 						By:         params.By,
 					})
 				}
@@ -403,7 +399,7 @@ func (s *Service) DispatchCancelEffect(ctx context.Context, sid, effectID string
 }
 
 // LateNodeResult 实现 node.LateResultWriter，为 Inbox 已撤下的端侧 Effect 调用提供迟到回执与墓碑核对入口。
-func (s *Service) LateNodeResult(ctx context.Context, endUser, nodeID string, res *v2.InvokeResult) error {
+func (s *Service) LateNodeResult(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error {
 	if s == nil || s.Effects == nil || s.Store == nil || res == nil {
 		return session.ErrInvalid
 	}
@@ -437,7 +433,7 @@ func (s *Service) LateNodeResult(ctx context.Context, endUser, nodeID string, re
 	return s.recordNodeEffectResult(ctx, row, nodeID, res)
 }
 
-func nodeOutcome(res *v2.InvokeResult) effect.OutcomeKnowledge {
+func nodeOutcome(res *v1.InvokeResult) effect.OutcomeKnowledge {
 	// 旧端错误可能表示执行中断，缺乏确认失败的证据。保留有正文的旧成功回执。
 	if res.OutcomeKnowledge == nil {
 		if !res.IsError && len(res.Content) > 0 {
@@ -446,11 +442,11 @@ func nodeOutcome(res *v2.InvokeResult) effect.OutcomeKnowledge {
 		return effect.Unknown
 	}
 	switch res.GetOutcomeKnowledge() {
-	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
 		if !res.IsError {
 			return effect.Succeeded
 		}
-	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 		if res.IsError {
 			return effect.FailedConfirmed
 		}
@@ -458,27 +454,16 @@ func nodeOutcome(res *v2.InvokeResult) effect.OutcomeKnowledge {
 	return effect.Unknown
 }
 
-func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect, nodeID string, res *v2.InvokeResult) error {
-	if err := rejectPlatformOnly(res.GetContent()); err != nil {
-		return fmt.Errorf("%w: %w", session.ErrInvalid, err)
-	}
-	if row.Recipient != nodeID || (row.AdapterID != effect.NodeAdapterID && row.AdapterID != effect.SandboxAdapterID) {
+func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect, nodeID string, res *v1.InvokeResult) error {
+	if row.Recipient != nodeID || row.AdapterID != effect.NodeAdapterID {
 		return session.ErrInvalid
 	}
 	outcome := nodeOutcome(res)
 	if row.OutcomeKnowledge == outcome || row.OutcomeKnowledge == effect.ConflictedReview || outcome == effect.Unknown && row.OutcomeKnowledge != effect.Pending {
-		// Session 证据可能已提交而预算分片暂不可用。重传只补结算，避免重复写工件。
-		if !isBudgetedEffect(row.EffectID) {
-			return nil
-		}
-		st, err := s.Load(ctx, row.SessionID)
-		if err != nil {
-			return err
-		}
-		return s.replayEffectBudget(ctx, st, row)
+		return nil
 	}
 	content, isErr := res.Content, outcome != effect.Succeeded
-	ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, row.SessionID, row.EffectID, row.DeliveryNo, &v2.EffectResultBody{
+	ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, row.SessionID, row.EffectID, row.DeliveryNo, &v1.EffectResultBody{
 		Content: content,
 		IsError: isErr,
 	})
@@ -547,26 +532,8 @@ func approvalParams(raw []byte, names []string, recipient, resource string) (map
 	return params, nil
 }
 
-// 外部审核在事务和预留之前完成，决定时从同一命令与固化的字段清单重建展示值。
-func (s *Service) checkApprovalText(ctx context.Context, st *session.State, intent *v2.EffectIntent, rules EffectPolicy) error {
-	params, err := approvalParams(intent.ParamsJson, rules.RequiredParams, intent.Recipient, intent.Resource)
-	if err != nil {
-		return err
-	}
-	texts := []string{rules.Capability.GetCapabilityId(), rules.Capability.GetCapabilityVersion(), intent.Recipient, intent.Resource}
-	for _, name := range rules.RequiredParams {
-		texts = append(texts, name, fmt.Sprint(params[name]))
-	}
-	req, err := s.outputModerationRequest(ctx, st.Created.BusinessLine, st.SessionID, intent.SafetyProjection, texts, nil)
-	if err != nil {
-		return err
-	}
-	v, err := moderation.Check(ctx, s.Moderator, req)
-	if err != nil {
-		return err
-	}
-	if v.Block {
-		return moderation.ErrRejected
-	}
-	return nil
+// 校验审批清单所依赖的参数结构，决定时从同一命令与固化的字段清单重建展示值。
+func (s *Service) checkApprovalText(_ context.Context, _ *session.State, intent *v1.EffectIntent, rules EffectPolicy) error {
+	_, err := approvalParams(intent.ParamsJson, rules.RequiredParams, intent.Recipient, intent.Resource)
+	return err
 }

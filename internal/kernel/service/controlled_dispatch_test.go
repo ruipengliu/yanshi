@@ -15,24 +15,22 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 type controlledFixture struct {
 	s      *service.Service
 	key    effect.Key
-	spec   *v2.AdapterCapabilitySpec
+	spec   *v1.AdapterCapabilitySpec
 	caller service.ExecutionCaller
 }
 
@@ -53,32 +51,29 @@ func planControlled(t *testing.T, adapterID string, approved, prepared bool) *co
 		mustControlled(t, ring.GenerateKey(purpose, "biz", string(purpose)))
 	}
 	s.KernelKeys = ring
-	s.Consents, s.Revocations = consent.NewMem(), revocation.NewMem()
-	mustControlled(t, s.Consents.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()))
-	spec := &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
-		RequiresPrepare: prepared, AllowedDataLabels: []string{"sensitivity:private", "consent:health"},
-		IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 360}
+	spec := &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
+		RequiresPrepare: prepared, AllowedDataLabels: []string{"sensitivity:private", "origin:bl:biz"},
+		IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 360}
 	rules := service.EffectPolicy{AdapterID: adapterID, Capability: spec, AllowWithoutApproval: !approved,
 		ReconcileUntil: s.Store.Clock.Now().Add(time.Hour), Operation: "deliver", ReceiverID: "receiver", PolicyVersion: "p2"}
 	p := baseProposal()
 	params := []byte("{}")
 	hash, err := jcs.ParamsSHA256(params)
 	mustControlled(t, err)
-	intent := &v2.EffectIntent{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "1", Recipient: "node", Resource: "resource",
-		ParamsJson: params, SafetyProjection: &v2.SafetyProjection{Recipient: "node", PayloadSha256: hash},
-		DataLabels:         []string{"sensitivity:private", "consent:health", "sensitivity:private"},
-		SourceDependencies: []*v2.SourceVersion{{SourceKind: "biz.input", SourceId: "source", SourceEpoch: 1}}}
+	intent := &v1.EffectIntent{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "1", Recipient: "node", Resource: "resource",
+		ParamsJson: params, SafetyProjection: &v1.SafetyProjection{Recipient: "node", PayloadSha256: hash},
+		DataLabels: []string{"sensitivity:private", "origin:bl:biz", "sensitivity:private"}}
 	if prepared {
 		immutable := []byte{0, 1, 255}
-		rules.Preparer = func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error) {
-			return &v2.PrepareResponse{ImmutableCommand: immutable, ResourceVersion: "r1", DisplayManifestJcs: []byte(`{"item":"x"}`),
-				SafetyProjection: &v2.SafetyProjection{Recipient: "node", PayloadSha256: fmt.Sprintf("%x", sha256.Sum256(immutable))}}, nil
+		rules.Preparer = func(context.Context, *v1.PrepareRequest) (*v1.PrepareResponse, error) {
+			return &v1.PrepareResponse{ImmutableCommand: immutable, ResourceVersion: "r1", DisplayManifestJcs: []byte(`{"item":"x"}`),
+				SafetyProjection: &v1.SafetyProjection{Recipient: "node", PayloadSha256: fmt.Sprintf("%x", sha256.Sum256(immutable))}}, nil
 		}
 	}
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return rules, nil
 	}
-	p.Intents = []*v2.EffectIntent{intent}
+	p.Intents = []*v1.EffectIntent{intent}
 	result, err := s.SubmitProposal(ctx, sid, p, nil)
 	mustControlled(t, err)
 	rules.Preparer = nil
@@ -120,19 +115,19 @@ func (f *controlledFixture) dispatch(t *testing.T, approved bool) {
 	}, service.ApprovalProofFromEffect(row)))
 }
 
-func (f *controlledFixture) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+func (f *controlledFixture) CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
 	return f.s.CheckExecution(ctx, req, f.caller)
 }
 
-func (f *controlledFixture) build(t *testing.T) *v2.ControlledDispatch {
+func (f *controlledFixture) build(t *testing.T) *v1.ControlledDispatch {
 	t.Helper()
 	d, err := f.s.BuildControlledDispatch(t.Context(), f.key, service.ControlledDispatchOptions{})
 	mustControlled(t, err)
 	return d
 }
 
-func checkRequest(d *v2.ControlledDispatch) *v2.ExecutionCheckRequest {
-	return &v2.ExecutionCheckRequest{RequestId: "check", SessionId: d.Command.SessionId, EffectId: d.Request.EffectId,
+func checkRequest(d *v1.ControlledDispatch) *v1.ExecutionCheckRequest {
+	return &v1.ExecutionCheckRequest{RequestId: "check", SessionId: d.Command.SessionId, EffectId: d.Request.EffectId,
 		DispatchEpoch: d.Request.DispatchEpoch, DeliveryNo: d.Request.DeliveryNo, ExecutionProof: d.Authorization.ExecutionProof}
 }
 
@@ -165,7 +160,7 @@ func TestControlledProofGuard(t *testing.T) {
 					deadline = row.RetryDeadline()
 				}
 				if d.Request.DeliveryNo != n || !d.Request.Deadline.AsTime().Equal(deadline) || d.Command.SessionSeq != 2 ||
-					!slices.Equal(d.Command.DataLabels, []string{"consent:health", "sensitivity:private"}) ||
+					!slices.Equal(d.Command.DataLabels, []string{"origin:bl:biz", "sensitivity:private"}) ||
 					(d.Authorization.GetApproved() != nil) != tc.approved || (d.Authorization.GetExempt() != nil) == tc.approved {
 					t.Fatal("信封绑定错误")
 				}
@@ -222,7 +217,7 @@ func TestControlledConcurrentConsumption(t *testing.T) {
 func TestControlledDenials(t *testing.T) {
 	for _, tc := range []struct{ name, want string }{
 		{"cancel", "effect_not_dispatchable"}, {"close", "session_closed"}, {"interrupt", "execution_closed"}, {"delete", "session_deleted"},
-		{"consent", "policy_denied"}, {"source", "policy_denied"}, {"epoch", "invalid_proof"}, {"proof", "invalid_proof"},
+		{"policy", "policy_denied"}, {"epoch", "invalid_proof"}, {"proof", "invalid_proof"},
 		{"delivery", "delivery_mismatch"}, {"expired", "execution_proof_expired"}, {"approval", "approval_proof_expired"},
 		{"line", "caller_forbidden"}, {"receiver", "caller_forbidden"},
 	} {
@@ -242,10 +237,10 @@ func TestControlledDenials(t *testing.T) {
 				err = s.Interrupt(ctx, key.SessionID, "exec")
 			case "delete":
 				_, err = s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: key.SessionID, BusinessLine: "biz", RequestedAt: clk.Now(), Reason: lifecycle.ReasonErasure})
-			case "consent":
-				err = s.Consents.Delete(ctx, "biz", "user", consent.Kind("health"))
-			case "source":
-				_, err = s.RevokeSource(ctx, service.RevokeSourceRequest{BusinessLine: "biz", EndUser: "user", Kind: "biz.input", ID: "source", MinValidEpoch: 2})
+			case "policy":
+				s.Policy = &policy.Evaluator{External: preparePolicy(func(spipolicy.Request) spipolicy.Decision {
+					return spipolicy.Decision{Allow: false}
+				})}
 			case "epoch":
 				_, err = s.Effects.BumpAuthorizationEpoch(ctx, key)
 			case "proof":
@@ -303,7 +298,8 @@ func TestControlledUnavailable(t *testing.T) {
 	f := startControlled(t, false, false)
 	req := checkRequest(f.build(t))
 	ledger := f.s.Effects
-	for _, fault := range []error{shard.ErrUnavailable, io.ErrUnexpectedEOF, context.DeadlineExceeded, errors.New("driver failure"), errors.Join(effect.ErrReplay, errors.New("cleanup failed"))} {
+	errUnavailable := errors.New("storage unavailable")
+	for _, fault := range []error{errUnavailable, io.ErrUnexpectedEOF, context.DeadlineExceeded, errors.New("driver failure"), errors.Join(effect.ErrReplay, errors.New("cleanup failed"))} {
 		f.s.Effects = unavailableConsumption{ledger, fault}
 		if resp, err := f.CheckExecution(t.Context(), req); resp != nil || !errors.Is(err, fault) {
 			t.Fatalf("response=%v err=%v", resp, err)
@@ -439,23 +435,10 @@ func TestControlledDispatchAuthority(t *testing.T) {
 	st, err := s.Load(ctx, f.key.SessionID)
 	mustControlled(t, err)
 	// 只写中断事件，确保测试不依赖后续的效果取消。
-	mustControlled(t, s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}}))
+	mustControlled(t, s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}}))
 	if got, err := s.BuildControlledDispatch(ctx, f.key, opts); got != nil || !errors.Is(err, effect.ErrTransition) {
 		t.Fatalf("中断后仍可签发: %v", err)
 	}
-}
-
-type failedRevocations struct {
-	revocation.Store
-	fault error
-}
-
-func (r failedRevocations) Get(context.Context, revocation.Key) (revocation.Record, bool, error) {
-	return revocation.Record{}, false, r.fault
-}
-
-func (r failedRevocations) Barriers(context.Context, string, string, []revocation.Ref, lifecycle.EndUserDeletions) (revocation.BarrierSet, error) {
-	return revocation.BarrierSet{}, r.fault
 }
 
 type failedDeletionCheck struct {
@@ -465,6 +448,12 @@ type failedDeletionCheck struct {
 
 func (d failedDeletionCheck) Get(context.Context, string) (*lifecycle.Tombstone, error) {
 	return nil, d.fault
+}
+
+type failingExternalPolicy struct{ err error }
+
+func (f failingExternalPolicy) Evaluate(context.Context, spipolicy.Request, spipolicy.Decision) (spipolicy.Decision, error) {
+	return spipolicy.Decision{}, f.err
 }
 
 func TestControlledCheckFailures(t *testing.T) {
@@ -489,7 +478,7 @@ func TestControlledCheckFailures(t *testing.T) {
 	s.ResolveEffect = nil
 	expectError(service.ErrExecutionConfiguration)
 	fault := errors.New("authority backend error")
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{}, errors.Join(policy.ErrDenied, fault)
 	}
 	expectError(fault)
@@ -498,11 +487,11 @@ func TestControlledCheckFailures(t *testing.T) {
 	s.Deletions = failedDeletionCheck{deletions, fault}
 	expectError(fault)
 	s.Deletions = deletions
-	revocations := s.Revocations
-	s.Revocations = failedRevocations{revocations, fault}
+	pol := s.Policy
+	s.Policy = &policy.Evaluator{External: failingExternalPolicy{err: fault}}
 	expectError(fault)
-	s.Revocations = revocations
-	s.EffectApproval.CheckContent = func(context.Context, *v2.SafetyProjection) error { return fault }
+	s.Policy = pol
+	s.EffectApproval.CheckContent = func(context.Context, *v1.SafetyProjection) error { return fault }
 	expectError(fault)
 	s.EffectApproval.CheckContent = nil
 	resp, err := f.CheckExecution(ctx, req)

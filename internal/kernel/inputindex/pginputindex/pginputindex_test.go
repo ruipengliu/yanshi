@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -41,7 +41,7 @@ func TestAdvanceWatermarkInAppendTransaction(t *testing.T) {
 	s := pginputindex.Store{Pool: pool}
 	start := timestamppb.New(time.Unix(1700000000, 0))
 	end := timestamppb.New(start.AsTime().Add(time.Minute))
-	if err := s.IndexAppend(t.Context(), sid, 0, []*v2.Event{{Id: "start", Time: start, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "run", InputId: "in"}}}}); err != nil {
+	if err := s.IndexAppend(t.Context(), sid, 0, []*v1.Event{{Id: "start", Time: start, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "run", InputId: "in"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := pool.Begin(t.Context())
@@ -51,9 +51,9 @@ func TestAdvanceWatermarkInAppendTransaction(t *testing.T) {
 	defer tx.Rollback(context.Background())
 	counter := &countedTx{Tx: tx}
 	ctx := pg.WithTx(t.Context(), pool, counter)
-	events := []*v2.Event{
-		{Time: start, Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: "run"}}},
-		{Time: end, Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: "tool"}}},
+	events := []*v1.Event{
+		{Time: start, Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "run"}}},
+		{Time: end, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: "tool"}}},
 	}
 	if err := s.IndexAppend(ctx, sid, 1, events); err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func TestInputAppendRoundTripsAndCausality(t *testing.T) {
 	counter := &countedTx{Tx: tx}
 	joined := pg.WithTx(ctx, pool, counter)
 	ts := timestamppb.New(time.Unix(1700000000, 0))
-	page := func(after uint64, events ...*v2.Event) {
+	page := func(after uint64, events ...*v1.Event) {
 		t.Helper()
 		counter.roundTrips = 0
 		if err := s.IndexAppend(joined, sid, after, events); err != nil {
@@ -97,9 +97,9 @@ func TestInputAppendRoundTripsAndCausality(t *testing.T) {
 			t.Fatalf("append after %d took %d round trips", after, counter.roundTrips)
 		}
 	}
-	plain := &v2.Event{Time: ts, Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{}}}
-	input := func(id string, steered bool) *v2.Event {
-		return &v2.Event{Id: "e-" + id, Time: ts, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "run", InputId: id, Steered: steered}}}
+	plain := &v1.Event{Time: ts, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{}}}
+	input := func(id string, steered bool) *v1.Event {
+		return &v1.Event{Id: "e-" + id, Time: ts, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "run", InputId: id, Steered: steered}}}
 	}
 	check := func(id string, through, seq uint64) {
 		t.Helper()
@@ -123,7 +123,7 @@ func TestInputAppendRoundTripsAndCausality(t *testing.T) {
 	page(1, input("stale", false))
 	page(0, plain)
 	check("first", 2, 2)
-	if err := s.IndexAppend(joined, sid, 2, []*v2.Event{input("steer", true)}); err != nil {
+	if err := s.IndexAppend(joined, sid, 2, []*v1.Event{input("steer", true)}); err != nil {
 		t.Fatal(err)
 	}
 	check("steer", 3, 3)

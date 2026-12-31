@@ -16,7 +16,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
@@ -24,11 +24,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/presence"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
@@ -36,24 +33,18 @@ import (
 )
 
 type Janitor struct {
-	// ContinueIndependent 只由多分片装配启用；跨片删除步骤仍须全部确认。
-	ContinueIndependent bool
-	Outbox              outbox.Maintainer
-	ID                  string
-	Queue               workqueue.Queue // 清理队列（pgqueue.Janitor）
+	Outbox outbox.Maintainer
+	ID     string
+	Queue  workqueue.Queue // 清理队列（pgqueue.Janitor）
 	// Service 用于保留策略触发的关闭与删除。
 	Service *service.Service
 	Store   *session.Store
 	// Data 是除日志与索引之外存放 Session 数据的全部地方，删除 Session 时按顺序清除（app.SessionData）。
 	Data      []lifecycle.Holder
 	Artifacts *artifact.Service
-	// Workspaces 在 Session 关闭时销毁其沙箱工作区（删除时它也在 Data 中）。
-	Workspaces sandbox.Workspaces
 	// Inbox 与 Nodes 用于请求设备清除本地记录。
 	Inbox node.Inbox
 	Nodes node.Directory
-	// Ledger 是沙箱控制器共享的去重账本，定期清理过期记录。
-	Ledger sandbox.Ledger
 	// WorkQueue 持有执行租约。删除时在设备清理和级联删除之前先撤销它。
 	WorkQueue workqueue.Queue
 	Index     lifecycle.Index
@@ -64,14 +55,8 @@ type Janitor struct {
 	EndUserData []lifecycle.EndUserHolder
 	// Retention 是各业务线的保留策略，键为业务线名。
 	Retention map[string]lifecycle.Retention
-	// Usage 非 nil 时清理早于 UsageRetention 的用量。
-	Usage          usage.Store
-	UsageRetention time.Duration
-	// Presence 非 nil 时清理过期的在场记录。
-	Presence         presence.Store
-	ReapModelStreams func(context.Context) error
-	Clock            clock.Clock
-	Logger           *slog.Logger
+	Clock     clock.Clock
+	Logger    *slog.Logger
 
 	LeaseTTL time.Duration
 	IdleWait time.Duration
@@ -148,8 +133,8 @@ type namedQueue struct {
 	queue workqueue.Queue
 }
 
-func (j *Janitor) queues() [3]namedQueue {
-	return [3]namedQueue{{"sessions", j.WorkQueue}, {"sandboxes", j.Workspaces.Queue}, {"janitor", j.Queue}}
+func (j *Janitor) queues() [2]namedQueue {
+	return [2]namedQueue{{"sessions", j.WorkQueue}, {"janitor", j.Queue}}
 }
 
 // sampleDepths 统计 Session、沙箱与清理队列的积压，写入指标。
@@ -289,11 +274,10 @@ func (j *Janitor) process(ctx context.Context, sid string) error {
 		}
 		return j.delete(ctx, sid, st, t.Reason)
 	case st.Closed != nil:
-		// 关闭：销毁沙箱工作区，其余数据保留至删除。
 		if err := j.stage(ctx, "close"); err != nil {
 			return err
 		}
-		return j.Workspaces.DeleteSession(ctx, sid)
+		return nil
 	}
 	return nil
 }
@@ -405,9 +389,9 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 	}
 	seen := map[string]bool{}
 	var nodes []string
-	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v2.Event) bool {
+	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v1.Event) bool {
 		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.NodeAdapterID {
-			if id := d.GetRecipient(); id != "" && !sandbox.IsNode(id) && !delegation.IsNode(id) && id != capname.UserNodeID && !seen[id] {
+			if id := d.GetRecipient(); id != "" && !delegation.IsNode(id) && id != capname.UserNodeID && !seen[id] {
 				seen[id] = true
 				nodes = append(nodes, id)
 			}
@@ -446,7 +430,7 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 }
 
 // 设备可能已重新登记。只撤回原清除请求，不能按同名 ID 误删新设备的受控调用。
-func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v2.ForgetSession, missing bool) error {
+func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v1.ForgetSession, missing bool) error {
 	items, _, err := j.Inbox.PendingItems(ctx, endUser, id)
 	if err != nil {
 		return err
@@ -467,7 +451,7 @@ func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v2
 func (j *Janitor) deleteChildren(ctx context.Context, sid string, st *session.State, reason string) error {
 	var children []string
 	endUser := st.Created.GetEndUser()
-	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v2.Event) bool {
+	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v1.Event) bool {
 		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.ChildExecutionAdapterID {
 			var child string
 			if id := d.GetRecipient(); delegation.IsNode(id) {
@@ -498,8 +482,8 @@ func (j *Janitor) deleteChildren(ctx context.Context, sid string, st *session.St
 
 // ForgetItem 是请求设备清除某 Session 本地记录的收件箱条目。它本身不属于任何 Session，
 // 因此不会随 Session 的清理被撤回。
-func ForgetItem(sessionID string) *v2.InboxItem {
-	return &v2.InboxItem{Item: &v2.InboxItem_ForgetSession{ForgetSession: &v2.ForgetSession{
+func ForgetItem(sessionID string) *v1.InboxItem {
+	return &v1.InboxItem{Item: &v1.InboxItem_ForgetSession{ForgetSession: &v1.ForgetSession{
 		CallId: "forget_" + sessionID, SessionId: sessionID,
 	}}}
 }

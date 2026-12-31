@@ -8,11 +8,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // MaxExactSnapshotBytes 是随事件提交的精确恢复状态上限。
-const MaxExactSnapshotBytes = v2.MaxExactSnapshotBytes
+const MaxExactSnapshotBytes = v1.MaxExactSnapshotBytes
 
 type ExecutionStatus string
 
@@ -46,21 +46,18 @@ type Execution struct {
 	BizStateVersion                              string
 	Active                                       bool
 	Status                                       ExecutionStatus
-	ControlKind                                  v2.ExecutionControlKind
+	ControlKind                                  v1.ExecutionControlKind
 	WaitEffectIDs                                []string
 	EffectIDs                                    []string
 	ResumeAt                                     time.Time
 	FailureCode                                  string
-	CallBudget                                   *v2.ExecutionCallBudget
+	CallBudget                                   *v1.ExecutionCallBudget
 	RequestedAt                                  time.Time
 	WorkerID                                     string
-	LiveEndpoint                                 string
 	SuspendReason                                string
 	SuspendedUntil                               time.Time
 	// Resume 表示用户刚做出审批或交互回应，下一次状态推进前应优先于普通后台任务被认领。
 	Resume bool
-	// FirstResultSeq 标记首次失败或全部效果结算后可报告成功的事件，迟到更正不改变该序号。
-	FirstResultSeq uint64
 }
 
 // ReadyToResume 以持久效果证据或调用方提供的时钟判断执行是否可以恢复。
@@ -75,7 +72,7 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 		return false, time.Time{}
 	}
 	switch e.ControlKind {
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
 		if e.SuspendedUntil.IsZero() {
 			return false, time.Time{}
 		}
@@ -83,7 +80,7 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 			return false, e.SuspendedUntil
 		}
 		return true, time.Time{}
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
 		target := e.ResumeAt
 		if !e.SuspendedUntil.IsZero() && e.SuspendedUntil.After(target) {
 			target = e.SuspendedUntil
@@ -95,7 +92,7 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 			return false, target
 		}
 		return true, time.Time{}
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
 		if !e.SuspendedUntil.IsZero() && now.Before(e.SuspendedUntil) {
 			return false, e.SuspendedUntil
 		}
@@ -108,10 +105,10 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 				return false, time.Time{}
 			}
 			switch effect.OutcomeKnowledge {
-			case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
-				v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
-				v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
 			default:
 				return false, time.Time{}
 			}
@@ -126,28 +123,28 @@ type EffectTrack struct {
 	disclosureSeq     uint64 // 原始提案的位置，已结算后按需核对日志
 	Dispatched        bool
 	disclosure        []byte
-	Approval          *v2.ApprovalRequested
-	Decision          *v2.ApprovalDecided
-	OutcomeKnowledge  v2.OutcomeKnowledge
-	CancelDisposition v2.CancelDisposition
+	Approval          *v1.ApprovalRequested
+	Decision          *v1.ApprovalDecided
+	OutcomeKnowledge  v1.OutcomeKnowledge
+	CancelDisposition v1.CancelDisposition
 	OutcomeSeq        uint64
 }
 
 var pendingEffect = EffectTrack{
-	OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
-	CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
+	OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
+	CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 }
 
-func validateCallBudget(b *v2.ExecutionCallBudget) error {
+func validateCallBudget(b *v1.ExecutionCallBudget) error {
 	if b != nil && (b.Version != 1 || b.GetLimit() < 0) {
 		return errors.New("invalid execution call budget")
 	}
 	return nil
 }
 
-func (s *State) applyExecution(e *v2.Event) error {
+func (s *State) applyExecution(e *v1.Event) error {
 	switch p := e.GetPayload().(type) {
-	case *v2.Event_ExecutionStarted:
+	case *v1.Event_ExecutionStarted:
 		m := p.ExecutionStarted
 		id := m.GetExecId()
 		if id == "" || m.GetBizVersion() == "" || m.GetExecEpoch() == 0 {
@@ -174,7 +171,6 @@ func (s *State) applyExecution(e *v2.Event) error {
 			Status:       ExecutionRunning,
 			RequestedAt:  fromTS(e.GetTime()),
 			WorkerID:     m.GetWorkerId(),
-			LiveEndpoint: m.GetLiveEndpoint(),
 		}
 		if next.StartSeq > 0 {
 			next.ConsumedSeq = next.StartSeq - 1
@@ -210,10 +206,9 @@ func (s *State) applyExecution(e *v2.Event) error {
 				next.CallBudget = proto.CloneOf(m.CallBudget)
 			}
 			next.WorkerID = m.GetWorkerId()
-			next.LiveEndpoint = m.GetLiveEndpoint()
 			// 新代次结束 Worker 的主动挂起，提案声明的效果和定时等待仍须满足恢复条件。
-			if next.Status == ExecutionWaiting && (next.ControlKind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED ||
-				next.ControlKind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE) {
+			if next.Status == ExecutionWaiting && (next.ControlKind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED ||
+				next.ControlKind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE) {
 				next.Status = ExecutionRunning
 			}
 			next.SuspendReason = ""
@@ -222,7 +217,7 @@ func (s *State) applyExecution(e *v2.Event) error {
 		}
 		next.ExecEpoch = m.GetExecEpoch()
 		s.setExecution(next)
-	case *v2.Event_ExecutionSuspended:
+	case *v1.Event_ExecutionSuspended:
 		m := p.ExecutionSuspended
 		exec := s.Executions.Get(m.GetExecId())
 		if exec == nil || !exec.Active || (m.GetExecEpoch() != 0 && m.GetExecEpoch() != exec.ExecEpoch) {
@@ -232,9 +227,8 @@ func (s *State) applyExecution(e *v2.Event) error {
 		next.Status = ExecutionWaiting
 		next.SuspendReason = m.GetReason()
 		next.SuspendedUntil = fromTS(m.GetUntil())
-		next.LiveEndpoint = ""
 		s.setExecution(next)
-	case *v2.Event_ExecutionInterrupted:
+	case *v1.Event_ExecutionInterrupted:
 		m := p.ExecutionInterrupted
 		exec := s.Executions.Get(m.GetExecId())
 		if exec == nil || (!exec.Active && (exec.Status != ExecutionDone || len(exec.PendingEffectIDs(s)) == 0)) {
@@ -243,7 +237,6 @@ func (s *State) applyExecution(e *v2.Event) error {
 		next := *exec
 		next.Active = false
 		next.Status = ExecutionInterrupted
-		next.LiveEndpoint = ""
 		next.WaitEffectIDs = nil
 		next.ResumeAt = time.Time{}
 		next.Resume = false
@@ -252,7 +245,7 @@ func (s *State) applyExecution(e *v2.Event) error {
 		}
 		next.trimSettled(s)
 		s.setExecution(next)
-	case *v2.Event_EffectDispatched:
+	case *v1.Event_EffectDispatched:
 		m := p.EffectDispatched
 		id := m.GetEffectId()
 		if id == "" || m.GetAdapterId() == "" || m.GetCapabilityVersion() == "" {
@@ -261,36 +254,36 @@ func (s *State) applyExecution(e *v2.Event) error {
 		track, ok := s.EffectStates.Lookup(id)
 		if !ok {
 			track = pendingEffect
-		} else if track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		} else if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return fmt.Errorf("EffectDispatched after cancellation for %s", id)
 		}
 		track.Dispatched = true
 		s.setEffectTrack(id, track)
-	case *v2.Event_EffectCancelRequested:
+	case *v1.Event_EffectCancelRequested:
 		id := p.EffectCancelRequested.GetEffectId()
 		track, ok := s.EffectStates.Lookup(id)
 		if id == "" || !ok {
 			return fmt.Errorf("EffectCancelRequested references unknown effect %q", id)
 		}
-		if track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return nil
 		}
 		if track.Dispatched {
-			track.CancelDisposition = v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
+			track.CancelDisposition = v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
 		} else {
 			track = EffectTrack{
 				ownerID:           track.ownerID,
 				disclosureSeq:     track.disclosureSeq,
 				disclosure:        track.disclosure,
 				Decision:          track.Decision,
-				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
-				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH,
+				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH,
 				OutcomeSeq:        e.GetSeq(),
 			}
 		}
 		s.setEffectTrack(id, track)
 		s.refreshEffectOwner(track.ownerID)
-	case *v2.Event_EffectEvidenceRecorded:
+	case *v1.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
 		id := m.GetEffectId()
 		if id == "" || m.GetFactId() == "" {
@@ -300,13 +293,13 @@ func (s *State) applyExecution(e *v2.Event) error {
 		if !track.Dispatched {
 			return fmt.Errorf("EffectEvidenceRecorded references undispatched effect %s", id)
 		}
-		if m.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED {
+		if m.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED {
 			if m.GetOutcomeKnowledge() != track.OutcomeKnowledge {
 				track.OutcomeSeq = e.GetSeq()
 			}
 			track.OutcomeKnowledge = m.GetOutcomeKnowledge()
 		}
-		if m.GetCancelDisposition() != v2.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
+		if m.GetCancelDisposition() != v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
 			track.CancelDisposition = m.GetCancelDisposition()
 		}
 		s.setEffectTrack(id, track)
@@ -316,11 +309,11 @@ func (s *State) applyExecution(e *v2.Event) error {
 	return nil
 }
 
-func (s *State) nextExecution(m *v2.ProposalAccepted) (Execution, error) {
+func (s *State) nextExecution(m *v1.ProposalAccepted) (Execution, error) {
 	id := m.GetExecId()
 	exec := s.Executions.Get(id)
 	postDoneFail := exec != nil && exec.Status == ExecutionDone && len(exec.UnhandledFailedEffects(s)) > 0 &&
-		m.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
+		m.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
 	if id == "" || m.GetProposalId() == "" || exec == nil || (!exec.Active && !postDoneFail) || m.GetExecEpoch() != exec.ExecEpoch {
 		return Execution{}, errors.New("ProposalAccepted requires an active execution with matching exec_epoch and a proposal_id")
 	}
@@ -344,8 +337,8 @@ func (s *State) nextExecution(m *v2.ProposalAccepted) (Execution, error) {
 	next.Resume = false
 	next.WaitEffectIDs, next.ResumeAt, next.FailureCode = nil, time.Time{}, ""
 	switch next.ControlKind {
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
 		if len(m.GetWaitEffectIds()) == 0 {
 			return Execution{}, errors.New("ProposalAccepted requires wait_effect_ids")
 		}
@@ -358,15 +351,15 @@ func (s *State) nextExecution(m *v2.ProposalAccepted) (Execution, error) {
 			seen[wid] = true
 		}
 		next.Status, next.WaitEffectIDs = ExecutionWaiting, m.GetWaitEffectIds()
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
 		if at := m.GetResumeAt(); at.CheckValid() != nil || at.AsTime().IsZero() {
 			return Execution{}, errors.New("ProposalAccepted requires valid resume_at")
 		}
 		next.Status, next.ResumeAt = ExecutionWaiting, m.GetResumeAt().AsTime()
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
-		next.Active, next.Status, next.LiveEndpoint = false, ExecutionDone, ""
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
-		next.Active, next.Status, next.FailureCode, next.LiveEndpoint = false, ExecutionFailed, m.GetFailureCode(), ""
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
+		next.Active, next.Status = false, ExecutionDone
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+		next.Active, next.Status, next.FailureCode = false, ExecutionFailed, m.GetFailureCode()
 	default:
 		return Execution{}, fmt.Errorf("ProposalAccepted has unknown control_kind %d", next.ControlKind)
 	}
@@ -374,7 +367,7 @@ func (s *State) nextExecution(m *v2.ProposalAccepted) (Execution, error) {
 	return next, nil
 }
 
-func (s *State) publishProposal(m *v2.ProposalAccepted, next Execution, disclosures map[string][]byte) {
+func (s *State) publishProposal(m *v1.ProposalAccepted, next Execution, disclosures map[string][]byte) {
 	next.WaitEffectIDs = slices.Clone(next.WaitEffectIDs)
 	next.ExactSnapshot, next.ExactSnapshotRef = slices.Clone(m.GetExactSnapshot()), m.GetExactSnapshotArtifactRef()
 	next.BizStateVersion = m.GetBizStateVersion()
@@ -395,14 +388,14 @@ func (s *State) publishProposal(m *v2.ProposalAccepted, next Execution, disclosu
 }
 
 func (tr EffectTrack) pending() bool {
-	return tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
+	return tr.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
 }
 
 func (tr EffectTrack) unhandledFailure(consumed uint64) bool {
 	switch tr.OutcomeKnowledge {
-	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
-		v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
-		v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+		v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+		v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
 		return tr.OutcomeSeq == 0 || tr.OutcomeSeq > consumed
 	}
 	return false
@@ -440,7 +433,7 @@ func (e *Execution) UnhandledFailedEffects(st *State) []string {
 // UnhandledFailedEffectReason 返回未消费异常效果对应的精确失败码。
 func (e *Execution) UnhandledFailedEffectReason(st *State) string {
 	for _, id := range e.UnhandledFailedEffects(st) {
-		if st.EffectStates.Get(id).OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
+		if st.EffectStates.Get(id).OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
 			return "effect_outcome_unknown_after_done"
 		}
 	}
@@ -448,36 +441,32 @@ func (e *Execution) UnhandledFailedEffectReason(st *State) string {
 }
 
 // EventSuperseded 报告事件 e 是否归属于已被 Redo 替代的旧 Execution。
-func (s *State) EventSuperseded(e *v2.Event) bool {
+func (s *State) EventSuperseded(e *v1.Event) bool {
 	if s == nil || e == nil || len(s.SupersededExecs) == 0 {
 		return false
 	}
 	execID := e.GetEnvelope().GetExecId()
 	switch p := e.GetPayload().(type) {
-	case *v2.Event_InputAccepted:
+	case *v1.Event_InputAccepted:
 		execID = p.InputAccepted.GetExecId()
-	case *v2.Event_ExecutionStarted:
+	case *v1.Event_ExecutionStarted:
 		execID = p.ExecutionStarted.GetExecId()
-	case *v2.Event_ProposalAccepted:
+	case *v1.Event_ProposalAccepted:
 		execID = p.ProposalAccepted.GetExecId()
-	case *v2.Event_ExecutionSuspended:
+	case *v1.Event_ExecutionSuspended:
 		execID = p.ExecutionSuspended.GetExecId()
-	case *v2.Event_ExecutionInterrupted:
+	case *v1.Event_ExecutionInterrupted:
 		execID = p.ExecutionInterrupted.GetExecId()
-	case *v2.Event_ApprovalRequested:
+	case *v1.Event_ApprovalRequested:
 		execID = p.ApprovalRequested.GetExecId()
-	case *v2.Event_ApprovalDecided:
+	case *v1.Event_ApprovalDecided:
 		execID = p.ApprovalDecided.GetExecId()
-	case *v2.Event_OutputDelivered:
+	case *v1.Event_OutputDelivered:
 		execID = p.OutputDelivered.GetExecId()
-	case *v2.Event_OutputBlocked:
+	case *v1.Event_OutputBlocked:
 		execID = p.OutputBlocked.GetExecId()
-	case *v2.Event_InteractionOpened:
+	case *v1.Event_InteractionOpened:
 		execID = p.InteractionOpened.GetExecId()
-	case *v2.Event_ContentModerated:
-		execID = p.ContentModerated.GetExecId()
-	case *v2.Event_DecisionMade:
-		execID = p.DecisionMade.GetExecId()
 	}
 	return execID != "" && s.SupersededExecs[execID]
 }
@@ -488,8 +477,8 @@ func (e *Execution) trimSettled(s *State) {
 	}
 	for _, id := range e.EffectIDs {
 		switch s.EffectStates.Get(id).OutcomeKnowledge {
-		case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 		default:
 			return
 		}

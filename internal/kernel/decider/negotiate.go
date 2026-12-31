@@ -1,7 +1,7 @@
 // Package decider 提供纯 L0 v2 外部决策端点的 HTTP 客户端。
 package decider
 
-import "github.com/ruipengliu/yanshi/api/yanshi/v2/negotiation"
+import "github.com/ruipengliu/yanshi/api/yanshi/v1/negotiation"
 
 const (
 	ProtocolMajor      = negotiation.ProtocolMajor

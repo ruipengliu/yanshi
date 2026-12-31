@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -15,15 +15,15 @@ func TestAuthorizeDecideRequestBatchesInlineEffectResults(t *testing.T) {
 	const sid = "ses_v1_000_000_batch"
 	st := &session.State{
 		SessionID: sid,
-		Created:   &v2.SessionCreated{BusinessLine: "bl", EndUser: "u1", Target: &v2.TargetRef{TargetId: "a", Version: "1"}},
-		Target:    &v2.TargetRef{TargetId: "a", Version: "1"},
+		Created:   &v1.SessionCreated{BusinessLine: "bl", EndUser: "u1", Target: &v1.TargetRef{TargetId: "a", Version: "1"}},
+		Target:    &v1.TargetRef{TargetId: "a", Version: "1"},
 	}
-	makeReq := func(refs ...string) *v2.DecideRequest {
-		req := &v2.DecideRequest{SessionId: sid}
+	makeReq := func(refs ...string) *v1.DecideRequest {
+		req := &v1.DecideRequest{SessionId: sid}
 		for _, ref := range refs {
-			req.EffectResults = append(req.EffectResults, &v2.EffectResultView{
+			req.EffectResults = append(req.EffectResults, &v1.EffectResultView{
 				EvidenceRef: ref,
-				InlineBody:  &v2.EffectResultBody{},
+				InlineBody:  &v1.EffectResultBody{},
 			})
 		}
 		return req
@@ -37,7 +37,7 @@ func TestAuthorizeDecideRequestBatchesInlineEffectResults(t *testing.T) {
 		},
 	}
 	req := makeReq("artifact://art_v1_000_000_1", "artifact://art_v1_000_000_2", "artifact://art_v1_000_000_3")
-	if err := AuthorizeDecideRequest(t.Context(), st, req, eval, nil); err != nil {
+	if err := AuthorizeDecideRequest(t.Context(), st, req, eval); err != nil {
 		t.Fatal(err)
 	}
 	// 快路径仅一次批量评估：3 个工件各查 1 次，而不是base + 3 次逐项重查。
@@ -59,7 +59,7 @@ func TestAuthorizeDecideRequestBatchesInlineEffectResults(t *testing.T) {
 		return &artifact.Meta{SessionID: gotSID, ID: id}, nil
 	}
 	req2 := makeReq("artifact://art_v1_000_000_1", "artifact://"+blockedID, "artifact://art_v1_000_000_3")
-	if err := AuthorizeDecideRequest(t.Context(), st, req2, eval, nil); err != nil {
+	if err := AuthorizeDecideRequest(t.Context(), st, req2, eval); err != nil {
 		t.Fatal(err)
 	}
 	if req2.EffectResults[0].GetInlineBody() == nil || req2.EffectResults[2].GetInlineBody() == nil {

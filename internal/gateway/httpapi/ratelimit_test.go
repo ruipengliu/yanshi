@@ -47,8 +47,8 @@ func TestRateLimiterTokensAndStreams(t *testing.T) {
 	}
 
 	srv := &Server{RateLimiter: NewRateLimiter(RateLimitConfig{UserRPS: 1, UserBurst: 1, Now: func() time.Time { return now }})}
-	h := srv.rateLimit("GET /v2/sessions", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	req := httptest.NewRequest(http.MethodGet, "/v2/sessions", nil)
+	h := srv.rateLimit("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{BusinessLine: "bl", EndUser: "u1"}))
 	w1 := httptest.NewRecorder()
 	h(w1, req)
@@ -96,12 +96,12 @@ func TestRateLimiterEventsDoesNotConsumeStreamSlot(t *testing.T) {
 		Now:            func() time.Time { return now },
 	})
 	srv := &Server{RateLimiter: rl}
-	eventsH := srv.rateLimit("GET /v2/sessions/{id}/events", func(w http.ResponseWriter, _ *http.Request) {
+	eventsH := srv.rateLimit("GET /v1/sessions/{id}/events", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
-	streamH := srv.rateLimit("GET /v2/sessions/{id}/stream", func(w http.ResponseWriter, _ *http.Request) {
+	streamH := srv.rateLimit("GET /v1/sessions/{id}/stream", func(w http.ResponseWriter, _ *http.Request) {
 		// 模拟并发持有一个 SSE 连接时发起 /events。
-		er := httptest.NewRequest(http.MethodGet, "/v2/sessions/s1/events", nil)
+		er := httptest.NewRequest(http.MethodGet, "/v1/sessions/s1/events", nil)
 		er = er.WithContext(auth.WithPrincipal(er.Context(), auth.Principal{BusinessLine: "bl", EndUser: "u1"}))
 		ew := httptest.NewRecorder()
 		eventsH(ew, er)
@@ -110,7 +110,7 @@ func TestRateLimiterEventsDoesNotConsumeStreamSlot(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 	})
-	sr := httptest.NewRequest(http.MethodGet, "/v2/sessions/s1/stream", nil)
+	sr := httptest.NewRequest(http.MethodGet, "/v1/sessions/s1/stream", nil)
 	sr = sr.WithContext(auth.WithPrincipal(sr.Context(), auth.Principal{BusinessLine: "bl", EndUser: "u1"}))
 	sw := httptest.NewRecorder()
 	streamH(sw, sr)

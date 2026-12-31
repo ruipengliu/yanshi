@@ -8,17 +8,15 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
@@ -39,23 +37,23 @@ const (
 	effectNodeReceipt
 )
 
-func (s effectScenario) capability() *v2.AdapterCapabilitySpec {
-	spec := &v2.AdapterCapabilitySpec{
+func (s effectScenario) capability() *v1.AdapterCapabilitySpec {
+	spec := &v1.AdapterCapabilitySpec{
 		CapabilityId: "transfer", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
-		IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE,
-		ReconcileMode:   v2.ReconcileMode_RECONCILE_MODE_NONE,
-		CancelMode:      v2.CancelMode_CANCEL_MODE_NONE,
+		IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE,
+		ReconcileMode:   v1.ReconcileMode_RECONCILE_MODE_NONE,
+		CancelMode:      v1.CancelMode_CANCEL_MODE_NONE,
 	}
 	switch s {
 	case effectKeyedRetry, effectQueryableRetry:
-		spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		spec.IdempotencyWindowSeconds = 240
 	case effectPolled:
-		spec.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
+		spec.CancelMode = v1.CancelMode_CANCEL_MODE_REQUEST
 	}
 	switch s {
 	case effectQueryableRetry, effectPolled, effectClosed, effectDeleted, effectExpired:
-		spec.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+		spec.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	}
 	return spec
 }
@@ -73,11 +71,11 @@ type effectSimulation struct {
 
 type simEffect struct {
 	scenario effectScenario
+	endUser  string
 	command  effect.ApprovalInput
 	proof    effect.ApprovalProof
-	proposal *v2.Proposal
-	accepted *v2.SubmitProposalResponse
-	budget   usage.BudgetKey
+	proposal *v1.Proposal
+	accepted *v1.SubmitProposalResponse
 
 	success, unknown               *effect.Evidence
 	calls, actions, polls, cancels int
@@ -139,7 +137,7 @@ func (w *World) initEffects() error {
 		reg := wiring.AdapterRegistration{
 			AdapterID: scenario.adapterID(), ReceiverID: "alice", BusinessLine: simEffectBusinessLine, TargetID: simTargetID,
 			Recipient: "alice", Resource: "https://sim.example/transfers", Spec: scenario.capability(),
-			Risk: v2.Risk_RISK_HIGH, ApprovalMode: wiring.ApprovalModeAlways, ApprovalParams: []string{"recipient", "amount"},
+			Risk: v1.Risk_RISK_HIGH, ApprovalMode: wiring.ApprovalModeAlways, ApprovalParams: []string{"recipient", "amount"},
 			PolicyVersion: "v1", ExitKind: policy.ExitCapabilityAdapter, LocalDestination: &local,
 		}
 		regs := []wiring.AdapterRegistration{reg}
@@ -153,7 +151,7 @@ func (w *World) initEffects() error {
 			return err
 		}
 	}
-	resolve := func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	resolve := func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		scenario := w.effectSim.active.scenario
 		window := 4 * time.Minute
 		if scenario == effectExpired {
@@ -165,7 +163,6 @@ func (w *World) initEffects() error {
 		return service.EffectPolicy{
 			LocalDestination: true,
 			ReconcileUntil:   w.clock.Now().Add(window),
-			BudgetCharges:    map[string]int64{"calls": 3},
 		}, nil
 	}
 	w.effectSim.adapters = map[string]effect.AdapterClient{}
@@ -201,25 +198,13 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	if err != nil {
 		return err
 	}
-	e.budget = usage.BudgetKey{BusinessLine: simEffectBusinessLine, EndUser: user, RootExecID: execID}
-	if err := w.stores.Budgets.InitBudget(ctx, simEffectBusinessLine, user, execID, sid, map[string]int64{"calls": 3}, w.clock.Now()); err != nil {
-		return err
-	}
-	if e.scenario == effectDeleted {
-		now := w.clock.Now()
-		if _, err := w.stores.Revocations.Revoke(ctx, revocation.Record{
-			Key:       revocation.Key{BusinessLine: simEffectBusinessLine, EndUser: user, Kind: "input", ID: "source"},
-			SessionID: sid, MinValidEpoch: 2, RevokedAt: now, UpdatedAt: now, Reason: "sim",
-		}); err != nil {
-			return err
-		}
-	}
+	e.endUser = user
 	st, err := svc.Load(ctx, sid)
 	if err != nil {
 		return err
 	}
-	if err := svc.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: execID, BizVersion: "v1", ExecEpoch: 1},
+	if err := svc.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: execID, BizVersion: "v1", ExecEpoch: 1},
 	}}); err != nil {
 		return err
 	}
@@ -232,15 +217,15 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	if err != nil {
 		return err
 	}
-	intent := &v2.EffectIntent{
-		IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
+	intent := &v1.EffectIntent{
+		IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId: "transfer", CapabilityVersion: "v1", Recipient: "alice", Resource: "https://sim.example/transfers",
-		ParamsJson: params, SafetyProjection: &v2.SafetyProjection{Recipient: "alice", PayloadSha256: digest},
+		ParamsJson: params, SafetyProjection: &v1.SafetyProjection{Recipient: "alice", PayloadSha256: digest},
 	}
 	if e.scenario == effectNodeReceipt {
 		_, _, err := w.stores.Dir.Register(ctx, node.Info{
 			Scope: node.Scope{BusinessLine: simEffectBusinessLine, EndUser: user}, NodeID: intent.Recipient, Label: "sim",
-			Capabilities: []*v2.CapabilitySpec{{Name: intent.CapabilityId, Risk: v2.Risk_RISK_HIGH}},
+			Capabilities: []*v1.CapabilitySpec{{Name: intent.CapabilityId, Risk: v1.Risk_RISK_HIGH}},
 		})
 		if err != nil {
 			return err
@@ -254,23 +239,16 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 		}
 		intent.CapabilityVersion = versions[0].CapabilityVersion
 	}
-	e.proposal = &v2.Proposal{
+	e.proposal = &v1.Proposal{
 		ProposalId: "transfer", ExecId: req.ExecId, ExecEpoch: req.ExecEpoch,
-		ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent},
-	}
-	var orphan effect.Key
-	if e.scenario == effectCancelled {
-		orphan, err = w.loseReservationReply(ctx, e, st)
-		if err != nil {
-			return err
-		}
+		ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough, Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Intents: []*v1.EffectIntent{intent},
 	}
 	e.accepted, err = svc.SubmitProposal(ctx, sid, e.proposal, nil)
 	if err != nil {
 		return err
 	}
-	if e.accepted.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED ||
+	if e.accepted.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED ||
 		e.accepted.GetEffectIdsByIntent()[intent.IntentId] == "" {
 		return fmt.Errorf("invariant: proposal for session %s did not create an effect", sid)
 	}
@@ -293,46 +271,19 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 		return w.expireApprovedEffect(ctx, e)
 	}
 	if e.scenario == effectCancelled {
-		return w.runCancelledEffect(ctx, e, orphan, key)
+		return w.runCancelledEffect(ctx, key)
 	}
 	return w.dispatchSimEffect(ctx, e, key)
 }
 
-func (w *World) runCancelledEffect(ctx context.Context, e *simEffect, orphan, key effect.Key) error {
+func (w *World) runCancelledEffect(ctx context.Context, key effect.Key) error {
 	svc := w.effectSim.svc
-	if err := w.checkEffectBudget(ctx, e, orphan, usage.BudgetReleasedUnstarted, 3, 0); err != nil {
-		return err
-	}
-	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReserved, 3, 0); err != nil {
-		return err
-	}
-	w.Stats.EffectsBudgetTakeover++
-	original := svc.Budgets
-	svc.Budgets = offlineRelease{original}
-	err := svc.CancelEffect(ctx, key.SessionID, key.EffectID)
-	svc.Budgets = original
-	if !errors.Is(err, errOfflineSettlement) {
-		return fmt.Errorf("invariant: release fault missed: %w", err)
-	}
-	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReserved, 3, 0); err != nil {
-		return err
-	}
-	if err := svc.ReconcileBudgets(ctx, 16); err != nil {
-		return err
-	}
-	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReleasedUnstarted, 0, 0); err != nil {
-		return err
-	}
-	w.Stats.EffectsBudgetReleased++
 	if err := svc.CancelEffect(ctx, key.SessionID, key.EffectID); err != nil {
 		return err
 	}
 	row, err := w.stores.Effects.Get(ctx, key)
 	if err != nil || row.CancelDisposition != effect.CancelledBeforeDispatch || row.DispatchStage == effect.DispatchStarted {
 		return fmt.Errorf("invariant: effect cancelled before dispatch: %+v, %w", row, err)
-	}
-	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReleasedUnstarted, 0, 0); err != nil {
-		return err
 	}
 	w.Stats.EffectsCancelled++
 	w.effectSim.active = nil
@@ -346,11 +297,6 @@ func (w *World) dispatchSimEffect(ctx context.Context, e *simEffect, key effect.
 	e.proof, err = svc.EffectApproval.Sign(ctx, svc.KernelKeys, e.command, effect.MaxApprovalTTL)
 	if err != nil {
 		return err
-	}
-	if w.opts.CompareShards {
-		if err := w.checkEffectPlacement(ctx, key); err != nil {
-			return err
-		}
 	}
 	lost := errors.New("sim: lost effect reply")
 	adapter := service.EffectDispatchAdapter{

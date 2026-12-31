@@ -25,7 +25,7 @@ def test_negotiation_contract(case: dict) -> None:
     if res.status_code not in (200, 422):
         return
     out = res.json()
-    assert out["protocolMajor"] == 2 and out.get("protocolMinor", 0) == 0
+    assert out["protocolMajor"] == 1 and out.get("protocolMinor", 0) == 0
     assert out["guaranteeTier"] == tier
     assert out.get("rejectionCode", "") == case.get("code", "")
     if res.status_code == 200:
@@ -112,7 +112,7 @@ def test_constraints_require_registered_kind_version_and_positive_validator() ->
 
 def test_decider_does_not_promise_unhandled_constraints() -> None:
     with TestClient(DeciderApp(supported_mandatory_kinds=["a"])) as client:
-        res = client.post("/negotiate", json={"protocolMajor": 2, "supportedMandatoryKinds": ["a"]})
+        res = client.post("/negotiate", json={"protocolMajor": 1, "supportedMandatoryKinds": ["a"]})
         assert res.status_code == 503
 
 

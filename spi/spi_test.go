@@ -7,8 +7,8 @@ import (
 
 func TestRoles(t *testing.T) {
 	roles := AllRoles()
-	if len(roles) != 5 {
-		t.Fatalf("AllRoles len = %d, want 5", len(roles))
+	if len(roles) != 3 {
+		t.Fatalf("AllRoles len = %d, want 3", len(roles))
 	}
 	for _, r := range roles {
 		if !r.Valid() {

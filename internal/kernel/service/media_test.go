@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -14,8 +14,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 func TestMediaMustBeOwnArtifact(t *testing.T) {
@@ -34,18 +32,7 @@ func TestMediaMustBeOwnArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forged := "art_v1_000_forged"
-	table, err := shard.NewTable(shard.Config{Shards: []int{0, 1}, Ranges: []shard.Range{{First: 0, Last: 1023, Shard: 1}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	slot, err := ids.SlotOf(forged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if targetShard, err := table.Shard(slot); err != nil || targetShard != 1 {
-		t.Fatalf("forged hint = %d, %v", targetShard, err)
-	}
+	forged := "art_v1_forged"
 	if err := arts.Meta.Create(ctx, &artifact.Meta{ID: forged, SessionID: other, MimeType: "image/png"}); err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +40,10 @@ func TestMediaMustBeOwnArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	media := func(m *v2.Media) []*v2.ContentBlock {
-		return append(model.TextBlocks("看看这张图"), &v2.ContentBlock{Kind: &v2.ContentBlock_Media{Media: m}})
+	media := func(m *v1.Media) []*v1.ContentBlock {
+		return append(testTextBlocks("看看这张图"), &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: m}})
 	}
-	for name, m := range map[string]*v2.Media{
+	for name, m := range map[string]*v1.Media{
 		"inline data":            {MimeType: "image/png", Uri: artifact.URI(own.ID), Data: []byte("unchecked bytes"), Size: 1 << 30},
 		"external link":          {MimeType: "image/png", Uri: "https://example.com/x.png"},
 		"another session's file": {MimeType: "image/png", Uri: artifact.URI(theirs.ID)},
@@ -71,7 +58,7 @@ func TestMediaMustBeOwnArtifact(t *testing.T) {
 			t.Fatalf("%s changed the log: %v", name, err)
 		}
 	}
-	in := media(&v2.Media{MimeType: "text/plain", Uri: artifact.URI(own.ID), Size: 1, Name: "fake.txt"})
+	in := media(&v1.Media{MimeType: "text/plain", Uri: artifact.URI(own.ID), Size: 1, Name: "fake.txt"})
 	if _, err := svc.Submit(ctx, mine, in); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +66,7 @@ func TestMediaMustBeOwnArtifact(t *testing.T) {
 		t.Fatal("the caller's input was modified")
 	}
 	st, _ := svc.Load(ctx, mine)
-	var logged *v2.Media
+	var logged *v1.Media
 	for _, e := range st.ContextFacts {
 		for _, b := range e.GetInputAccepted().GetInput() {
 			if b.GetMedia() != nil {

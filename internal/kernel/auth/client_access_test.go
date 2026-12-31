@@ -72,12 +72,12 @@ func TestClientAccessPolicy(t *testing.T) {
 	if access.AllowsSessionCreation(userRestricted) {
 		t.Fatal("SessionCreationServiceOnly must override sessions.create in client_routes.allow")
 	}
-	if !access.AllowsRoute(userRestricted, RouteSessionsRead) || access.AllowsRoute(userRestricted, RouteMemories) {
+	if !access.AllowsRoute(userRestricted, RouteSessionsRead) || access.AllowsRoute(userRestricted, RouteSessionsInput) {
 		t.Fatal("unexpected route decision for restricted line")
 	}
 
 	svcRestricted := Principal{BusinessLine: "restricted"}
-	if !access.AllowsSessionCreation(svcRestricted) || !access.AllowsRoute(svcRestricted, RouteMemories) {
+	if !access.AllowsSessionCreation(svcRestricted) || !access.AllowsRoute(svcRestricted, RouteSessionsInput) {
 		t.Fatal("service token must bypass client route restrictions")
 	}
 
@@ -87,7 +87,7 @@ func TestClientAccessPolicy(t *testing.T) {
 	}
 
 	userLegacy := Principal{BusinessLine: "legacy", EndUser: "u1"}
-	if !access.AllowsSessionCreation(userLegacy) || !access.AllowsRoute(userLegacy, RouteMemories) {
+	if !access.AllowsSessionCreation(userLegacy) || !access.AllowsRoute(userLegacy, RouteSessionsInput) {
 		t.Fatal("nil allow list must remain backward compatible")
 	}
 
@@ -97,7 +97,7 @@ func TestClientAccessPolicy(t *testing.T) {
 	}
 
 	unrestricted := Principal{Unrestricted: true}
-	if !access.AllowsSessionCreation(unrestricted) || !access.AllowsRoute(unrestricted, RouteMemories) {
+	if !access.AllowsSessionCreation(unrestricted) || !access.AllowsRoute(unrestricted, RouteSessionsInput) {
 		t.Fatal("unrestricted mode must be allowed")
 	}
 }

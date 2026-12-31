@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -43,7 +43,7 @@ type Consumer struct {
 	accounts   Accounts
 	store      CheckpointStore
 	opts       Options
-	active     map[PartitionKey]*v2.OutboxPartition
+	active     map[PartitionKey]*v1.OutboxPartition
 	topology   string
 	discoverAt time.Time
 	retry      map[PartitionKey]backoff
@@ -121,7 +121,7 @@ func (c *Consumer) Cycle(ctx context.Context) (int, error) {
 	done := make(chan result, len(c.active))
 	started := 0
 	for key, part := range c.active {
-		if part.GetStatus() != v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY || now.Before(c.retry[key].at) {
+		if part.GetStatus() != v1.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY || now.Before(c.retry[key].at) {
 			continue
 		}
 		started++
@@ -161,11 +161,11 @@ func (c *Consumer) discover(ctx context.Context) error {
 		view.GetSinglePartition() != (len(view.GetPartitions()) == 1) {
 		return errors.New("outbox: invalid discovery")
 	}
-	active := make(map[PartitionKey]*v2.OutboxPartition, len(view.GetPartitions()))
+	active := make(map[PartitionKey]*v1.OutboxPartition, len(view.GetPartitions()))
 	for _, part := range view.GetPartitions() {
 		key := PartitionKey{Handle: part.GetHandle(), Single: view.GetSinglePartition()}
-		ready := part.GetStatus() == v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY
-		unavailable := part.GetStatus() == v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_UNAVAILABLE
+		ready := part.GetStatus() == v1.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY
+		unavailable := part.GetStatus() == v1.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_UNAVAILABLE
 		if !validHandle(key.Handle) || active[key] != nil || (!ready && !unavailable) || ready != (part.GetRecoveryToken() != "") {
 			return errors.New("outbox: invalid partition discovery")
 		}
@@ -204,7 +204,7 @@ func (c *Consumer) observe(t Transition) {
 	}
 }
 
-func (c *Consumer) advance(ctx context.Context, key PartitionKey, part *v2.OutboxPartition) (int, Transition, error) {
+func (c *Consumer) advance(ctx context.Context, key PartitionKey, part *v1.OutboxPartition) (int, Transition, error) {
 	p, err := c.store.Load(ctx, key)
 	if err != nil {
 		return 0, Transition{}, err

@@ -15,9 +15,7 @@ import (
 // 遗留记录。发送和删除在同一事务提交，断连或通知队列满时可安全重试。
 const relaySQL = `
     WITH target AS (
-        SELECT ($2::text = '' OR current_schema() = $2) AND
-            ($3::text = '' OR EXISTS (SELECT FROM public.shard_identity
-                WHERE singleton AND instance_id::text = $3 AND shard_id = $4)) AS valid
+        SELECT ($2::text = '' OR current_schema() = $2) AS valid
     ), picked AS (
         SELECT id FROM event_notifications WHERE (SELECT valid FROM target)
         ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED
@@ -70,7 +68,7 @@ func (r *notificationRelay) batch(ctx context.Context) (bool, error) {
 	var valid bool
 	var rows, signals int
 	var age float64
-	if err := conn.QueryRow(ctx, relaySQL, relayLimit, target.schema, target.shard.Instance, target.shard.Shard).Scan(&valid, &rows, &age, &signals); err != nil {
+	if err := conn.QueryRow(ctx, relaySQL, relayLimit, target.schema).Scan(&valid, &rows, &age, &signals); err != nil {
 		delete(r.verified, conn.Conn())
 		return false, err
 	}

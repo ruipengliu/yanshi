@@ -11,32 +11,32 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
 func TestDeciderHandlerStreamingAndJSON(t *testing.T) {
 	h := kernel.DeciderHandler{
-		Decide: func(_ context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
+		Decide: func(_ context.Context, req *v1.DecideRequest, draft kernel.DraftWriter) (*v1.Proposal, error) {
 			if err := draft.SendDelta("hello ", "step1"); err != nil {
 				return nil, err
 			}
 			if err := draft.SendDelta("world", ""); err != nil {
 				return nil, err
 			}
-			intent, err := kernel.NewOutputIntent("o1", "end_user", "hello world", "hello world")
+			intent, err := kernel.NewOutputIntent("o1", "end_user", "hello world")
 			if err != nil {
 				return nil, err
 			}
-			return &v2.Proposal{
+			return &v1.Proposal{
 				ProposalId:       "p1",
 				ExecId:           req.GetExecId(),
 				ExecEpoch:        req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq:      req.GetFactsThrough(),
-				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Intents:          []*v2.EffectIntent{intent},
-				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+				Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Intents:          []*v1.EffectIntent{intent},
+				Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		},
 	}.Handler()
@@ -44,7 +44,7 @@ func TestDeciderHandlerStreamingAndJSON(t *testing.T) {
 	defer srv.Close()
 
 	// Negotiate
-	negBody, _ := protojson.Marshal(&v2.NegotiateRequest{ProtocolMajor: 2, ProtocolMinor: 0, GuaranteeTier: kernel.TierL0Mediated})
+	negBody, _ := protojson.Marshal(&v1.NegotiateRequest{ProtocolMajor: 1, ProtocolMinor: 0, GuaranteeTier: kernel.TierL0Mediated})
 	resp, err := http.Post(srv.URL+"/negotiate", kernel.ContentTypeJSON, bytes.NewReader(negBody))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("negotiate failed: %v %v", resp, err)
@@ -52,7 +52,7 @@ func TestDeciderHandlerStreamingAndJSON(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// NDJSON Decide
-	decBody, _ := protojson.Marshal(&v2.DecideRequest{SessionId: "s1", ExecId: "e1", BizVersion: "1", ExecEpoch: 1})
+	decBody, _ := protojson.Marshal(&v1.DecideRequest{SessionId: "s1", ExecId: "e1", BizVersion: "1", ExecEpoch: 1})
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/decide", bytes.NewReader(decBody))
 	req.Header.Set("Content-Type", kernel.ContentTypeJSON)
 	req.Header.Set("Accept", kernel.ContentTypeNDJSON)
@@ -76,15 +76,15 @@ func TestDeciderHandlerStreamingAndJSON(t *testing.T) {
 
 func TestDeciderHandlerFailClosed(t *testing.T) {
 	baseHandler := kernel.DeciderHandler{
-		Decide: func(_ context.Context, req *v2.DecideRequest, _ kernel.DraftWriter) (*v2.Proposal, error) {
-			return &v2.Proposal{
+		Decide: func(_ context.Context, req *v1.DecideRequest, _ kernel.DraftWriter) (*v1.Proposal, error) {
+			return &v1.Proposal{
 				ProposalId:       "p1",
 				ExecId:           "wrong-exec",
 				ExecEpoch:        req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq:      req.GetFactsThrough(),
-				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+				Barrier:          v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		},
 	}.Handler()
@@ -94,14 +94,14 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 	// Negotiate rejections
 	for _, tc := range []struct {
 		name string
-		req  *v2.NegotiateRequest
+		req  *v1.NegotiateRequest
 		code string
 	}{
-		{"wrong major", &v2.NegotiateRequest{ProtocolMajor: 1}, "unsupported_protocol"},
-		{"legacy tier", &v2.NegotiateRequest{ProtocolMajor: 2, GuaranteeTier: "l0_mediated"}, "unsupported_guarantee_tier"},
-		{"wrong tier", &v2.NegotiateRequest{ProtocolMajor: 2, GuaranteeTier: kernel.TierStepCheckpoint}, "unsupported_guarantee_tier"},
-		{"extra semantic", &v2.NegotiateRequest{ProtocolMajor: 2, RequiredSemantics: []string{"unknown_sem"}}, "unsupported_required_semantics"},
-		{"unexpected mandatory", &v2.NegotiateRequest{ProtocolMajor: 2, SupportedMandatoryKinds: []string{"tenant_acl"}}, "unsupported_mandatory_kinds"},
+		{"wrong major", &v1.NegotiateRequest{ProtocolMajor: 2}, "unsupported_protocol"},
+		{"legacy tier", &v1.NegotiateRequest{ProtocolMajor: 1, GuaranteeTier: "l0_mediated"}, "unsupported_guarantee_tier"},
+		{"wrong tier", &v1.NegotiateRequest{ProtocolMajor: 1, GuaranteeTier: kernel.TierStepCheckpoint}, "unsupported_guarantee_tier"},
+		{"extra semantic", &v1.NegotiateRequest{ProtocolMajor: 1, RequiredSemantics: []string{"unknown_sem"}}, "unsupported_required_semantics"},
+		{"unexpected mandatory", &v1.NegotiateRequest{ProtocolMajor: 1, SupportedMandatoryKinds: []string{"tenant_acl"}}, "unsupported_mandatory_kinds"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body, _ := protojson.Marshal(tc.req)
@@ -115,19 +115,19 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 			}
 			var buf bytes.Buffer
 			_, _ = buf.ReadFrom(resp.Body)
-			var out v2.NegotiateResponse
+			var out v1.NegotiateResponse
 			if err := protojson.Unmarshal(buf.Bytes(), &out); err != nil {
 				t.Fatal(err)
 			}
-			if out.GetProtocolMajor() != 2 || out.GetRejectionCode() != tc.code {
-				t.Fatalf("got %+v, want major=2 rejection=%q", &out, tc.code)
+			if out.GetProtocolMajor() != 1 || out.GetRejectionCode() != tc.code {
+				t.Fatalf("got %+v, want major=1 rejection=%q", &out, tc.code)
 			}
 		})
 	}
 
 	// Valid negotiate echoes configured empty SupportedMandatoryKinds and TIER_L0_MEDIATED.
-	okBody, _ := protojson.Marshal(&v2.NegotiateRequest{
-		ProtocolMajor:     2,
+	okBody, _ := protojson.Marshal(&v1.NegotiateRequest{
+		ProtocolMajor:     1,
 		ProtocolMinor:     0,
 		RequiredSemantics: []string{"strict_proposal_json", "effect_intents", "durable_control"},
 	})
@@ -138,7 +138,7 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 	var negBuf bytes.Buffer
 	_, _ = negBuf.ReadFrom(resp.Body)
 	_ = resp.Body.Close()
-	var negOut v2.NegotiateResponse
+	var negOut v1.NegotiateResponse
 	if err := protojson.Unmarshal(negBuf.Bytes(), &negOut); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 	}
 
 	// Invalid DecideRequest envelope (missing biz_version / broken fact window) -> 400
-	badEnv, _ := protojson.Marshal(&v2.DecideRequest{SessionId: "s1", ExecId: "e1", ExecEpoch: 1})
+	badEnv, _ := protojson.Marshal(&v1.DecideRequest{SessionId: "s1", ExecId: "e1", ExecEpoch: 1})
 	resp, err = http.Post(srv.URL+"/decide", kernel.ContentTypeJSON, bytes.NewReader(badEnv))
 	if err != nil || resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid decide envelope status=%v err=%v, want 400", resp, err)
@@ -155,12 +155,12 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// Mandatory constraint with nil validator -> 422
-	mandReq, _ := protojson.Marshal(&v2.DecideRequest{
+	mandReq, _ := protojson.Marshal(&v1.DecideRequest{
 		SessionId: "s1", ExecId: "e1", BizVersion: "1", ExecEpoch: 1, FactsThrough: 1,
-		NewFacts: []*v2.Event{{
+		NewFacts: []*v1.Event{{
 			SessionId: "s1",
 			Seq:       1,
-			Envelope:  &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{Kind: "k", Version: 1}}},
+			Envelope:  &v1.EventEnvelope{Mandatory: []*v1.MandatoryConstraint{{Kind: "k", Version: 1}}},
 		}},
 	})
 	resp, err = http.Post(srv.URL+"/decide", kernel.ContentTypeJSON, bytes.NewReader(mandReq))
@@ -170,7 +170,7 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 	_ = resp.Body.Close()
 
 	// Mismatched outgoing Proposal exec_id -> 500
-	validReq, _ := protojson.Marshal(&v2.DecideRequest{SessionId: "s1", ExecId: "e1", BizVersion: "1", ExecEpoch: 1})
+	validReq, _ := protojson.Marshal(&v1.DecideRequest{SessionId: "s1", ExecId: "e1", BizVersion: "1", ExecEpoch: 1})
 	resp, err = http.Post(srv.URL+"/decide", kernel.ContentTypeJSON, bytes.NewReader(validReq))
 	if err != nil || resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("mismatched proposal status=%v err=%v, want 500", resp, err)
@@ -178,52 +178,24 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 	_ = resp.Body.Close()
 }
 
-func TestCallPrepareHandler(t *testing.T) {
-	srv := httptest.NewServer(kernel.CallPrepareHandler(func(_ context.Context, req *v2.PrepareCallRequest) (*v2.PrepareCallResponse, error) {
-		return &v2.PrepareCallResponse{
-			Model:        req.GetAllowedRealtimeModels()[0],
-			Voice:        "bright",
-			Instructions: "Help the caller.",
-		}, nil
-	}))
-	defer srv.Close()
-
-	body, _ := protojson.Marshal(&v2.PrepareCallRequest{
-		SessionId:             "s1",
-		BusinessLine:          "demo",
-		AllowedRealtimeModels: []string{"volc/rt-1"},
-	})
-	resp, err := http.Post(srv.URL, kernel.ContentTypeJSON, bytes.NewReader(body))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("prepare call failed: %v %v", resp, err)
-	}
-	defer resp.Body.Close()
-	raw := make([]byte, 4096)
-	n, _ := resp.Body.Read(raw)
-	out, err := v2.DecodePrepareCallResponseJSON(raw[:n])
-	if err != nil || out.GetModel() != "volc/rt-1" || out.GetVoice() != "bright" {
-		t.Fatalf("unexpected response: %+v err=%v", out, err)
-	}
-}
-
 func TestStandaloneAndMountedDecidersEnforceDeclaredKinds(t *testing.T) {
-	body, err := protojson.Marshal(&v2.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "v", FactsThrough: 1, NewFacts: []*v2.Event{
-		{SessionId: "s", Seq: 1, Envelope: &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{Kind: "private", Version: 1}}}},
+	body, err := protojson.Marshal(&v1.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "v", FactsThrough: 1, NewFacts: []*v1.Event{
+		{SessionId: "s", Seq: 1, Envelope: &v1.EventEnvelope{Mandatory: []*v1.MandatoryConstraint{{Kind: "private", Version: 1}}}},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name      string
-		validator v2.MandatoryValidator
+		validator v1.MandatoryValidator
 		want      int
 	}{
-		{"undeclared", func(*v2.MandatoryConstraint) bool { return true }, http.StatusUnprocessableEntity},
+		{"undeclared", func(*v1.MandatoryConstraint) bool { return true }, http.StatusUnprocessableEntity},
 		{"missing validator", nil, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			h := kernel.DeciderHandler{SupportedMandatoryKinds: []string{"public"}, Mandatory: tc.validator, Decide: func(context.Context, *v2.DecideRequest, kernel.DraftWriter) (*v2.Proposal, error) {
+			h := kernel.DeciderHandler{SupportedMandatoryKinds: []string{"public"}, Mandatory: tc.validator, Decide: func(context.Context, *v1.DecideRequest, kernel.DraftWriter) (*v1.Proposal, error) {
 				calls++
 				return nil, nil
 			}}

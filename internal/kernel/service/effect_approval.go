@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -92,7 +92,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 		if row.DispatchStage != effect.AwaitingApproval || row.CancelDisposition != effect.CancelNone {
 			return session.Decision{}, ErrConflict
 		}
-		events := []*v2.Event{{Payload: &v2.Event_ApprovalDecided{ApprovalDecided: &v2.ApprovalDecided{
+		events := []*v1.Event{{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{
 			ExecId: a.GetExecId(), EffectId: id, Approved: approve, By: by,
 		}}}}
 		if approve {
@@ -124,17 +124,12 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 			if by == "timeout" {
 				reason = "approval_timeout"
 			}
-			events = append(events, &v2.Event{
+			events = append(events, &v1.Event{
 				Envelope: executionEnvelope(st, st.Executions.Get(row.ExecID)),
-				Payload:  &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: id, Reason: reason}},
+				Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}},
 			})
 		}
 		return session.Decision{Events: events, Wake: true}, nil
 	})
-
-	// 否决已在同分片事务中确认未执行。复用取消重放路径，重复请求可补齐跨分片释放。
-	if err == nil && !approve && isBudgetedEffect(id) {
-		return s.CancelEffect(context.WithoutCancel(ctx), sid, id)
-	}
 	return err
 }

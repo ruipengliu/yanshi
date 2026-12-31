@@ -4,41 +4,28 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/schedule"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type scheduleView struct {
-	ScheduleID   string     `json:"schedule_id"`
-	Input        string     `json:"input"`
-	At           string     `json:"at,omitempty"`
-	RRule        string     `json:"rrule,omitempty"`
-	TimeZone     string     `json:"time_zone"`
-	Until        *time.Time `json:"until,omitempty"`
-	Start        time.Time  `json:"start"`
-	NextDue      *time.Time `json:"next_due"`
-	NextDueLocal string     `json:"next_due_local"`
-	By           string     `json:"by"`
+	ScheduleID string     `json:"schedule_id"`
+	Input      string     `json:"input"`
+	DueAt      time.Time  `json:"due_at"`
+	NextDue    *time.Time `json:"next_due,omitempty"`
+	By         string     `json:"by"`
 }
 
 func (s *Server) scheduleView(item *session.Schedule) scheduleView {
 	m := item.Created
-	v := scheduleView{ScheduleID: m.GetScheduleId(), At: m.GetAt(), RRule: m.GetRrule(), TimeZone: m.GetTimeZone(), Start: m.GetStart().AsTime(), By: m.GetBy()}
+	v := scheduleView{ScheduleID: m.GetScheduleId(), DueAt: m.GetDueAt().AsTime(), By: m.GetBy()}
 	for _, b := range m.GetInput() {
 		v.Input += b.GetText().GetText()
-	}
-	if m.GetUntil() != nil {
-		t := m.GetUntil().AsTime()
-		v.Until = &t
 	}
 	if !item.NextDue.IsZero() {
 		t := item.NextDue
 		v.NextDue = &t
-		if loc, err := time.LoadLocation(m.GetTimeZone()); err == nil {
-			v.NextDueLocal = schedule.FormatLocal(t, loc, s.Service.Store.Clock.Now())
-		}
 	}
 	return v
 }
@@ -59,16 +46,19 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ScheduleID string    `json:"schedule_id"`
 		Input      string    `json:"input"`
-		At         string    `json:"at"`
-		RRule      string    `json:"rrule"`
-		TimeZone   string    `json:"time_zone"`
-		Until      time.Time `json:"until"`
+		DueAt      time.Time `json:"due_at"`
 	}
 	if err := decode(r, &req); err != nil {
 		s.fail(w, err)
 		return
 	}
-	item, err := s.Service.CreateSchedule(owned(r), r.PathValue("id"), service.CreateScheduleRequest{ScheduleID: req.ScheduleID, Input: model.TextBlocks(req.Input), At: req.At, RRule: req.RRule, TimeZone: req.TimeZone, Until: req.Until, By: scheduleActor(r)})
+	input := []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: req.Input}}}}
+	item, err := s.Service.CreateSchedule(owned(r), r.PathValue("id"), service.CreateScheduleRequest{
+		ScheduleID: req.ScheduleID,
+		Input:      input,
+		DueAt:      req.DueAt,
+		By:         scheduleActor(r),
+	})
 	if err != nil {
 		s.fail(w, err)
 		return

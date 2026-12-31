@@ -7,12 +7,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 )
 
 var errCommitPending = errors.New("proposal commit unresolved")
@@ -20,7 +19,7 @@ var errCommitPending = errors.New("proposal commit unresolved")
 // pendingCommit 只由持有当前租约的 Worker 使用。任何新事实、执行接管或租约变更
 // 都会使它失效。进程丢失后仍以已提交日志和提案回执为准。
 type pendingCommit struct {
-	proposal *v2.Proposal
+	proposal *v1.Proposal
 	seq      uint64
 	deadline time.Time
 	failures int
@@ -34,14 +33,14 @@ func (p *pendingCommit) current(st *session.State, exec *session.Execution) bool
 
 // commitFailure 先核对已提交事实，再区分确定拒绝和没有确认证据的写入。
 // 不把存储异常计入模型失败，也不把底层错误文本带到日志或执行事件。
-func (w *Worker) commitFailure(ctx context.Context, exec *session.Execution, proposal *v2.Proposal, before uint64, cause error) error {
+func (w *Worker) commitFailure(ctx context.Context, exec *session.Execution, proposal *v1.Proposal, before uint64, cause error) error {
 	if errors.Is(cause, session.ErrGone) || errors.Is(cause, effect.ErrDeleted) {
 		return w.releaseAfterGone(ctx)
 	}
 	if w.pending == nil {
 		w.pending = &pendingCommit{proposal: proto.CloneOf(proposal), seq: before, deadline: w.now().Add(w.cfg.StepErrorBudget)}
 	}
-	if err := w.syncAndNotify(ctx); err != nil {
+	if err := w.cfg.Store.Sync(ctx, w.st); err != nil {
 		if errors.Is(err, session.ErrGone) {
 			return w.releaseAfterGone(ctx)
 		}
@@ -53,11 +52,8 @@ func (w *Worker) commitFailure(ctx context.Context, exec *session.Execution, pro
 		w.observeAttempt()
 		return nil
 	}
-	var invalid *v2.ContractDecodeError
+	var invalid *v1.ContractDecodeError
 	switch {
-	case errors.Is(cause, usage.ErrBudgetExceeded):
-		w.pending = nil
-		return w.failExecution(ctx, exec, "budget_exceeded")
 	case errors.Is(cause, policy.ErrDenied):
 		w.pending = nil
 		return w.failExecution(ctx, exec, "disclosure_denied")

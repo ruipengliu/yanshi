@@ -9,18 +9,18 @@ import (
 	"testing"
 )
 
-func TestV2TokenScopeAndRotation(t *testing.T) {
+func TestTokenScopeAndRotation(t *testing.T) {
 	key := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 	cfg := TokenConfig{ActiveKID: "old", Keys: map[string][]byte{"old": key(1), "next": key(2)}, PartitionKey: key(3)}
 	old, err := NewTokenCodec(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := (Request{BusinessLine: "demo", Shard: 13, Kinds: []Kind{InteractionPending, ExecutionCompleted, InteractionPending}}).Normalize()
+	req, err := (Request{BusinessLine: "demo", Kinds: []Kind{InteractionPending, ExecutionCompleted, InteractionPending}}).Normalize()
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle := old.Handle(req.BusinessLine, req.Shard)
+	handle := old.Handle(req.BusinessLine, 0)
 	state := NewStreamState()
 	v1 := state.Encode(req, Position{XID: 314159, ID: 8})
 	v1Body, _, _ := strings.Cut(v1, ".")
@@ -45,7 +45,7 @@ func TestV2TokenScopeAndRotation(t *testing.T) {
 	if got, err := rotated.Open(handle, same, token); err != nil || got != v1 {
 		t.Fatalf("normalized filter or old kid: %v", err)
 	}
-	if rotated.Handle(req.BusinessLine, req.Shard) != handle || !strings.HasPrefix(rotated.Seal(handle, req, v1), "next.") {
+	if rotated.Handle(req.BusinessLine, 0) != handle || !strings.HasPrefix(rotated.Seal(handle, req, v1), "next.") {
 		t.Fatal("key rotation changed handle or did not select new kid")
 	}
 	otherLine, otherFilter := req, req

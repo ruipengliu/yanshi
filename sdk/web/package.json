@@ -1,7 +1,7 @@
 {
   "name": "@yanshi/client",
-  "version": "0.2.0",
-  "description": "Yanshi session client SDK for browsers and JavaScript runtimes",
+  "version": "0.1.0",
+  "description": "Yanshi v1 session client SDK for browsers and JavaScript runtimes",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -19,9 +19,7 @@
     "build": "tsc -p .",
     "lint": "prettier --check .",
     "format": "prettier --write .",
-    "test": "tsc -p . && node --test dist/test/*.test.js",
-    "bundle": "esbuild src/index.ts --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=../../internal/extensions/console/static/yanshi.js",
-    "bundle:check": "esbuild src/index.ts --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=dist/yanshi.js --log-level=warning && cmp -s dist/yanshi.js ../../internal/extensions/console/static/yanshi.js || (echo 'internal/extensions/console/static/yanshi.js is stale: run pnpm bundle in sdk/web' && exit 1)"
+    "test": "tsc -p . && node --test dist/test/*.test.js"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.16.0"
@@ -29,7 +27,6 @@
   "devDependencies": {
     "@bufbuild/protoc-gen-es": "2.16.0",
     "@types/node": "^26.0.0",
-    "esbuild": "0.28.2",
     "prettier": "3.9.10",
     "typescript": "^7.0.0"
   }

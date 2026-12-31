@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -39,10 +39,10 @@ func TestRetryRejectsInvalidPersistedDisclosure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s, sid, _ := executionService(t)
-			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+			s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 				return service.EffectPolicy{AdapterID: "adapter", AllowWithoutApproval: true,
 					ReceiverID: "peer", PolicyVersion: "v1", Operation: "send",
-					Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
+					Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
 			}
 			key, err := effect.NewKey(s.Store.IDs, sid)
 			requireInteractionError(t, err, nil)
@@ -56,9 +56,9 @@ func TestRetryRejectsInvalidPersistedDisclosure(t *testing.T) {
 			requireInteractionError(t, err, nil)
 			data, err := json.Marshal(map[string][]byte{key.EffectID: []byte(tc.data)})
 			requireInteractionError(t, err, nil)
-			err = s.Store.Commit(ctx, st, &v2.Event{
-				Envelope: &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{Kind: session.EffectDisclosuresConstraint, Version: 1, Value: data}}},
-				Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			err = s.Store.Commit(ctx, st, &v1.Event{
+				Envelope: &v1.EventEnvelope{Mandatory: []*v1.MandatoryConstraint{{Kind: session.EffectDisclosuresConstraint, Version: 1, Value: data}}},
+				Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: "exec", ExecEpoch: 1, ProposalId: "proposal", StateRev: 1, EffectIds: []string{key.EffectID},
 				}},
 			})
@@ -70,28 +70,21 @@ func TestRetryRejectsInvalidPersistedDisclosure(t *testing.T) {
 
 func TestProposalEffectIntentBindings(t *testing.T) {
 	for _, tc := range []struct {
-		name, params, speech string
-		source               *v2.SourceBinding
-		modelParams          []byte
-		reason               string
-		prepare              bool
-		want                 error
+		name, params string
+		source       *v1.SourceBinding
+		reason       string
+		prepare      bool
+		want         error
 	}{
-		{name: "source_binding", params: `{"text":"ok"}`, source: &v2.SourceBinding{}, want: service.ErrInvalid},
-		{name: "model_params_json", params: `{"text":"ok"}`, modelParams: []byte(`{}`), want: service.ErrInvalid, reason: "model_params_json"},
-		{name: "speech_mismatch", params: `{"speech_text":"other"}`, speech: "ok", want: service.ErrInvalid},
-		{name: "speech_missing", params: `{"text":"ok"}`, speech: "ok", want: service.ErrInvalid},
-		{name: "speech_wrong_case", params: `{"SPEECH_TEXT":"ok"}`, speech: "ok", want: service.ErrInvalid},
-		{name: "speech_not_persisted", params: `{"speech_text":"ok"}`, speech: "ok", prepare: true, want: service.ErrInvalid},
-		{name: "speech_match", params: `{"speech_text":"ok"}`, speech: "ok"},
-		{name: "params_only", params: `{"speech_text":"ok"}`},
+		{name: "source_binding", params: `{"text":"ok"}`, source: &v1.SourceBinding{}, want: service.ErrInvalid},
+		{name: "params_only", params: `{"text":"ok"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s, sid, _ := executionService(t)
-			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+			s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 				return service.EffectPolicy{AdapterID: effect.OutputAdapterID, AllowWithoutApproval: true, LocalDestination: true,
-					Capability:     &v2.AdapterCapabilitySpec{CapabilityId: "output", CapabilityVersion: "1", CanonicalizerVersion: "jcs", RequiresPrepare: tc.prepare},
+					Capability:     &v1.AdapterCapabilitySpec{CapabilityId: "output", CapabilityVersion: "1", CanonicalizerVersion: "jcs", RequiresPrepare: tc.prepare},
 					ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil
 			}
 			hash, err := jcs.ParamsSHA256([]byte(tc.params))
@@ -99,10 +92,10 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := baseProposal()
-			p.Intents = []*v2.EffectIntent{{
-				IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply",
-				SourceBinding: tc.source, ModelParamsJson: tc.modelParams, SpeechText: tc.speech, ParamsJson: []byte(tc.params),
-				SafetyProjection: &v2.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok", "other"}},
+			p.Intents = []*v1.EffectIntent{{
+				IntentId: "out", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply",
+				SourceBinding: tc.source, ParamsJson: []byte(tc.params),
+				SafetyProjection: &v1.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok", "other"}},
 			}}
 			resp, err := s.SubmitProposal(ctx, sid, p, nil)
 			if !errors.Is(err, tc.want) {
@@ -129,20 +122,20 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 			if err != nil || len(replies) == 0 {
 				t.Fatalf("missing history: %v", err)
 			}
-			if got := replies[len(replies)-1].GetOutputDelivered().GetSpeechText(); got != "ok" {
-				t.Fatalf("delivered speech_text = %q", got)
+			if got := string(replies[len(replies)-1].GetOutputDelivered().GetParamsJson()); got != tc.params {
+				t.Fatalf("delivered params = %q", got)
 			}
 		})
 	}
 }
 
-func TestProposalRejectsStreamCommand(t *testing.T) {
+func TestProposalRejectsUnknownEffectKind(t *testing.T) {
 	s, sid, _ := executionService(t)
 	s.ResolveEffect = (&authority.Resolver{Clock: s.Store.Clock}).ResolveEffect
 	p := baseProposal()
-	p.Intents = []*v2.EffectIntent{{IntentId: "stream", Kind: v2.EffectKind_EFFECT_KIND_STREAM_COMMAND}}
+	p.Intents = []*v1.EffectIntent{{IntentId: "unknown", Kind: v1.EffectKind_EFFECT_KIND_UNSPECIFIED}}
 	resp, err := s.SubmitProposal(t.Context(), sid, p, nil)
-	if resp != nil || !errors.Is(err, service.ErrInvalid) || !strings.Contains(err.Error(), "EFFECT_KIND_STREAM_COMMAND") {
+	if resp != nil || err == nil || !strings.Contains(err.Error(), "known kind") {
 		t.Fatalf("SubmitProposal: response=%v err=%v", resp, err)
 	}
 }
@@ -157,7 +150,7 @@ func TestRetryChecksCurrentDisclosureIdentity(t *testing.T) {
 				t.Fatalf("matching binding: %v", err)
 			}
 			resolve := f.s.ResolveEffect
-			f.s.ResolveEffect = func(ctx context.Context, st *session.State, in *v2.EffectIntent) (service.EffectPolicy, error) {
+			f.s.ResolveEffect = func(ctx context.Context, st *session.State, in *v1.EffectIntent) (service.EffectPolicy, error) {
 				rules, err := resolve(ctx, st, in)
 				switch field {
 				case "receiver":

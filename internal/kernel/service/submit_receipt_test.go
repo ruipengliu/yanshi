@@ -8,7 +8,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type lookupTrace struct {
@@ -24,9 +23,9 @@ func (i *lookupTrace) Lookup(ctx context.Context, sid, id string, through uint64
 func TestSubmitReadsReceiptOncePerProjection(t *testing.T) {
 	for _, scenario := range []string{"new", "interrupted", "same id"} {
 		t.Run(scenario, func(t *testing.T) {
-			s, _, sid := scheduleService(t, "UTC")
+			s, _, sid := scheduleService(t)
 			ctx := t.Context()
-			first, err := s.Submit(ctx, sid, model.TextBlocks("first"))
+			first, err := s.Submit(ctx, sid, testTextBlocks("first"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -36,7 +35,7 @@ func TestSubmitReadsReceiptOncePerProjection(t *testing.T) {
 			}
 			index := &lookupTrace{Store: s.Store.Log.(*memlog.Log).InputIndex()}
 			s.InputAcceptances = index
-			input := model.TextBlocks("next")
+			input := testTextBlocks("next")
 			want := []uint64{st.Seq}
 			var winner *service.SubmitResult
 			if scenario != "new" {

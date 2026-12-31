@@ -13,7 +13,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // ErrTokenExpired asks the caller to reconnect with a refreshed token.
@@ -27,9 +27,9 @@ var ErrSessionDeleted = errors.New("streamed session deleted")
 // the subscription without acknowledging the failing frame.
 type StreamHandler struct {
 	Ready     func()
-	Event     func(*v2.Event) error
-	Delta     func(*v2.LiveDelta) error
-	Cancelled func(*v2.StreamCancelled) error
+	Event     func(*v1.Event) error
+	Delta     func(*v1.LiveDelta) error
+	Cancelled func(*v1.StreamCancelled) error
 }
 
 // StreamSession opens one gateway SSE stream and returns the sequence of the
@@ -159,13 +159,13 @@ func (f *streamFrame) deliver(sid string, last uint64, h StreamHandler) error {
 	}
 	switch f.kind {
 	case "event":
-		e := &v2.Event{}
+		e := &v1.Event{}
 		if f.id <= last || protojson.Unmarshal(f.data, e) != nil || e.GetSessionId() != sid || e.GetSeq() != f.id || e.GetPayload() == nil {
 			return ErrInvalidResponse
 		}
 		return h.Event(e)
 	case "delta":
-		d := &v2.LiveDelta{}
+		d := &v1.LiveDelta{}
 		if protojson.Unmarshal(f.data, d) != nil || d.GetSessionId() != sid || d.GetExecId() == "" {
 			return ErrInvalidResponse
 		}
@@ -173,7 +173,7 @@ func (f *streamFrame) deliver(sid string, last uint64, h StreamHandler) error {
 			return h.Delta(d)
 		}
 	case "stream_cancelled":
-		m := &v2.StreamCancelled{}
+		m := &v1.StreamCancelled{}
 		if protojson.Unmarshal(f.data, m) != nil || m.GetStreamId() == "" || m.GetCancelId() == "" {
 			return ErrInvalidResponse
 		}

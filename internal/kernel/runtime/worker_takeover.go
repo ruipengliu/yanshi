@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
@@ -15,7 +15,7 @@ import (
 func hasDispatchWork(st *session.State, exec *session.Execution, now time.Time) bool {
 	for _, id := range exec.PendingEffectIDs(st) {
 		tr := st.EffectStates.Get(id)
-		if tr.Dispatched || tr.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		if tr.Dispatched || tr.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			continue
 		}
 		if tr.Approval == nil || tr.Decision.GetApproved() ||
@@ -37,7 +37,7 @@ func waitBeforeStart(st *session.State, exec *session.Execution, now time.Time) 
 		return false, time.Time{}
 	}
 	switch exec.ControlKind {
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
 		if exec.SuspendedUntil.IsZero() && (exec.SuspendReason == "handoff" || exec.SuspendReason == "backoff") {
 			return false, time.Time{}
 		}
@@ -84,28 +84,28 @@ func (w *Worker) takeoversExhausted(ctx context.Context, exec *session.Execution
 }
 
 // 纯审计记录及其他执行的启动不会清空计数。提案必然推进 StateRev。
-func executionProgress(e *v2.Event, exec *session.Execution) bool {
+func executionProgress(e *v1.Event, exec *session.Execution) bool {
 	id := exec.ExecID
 	switch p := e.GetPayload().(type) {
-	case *v2.Event_ProposalAccepted:
+	case *v1.Event_ProposalAccepted:
 		return p.ProposalAccepted.GetExecId() == id
-	case *v2.Event_ExecutionSuspended:
+	case *v1.Event_ExecutionSuspended:
 		return p.ExecutionSuspended.GetExecId() == id
-	case *v2.Event_InputAccepted:
+	case *v1.Event_InputAccepted:
 		return p.InputAccepted.GetExecId() == id
-	case *v2.Event_ApprovalRequested:
+	case *v1.Event_ApprovalRequested:
 		return p.ApprovalRequested.GetExecId() == id
-	case *v2.Event_ApprovalDecided:
+	case *v1.Event_ApprovalDecided:
 		return p.ApprovalDecided.GetExecId() == id
-	case *v2.Event_InteractionOpened:
+	case *v1.Event_InteractionOpened:
 		return p.InteractionOpened.GetExecId() == id
-	case *v2.Event_InteractionResponded, *v2.Event_TargetSwitched:
+	case *v1.Event_InteractionResponded, *v1.Event_TargetSwitched:
 		return true
-	case *v2.Event_EffectDispatched:
+	case *v1.Event_EffectDispatched:
 		return slices.Contains(exec.EffectIDs, p.EffectDispatched.GetEffectId())
-	case *v2.Event_EffectEvidenceRecorded:
+	case *v1.Event_EffectEvidenceRecorded:
 		return slices.Contains(exec.EffectIDs, p.EffectEvidenceRecorded.GetEffectId())
-	case *v2.Event_EffectCancelRequested:
+	case *v1.Event_EffectCancelRequested:
 		return slices.Contains(exec.EffectIDs, p.EffectCancelRequested.GetEffectId())
 	}
 	return false

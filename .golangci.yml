@@ -42,7 +42,7 @@ linters:
   exclusions:
     generated: lax
     paths:
-      - ^api/yanshi/v2/.*\.pb\.go$
+      - ^api/yanshi/v1/.*\.pb\.go$
       - /gen/
     rules:
       - path: _test\.go$

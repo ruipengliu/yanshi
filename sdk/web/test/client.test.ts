@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
 import { Client, DisconnectedError, RequestError, StoppedError, type SessionHandler } from "../src/client.js";
-import { EventSchema, ExecutionControlKind, type Event } from "../src/gen/yanshi/v2/event_pb.js";
-import type { LiveDelta, Presence } from "../src/gen/yanshi/v2/node_pb.js";
+import { EventSchema, ExecutionControlKind, type Event } from "../src/gen/yanshi/v1/event_pb.js";
+import type { LiveDelta } from "../src/gen/yanshi/v1/node_pb.js";
 import { FakeNetwork, type FakeSocket } from "./fake.js";
 
 function client(net: FakeNetwork, extra: Partial<ConstructorParameters<typeof Client>[0]> = {}): Client {
   const c = new Client({
-    url: "ws://gw/v2/connect",
+    url: "ws://gw/v1/connect",
     deviceId: "web-1",
     tokenSource: () => "tok",
     label: "Chrome",
@@ -25,16 +25,12 @@ function client(net: FakeNetwork, extra: Partial<ConstructorParameters<typeof Cl
 class Recorder implements SessionHandler {
   events: Event[] = [];
   deltas: LiveDelta[] = [];
-  presence: Presence[] = [];
   ended = "";
   onEvent(e: Event): void {
     this.events.push(e);
   }
   onDelta(d: LiveDelta): void {
     this.deltas.push(d);
-  }
-  onPresence(p: Presence): void {
-    this.presence.push(p);
   }
   onEnded(reason: string): void {
     this.ended = reason;
@@ -60,7 +56,7 @@ async function respond(s: FakeSocket, from: number, fill: (requestId: string) =>
 
 test("hello declares a client-only connection; requests wait for the welcome", async () => {
   const net = new FakeNetwork();
-  const c = client(net, { pushPlatform: "webpush", pushToken: () => "pt" });
+  const c = client(net);
   const pending = c.createSession("assistant");
   const s = await net.socket(1);
   assert.equal(s.binaryType, "arraybuffer");
@@ -69,8 +65,6 @@ test("hello declares a client-only connection; requests wait for the welcome", a
   assert.equal(hello.nodeId, "web-1");
   assert.equal(hello.token, "tok");
   assert.equal(hello.clientOnly, true);
-  assert.equal(hello.pushPlatform, "webpush");
-  assert.equal(hello.pushToken, "pt");
   assert.match(hello.sdkVersion, /^web\//);
   assert.equal(s.sent.length, 1, "nothing but hello before the welcome");
   s.welcome();
@@ -110,7 +104,6 @@ test("reconnect resubscribes from the last seq and drops replayed events", async
   c.subscribe("s1", 0n, rec);
   let s = await net.connect(1);
   assert.equal((await s.next("subscribe")).afterSeq, 0n);
-  c.setActivity("s1", true, true);
   pushEvent(s, "s1", 1n);
   pushEvent(s, "s1", 2n);
   pushEvent(s, "s1", 2n);
@@ -119,8 +112,6 @@ test("reconnect resubscribes from the last seq and drops replayed events", async
   s = await net.connect(2);
   const sub = await s.next("subscribe");
   assert.equal(sub.afterSeq, 2n);
-  const act = await s.next("activity");
-  assert.deepEqual([act.focused, act.typing], [true, false], "focus is restored, typing is not");
   pushEvent(s, "s1", 2n);
   pushEvent(s, "s1", 3n);
   assert.deepEqual(
@@ -142,7 +133,7 @@ test("a submit whose response was lost is retried with the same input ID", async
   assert.ok(in1.inputId.startsWith("in_"));
   assert.deepEqual(
     in1.input.map((b) => b.kind.case),
-    ["text", "uiContext"],
+    ["text", "context"],
   );
   s.drop();
 
@@ -240,7 +231,7 @@ test("abort signal cancels a request", async () => {
   c.stop();
 });
 
-test("an already aborted request or call is never sent", async () => {
+test("an already aborted request is never sent", async () => {
   const net = new FakeNetwork();
   const c = client(net);
   const s = await net.connect(1);
@@ -248,7 +239,6 @@ test("an already aborted request or call is never sent", async () => {
   const ac = new AbortController();
   ac.abort(new Error("gone"));
   await assert.rejects(c.decide("s1", "eff_1", true, { signal: ac.signal }), /gone/);
-  await assert.rejects(c.startCall("s1", { onAudio() {} }, { signal: ac.signal }), /gone/);
   assert.deepEqual(
     s.sent.slice(before).map((m) => m.msg.case),
     [],
@@ -257,7 +247,7 @@ test("an already aborted request or call is never sent", async () => {
   c.stop();
 });
 
-test("subscription end, unsubscribe, presence and a throwing handler", async () => {
+test("subscription end, unsubscribe, and a throwing handler", async () => {
   const net = new FakeNetwork();
   const uncaught: unknown[] = [];
   const c = client(net, { onHandlerError: (e) => uncaught.push(e) });
@@ -270,14 +260,12 @@ test("subscription end, unsubscribe, presence and a throwing handler", async () 
   };
   c.subscribe("s1", 0n, rec);
   const cancel = c.subscribe("s2", 0n, thrower);
-  s.push({ msg: { case: "presence", value: { sessionId: "s1", viewers: [{ deviceId: "web-1", focused: true }] } } });
   pushEvent(s, "s2", 1n);
   pushEvent(s, "s1", 1n);
   s.push({ msg: { case: "subscriptionEnded", value: { sessionId: "s1", reason: "deleted" } } });
   pushEvent(s, "s1", 2n);
   cancel();
   assert.equal((await s.next("unsubscribe")).sessionId, "s2");
-  assert.equal(rec.presence[0]?.viewers[0]?.deviceId, "web-1");
   assert.deepEqual(
     rec.events.map((e) => e.seq),
     [1n],
@@ -298,75 +286,6 @@ test("the token is fetched again on every connection", async () => {
   c.stop();
 });
 
-test("a call starts, relays audio both ways and ends", async () => {
-  const net = new FakeNetwork();
-  const c = client(net);
-  const s = await net.connect(1);
-  const heard: number[] = [];
-  const ended: string[] = [];
-  const texts: string[] = [];
-  const pending = c.startCall("s1", {
-    onAudio: (pcm) => heard.push(...pcm),
-    onText: (t) => texts.push(`${t.role}:${t.text}`),
-    onEnded: (r) => ended.push(r),
-  });
-  const start = await s.next("callStart");
-  assert.equal(start.sessionId, "s1");
-  s.push({
-    msg: {
-      case: "callEvent",
-      value: { callId: start.callId, kind: { case: "ready", value: { model: "volc/x", outputSampleRate: 24000 } } },
-    },
-  });
-  const call = await pending;
-  assert.equal(call.model, "volc/x");
-
-  call.sendAudio(new Int16Array([1, -1, 256]));
-  const audio = await s.next("callAudio");
-  assert.deepEqual([...audio.pcm], [1, 0, 255, 255, 0, 1], "little-endian PCM16");
-  // Downlink audio byte slices may not be 2-byte aligned.
-  const odd = new Uint8Array([9, 2, 0, 3, 0]).subarray(1);
-  s.push({ msg: { case: "callEvent", value: { callId: call.id, kind: { case: "audio", value: { pcm: odd, responseId: "r1" } } } } });
-  assert.deepEqual(heard, [2, 3]);
-  s.push({
-    msg: { case: "callEvent", value: { callId: call.id, kind: { case: "text", value: { role: "user", text: "hello", final: true } } } },
-  });
-  assert.deepEqual(texts, ["user:hello"]);
-
-  call.mute(true);
-  call.hangup();
-  const controls = s.sent.filter((m) => m.msg.case === "callControl").map((m) => (m.msg.case === "callControl" ? m.msg.value.action : 0));
-  assert.deepEqual(controls, [1, 4]);
-  s.push({ msg: { case: "callEvent", value: { callId: call.id, kind: { case: "ended", value: { reason: "hangup" } } } } });
-  assert.deepEqual(ended, ["hangup"]);
-  assert.equal(call.ended, true);
-  c.stop();
-});
-
-test("a call that cannot start is rejected; a dropped connection ends the call", async () => {
-  const net = new FakeNetwork();
-  const c = client(net);
-  let s = await net.connect(1);
-  const refused = c.startCall("s1", { onAudio() {} });
-  const start = await s.next("callStart");
-  s.push({
-    msg: { case: "callEvent", value: { callId: start.callId, kind: { case: "error", value: { code: "invalid", message: "no calls" } } } },
-  });
-  await assert.rejects(refused, (e) => e instanceof RequestError && e.code === "invalid");
-
-  const ended: string[] = [];
-  const pending = c.startCall("s1", { onAudio() {}, onEnded: (r) => ended.push(r) });
-  const second = await s.next("callStart", s.sent.indexOf(s.sent.find((m) => m.msg.case === "callStart")!) + 1);
-  s.push({ msg: { case: "callEvent", value: { callId: second.callId, kind: { case: "ready", value: {} } } } });
-  const call = await pending;
-  s.drop();
-  s = await net.connect(2);
-  assert.deepEqual(ended, ["disconnected"]);
-  call.sendAudio(new Int16Array(4));
-  assert.equal(s.sent.filter((m) => m.msg.case === "callAudio").length, 0, "an ended call sends nothing");
-  c.stop();
-});
-
 test("a helper's subscription coexists with the app's own subscription to the same Session", async () => {
   const net = new FakeNetwork();
   const c = client(net);
@@ -375,7 +294,6 @@ test("a helper's subscription coexists with the app's own subscription to the sa
   const helper = new Recorder();
   const offApp = c.subscribe("s1", 2n, app);
   assert.equal((await s.next("subscribe")).afterSeq, 2n);
-  c.setActivity("s1", true);
   pushEvent(s, "s1", 3n);
   const from = s.sent.length;
   const offHelper = c._observe("s1", 0n, helper);
@@ -391,14 +309,12 @@ test("a helper's subscription coexists with the app's own subscription to the sa
   );
   const before = s.sent.length;
   offApp();
-  assert.equal((await s.next("activity", before)).focused, false);
-  c.setActivity("s1", true);
   pushEvent(s, "s1", 5n);
   assert.equal(app.events.length, 2);
   assert.equal(helper.events.at(-1)?.seq, 5n);
   assert.deepEqual(
     s.sent.slice(before).map((m) => m.msg.case),
-    ["activity"],
+    [],
   );
   offHelper();
   assert.equal((await s.next("unsubscribe", before)).sessionId, "s1");
@@ -494,7 +410,6 @@ test("stop immediately fences sends and callbacks even if the close event is del
     assert.equal(c.connected, false);
     assert.equal(rec.events.length, 0);
     await assert.rejects(c.decide("s", "effect", true), StoppedError);
-    await assert.rejects(c.startCall("s", { onAudio() {} }), StoppedError);
     assert.equal(s.sent.length, sent);
   } finally {
     close();
@@ -523,13 +438,13 @@ test("empty or failed credential refreshes never downgrade the connection", asyn
   }
 });
 
-test("aborted offline requests and calls are released before reconnect", async () => {
+test("aborted offline requests are released before reconnect", async () => {
   const net = new FakeNetwork();
   const c = client(net);
   try {
     await net.socket(1);
     const ac = new AbortController();
-    const pending = [c.decide("s", "effect", true, { signal: ac.signal }), c.startCall("s", { onAudio() {} }, { signal: ac.signal })];
+    const pending = [c.decide("s", "effect", true, { signal: ac.signal })];
     ac.abort(new Error("cancelled offline"));
     await Promise.all(pending.map((p) => assert.rejects(p, /cancelled offline/)));
     await assert.rejects(c.decide("s", "effect", false, { signal: ac.signal }), /cancelled offline/);

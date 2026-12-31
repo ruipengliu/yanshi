@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
@@ -82,18 +82,18 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) (inte
 	return r.At(through), err
 }
 
-func (s Store) IndexAppend(ctx context.Context, sid string, after uint64, events []*v2.Event) error {
+func (s Store) IndexAppend(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
 	return s.write(ctx, sid, after, events, true)
 }
 
-func (s Store) BackfillPage(ctx context.Context, sid string, after uint64, events []*v2.Event) error {
+func (s Store) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
 	if err := interaction.ValidatePage(sid, after, events); err != nil {
 		return err
 	}
 	return s.write(ctx, sid, after, events, false)
 }
 
-func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2.Event, appendOnly bool) error {
+func (s Store) write(ctx context.Context, sid string, after uint64, events []*v1.Event, appendOnly bool) error {
 	if len(events) == 0 {
 		return nil
 	}

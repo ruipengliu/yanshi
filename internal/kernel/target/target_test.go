@@ -16,20 +16,17 @@ func TestRegistryResolveAndBounds(t *testing.T) {
 			BusinessLine:    "claims",
 			ID:              "workflow",
 			Version:         "v1",
-			Decider:         target.DeciderEndpoint{URL: "https://claims.internal/v2"},
-			AllowedModels:   []string{"volc/doubao"},
+			Decider:         target.DeciderEndpoint{URL: "https://claims.internal/v1"},
 			Capabilities:    []string{"lookup_policy", "pay_claim"},
 			CallBudgetLimit: &limit,
 		},
 		&target.Target{
-			BusinessLine:          "claims",
-			ID:                    "workflow",
-			Version:               "v2",
-			Default:               true,
-			Decider:               target.DeciderEndpoint{URL: "https://claims.internal/v2"},
-			Call:                  &target.CallEndpoint{PrepareURL: "https://claims.internal/v2/call/prepare"},
-			AllowedRealtimeModels: []string{"volc/realtime-v1"},
-			Capabilities:          []string{"lookup_policy"},
+			BusinessLine: "claims",
+			ID:           "workflow",
+			Version:      "v2",
+			Default:      true,
+			Decider:      target.DeciderEndpoint{URL: "https://claims.internal/v1"},
+			Capabilities: []string{"lookup_policy"},
 		},
 	)
 	if err != nil {
@@ -91,10 +88,6 @@ func TestRegistryRejectsInvalidTargets(t *testing.T) {
 			BusinessLine: "bl", ID: "t", Version: "1",
 			Decider: target.DeciderEndpoint{URL: "http://user:pass@example.com"},
 		},
-		"call-without-models": {
-			BusinessLine: "bl", ID: "t", Version: "1",
-			Call: &target.CallEndpoint{PrepareURL: "https://example.com/prepare"},
-		},
 		"negative-budget": {
 			BusinessLine: "bl", ID: "t", Version: "1",
 			CallBudgetLimit: &badLimit,
@@ -121,10 +114,8 @@ targets:
     version: "2026.1"
     default: true
     decider:
-      url: https://triage.internal/v2
+      url: https://triage.internal/v1
       streaming: true
-    allowed_models:
-      - ark/model-a
     capabilities:
       - ledger_query
 `

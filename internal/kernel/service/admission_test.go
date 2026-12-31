@@ -8,16 +8,13 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type fakeStats struct{ depths []workqueue.Depth }
@@ -67,18 +64,18 @@ func TestAdmissionRejectsNewRunsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Submit(ctx, sid, model.TextBlocks("first")); err != nil {
+	if _, err := svc.Submit(ctx, sid, testTextBlocks("first")); err != nil {
 		t.Fatal(err)
 	}
 	stats.depths = interactiveWait("bl", time.Minute)
 	clk.Advance(3 * time.Second)
-	res, err := svc.Submit(ctx, sid, model.TextBlocks("steer"))
+	res, err := svc.Submit(ctx, sid, testTextBlocks("steer"))
 	if err != nil || !res.Steered {
 		t.Fatalf("steer during overload: %+v, %v", res, err)
 	}
 	other, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u2", TargetID: "a"})
 	var ov *service.OverloadedError
-	if _, err := svc.Submit(ctx, other, model.TextBlocks("new run")); !errors.As(err, &ov) || !ov.RetryAt.After(clk.Now()) {
+	if _, err := svc.Submit(ctx, other, testTextBlocks("new run")); !errors.As(err, &ov) || !ov.RetryAt.After(clk.Now()) {
 		t.Fatalf("new run during overload: %v", err)
 	}
 }
@@ -95,7 +92,7 @@ func TestTrimmedRunsKeepTheirAnswers(t *testing.T) {
 	}
 	var first string
 	for i := range 5 {
-		res, err := svc.Submit(ctx, sid, model.TextBlocks("hi"))
+		res, err := svc.Submit(ctx, sid, testTextBlocks("hi"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,72 +111,30 @@ func TestTrimmedRunsKeepTheirAnswers(t *testing.T) {
 	}
 }
 
-// 设备歧义消解：没有注明来源设备的输入注明最近在前台使用的设备；已注明的不覆盖。
-func TestSubmitNotesRecentDevice(t *testing.T) {
-	ctx := context.Background()
-	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"),
-		RecentDevice: func(context.Context, string, string) string { return "thinkpad" }}
-	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
-	device := func(input []*v2.ContentBlock) string {
-		t.Helper()
-		if _, err := svc.Submit(ctx, sid, input); err != nil {
-			t.Fatal(err)
-		}
-		st, _ := svc.Load(ctx, sid)
-		for _, e := range st.ContextFacts {
-			for _, b := range e.GetInputAccepted().GetInput() {
-				if u := b.GetUiContext(); u != nil && e.GetSeq() == st.Seq {
-					return u.GetDevice()
-				}
-			}
-		}
-		return ""
-	}
-	if got := device(model.TextBlocks("打开 notes.txt")); got != "thinkpad" {
-		t.Fatalf("recent device %q", got)
-	}
-	ui := &v2.ContentBlock{Kind: &v2.ContentBlock_UiContext{UiContext: &v2.UIContext{Device: "phone", Screen: "相册"}}}
-	if got := device(append([]*v2.ContentBlock{ui}, model.TextBlocks("这张")...)); got != "phone" {
-		t.Fatalf("noted device overwritten: %q", got)
-	}
-}
-
 func TestSubmitRechecksAdmissionWhenSteerBecomesRun(t *testing.T) {
 	for _, tc := range []struct {
-		name                 string
-		delegated, exhausted bool
-		want                 error
+		name      string
+		delegated bool
+		want      error
 	}{
-		{"overloaded", false, false, service.ErrOverloaded},
-		{"quota", false, true, usage.ErrExceeded},
-		{"delegated quota", true, true, usage.ErrExceeded},
-		{"delegated skips admission", true, false, nil},
+		{"overloaded", false, service.ErrOverloaded},
+		{"delegated skips admission", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			s, clk, sid := scheduleService(t, "UTC")
-			first, err := s.Submit(ctx, sid, model.TextBlocks("first"))
+			s, clk, sid := scheduleService(t)
+			first, err := s.Submit(ctx, sid, testTextBlocks("first"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.exhausted {
-				store := usage.NewMem()
-				if err := store.Record(ctx, &usage.Entry{ID: "spent", Kind: usage.Model, Model: "echo/any", BusinessLine: "bl", EndUser: "u", At: clk.Now(), Cost: usage.Yuan(2)}); err != nil {
-					t.Fatal(err)
-				}
-				s.Quotas = &usage.Quotas{Store: store, Limits: map[string]usage.Limits{"bl": {EndUserDaily: 1}}}
-			} else {
-				s.Admission = &service.QueueAdmission{Stats: &fakeStats{depths: interactiveWait("bl", time.Minute)}, MaxWait: time.Second, ResumeWait: time.Millisecond, Clock: clk}
-			}
+			s.Admission = &service.QueueAdmission{Stats: &fakeStats{depths: interactiveWait("bl", time.Minute)}, MaxWait: time.Second, ResumeWait: time.Millisecond, Clock: clk}
 			// 第一次决策是插话，追加前原 Execution 被中断。冲突重算才决定是否开启新 Execution。
 			s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: func() {
 				if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
 					t.Fatal(err)
 				}
 			}}
-			input := model.TextBlocks("later")
+			input := testTextBlocks("later")
 			var result *service.SubmitResult
 			if tc.delegated {
 				result, err = s.SubmitDelegated(ctx, sid, "new", input, nil)
@@ -310,22 +265,22 @@ func TestQueueAdmissionFailedRefresh(t *testing.T) {
 
 func TestAdmissionFullRetryAndSteer(t *testing.T) {
 	ctx := t.Context()
-	s, clk, sid := scheduleService(t, "UTC")
+	s, clk, sid := scheduleService(t)
 	s.MaxReadyPerClass = 1
 	var first *service.SubmitResult
 	// 交错两次同 ID 提交，后一次在队列检查时才发现第一次已经写入。
 	s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: func() {
 		var err error
-		first, err = s.SubmitWithID(ctx, sid, "same", model.TextBlocks("first"))
+		first, err = s.SubmitWithID(ctx, sid, "same", testTextBlocks("first"))
 		if err != nil {
 			t.Fatal(err)
 		}
 	}}
-	retry, err := s.SubmitWithID(ctx, sid, "same", model.TextBlocks("first"))
+	retry, err := s.SubmitWithID(ctx, sid, "same", testTextBlocks("first"))
 	if err != nil || !retry.Duplicate || retry.ExecID != first.ExecID {
 		t.Fatalf("retry = %+v, %v", retry, err)
 	}
-	steer, err := s.SubmitWithID(ctx, sid, "more", model.TextBlocks("steer"))
+	steer, err := s.SubmitWithID(ctx, sid, "more", testTextBlocks("steer"))
 	if err != nil || !steer.Steered || steer.ExecID != first.ExecID {
 		t.Fatalf("steer = %+v, %v", steer, err)
 	}
@@ -334,10 +289,10 @@ func TestAdmissionFullRetryAndSteer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var busy *service.OverloadedError
-	if res, err := s.SubmitWithID(ctx, other, "later", model.TextBlocks("new")); res != nil || !errors.As(err, &busy) || !busy.RetryAt.After(clk.Now()) {
+	if res, err := s.SubmitWithID(ctx, other, "later", testTextBlocks("new")); res != nil || !errors.As(err, &busy) || !busy.RetryAt.After(clk.Now()) {
 		t.Fatalf("new = %+v, %v", res, err)
 	}
-	if res, err := s.SubmitDelegated(ctx, other, "later", model.TextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
+	if res, err := s.SubmitDelegated(ctx, other, "later", testTextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
 		t.Fatalf("child = %+v, %v", res, err)
 	}
 	if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
@@ -359,10 +314,10 @@ func TestAdmissionRejectsRedoWithoutSuperseding(t *testing.T) {
 
 func TestUserAdmissionUsesSessionOwner(t *testing.T) {
 	ctx := t.Context()
-	s, clk, sid := scheduleService(t, "UTC")
+	s, clk, sid := scheduleService(t)
 	s.MaxActivePerUser = 1
 	submit := func(id string) (*service.SubmitResult, error) {
-		return s.SubmitWithID(ctx, id, "first", model.TextBlocks("first"))
+		return s.SubmitWithID(ctx, id, "first", testTextBlocks("first"))
 	}
 	if res, err := submit(sid); err == nil || res != nil || errors.Is(err, service.ErrOverloaded) {
 		t.Fatalf("missing key: %+v, %v", res, err)
@@ -376,7 +331,7 @@ func TestUserAdmissionUsesSessionOwner(t *testing.T) {
 	if err != nil || !retry.Duplicate || retry.ExecID != first.ExecID {
 		t.Fatalf("duplicate: %+v, %v", retry, err)
 	}
-	if res, err := s.Submit(ctx, sid, model.TextBlocks("steer")); err != nil || !res.Steered {
+	if res, err := s.Submit(ctx, sid, testTextBlocks("steer")); err != nil || !res.Steered {
 		t.Fatalf("steer: %+v, %v", res, err)
 	}
 	create := func(user string) string {
@@ -395,7 +350,7 @@ func TestUserAdmissionUsesSessionOwner(t *testing.T) {
 	if res, err := submit(create("u2")); err != nil || res.Duplicate || res.Steered {
 		t.Fatalf("different owner: %+v, %v", res, err)
 	}
-	if res, err := s.SubmitDelegated(ctx, other, "first", model.TextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
+	if res, err := s.SubmitDelegated(ctx, other, "first", testTextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
 		t.Fatalf("delegated: %+v, %v", res, err)
 	}
 }
@@ -408,7 +363,7 @@ func TestUserAdmissionRejectsRedoWithoutSuperseding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, other, model.TextBlocks("first")); err != nil {
+	if _, err := s.Submit(ctx, other, testTextBlocks("first")); err != nil {
 		t.Fatal(err)
 	}
 	if res, err := s.Redo(ctx, sid, "retry", original); res != nil || !errors.Is(err, service.ErrOverloaded) {

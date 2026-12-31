@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -25,9 +25,9 @@ const MaxApprovalTTL = 5 * time.Minute
 
 // Preparer 在披露授权通过后，按稳定的效果 ID 取得不可变命令与审批展示清单。
 // 实现必须只读，同一请求可能因提交中断被重试。
-type Preparer func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error)
+type Preparer func(context.Context, *v1.PrepareRequest) (*v1.PrepareResponse, error)
 
-type ContentCheck func(context.Context, *v2.SafetyProjection) error
+type ContentCheck func(context.Context, *v1.SafetyProjection) error
 
 type ApprovalTarget struct {
 	Key
@@ -42,8 +42,8 @@ type ApprovalInput struct {
 	RequiresPrepare bool
 	ParamsJSON      []byte
 	RequiredParams  []string
-	Projection      *v2.SafetyProjection
-	Prepared        *v2.PrepareResponse
+	Projection      *v1.SafetyProjection
+	Prepared        *v1.PrepareResponse
 }
 
 type ApprovalBinding struct {
@@ -158,12 +158,12 @@ func (a Approval) Bind(ctx context.Context, in ApprovalInput) (ApprovalBinding, 
 	return ApprovalBinding{params, digest([]byte("yanshi.approval-projection.v1\x00" + projectionSHA + in.SessionID + "\x00" + in.CapabilityID))}, nil
 }
 
-func (a Approval) ValidateSafetyProjection(ctx context.Context, sessionID, recipient, payloadSHA string, p *v2.SafetyProjection) (string, error) {
+func (a Approval) ValidateSafetyProjection(ctx context.Context, sessionID, recipient, payloadSHA string, p *v1.SafetyProjection) (string, error) {
 	if p == nil || len(p.ProtoReflect().GetUnknown()) != 0 || recipient == "" || p.Recipient != recipient ||
 		!utf8.ValidString(recipient) || !validDigest(payloadSHA) || p.PayloadSha256 != payloadSHA {
 		return "", ErrInvalid
 	}
-	if _, err := ids.SessionSlotOf(sessionID); err != nil {
+	if sessionID == "" {
 		return "", ErrInvalid
 	}
 	for _, text := range p.Texts {
@@ -173,7 +173,7 @@ func (a Approval) ValidateSafetyProjection(ctx context.Context, sessionID, recip
 	}
 	for _, ref := range p.ArtifactRefs {
 		id, ok := artifact.ParseURI(ref)
-		if !ok || !sameSlot(sessionID, id) || a.Artifacts == nil {
+		if !ok || id == "" || a.Artifacts == nil {
 			return "", ErrInvalid
 		}
 		m, err := a.Artifacts.Get(ctx, sessionID, id)

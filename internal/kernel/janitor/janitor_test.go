@@ -7,20 +7,22 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/janitor"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
+
+func textBlocks(s string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+}
 
 type env struct {
 	core  *wiring.Kernel
@@ -33,12 +35,11 @@ func newTargets(t *testing.T, ids ...string) target.Registry {
 	defs := make([]*target.Target, 0, len(ids))
 	for _, id := range ids {
 		defs = append(defs, &target.Target{
-			BusinessLine:  "bl",
-			ID:            id,
-			Version:       "1",
-			Default:       true,
-			Decider:       target.DeciderEndpoint{URL: "http://127.0.0.1:1"},
-			AllowedModels: []string{"echo/any"},
+			BusinessLine: "bl",
+			ID:           id,
+			Version:      "1",
+			Default:      true,
+			Decider:      target.DeciderEndpoint{URL: "http://127.0.0.1:1"},
 		})
 	}
 	reg, err := target.NewRegistry(defs...)
@@ -57,7 +58,6 @@ func newEnv(t *testing.T) *env {
 		IDs:     ids.Sequential,
 		Targets: newTargets(t, "day", "project"),
 		Blobs:   artifact.NewMemBlobs(),
-		Models:  wiring.ModelOptions{Model: model.NewGateway()},
 	})
 	return &env{core: core, clk: clk, stors: stores}
 }
@@ -95,7 +95,7 @@ func TestRetentionByTarget(t *testing.T) {
 		CloseAfterIdle: 720 * time.Hour,
 		Agents:         map[string]lifecycle.Retention{"day": {CloseAfterIdle: 36 * time.Hour, DeleteAfterClose: 168 * time.Hour}},
 	}}
-	j := e.core.Janitor("j1", sandbox.NewFake(), retention, 0)
+	j := e.core.Janitor("j1", retention)
 
 	e.clk.Advance(37 * time.Hour)
 	if err := j.Sweep(ctx); err != nil {
@@ -149,7 +149,7 @@ func TestAbsoluteDeadlineWithoutRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	j := e.core.Janitor("deadline", sandbox.NewFake(), nil, 0)
+	j := e.core.Janitor("deadline", nil)
 	if err := j.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestErasureAndDeadlineCascade(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sub, err := e.core.Service.Submit(ctx, sid, model.TextBlocks("任务"))
+			sub, err := e.core.Service.Submit(ctx, sid, textBlocks("任务"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,13 +190,13 @@ func TestErasureAndDeadlineCascade(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = e.core.Service.Store.Commit(ctx, st,
-				&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1}}},
-				&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+				&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1}}},
+				&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: sub.ExecID, ExecEpoch: 1, ProposalId: "p1", StateRev: 1, ConsumedSeq: st.Seq,
 					EffectIds:   []string{"delegate"},
-					ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"delegate"},
+					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"delegate"},
 				}}},
-				&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+				&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 					EffectId: "delegate", AdapterId: "child_execution", CapabilityVersion: "1", Recipient: delegation.NodeID(child),
 				}}},
 			)
@@ -204,8 +204,8 @@ func TestErasureAndDeadlineCascade(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := &delegation.Delegator{Service: e.core.Service}
-			if err := d.Dispatch(ctx, delegation.NodeID(child), &v2.Invoke{
-				SessionId: sid, ExecId: sub.ExecID, CallId: "delegate", Capability: "project", ArgumentsJson: `{"task":"任务"}`,
+			if err := d.Dispatch(ctx, delegation.NodeID(child), &v1.DispatchInvoke{
+				SessionId: sid, ExecId: sub.ExecID, CallId: "delegate", Capability: "project", ParamsJson: []byte(`{"task":"任务"}`),
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -216,7 +216,7 @@ func TestErasureAndDeadlineCascade(t *testing.T) {
 			if err := e.core.Service.Delete(ctx, sid, reason, ""); err != nil {
 				t.Fatal(err)
 			}
-			drain(t, e.core.Janitor("cascade", sandbox.NewFake(), nil, 0))
+			drain(t, e.core.Janitor("cascade", nil))
 			for _, id := range []string{sid, child} {
 				tomb, err := e.stors.Deletions.Get(ctx, id)
 				if err != nil || tomb.Reason != reason || tomb.CompletedAt.IsZero() {
@@ -238,7 +238,7 @@ func TestRetentionCanPrecedeDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.clk.Advance(2 * time.Hour)
-	j := e.core.Janitor("earlier", sandbox.NewFake(), map[string]lifecycle.Retention{"bl": {DeleteAfterClose: time.Hour}}, 0)
+	j := e.core.Janitor("earlier", map[string]lifecycle.Retention{"bl": {DeleteAfterClose: time.Hour}})
 	if err := j.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -268,10 +268,10 @@ func TestParentDeletionDuringDelegationKeepsReason(t *testing.T) {
 					t.Fatal(err)
 				}
 			}}
-			if err := d.Dispatch(ctx, delegation.NodeID(child), &v2.Invoke{SessionId: sid, CallId: "racing", Capability: "project", ArgumentsJson: `{"task":"任务"}`}); err != nil {
+			if err := d.Dispatch(ctx, delegation.NodeID(child), &v1.DispatchInvoke{SessionId: sid, CallId: "racing", Capability: "project", ParamsJson: []byte(`{"task":"任务"}`)}); err != nil {
 				t.Fatal(err)
 			}
-			drain(t, e.core.Janitor("race", sandbox.NewFake(), nil, 0))
+			drain(t, e.core.Janitor("race", nil))
 			tomb, err := e.stors.Deletions.Get(ctx, child)
 			if err != nil || tomb.Reason != reason || tomb.CompletedAt.IsZero() {
 				t.Fatalf("child race: %+v, %v", tomb, err)
@@ -288,7 +288,7 @@ func TestDeleteRevokesLeaseBeforeExternalCleanupWithoutLogAppend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.core.Store.CommitAndWake(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}}); err != nil {
+	if err := e.core.Store.CommitAndWake(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}}); err != nil {
 		t.Fatal(err)
 	}
 	lease, err := e.stors.Queue.Claim(ctx, "w", time.Minute, workqueue.Pool{})
@@ -303,7 +303,7 @@ func TestDeleteRevokesLeaseBeforeExternalCleanupWithoutLogAppend(t *testing.T) {
 	idsUsed := 0
 	e.core.Store.IDs = func() string { idsUsed++; return oldIDs() }
 	checked := false
-	j := e.core.Janitor("j", sandbox.NewFake(), nil, 0)
+	j := e.core.Janitor("j", nil)
 	j.BeforeStage = func(ctx context.Context, stage string) {
 		if stage != "forget" {
 			return

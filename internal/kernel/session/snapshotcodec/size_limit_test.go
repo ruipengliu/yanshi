@@ -6,15 +6,15 @@ import (
 	"hash/crc32"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestEncodeAndDecodeRejectOversizedPlainSnapshot(t *testing.T) {
 	const sid = "ses_v1_000_000_big"
-	snap := &v2.SessionSnapshot{
+	snap := &v1.SessionSnapshot{
 		SessionId: sid,
 		Seq:       1,
-		Created:   &v2.SessionCreated{BusinessLine: string(make([]byte, maxDecoded+1))},
+		Created:   &v1.SessionCreated{BusinessLine: string(make([]byte, maxDecoded+1))},
 	}
 	if _, err := Encode(snap); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("Encode oversized snapshot err = %v, want ErrTooLarge", err)

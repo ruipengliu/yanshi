@@ -17,13 +17,9 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 	prodChanged := map[string]bool{}
 	testOnlyChanged := map[string]bool{}
 	allNonDoc := false
-	cmdShardsTest := false
 
 	for _, f := range files {
 		f = filepath.ToSlash(strings.TrimPrefix(f, "./"))
-		if f == "cmd/yanshi/shards_test.go" {
-			cmdShardsTest = true
-		}
 		switch {
 		case isPureDocOrMeta(f):
 			// 仅触发文档引用检查。
@@ -47,27 +43,11 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			p.needWeb = true
 			p.needNode = true
 			p.e2eWebOnly = true
-		case strings.HasPrefix(f, "internal/extensions/console/"):
-			allNonDoc = true
-			p.needLintGo = true
-			p.needWeb = true
-			p.needNode = true
-			p.e2eWebOnly = true
-			markFileInPkg(f, pkgs, prodChanged, testOnlyChanged)
-		case strings.HasPrefix(f, "deploy/observability/") || f == "scripts/check-observability.sh":
-			allNonDoc = true
-			p.needLintGo = true
-			p.needObservability = true
-		case strings.HasPrefix(f, "deploy/sandbox/"):
-			allNonDoc = true
-			p.needLintGo = true
-			p.needDocker = true
-			testOnlyChanged[prefix+"internal/extensions/sandbox/docker"] = true
 		case strings.HasPrefix(f, "sdk/python/"):
 			allNonDoc = true
 			p.needLintGo = true
 			p.needPython = true
-		case strings.HasPrefix(f, "deploy/") || (strings.HasPrefix(f, "scripts/") && strings.HasSuffix(f, ".sh")):
+		case strings.HasPrefix(f, "scripts/") && strings.HasSuffix(f, ".sh"):
 			allNonDoc = true
 			p.needLintGo = true
 		case f == "Makefile":
@@ -109,8 +89,6 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 		p.needWeb = true
 		p.needPython = true
 		p.needPG = true
-		p.needS3 = true
-		p.needDocker = true
 		p.needNode = true
 		p.needSim = true
 		p.e2eFull = true
@@ -178,9 +156,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 		return name == prefix+"internal/platform/pg" ||
 			strings.HasPrefix(name, prefix+"internal/platform/pg/") ||
 			strings.Contains(name, "/pg") ||
-			name == prefix+"internal/platform/shard" ||
-			name == prefix+"internal/kernel/wiring" ||
-			name == prefix+"internal/testkit/deploytest"
+			name == prefix+"internal/kernel/wiring"
 	}
 	for name := range active {
 		if isPGPkg(name) {
@@ -188,14 +164,8 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			break
 		}
 	}
-	if p.needSim || p.e2eFull || prodChanged[prefix+"cmd/yanshi"] || cmdShardsTest {
+	if p.needSim || p.e2eFull || prodChanged[prefix+"cmd/yanshi"] {
 		p.needPG = true
-	}
-	if p.e2eFull || active[prefix+"internal/kernel/artifact/s3blob"] || active[prefix+"internal/kernel/artifact"] || active[prefix+"internal/kernel/wiring"] {
-		p.needS3 = true
-	}
-	if p.e2eFull || active[prefix+"internal/kernel/sandbox"] || active[prefix+"internal/extensions/sandbox/docker"] {
-		p.needDocker = true
 	}
 	if p.needWeb || p.e2eFull {
 		p.needNode = true
@@ -250,12 +220,9 @@ func prioritizeLongPkgs(pkgs []string) []string {
 		"./cmd/yanshi",
 		"./internal/kernel/workqueue/pgqueue",
 		"./internal/gateway/httpapi",
-		"./internal/extensions/sandbox/docker",
 		"./internal/platform/pg",
 		"./internal/kernel/effect",
 		"./internal/kernel/effect/pgeffect",
-		"./internal/extensions/sandbox/k8s",
-		"./sdk/nodesdk",
 	}
 	present := make(map[string]bool, len(order))
 	for _, pkg := range pkgs {
@@ -331,7 +298,7 @@ func toRelPkg(importPath, module string) string {
 }
 
 func printSummary(base string, files []string, p plan) {
-	fmt.Printf("checkaffected: base=%s files=%d docsOnly=%v full=%v racePkgs=%d PG=%v S3=%v Docker=%v Node=%v Web=%v Buf=%v Obs=%v Sim=%v simPGOnly=%v e2eFull=%v e2eWebOnly=%v\n",
+	fmt.Printf("checkaffected: base=%s files=%d docsOnly=%v full=%v racePkgs=%d PG=%v Node=%v Web=%v Buf=%v Sim=%v simPGOnly=%v e2eFull=%v e2eWebOnly=%v\n",
 		base, len(files), p.docsOnly, p.fullCheck, len(p.racePkgs),
-		p.needPG, p.needS3, p.needDocker, p.needNode, p.needWeb, p.needBufLint, p.needObservability, p.needSim, p.simPGOnly, p.e2eFull, p.e2eWebOnly)
+		p.needPG, p.needNode, p.needWeb, p.needBufLint, p.needSim, p.simPGOnly, p.e2eFull, p.e2eWebOnly)
 }

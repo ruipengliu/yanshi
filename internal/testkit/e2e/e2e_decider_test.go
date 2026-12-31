@@ -15,24 +15,23 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
 type scriptedV2Decider struct {
-	handler        http.Handler
-	log            eventlog.Log
-	kernel         *wiring.Kernel
-	onModelRequest func(*model.Request)
+	handler       http.Handler
+	log           eventlog.Log
+	kernel        *wiring.Kernel
+	onHistoryText func(string)
 }
 
-func newScriptedV2Decider(log eventlog.Log, onModelRequest func(*model.Request)) *scriptedV2Decider {
-	d := &scriptedV2Decider{log: log, onModelRequest: onModelRequest}
+func newScriptedV2Decider(log eventlog.Log, onHistoryText func(string)) *scriptedV2Decider {
+	d := &scriptedV2Decider{log: log, onHistoryText: onHistoryText}
 	base := orchestrator.NewServerMux(orchestrator.DecideFunc(d.decide), "", nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /decide", d.handleDecideHTTP(base))
@@ -48,7 +47,7 @@ func (d *scriptedV2Decider) handleDecideHTTP(base http.Handler) http.HandlerFunc
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		var req v2.DecideRequest
+		var req v1.DecideRequest
 		if err := protojson.Unmarshal(raw, &req); err != nil {
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			base.ServeHTTP(w, r)
@@ -69,7 +68,7 @@ func (d *scriptedV2Decider) handleDecideHTTP(base http.Handler) http.HandlerFunc
 			w.Header().Set("Content-Type", decider.ContentTypeNDJSON)
 			flusher, _ := w.(http.Flusher)
 			for i := 0; i < count; i++ {
-				line, _ := pj.Marshal(&v2.DecideStreamLine{Line: &v2.DecideStreamLine_Delta{Delta: &v2.DraftDelta{Text: fmt.Sprintf("chunk%d ", i)}}})
+				line, _ := pj.Marshal(&v1.DecideStreamLine{Line: &v1.DecideStreamLine_Delta{Delta: &v1.DraftDelta{Text: fmt.Sprintf("chunk%d ", i)}}})
 				if _, err := w.Write(append(line, '\n')); err != nil {
 					return
 				}
@@ -84,7 +83,7 @@ func (d *scriptedV2Decider) handleDecideHTTP(base http.Handler) http.HandlerFunc
 				case <-t.C:
 				}
 			}
-			line2, _ := pj.Marshal(&v2.DecideStreamLine{Line: &v2.DecideStreamLine_Proposal{Proposal: prop}})
+			line2, _ := pj.Marshal(&v1.DecideStreamLine{Line: &v1.DecideStreamLine_Proposal{Proposal: prop}})
 			_, _ = w.Write(append(line2, '\n'))
 			return
 		}
@@ -154,22 +153,22 @@ func (r *e2ePipeResponseWriter) Write(b []byte) (int, error) {
 	return r.pw.Write(b)
 }
 
-func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-	prop := &v2.Proposal{
+func (d *scriptedV2Decider) decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+	prop := &v1.Proposal{
 		ProposalId:       fmt.Sprintf("p-%s-%d-%d", req.GetExecId(), req.GetExecEpoch(), req.GetStateRev()),
 		ExecId:           req.GetExecId(),
 		ExecEpoch:        req.GetExecEpoch(),
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
-		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+		Barrier:          v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 
 	var endUser string
 	var hasEvidence, denied bool
-	var lastEvidence *v2.EffectEvidenceRecorded
-	var lastResult *v2.EffectResultView
-	var responded *v2.InteractionResponded
+	var lastEvidence *v1.EffectEvidenceRecorded
+	var lastResult *v1.EffectResultView
+	var responded *v1.InteractionResponded
 	for _, ev := range req.GetNewFacts() {
 		if sc := ev.GetSessionCreated(); sc != nil && sc.GetEndUser() != "" {
 			endUser = sc.GetEndUser()
@@ -200,11 +199,9 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 		lastResult = r
 	}
 
-	if d.onModelRequest != nil && d.log != nil && req.GetSessionId() != "" {
+	if d.onHistoryText != nil && d.log != nil && req.GetSessionId() != "" {
 		if evs, err := eventlog.ReadAll(ctx, d.log, req.GetSessionId(), 0); err == nil {
-			d.onModelRequest(&model.Request{
-				Messages: []model.Message{{Role: "user", Content: model.TextBlocks(e2eHistoryText(evs))}},
-			})
+			d.onHistoryText(e2eHistoryText(evs))
 		}
 	}
 
@@ -215,8 +212,8 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 	// 多行非委托能力调用（例如先 search 再 create_ticket）按 StateRev 顺序推进。
 	if len(callLines) > 1 && !allChildCalls(callLines) && int(req.GetStateRev()) < len(callLines) {
 		intent := d.buildCallIntent(ctx, req, callLines[req.GetStateRev()], fmt.Sprintf("cap-%d", req.GetStateRev()+1))
-		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
-		prop.Intents = []*v2.EffectIntent{intent}
+		prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+		prop.Intents = []*v1.EffectIntent{intent}
 		return prop, nil
 	}
 
@@ -232,15 +229,15 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 
 	if len(callLines) > 0 {
 		if allChildCalls(callLines) {
-			prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+			prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 			for i, line := range callLines {
 				prop.Intents = append(prop.Intents, d.buildCallIntent(ctx, req, line, fmt.Sprintf("child-%d", i+1)))
 			}
 			return prop, nil
 		}
 		intent := d.buildCallIntent(ctx, req, callLines[0], "cap-1")
-		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
-		prop.Intents = []*v2.EffectIntent{intent}
+		prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+		prop.Intents = []*v1.EffectIntent{intent}
 		return prop, nil
 	}
 
@@ -251,16 +248,16 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 	if strings.HasPrefix(trimmed, "ask ") {
 		payload, _ := json.Marshal(map[string]any{"kind": "question", "version": 1, "question": trimmed})
 		digest, _ := jcs.ParamsSHA256(payload)
-		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
-		prop.Intents = []*v2.EffectIntent{{
+		prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+		prop.Intents = []*v1.EffectIntent{{
 			IntentId:          "int-1",
-			Kind:              v2.EffectKind_EFFECT_KIND_INTERACTION,
+			Kind:              v1.EffectKind_EFFECT_KIND_INTERACTION,
 			CapabilityId:      "interaction",
 			CapabilityVersion: "v1",
 			Recipient:         endUser,
 			Resource:          "interaction://user",
 			ParamsJson:        payload,
-			SafetyProjection:  &v2.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{trimmed}},
+			SafetyProjection:  &v1.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{trimmed}},
 		}}
 		return prop, nil
 	}
@@ -272,13 +269,13 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 	return e2eOutputProposal(prop, endUser, req.GetSessionId(), reply, inputMedia)
 }
 
-func (d *scriptedV2Decider) buildEvidenceOutput(prop *v2.Proposal, endUser, sessionID string, ev *v2.EffectEvidenceRecorded, res *v2.EffectResultView) (*v2.Proposal, error) {
+func (d *scriptedV2Decider) buildEvidenceOutput(prop *v1.Proposal, endUser, sessionID string, ev *v1.EffectEvidenceRecorded, res *v1.EffectResultView) (*v1.Proposal, error) {
 	text := "done: ok"
 	var mediaURIs []string
 	var body string
 	if res != nil && res.GetInlineBody() != nil {
 		blocks := res.GetInlineBody().GetContent()
-		body = model.Text(blocks)
+		body = blocksText(blocks)
 		for _, b := range blocks {
 			if u := b.GetMedia().GetUri(); u != "" {
 				mediaURIs = append(mediaURIs, u)
@@ -286,13 +283,13 @@ func (d *scriptedV2Decider) buildEvidenceOutput(prop *v2.Proposal, endUser, sess
 		}
 	}
 	switch {
-	case ev.GetCancelDisposition() == v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH:
+	case ev.GetCancelDisposition() == v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH:
 		if body != "" {
 			text = "done: [error] denied: " + body
 		} else {
 			text = "done: [error] denied: effect cancelled"
 		}
-	case ev.GetOutcomeKnowledge() == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED || (res != nil && res.GetInlineBody().GetIsError()):
+	case ev.GetOutcomeKnowledge() == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED || (res != nil && res.GetInlineBody().GetIsError()):
 		if body != "" {
 			text = "done: [error] " + body
 		} else {
@@ -331,7 +328,7 @@ func allChildCalls(lines []string) bool {
 	return true
 }
 
-func (d *scriptedV2Decider) buildCallIntent(ctx context.Context, req *v2.DecideRequest, line, intentID string) *v2.EffectIntent {
+func (d *scriptedV2Decider) buildCallIntent(ctx context.Context, req *v1.DecideRequest, line, intentID string) *v1.EffectIntent {
 	rest, _ := strings.CutPrefix(line, "call ")
 	capName, rawArgs, _ := strings.Cut(strings.TrimSpace(rest), " ")
 	rawArgs = strings.TrimSpace(rawArgs)
@@ -341,15 +338,15 @@ func (d *scriptedV2Decider) buildCallIntent(ctx context.Context, req *v2.DecideR
 	args := json.RawMessage(rawArgs)
 	digest, _ := jcs.ParamsSHA256(args)
 	if targetID, isChild := strings.CutPrefix(capName, "agent__"); isChild {
-		return &v2.EffectIntent{
+		return &v1.EffectIntent{
 			IntentId:          intentID,
-			Kind:              v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
+			Kind:              v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
 			CapabilityId:      "child_execution",
 			CapabilityVersion: "v1",
 			Recipient:         targetID,
 			Resource:          targetID,
 			ParamsJson:        args,
-			SafetyProjection:  &v2.SafetyProjection{Recipient: targetID, PayloadSha256: digest},
+			SafetyProjection:  &v1.SafetyProjection{Recipient: targetID, PayloadSha256: digest},
 		}
 	}
 	capID := capName
@@ -401,15 +398,15 @@ func (d *scriptedV2Decider) buildCallIntent(ctx context.Context, req *v2.DecideR
 			}
 		}
 	}
-	return &v2.EffectIntent{
+	return &v1.EffectIntent{
 		IntentId:          intentID,
-		Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
+		Kind:              v1.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId:      capID,
 		CapabilityVersion: capVer,
 		Recipient:         recipient,
 		Resource:          "cap://" + capID,
 		ParamsJson:        args,
-		SafetyProjection:  &v2.SafetyProjection{Recipient: recipient, PayloadSha256: digest, Texts: texts},
+		SafetyProjection:  &v1.SafetyProjection{Recipient: recipient, PayloadSha256: digest, Texts: texts},
 	}
 }
 
@@ -421,11 +418,11 @@ func sortStrings(ss []string) {
 	}
 }
 
-func (d *scriptedV2Decider) lastInput(ctx context.Context, req *v2.DecideRequest) (string, []string) {
+func (d *scriptedV2Decider) lastInput(ctx context.Context, req *v1.DecideRequest) (string, []string) {
 	var text string
 	var media []string
-	collect := func(blocks []*v2.ContentBlock) {
-		if t := model.Text(blocks); t != "" {
+	collect := func(blocks []*v1.ContentBlock) {
+		if t := blocksText(blocks); t != "" {
 			text = t
 		}
 		var uris []string
@@ -456,7 +453,7 @@ func (d *scriptedV2Decider) lastInput(ctx context.Context, req *v2.DecideRequest
 	return text, media
 }
 
-func e2eOutputProposal(prop *v2.Proposal, endUser, sessionID, text string, mediaURIs []string) (*v2.Proposal, error) {
+func e2eOutputProposal(prop *v1.Proposal, endUser, sessionID, text string, mediaURIs []string) (*v1.Proposal, error) {
 	payload := map[string]any{"text": text}
 	if len(mediaURIs) > 0 {
 		payload["artifacts"] = mediaURIs
@@ -469,16 +466,50 @@ func e2eOutputProposal(prop *v2.Proposal, endUser, sessionID, text string, media
 	if err != nil {
 		return nil, err
 	}
-	prop.Intents = []*v2.EffectIntent{{
+	prop.Intents = []*v1.EffectIntent{{
 		IntentId:          "out-1",
-		Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+		Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 		CapabilityId:      "output",
 		CapabilityVersion: "v1",
 		Recipient:         endUser,
 		Resource:          sessionID,
 		ParamsJson:        params,
 		ArtifactRefs:      mediaURIs,
-		SafetyProjection:  &v2.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{text}, ArtifactRefs: mediaURIs},
+		SafetyProjection:  &v1.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{text}, ArtifactRefs: mediaURIs},
 	}}
 	return prop, nil
+}
+
+func outputDeliveredText(out *v1.OutputDelivered) string {
+	if out == nil {
+		return ""
+	}
+	if len(out.GetParamsJson()) > 0 {
+		var body struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(out.GetParamsJson(), &body) == nil && body.Text != "" {
+			return body.Text
+		}
+	}
+	return strings.Join(out.GetSafetyProjection().GetTexts(), "\n")
+}
+
+func e2eHistoryText(evs []*v1.Event) string {
+	var b strings.Builder
+	for _, ev := range evs {
+		if in := ev.GetInputAccepted(); in != nil {
+			if t := blocksText(in.GetInput()); t != "" {
+				b.WriteString(t)
+				b.WriteByte('\n')
+			}
+		}
+		if out := ev.GetOutputDelivered(); out != nil {
+			if t := outputDeliveredText(out); t != "" {
+				b.WriteString(t)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	return b.String()
 }

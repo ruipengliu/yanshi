@@ -5,14 +5,14 @@ import (
 	"errors"
 	"fmt"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-func targetLabel(ref *v2.TargetRef) string {
+func targetLabel(ref *v1.TargetRef) string {
 	if ref == nil || ref.GetTargetId() == "" {
 		return "unknown"
 	}
@@ -40,7 +40,7 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 		return err
 	}
 	var cancel bool
-	var interrupted *v2.Event
+	var interrupted *v1.Event
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		cancel, interrupted = false, nil
 		exec := st.Executions.Get(execID)
@@ -54,10 +54,10 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 			return session.Decision{}, nil
 		}
 		cancel = true
-		interrupted = &v2.Event{Payload: &v2.Event_ExecutionInterrupted{
-			ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: execID, By: by},
+		interrupted = &v1.Event{Payload: &v1.Event_ExecutionInterrupted{
+			ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: execID, By: by},
 		}}
-		return session.Decision{Events: []*v2.Event{interrupted}, Wake: wakeOnEnding(st)}, nil
+		return session.Decision{Events: []*v1.Event{interrupted}, Wake: wakeOnEnding(st)}, nil
 	})
 	if err != nil {
 		return gone(sessionID, err)
@@ -72,7 +72,7 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 	return nil
 }
 
-func (s *Service) traceInterrupted(st *session.State, e *v2.Event) {
+func (s *Service) traceInterrupted(st *session.State, e *v1.Event) {
 	if s.Tracer.Enabled() {
 		if exec := st.Executions.Get(e.GetExecutionInterrupted().GetExecId()); exec != nil {
 			s.Tracer.Record(tracing.ExecEnd, exec.RequestedAt, e.GetTime().AsTime(), tracing.Interrupted,
@@ -92,7 +92,7 @@ func wakeOnEnding(st *session.State) bool {
 func (s *Service) afterClose(ctx context.Context, st *session.State) error {
 	if s.Effects != nil && (s.Nodes != nil || s.CancelChild != nil) {
 		for effID, track := range st.EffectStates.All {
-			if !track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+			if !track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
 				continue
 			}
 			row, err := s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effID})
@@ -102,7 +102,7 @@ func (s *Service) afterClose(ctx context.Context, st *session.State) error {
 			if err != nil {
 				return err
 			}
-			if (row.AdapterID == effect.NodeAdapterID || row.AdapterID == effect.SandboxAdapterID) && s.Nodes != nil {
+			if row.AdapterID == effect.NodeAdapterID && s.Nodes != nil {
 				if err := s.Nodes.Cancel(ctx, st.Created.GetEndUser(), row.Recipient, NodeEffectCallID(st.SessionID, effID)); err != nil {
 					return err
 				}
@@ -129,7 +129,7 @@ func (s *Service) Close(ctx context.Context, sessionID, by, reason string) error
 	if err != nil {
 		return err
 	}
-	var interrupted []*v2.Event
+	var interrupted []*v1.Event
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		interrupted = nil
 		if st.Closed != nil {
@@ -141,23 +141,15 @@ func (s *Service) Close(ctx context.Context, sessionID, by, reason string) error
 				return session.Decision{}, nil
 			}
 		}
-		var events []*v2.Event
+		var events []*v1.Event
 		for _, exec := range st.Executions.All {
 			if !exec.Status.Terminal() {
-				ev := &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: exec.ExecID, By: by}}}
+				ev := &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: exec.ExecID, By: by}}}
 				interrupted = append(interrupted, ev)
 				events = append(events, ev)
 			}
 		}
-		// 进行中的 Call 随之结束；中转它的进程下一次写入时发现并挂断。
-		if c := st.ActiveCall; c != nil {
-			stream, facts, err := s.activeCallFacts(ctx, st)
-			if err != nil {
-				return session.Decision{}, err
-			}
-			events = append(events, conservativeCallEnd(st, stream, facts, CallEndSessionClosed)...)
-		}
-		events = append(events, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: by, Reason: reason}}})
+		events = append(events, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: by, Reason: reason}}})
 		return session.Decision{Events: events, Wake: wakeOnEnding(st)}, nil
 	})
 	if err != nil {

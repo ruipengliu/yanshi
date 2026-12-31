@@ -6,12 +6,11 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -32,31 +31,6 @@ func eachSessionTx(t *testing.T, test func(*testing.T, *service.Service, string)
 			test(t, k.Service, st.SessionID)
 		})
 	}
-}
-
-func TestExecutionExcludesIndependentWrites(t *testing.T) {
-	eachSessionTx(t, func(t *testing.T, svc *service.Service, sid string) {
-		ctx := t.Context()
-		budgets := usage.ProtectBudgets(usage.NewMemBudgets(), svc.Deletions)
-		initBudget := func(ctx context.Context) error {
-			return budgets.InitBudget(ctx, "biz", "u", "exec", sid, map[string]int64{"calls": 10}, time.Now())
-		}
-		stop := errors.New("rollback")
-		if err := svc.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(tx context.Context, _ service.ExecutionStores) error {
-			if err := initBudget(context.WithoutCancel(tx)); err == nil {
-				t.Error("independent budget operation entered session transaction")
-			}
-			return stop
-		}); !errors.Is(err, stop) {
-			t.Fatal(err)
-		}
-		if _, err := budgets.GetBudget(ctx, "biz", "u", "exec"); !errors.Is(err, usage.ErrBudgetNotFound) {
-			t.Fatalf("budget persisted across rollback, err=%v", err)
-		}
-		if err := initBudget(ctx); err != nil {
-			t.Fatal(err)
-		}
-	})
 }
 
 func TestProposalWriteIsConfinedToOneSession(t *testing.T) {
@@ -154,7 +128,7 @@ func TestProposalWriteIsConfinedToOneSession(t *testing.T) {
 func TestTransactionAllowsOnlyLocalDisclosureChecks(t *testing.T) {
 	eachSessionTx(t, func(t *testing.T, svc *service.Service, sid string) {
 		ctx := t.Context()
-		req := policy.DisclosureRequest{Exit: policy.ExitReplyArtifact, Local: true, BusinessLine: "biz", EndUser: "u", Destination: "u", TaintContext: policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_PLATFORM_SYSTEM}}
+		req := policy.DisclosureRequest{Exit: policy.ExitReplyArtifact, Local: true, BusinessLine: "biz", EndUser: "u", Destination: "u", TaintContext: policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM}}
 		evaluator := &policy.Evaluator{}
 		if _, err := evaluator.AuthorizeDisclosure(ctx, req); err != nil {
 			t.Fatal(err)
@@ -171,34 +145,4 @@ func TestTransactionAllowsOnlyLocalDisclosureChecks(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-}
-
-func TestMemoryTransactionAcceptsOnlyItsShard(t *testing.T) {
-	ctx := t.Context()
-	loc := splitLocator(t)
-	parts := map[int]wiring.Stores{0: wiring.MemoryShard(clock.Real{}, loc), 1: wiring.MemoryShard(clock.Real{}, loc)}
-	stores, err := wiring.Sharded(ctx, loc, parts, wiring.ShardOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	user := userIn(loc, 1)
-	sid, other := keysIn(t, loc, 0, user), keysIn(t, loc, 1, user)
-	k, _ := activeProjectionFor(t, stores, sid, user)
-	var expired context.Context
-	if err := k.Service.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(tx context.Context, _ service.ExecutionStores) error {
-		expired = tx
-		if _, err := stores.Log.Read(tx, other, 0, 1); err == nil {
-			t.Error("cross-shard access accepted")
-		}
-		_, err := stores.Log.Read(tx, sid, 0, 1)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := stores.Log.Read(expired, sid, 0, 1); err == nil {
-		t.Fatal("expired transaction accepted")
-	}
-	if _, err := stores.Log.Read(ctx, other, 0, 1); err != nil {
-		t.Fatal(err)
-	}
 }

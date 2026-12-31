@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -27,7 +27,7 @@ func TestGetInExecutionTransaction(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const id = "ses_v1_000_000_tx"
-	if err := s.Put(ctx, &v2.SessionSnapshot{SessionId: id, Seq: 1}); err != nil {
+	if err := s.Put(ctx, &v1.SessionSnapshot{SessionId: id, Seq: 1}); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
@@ -39,7 +39,7 @@ func TestGetInExecutionTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	txCtx := pg.WithTx(ctx, pool, tx)
-	if err := s.Put(txCtx, &v2.SessionSnapshot{SessionId: id, Seq: 2}); !errors.Is(err, txscope.ErrInTransaction) {
+	if err := s.Put(txCtx, &v1.SessionSnapshot{SessionId: id, Seq: 2}); !errors.Is(err, txscope.ErrInTransaction) {
 		t.Fatalf("Put inside execution tx = %v, want txscope.ErrInTransaction", err)
 	}
 	if err := s.Delete(txCtx, id); !errors.Is(err, txscope.ErrInTransaction) {
@@ -107,7 +107,7 @@ func TestStoredSnapshotValidatesRowIdentity(t *testing.T) {
 	s := pgsnapshot.Store{Pool: pool}
 	ctx := t.Context()
 	id := "ses_v1_000_000_identity"
-	snap := &v2.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: 17, Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"}}
+	snap := &v1.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: 17, Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "u"}}
 	if err := s.Put(ctx, snap); err != nil {
 		t.Fatal(err)
 	}
@@ -135,9 +135,9 @@ func TestRepetitiveSnapshotReducesTransfer(t *testing.T) {
 	s := pgsnapshot.Store{Pool: pool}
 	ctx := t.Context()
 	id := "ses_v1_000_000_large"
-	snap := &v2.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: 2000, Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"}}
+	snap := &v1.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: 2000, Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "u"}}
 	for i := range 1000 {
-		snap.Executions = append(snap.Executions, &v2.ExecutionSnapshot{ExecId: fmt.Sprintf("exec_%d", i), BizVersion: "contract-version", ExecEpoch: 1, StartSeq: uint64(i + 1), Status: "done"})
+		snap.Executions = append(snap.Executions, &v1.ExecutionSnapshot{ExecId: fmt.Sprintf("exec_%d", i), BizVersion: "contract-version", ExecEpoch: 1, StartSeq: uint64(i + 1), Status: "done"})
 	}
 	if err := s.Put(ctx, snap); err != nil {
 		t.Fatal(err)

@@ -14,13 +14,12 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type failedCheckLedger struct {
@@ -32,7 +31,7 @@ func (l failedCheckLedger) Get(context.Context, effect.Key) (effect.Effect, erro
 	return effect.Effect{}, l.fault
 }
 
-func httpCheckRequest(t *testing.T, e *authzEnv, adapterID string) *v2.ExecutionCheckRequest {
+func httpCheckRequest(t *testing.T, e *authzEnv, adapterID string) *v1.ExecutionCheckRequest {
 	t.Helper()
 	ctx, s := t.Context(), e.api.Service
 	ring, err := auth.NewKernelKeyring(s.Store.Clock, 0)
@@ -43,9 +42,9 @@ func httpCheckRequest(t *testing.T, e *authzEnv, adapterID string) *v2.Execution
 		t.Fatal(err)
 	}
 	s.KernelKeys = ring
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{AdapterID: adapterID, AllowWithoutApproval: true, ReconcileUntil: s.Store.Clock.Now().Add(time.Minute),
-			Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
+			Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
 	}
 	st, err := s.Load(ctx, e.sid)
 	if err != nil {
@@ -56,13 +55,13 @@ func httpCheckRequest(t *testing.T, e *authzEnv, adapterID string) *v2.Execution
 	if err != nil {
 		t.Fatal(err)
 	}
-	projection := &v2.SafetyProjection{PayloadSha256: hash, Recipient: "receiver"}
+	projection := &v1.SafetyProjection{PayloadSha256: hash, Recipient: "receiver"}
 	// 走真实提案路径，为授权检查留下可复核的目标和来源证据。
-	proposal := &v2.Proposal{
+	proposal := &v1.Proposal{
 		ProposalId: "http-check", ExecId: e.execID, ExecEpoch: 1, ConsumedSeq: st.Seq,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("snapshot"),
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
-		Intents: []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "1",
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("snapshot"),
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Intents: []*v1.EffectIntent{{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "1",
 			Recipient: "receiver", Resource: "resource", ParamsJson: params, SafetyProjection: projection}},
 	}
 	resp, err := s.SubmitProposal(ctx, e.sid, proposal, nil)
@@ -77,11 +76,11 @@ func httpCheckRequest(t *testing.T, e *authzEnv, adapterID string) *v2.Execution
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &v2.ExecutionCheckRequest{RequestId: "r", SessionId: key.SessionID, EffectId: key.EffectID, ExecutionProof: d.Authorization.ExecutionProof, DispatchEpoch: d.Request.DispatchEpoch, DeliveryNo: d.Request.DeliveryNo}
+	return &v1.ExecutionCheckRequest{RequestId: "r", SessionId: key.SessionID, EffectId: key.EffectID, ExecutionProof: d.Authorization.ExecutionProof, DispatchEpoch: d.Request.DispatchEpoch, DeliveryNo: d.Request.DeliveryNo}
 }
 
 func TestControlledHTTP(t *testing.T) {
-	const path = "/v2/internal/effects/check-execution"
+	const path = "/v1/internal/effects/check-execution"
 	const binary = "application/x-protobuf"
 	if _, only, known := httpapi.ClassifyClientRoute("POST " + path); !only || !known {
 		t.Fatal("复核路由必须仅允许服务主体")
@@ -116,9 +115,9 @@ func TestControlledHTTP(t *testing.T) {
 				if status != http.StatusOK {
 					return
 				}
-				want, decode := "application/json", v2.DecodeExecutionCheckResponseJSON
+				want, decode := "application/json", v1.DecodeExecutionCheckResponseJSON
 				if mime == binary || accept == binary {
-					want, decode = binary, v2.DecodeExecutionCheckResponseProto
+					want, decode = binary, v1.DecodeExecutionCheckResponseProto
 				}
 				resp, err := decode(w.Body.Bytes())
 				if err != nil || w.Header().Get("Content-Type") != want || resp.RequestId != req.RequestId || resp.Authorized != (code == "") || resp.RejectionCode != code {
@@ -132,7 +131,7 @@ func TestControlledHTTP(t *testing.T) {
 			post("other/", "", "", body, 200, "caller_forbidden")
 			post("other/", "receiver", binary, body, 200, "caller_forbidden")
 			ledger := e.api.Service.Effects
-			for _, fault := range []error{shard.ErrUnavailable, io.ErrUnexpectedEOF, errors.New("driver error")} {
+			for _, fault := range []error{errors.New("storage unavailable"), io.ErrUnexpectedEOF, errors.New("driver error")} {
 				e.api.Service.Effects = failedCheckLedger{ledger, fault}
 				post("demo/", "", "", body, 503, "")
 			}
@@ -155,12 +154,12 @@ func TestControlledHTTPRejectsNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v2/internal/effects/check-execution", bytes.NewReader(raw))
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/internal/effects/check-execution", bytes.NewReader(raw))
 	r.Header.Set("Authorization", "Bearer "+e.token(t, "demo/", time.Hour))
 	r.Header.Set("X-Yanshi-Receiver-ID", "receiver")
 	w := httptest.NewRecorder()
 	e.api.Handler().ServeHTTP(w, r)
-	resp, err := v2.DecodeExecutionCheckResponseJSON(w.Body.Bytes())
+	resp, err := v1.DecodeExecutionCheckResponseJSON(w.Body.Bytes())
 	if err != nil || w.Code != 200 || resp.GetRejectionCode() != "caller_forbidden" {
 		t.Fatalf("status=%d response=%v err=%v", w.Code, resp, err)
 	}
@@ -195,7 +194,7 @@ func TestControlledHTTPMediaTypes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v2/internal/effects/check-execution", bytes.NewReader(raw))
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/internal/effects/check-execution", bytes.NewReader(raw))
 			// 已认证的异业务线服务获得拒绝，可复用同一投递验证响应编码。
 			r.Header.Set("Authorization", "Bearer "+e.token(t, "other/", time.Hour))
 			r.Header.Set("Content-Type", tc.content)

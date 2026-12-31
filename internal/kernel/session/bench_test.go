@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -17,7 +17,7 @@ import (
 )
 
 func benchState(b *testing.B, execs int) *State {
-	var evs []*v2.Event
+	var evs []*v1.Event
 	evs = append(evs, created())
 	for i := range execs {
 		id := fmt.Sprintf("r%d", i)
@@ -37,14 +37,14 @@ func benchState(b *testing.B, execs int) *State {
 func BenchmarkCheck(b *testing.B) {
 	for _, n := range []int{10, 100, 1000, 10000} {
 		st := benchState(b, n)
-		payload := &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		payload := &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "live", ExecEpoch: 1, ProposalId: "p", StateRev: 1, ConsumedSeq: st.Seq - 1,
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
 		}}
 		b.Run(fmt.Sprint(n, "execs"), func(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
-				if err := st.Check(&v2.Event{SessionId: "ses_v1_000_000_s", Payload: payload}); err != nil {
+				if err := st.Check(&v1.Event{SessionId: "ses_v1_000_000_s", Payload: payload}); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -55,13 +55,13 @@ func BenchmarkCheck(b *testing.B) {
 // 历史输入分别绑定可撤回来源，长会话不应在每条事件上重新复制此前所有来源。
 func BenchmarkSessionTaintContext(b *testing.B) {
 	for _, n := range []int{1, 32, 256, 1024} {
-		st := &State{Created: &v2.SessionCreated{BusinessLine: "shop"}}
+		st := &State{Created: &v1.SessionCreated{BusinessLine: "shop"}}
 		for i := range n {
 			id := fmt.Sprintf("input-%06d", n-i)
 			st.ContextFacts = append(st.ContextFacts,
-				&v2.Event{Envelope: &v2.EventEnvelope{BusinessLine: "shop", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT},
-					Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: id, InputId: id, Input: textBlocks("用户输入")}}},
-				&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: id}}},
+				&v1.Event{Envelope: &v1.EventEnvelope{BusinessLine: "shop", Provenance: v1.Provenance_PROVENANCE_USER_DIRECT},
+					Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: id, InputId: id, Input: textBlocks("用户输入")}}},
+				&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: id}}},
 			)
 		}
 		b.Run(fmt.Sprint(n, "inputs"), func(b *testing.B) {
@@ -78,7 +78,7 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 // commitBenchLog 省去网络和序列化，只测一次成功提交的投影、校验和信封组装。
 type commitBenchLog struct{ eventlog.Log }
 
-func (commitBenchLog) Append(_ context.Context, _ lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (commitBenchLog) Append(_ context.Context, _ lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if len(envelopes) != 1 || envelopes[0].Kind != outbox.ExecutionCompleted {
 		return 0, fmt.Errorf("missing completion envelope")
 	}
@@ -132,14 +132,14 @@ func BenchmarkEffectProjection(b *testing.B) {
 func benchmarkEffectCommit(b *testing.B, n int) {
 	st := cloneFixture(b, n)
 	proposal := cloneProposal()
-	proposal.GetProposalAccepted().ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
-	batch := []*v2.Event{
+	proposal.GetProposalAccepted().ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+	batch := []*v1.Event{
 		proposal, cloneDispatch("new"),
-		{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+		{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 			ExecId: "live", ProposalId: "p", EffectId: "new", ParamsJson: []byte("{}"),
 		}}},
-		{Envelope: &v2.EventEnvelope{ExecId: "live"}, Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
-			EffectId: "new", FactId: "receipt", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		{Envelope: &v1.EventEnvelope{ExecId: "live"}, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "new", FactId: "receipt", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}}},
 	}
 	for i, e := range batch {
@@ -207,7 +207,7 @@ func BenchmarkRestoreSnapshot(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				var snap v2.SessionSnapshot
+				var snap v1.SessionSnapshot
 				if err := proto.Unmarshal(raw, &snap); err != nil {
 					b.Fatal(err)
 				}

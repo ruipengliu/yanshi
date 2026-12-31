@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -18,15 +18,15 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
-func (e *env) readEvents(sid string) []*v2.Event {
+func (e *env) readEvents(sid string) []*v1.Event {
 	e.t.Helper()
 	var res struct {
 		Events []json.RawMessage `json:"events"`
 	}
-	e.do(http.MethodGet, "/v2/sessions/"+sid+"/events", nil, &res)
-	out := make([]*v2.Event, 0, len(res.Events))
+	e.do(http.MethodGet, "/v1/sessions/"+sid+"/events", nil, &res)
+	out := make([]*v1.Event, 0, len(res.Events))
 	for _, raw := range res.Events {
-		ev := &v2.Event{}
+		ev := &v1.Event{}
 		if err := protojson.Unmarshal(raw, ev); err != nil {
 			e.t.Fatal(err)
 		}
@@ -35,7 +35,7 @@ func (e *env) readEvents(sid string) []*v2.Event {
 	return out
 }
 
-func childEffectIDs(events []*v2.Event) []string {
+func childEffectIDs(events []*v1.Event) []string {
 	var out []string
 	for _, ev := range events {
 		if d := ev.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.ChildExecutionAdapterID {
@@ -51,7 +51,7 @@ func TestDelegationRoundTrip(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	sid := e.newSession()
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"你好，帮手"}`}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"你好，帮手"}`}, nil)
 	e.until(sid, func(v sessionView) bool { return e.lastExecDoneWithOutput(sid, v) })
 	if got := e.lastAssistantText(sid); got != "done: echo: 你好，帮手" {
 		t.Fatalf("parent reply %q", got)
@@ -62,7 +62,7 @@ func TestDelegationRoundTrip(t *testing.T) {
 			TargetID  string `json:"target_id"`
 		} `json:"sessions"`
 	}
-	e.do(http.MethodGet, "/v2/sessions", nil, &list)
+	e.do(http.MethodGet, "/v1/sessions", nil, &list)
 	child := ""
 	for _, s := range list.Sessions {
 		if s.TargetID == "helper" {
@@ -77,7 +77,7 @@ func TestDelegationRoundTrip(t *testing.T) {
 			SessionID string `json:"session_id"`
 		} `json:"parent"`
 	}
-	e.do(http.MethodGet, "/v2/sessions/"+child, nil, &view)
+	e.do(http.MethodGet, "/v1/sessions/"+child, nil, &view)
 	if view.Parent.SessionID != sid {
 		t.Fatalf("child parent = %+v", view.Parent)
 	}
@@ -95,19 +95,19 @@ func TestDelegationArtifactHandoff(t *testing.T) {
 		Name      string `json:"name"`
 	}
 	var shared, private art
-	if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/artifacts?name=brief.txt", "交接内容", &shared); code != http.StatusCreated {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/artifacts?name=brief.txt", "交接内容", &shared); code != http.StatusCreated {
 		t.Fatalf("upload: %d", code)
 	}
-	if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/artifacts?name=private.txt", "不交出去", &private); code != http.StatusCreated {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/artifacts?name=private.txt", "不交出去", &private); code != http.StatusCreated {
 		t.Fatalf("upload: %d", code)
 	}
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"看看附件","artifacts":["artifact://` + shared.ID + `"]}`}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"看看附件","artifacts":["artifact://` + shared.ID + `"]}`}, nil)
 	v := e.until(sid, func(v sessionView) bool { return e.lastExecDoneWithOutput(sid, v) })
 	list := func(sessionID string) []art {
 		var out struct {
 			Artifacts []art `json:"artifacts"`
 		}
-		e.do(http.MethodGet, "/v2/sessions/"+sessionID+"/artifacts", nil, &out)
+		e.do(http.MethodGet, "/v1/sessions/"+sessionID+"/artifacts", nil, &out)
 		return out.Artifacts
 	}
 	effIDs := childEffectIDs(e.readInternalEvents(sid))
@@ -167,13 +167,13 @@ func TestParallelDelegation(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	sid := e.newSession()
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": "call agent__helper {\"task\":\"stream 40\"}\ncall agent__helper {\"task\":\"stream 60\"}\ntogether"}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "call agent__helper {\"task\":\"stream 40\"}\ncall agent__helper {\"task\":\"stream 60\"}\ntogether"}, nil)
 	var effIDs []string
 	var endUser string
 	deadline := time.Now().Add(15 * time.Second)
 	for len(effIDs) < 2 {
 		var v sessionView
-		e.do(http.MethodGet, "/v2/sessions/"+sid, nil, &v)
+		e.do(http.MethodGet, "/v1/sessions/"+sid, nil, &v)
 		endUser = v.EndUser
 		effIDs = childEffectIDs(e.readInternalEvents(sid))
 		if len(effIDs) < 2 {
@@ -196,7 +196,7 @@ func TestParallelDelegation(t *testing.T) {
 	}
 	waits := 0
 	for _, ev := range e.readInternalEvents(sid) {
-		if pa := ev.GetProposalAccepted(); pa != nil && pa.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS {
+		if pa := ev.GetProposalAccepted(); pa != nil && pa.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS {
 			waits++
 		}
 	}
@@ -210,12 +210,12 @@ func TestDelegationCascades(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	sid := e.newSession()
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"stream 3000"}`}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"stream 3000"}`}, nil)
 	var effIDs []string
 	var v sessionView
 	deadline := time.Now().Add(15 * time.Second)
 	for len(effIDs) == 0 {
-		e.do(http.MethodGet, "/v2/sessions/"+sid, nil, &v)
+		e.do(http.MethodGet, "/v1/sessions/"+sid, nil, &v)
 		effIDs = childEffectIDs(e.readInternalEvents(sid))
 		if len(effIDs) == 0 {
 			if time.Now().After(deadline) {
@@ -229,18 +229,18 @@ func TestDelegationCascades(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.until(child, func(v sessionView) bool { st, _ := lastExec(v); return st == "running" })
-	if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/executions/"+v.Executions[0].ExecID+"/interrupt", nil, nil); code != http.StatusOK && code != http.StatusNoContent {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/executions/"+v.Executions[0].ExecID+"/interrupt", nil, nil); code != http.StatusOK && code != http.StatusNoContent {
 		t.Fatalf("interrupt: %d", code)
 	}
 	e.until(child, func(v sessionView) bool { st, _ := lastExec(v); return st == "interrupted" })
 
-	if code := e.do(http.MethodDelete, "/v2/sessions/"+sid, nil, nil); code >= 300 {
+	if code := e.do(http.MethodDelete, "/v1/sessions/"+sid, nil, nil); code >= 300 {
 		t.Fatalf("delete: %d", code)
 	}
 	deadline = time.Now().Add(10 * time.Second)
 	for {
 		var out json.RawMessage
-		if e.do(http.MethodGet, "/v2/sessions/"+child, nil, &out) == http.StatusNotFound {
+		if e.do(http.MethodGet, "/v1/sessions/"+child, nil, &out) == http.StatusNotFound {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -257,12 +257,12 @@ func TestDelegationOrphanStops(t *testing.T) {
 	st := memStores()
 	e := &env{t: t, srv: instance(t, st, 2, true), log: st.Log}
 	sid := e.newSession()
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"ask 要继续吗？"}`}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": `call agent__helper {"task":"ask 要继续吗？"}`}, nil)
 	var effIDs []string
 	var v sessionView
 	deadline := time.Now().Add(15 * time.Second)
 	for len(effIDs) == 0 {
-		e.do(http.MethodGet, "/v2/sessions/"+sid, nil, &v)
+		e.do(http.MethodGet, "/v1/sessions/"+sid, nil, &v)
 		effIDs = childEffectIDs(e.readInternalEvents(sid))
 		if len(effIDs) == 0 {
 			if time.Now().After(deadline) {
@@ -296,12 +296,12 @@ func TestDelegationOrphanStops(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Commit(context.Background(), parent, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{
-		ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: v.Executions[0].ExecID, By: "user"}}}); err != nil {
+	if err := store.Commit(context.Background(), parent, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{
+		ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: v.Executions[0].ExecID, By: "user"}}}); err != nil {
 		t.Fatal(err)
 	}
 
-	if code := e.do(http.MethodPost, "/v2/sessions/"+child+"/interactions/"+interactionID+"/responses", map[string]any{"version": 1, "response_id": "r1", "response": map[string]string{"text": "继续"}}, nil); code >= 300 {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+child+"/interactions/"+interactionID+"/responses", map[string]any{"version": 1, "response_id": "r1", "response": map[string]string{"text": "继续"}}, nil); code >= 300 {
 		t.Fatalf("respond interaction: %d", code)
 	}
 	e.until(child, func(v sessionView) bool { st, _ := lastExec(v); return st == "interrupted" })

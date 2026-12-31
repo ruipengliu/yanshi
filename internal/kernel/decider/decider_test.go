@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
@@ -27,11 +27,11 @@ func TestDeciderNegotiationAndStrictProposal(t *testing.T) {
 	profile := decider.StandardProfile(decider.TierL0Mediated)
 	mux := http.NewServeMux()
 	mux.Handle("/negotiate", profile.HTTPHandler())
-	mux.Handle("/decide", orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-		return &v2.Proposal{
+	mux.Handle("/decide", orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+		return &v1.Proposal{
 			ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
-			ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}, OptionalMeta: map[string]string{"future": "ok"},
+			ConsumedSeq: req.GetFactsThrough(), Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}, OptionalMeta: map[string]string{"future": "ok"},
 		}, nil
 	}), nil))
 	var audit decider.Audit
@@ -42,7 +42,7 @@ func TestDeciderNegotiationAndStrictProposal(t *testing.T) {
 		Audit:   func(_ context.Context, a decider.Audit) { audit = a },
 	}
 	c.Profile.Required = []string{decider.StrictProposalJSON}
-	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1}
 	p, err := c.HandleDecide(t.Context(), req)
 	if err != nil || p.GetOptionalMeta()["future"] != "ok" || audit.UnmanagedSideEffectsPossible || audit.ExecID != "e" {
 		t.Fatalf("decision = %v, audit = %+v, err = %v", p, audit, err)
@@ -56,7 +56,7 @@ func TestDeciderNegotiationAndStrictProposal(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"EXECUTION_CONTROL_KIND_DONE"},"future":true}`))
 	})}}
-	var contract *v2.ContractDecodeError
+	var contract *v1.ContractDecodeError
 	if _, err := bad.HandleDecide(t.Context(), req); !errors.As(err, &contract) {
 		t.Fatalf("expected ContractDecodeError on unknown proposal field, got %v", err)
 	}
@@ -64,7 +64,7 @@ func TestDeciderNegotiationAndStrictProposal(t *testing.T) {
 
 func TestDeciderNDJSONStreaming(t *testing.T) {
 	profile := decider.StandardProfile(decider.TierL0Mediated)
-	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1}
 
 	newClient := func(ndjsonBody string) decider.Client {
 		return decider.Client{
@@ -137,11 +137,11 @@ func TestDeciderNegotiationCache(t *testing.T) {
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			return
 		}
-		orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-			return &v2.Proposal{
+		orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+			return &v1.Proposal{
 				ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
-				ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+				ConsumedSeq: req.GetFactsThrough(), Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		}), nil).ServeHTTP(w, r)
 	})
@@ -156,7 +156,7 @@ func TestDeciderNegotiationCache(t *testing.T) {
 			}
 		},
 	}
-	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1}
 	for range 20 {
 		if _, err := c.HandleDecide(t.Context(), req); err != nil {
 			t.Fatalf("HandleDecide failed: %v", err)
@@ -197,7 +197,7 @@ func TestOversizedDecideRequestNeverSent(t *testing.T) {
 	mux.HandleFunc("/decide", func(http.ResponseWriter, *http.Request) { t.Error("oversized request sent") })
 	c := decider.Client{URL: "http://decider.test", HTTP: &http.Client{Transport: handlerTransport{mux}}, Profile: profile}
 	// 原始字符串低于上限，JSON 转义后超过上限。
-	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1, OptionalMeta: map[string]string{"escaped": strings.Repeat("\n", orchestrator.MaxHTTPBody/2)}}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1, OptionalMeta: map[string]string{"escaped": strings.Repeat("\n", orchestrator.MaxHTTPBody/2)}}
 	if _, err := c.HandleDecide(t.Context(), req); !errors.Is(err, decider.ErrRequestTooLarge) {
 		t.Fatalf("size check: %v", err)
 	}

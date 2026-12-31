@@ -10,28 +10,28 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
-type prepareRisk func(policy.DisclosureRequest) policy.DisclosureDecision
+type preparePolicy func(spipolicy.Request) spipolicy.Decision
 
-func (f prepareRisk) TightenDisclosure(_ context.Context, r policy.DisclosureRequest, _ policy.DisclosureDecision) (policy.DisclosureDecision, error) {
+func (f preparePolicy) Evaluate(_ context.Context, r spipolicy.Request, _ spipolicy.Decision) (spipolicy.Decision, error) {
 	return f(r), nil
 }
 
 type prepareFixture struct {
 	s            *service.Service
 	sid          string
-	proposal     *v2.Proposal
-	requests     []*v2.PrepareRequest
-	response     *v2.PrepareResponse
+	proposal     *v1.Proposal
+	requests     []*v1.PrepareRequest
+	response     *v1.PrepareResponse
 	transportErr error
 }
 
@@ -43,24 +43,24 @@ func newPrepareFixture(t *testing.T) *prepareFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &prepareFixture{s: s, sid: sid, proposal: baseProposal(), response: &v2.PrepareResponse{
+	f := &prepareFixture{s: s, sid: sid, proposal: baseProposal(), response: &v1.PrepareResponse{
 		ImmutableCommand: payload, DisplayManifestJcs: payload, ResourceVersion: "rev1",
-		SafetyProjection: &v2.SafetyProjection{Recipient: "rec", PayloadSha256: hash, Texts: []string{"1"}},
+		SafetyProjection: &v1.SafetyProjection{Recipient: "rec", PayloadSha256: hash, Texts: []string{"1"}},
 	}}
 	cat, err := authority.NewStaticAdapterCatalog(authority.AdapterRegistration{
 		AdapterID: "testadapter", ReceiverID: "receiver", BusinessLine: "biz", TargetID: "t", TargetVersion: "1",
-		Recipient: "rec", Resource: "res", PolicyVersion: "p1", Risk: v2.Risk_RISK_LOW, ApprovalMode: authority.ApprovalModeExempt,
-		Preparer: func(_ context.Context, r *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+		Recipient: "rec", Resource: "res", PolicyVersion: "p1", Risk: v1.Risk_RISK_LOW, ApprovalMode: authority.ApprovalModeExempt,
+		Preparer: func(_ context.Context, r *v1.PrepareRequest) (*v1.PrepareResponse, error) {
 			f.requests = append(f.requests, proto.CloneOf(r))
 			if len(r.ParamsJson) == 0 {
 				return nil, errors.New("empty prepare request")
 			}
 			return f.response, f.transportErr
 		},
-		Spec: &v2.AdapterCapabilitySpec{
+		Spec: &v1.AdapterCapabilitySpec{
 			CapabilityId: "tool", CapabilityVersion: "1", CanonicalizerVersion: "jcs", RequiresPrepare: true,
-			IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 60,
-			ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, CancelMode: v2.CancelMode_CANCEL_MODE_NONE,
+			IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 60,
+			ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, CancelMode: v1.CancelMode_CANCEL_MODE_NONE,
 		},
 	})
 	if err != nil {
@@ -72,8 +72,8 @@ func newPrepareFixture(t *testing.T) *prepareFixture {
 		}}
 	s.ResolveEffect = resolver.ResolveEffect
 	s.Policy = &policy.Evaluator{}
-	f.proposal.Intents = []*v2.EffectIntent{{
-		IntentId: "one", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "tool", CapabilityVersion: "1",
+	f.proposal.Intents = []*v1.EffectIntent{{
+		IntentId: "one", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "tool", CapabilityVersion: "1",
 		Recipient: "rec", Resource: "res", ParamsJson: slices.Clone(payload),
 	}}
 	return f
@@ -91,23 +91,23 @@ func TestPrepareRequiresAuthorizedProposal(t *testing.T) {
 			want := service.ErrInvalid
 			switch reason {
 			case "denied", "requires_disclosure_approval":
-				f.s.Policy.Hooks = []policy.RiskHook{prepareRisk(func(policy.DisclosureRequest) policy.DisclosureDecision {
+				f.s.Policy.External = preparePolicy(func(spipolicy.Request) spipolicy.Decision {
 					if reason == "denied" {
-						return policy.DisclosureDecision{Decision: policy.Deny}
+						return spipolicy.Decision{Allow: false}
 					}
-					return policy.DisclosureDecision{Decision: policy.RequireApproval, RequiredApproval: true}
-				})}
+					return spipolicy.Decision{Allow: true, RequireApproval: true}
+				})
 				want = policy.ErrDenied
 			case "unsupported_sibling":
 				sibling := proto.CloneOf(f.proposal.Intents[0])
-				sibling.IntentId, sibling.ModelParamsJson = "two", []byte("{}")
+				sibling.IntentId, sibling.SourceBinding = "two", &v1.SourceBinding{}
 				f.proposal.Intents = append(f.proposal.Intents, sibling)
 			case "invalid_params":
 				f.proposal.Intents[0].ParamsJson = nil
 			case "stale_projection":
 				other := known.Clone()
-				if err := f.s.Store.Commit(ctx, other, &v2.Event{Payload: &v2.Event_InputAccepted{
-					InputAccepted: &v2.InputAccepted{ExecId: "exec", Steered: true},
+				if err := f.s.Store.Commit(ctx, other, &v1.Event{Payload: &v1.Event_InputAccepted{
+					InputAccepted: &v1.InputAccepted{ExecId: "exec", Steered: true},
 				}}); err != nil {
 					t.Fatal(err)
 				}
@@ -174,7 +174,7 @@ func TestPreparedEffectReusesCommittedCommand(t *testing.T) {
 		t.Fatalf("dispatch=%d prepare=%d", calls, len(f.requests))
 	}
 	resolve := f.s.ResolveEffect
-	f.s.ResolveEffect = func(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
+	f.s.ResolveEffect = func(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 		r, err := resolve(ctx, st, intent)
 		r.Capability.RequiresPrepare = false
 		return r, err
@@ -219,7 +219,6 @@ func TestPrepareFailureLeavesProposalUncommitted(t *testing.T) {
 
 func TestProposalBindsContentOnceOutsideCommit(t *testing.T) {
 	f := newPrepareFixture(t)
-	f.s.Budgets = usage.NewMemBudgets()
 	inTx := false
 	transaction := f.s.ExecutionTransaction
 	f.s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
@@ -228,7 +227,7 @@ func TestProposalBindsContentOnceOutsideCommit(t *testing.T) {
 		return transaction(ctx, scope, fn)
 	}
 	var calls int
-	f.s.EffectApproval.CheckContent = func(context.Context, *v2.SafetyProjection) error {
+	f.s.EffectApproval.CheckContent = func(context.Context, *v1.SafetyProjection) error {
 		calls++
 		if inTx {
 			t.Error("external content check ran inside the session transaction")
@@ -257,14 +256,14 @@ func TestPrepareRechecksAfterPolicyWait(t *testing.T) {
 					t.Fatal(err)
 				}
 				checks := 0
-				f.s.Policy.Hooks = []policy.RiskHook{prepareRisk(func(policy.DisclosureRequest) policy.DisclosureDecision {
+				f.s.Policy.External = preparePolicy(func(spipolicy.Request) spipolicy.Decision {
 					checks++
 					// 第二次是发送给适配器前的策略检查，第三次复查返回的工件。
 					if checks == phase.at {
 						var err error
 						switch change {
 						case "new_input":
-							err = f.s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", Steered: true}}})
+							err = f.s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", Steered: true}}})
 						case "account_erased":
 							_, err = f.s.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: st.Created.BusinessLine, EndUser: st.Created.EndUser, RequestID: "erase", RequestedAt: f.s.Store.Clock.Now()})
 						case "session_erased":
@@ -274,8 +273,8 @@ func TestPrepareRechecksAfterPolicyWait(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
-					return policy.DisclosureDecision{Decision: policy.Allow}
-				})}
+					return spipolicy.Decision{Allow: true}
+				})
 				_, err = f.s.SubmitProposal(ctx, f.sid, f.proposal, nil)
 				if checks < phase.at || err == nil || len(f.requests) != phase.want {
 					t.Fatalf("checks=%d prepare=%d err=%v", checks, len(f.requests), err)
@@ -326,7 +325,7 @@ func TestProposalAccessCheckedOnCommitAndReplay(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				var result *v2.SubmitProposalResponse
+				var result *v1.SubmitProposalResponse
 				if strings.HasPrefix(variant, "known") {
 					result, _, err = s.SubmitProposalWithState(ctx, known, prop, nil)
 				} else {
@@ -395,15 +394,15 @@ func TestDispatchRechecksAfterDisclosure(t *testing.T) {
 			if phase == "before_send" {
 				at = 2
 			}
-			f.s.Policy.Hooks = []policy.RiskHook{prepareRisk(func(policy.DisclosureRequest) policy.DisclosureDecision {
+			f.s.Policy.External = preparePolicy(func(spipolicy.Request) spipolicy.Decision {
 				checks++
 				if checks == at {
 					if _, err := f.s.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: st.Created.BusinessLine, EndUser: st.Created.EndUser, RequestID: "erase", RequestedAt: f.s.Store.Clock.Now()}); err != nil {
 						t.Fatal(err)
 					}
 				}
-				return policy.DisclosureDecision{Decision: policy.Allow}
-			})}
+				return spipolicy.Decision{Allow: true}
+			})
 			switch phase {
 			case "poll":
 				err = f.s.CheckEffectBeforePoll(ctx, key)
@@ -456,28 +455,28 @@ func TestDispatchReauthorizesBeforeHandoff(t *testing.T) {
 			}
 			original := f.s.Effects
 			sends, checks := 0, 0
-			f.s.Policy.Hooks = []policy.RiskHook{prepareRisk(func(policy.DisclosureRequest) policy.DisclosureDecision {
+			f.s.Policy.External = preparePolicy(func(spipolicy.Request) spipolicy.Decision {
 				checks++
 				if checks == 2 || action == "continuous" && checks > 2 {
 					current, err := f.s.Load(ctx, f.sid)
 					if err != nil {
 						t.Fatal(err)
 					}
-					event := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", Steered: true}}}
+					event := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", Steered: true}}}
 					switch action {
 					case "new_delivery", "new_epoch":
 						f.s.Effects = changedDispatchLedger{Effects: original, epoch: action == "new_epoch"}
-						return policy.DisclosureDecision{Decision: policy.Allow}
+						return spipolicy.Decision{Allow: true}
 					case "cancel":
 						if err := f.s.CancelEffect(ctx, f.sid, key.EffectID); err != nil {
 							t.Fatal(err)
 						}
-						return policy.DisclosureDecision{Decision: policy.Allow}
+						return spipolicy.Decision{Allow: true}
 					case "cancel_context":
 						cancel()
-						return policy.DisclosureDecision{Decision: policy.Allow}
+						return spipolicy.Decision{Allow: true}
 					case "interrupted":
-						event = &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}}
+						event = &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}}
 					}
 					if checks > 20 {
 						t.Fatal("unbounded re-authorization loop")
@@ -487,10 +486,10 @@ func TestDispatchReauthorizesBeforeHandoff(t *testing.T) {
 					}
 				}
 				if checks > 2 && action == "deny" {
-					return policy.DisclosureDecision{Decision: policy.Deny}
+					return spipolicy.Decision{Allow: false}
 				}
-				return policy.DisclosureDecision{Decision: policy.Allow}
-			})}
+				return spipolicy.Decision{Allow: true}
+			})
 			lost := errors.New("lost response")
 			adapter := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd, Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
 				sends++

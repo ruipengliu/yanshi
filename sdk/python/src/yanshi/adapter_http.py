@@ -1,11 +1,11 @@
 """ASGI HTTP v2 server for external Yanshi controlled effect adapters.
 
-Implements Yanshi's ``/v2/adapter/*`` JSON (ProtoJSON) contract:
-- ``POST /v2/adapter/descriptors``
-- ``POST /v2/adapter/prepare``
-- ``POST /v2/adapter/controlled-dispatch`` (verified via ``ProofGuard`` before executing business logic)
-- ``POST /v2/adapter/reconcile``
-- ``POST /v2/adapter/cancel``
+Implements Yanshi's ``/v1/adapter/*`` JSON (ProtoJSON) contract:
+- ``POST /v1/adapter/descriptors``
+- ``POST /v1/adapter/prepare``
+- ``POST /v1/adapter/controlled-dispatch`` (verified via ``ProofGuard`` before executing business logic)
+- ``POST /v1/adapter/reconcile``
+- ``POST /v1/adapter/cancel``
 
 Requests carrying ``application/x-protobuf`` receive ``415 Unsupported Media Type`` so Go's
 ``httpadapter.Client`` automatically negotiates and caches ProtoJSON (``application/json``).
@@ -87,7 +87,7 @@ class AdapterApp:
         if method == "GET" and path == "/readyz":
             await _send_json(send, 200, {"status": "ok"})
             return
-        if method != "POST" or not path.startswith("/v2/adapter/"):
+        if method != "POST" or not path.startswith("/v1/adapter/"):
             await _send_json(send, 404, {"error": "not found"})
             return
         if self._token:
@@ -96,7 +96,7 @@ class AdapterApp:
                 await _send_json(send, 401, {"error": "unauthorized"})
                 return
 
-        endpoint = path[len("/v2/adapter/") :]
+        endpoint = path[len("/v1/adapter/") :]
         ctype = headers.get(b"content-type", b"").decode("latin1").split(";", 1)[0].strip().lower()
         if ctype and ctype != "application/json":
             await _send_json(send, 415, {"error": "application/json required"})

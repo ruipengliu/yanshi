@@ -3,20 +3,20 @@ package eventlog
 import (
 	"context"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // CreationReader 批量读取同一分片的首条事实，按请求顺序一一对应。空日志对应 nil。
 type CreationReader interface {
-	ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, error)
+	ReadCreations(ctx context.Context, ids []string) ([]*v1.Event, error)
 }
 
 // Creations 区分仅预写索引的会话与已提交的会话。缺项、错位和损坏的创建事实都不能静默跳过。
-func Creations(ctx context.Context, log Log, ids []string) ([]*v2.Event, error) {
+func Creations(ctx context.Context, log Log, ids []string) ([]*v1.Event, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	var rows []*v2.Event
+	var rows []*v1.Event
 	if batch, ok := log.(CreationReader); ok {
 		var err error
 		rows, err = batch.ReadCreations(ctx, ids)
@@ -24,7 +24,7 @@ func Creations(ctx context.Context, log Log, ids []string) ([]*v2.Event, error) 
 			return nil, err
 		}
 	} else {
-		rows = make([]*v2.Event, len(ids))
+		rows = make([]*v1.Event, len(ids))
 		for i, sid := range ids {
 			first, err := ReadPage(ctx, log, sid, 0, 1)
 			if err != nil {

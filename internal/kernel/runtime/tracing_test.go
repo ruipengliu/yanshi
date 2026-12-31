@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
@@ -22,7 +22,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -55,16 +54,16 @@ func TestExecutionTracing(t *testing.T) {
 					return
 				}
 				body, _ := io.ReadAll(r.Body)
-				var req v2.DecideRequest
+				var req v1.DecideRequest
 				if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &req); err != nil {
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}
-				raw, err := protojson.Marshal(&v2.Proposal{
+				raw, err := protojson.Marshal(&v1.Proposal{
 					ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
-					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+					Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+					Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				})
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -91,7 +90,7 @@ func TestExecutionTracing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			input := model.TextBlocks("private text")
+			input := rtTextBlocks("private text")
 			res, err := core.Service.SubmitWithID(ctx, sid, "input1", input)
 			if err != nil {
 				t.Fatal(err)

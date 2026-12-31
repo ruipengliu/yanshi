@@ -15,8 +15,6 @@
 //   - Effects & ProposalReceipts persistence and cleanup
 //   - Deletion tombstones blocking dirty writes (EventLogTombstone.tla)
 //   - Outbox visibility, watermark cursor pagination, and epoch rotation (OutboxWatermark.tla)
-//   - Multi-shard slot fencing when ShardFencer is provided (SlotReshardFence.tla)
-//   - Isolated A2A ClaimStore replay protection and TTL pruning
 package storagetest
 
 import (
@@ -31,7 +29,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -64,8 +62,6 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("EffectsAndProposalReceipts", func(t *testing.T) { testEffectsAndProposals(t, factory) })
 	t.Run("DeletionTombstoneBlocksWrites", func(t *testing.T) { testDeletionTombstones(t, factory) })
 	t.Run("OutboxWatermarkAndEpochRotation", func(t *testing.T) { testOutboxAndEpoch(t, factory) })
-	t.Run("ShardSlotFencing", func(t *testing.T) { testShardSlotFencing(t, factory) })
-	t.Run("A2AClaimStoreInvariants", func(t *testing.T) { testClaimStore(t, factory) })
 	t.Run("SessionIndexAndRetention", func(t *testing.T) { testSessionIndex(t, factory) })
 	t.Run("ArtifactMetaAndBlocking", func(t *testing.T) { testArtifactMeta(t, factory) })
 	t.Run("SnapshotCacheMonotonicity", func(t *testing.T) { testSnapshotCache(t, factory) })
@@ -99,18 +95,18 @@ func outboxID(sessionID string, seq uint64, kind string) string {
 	return "out_" + hex.EncodeToString(sum[:])
 }
 
-func sessionCreatedEvent(bl, eu string) *v2.Event {
-	return &v2.Event{
-		Payload: &v2.Event_SessionCreated{
-			SessionCreated: &v2.SessionCreated{BusinessLine: bl, EndUser: eu},
+func sessionCreatedEvent(bl, eu string) *v1.Event {
+	return &v1.Event{
+		Payload: &v1.Event_SessionCreated{
+			SessionCreated: &v1.SessionCreated{BusinessLine: bl, EndUser: eu},
 		},
 	}
 }
 
-func outputEvent(effectID string) *v2.Event {
-	return &v2.Event{
-		Payload: &v2.Event_OutputDelivered{
-			OutputDelivered: &v2.OutputDelivered{EffectId: effectID},
+func outputEvent(effectID string) *v1.Event {
+	return &v1.Event{
+		Payload: &v1.Event_OutputDelivered{
+			OutputDelivered: &v1.OutputDelivered{EffectId: effectID},
 		},
 	}
 }
@@ -460,13 +456,15 @@ func testDeletionTombstones(t *testing.T, factory Factory) {
 	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u_del")); err != nil {
 		t.Fatalf("initial append: %v", err)
 	}
-	if gone, err := core.Deletions.Deleted(ctx, sid); err != nil || gone {
+	if gone, err := storage.Deleted(ctx, core.Deletions, sid); err != nil || gone {
 		t.Fatalf("Deleted before mark = (%v, %v), want (false, nil)", gone, err)
 	}
-	if err := core.Deletions.MarkDeleted(ctx, sid, "bl", "user_request", "req-1"); err != nil {
-		t.Fatalf("MarkDeleted: %v", err)
+	if _, err := core.Deletions.Mark(ctx, &storage.SessionTombstone{
+		SessionID: sid, BusinessLine: "bl", Reason: "user_request", RequestID: "req-1", RequestedAt: h.now(),
+	}); err != nil {
+		t.Fatalf("Mark: %v", err)
 	}
-	if gone, err := core.Deletions.Deleted(ctx, sid); err != nil || !gone {
+	if gone, err := storage.Deleted(ctx, core.Deletions, sid); err != nil || !gone {
 		t.Fatalf("Deleted after mark = (%v, %v), want (true, nil)", gone, err)
 	}
 
@@ -494,10 +492,12 @@ func testDeletionTombstones(t *testing.T, factory Factory) {
 	}
 
 	// EndUser tombstone barrier blocks new sessions for that user.
-	if err := core.Deletions.MarkEndUserDeleted(ctx, "bl", "u_gone", "erasure", "req-eu"); err != nil {
-		t.Fatalf("MarkEndUserDeleted: %v", err)
+	if _, err := core.Deletions.MarkEndUser(ctx, &storage.EndUserTombstone{
+		BusinessLine: "bl", EndUser: "u_gone", RequestID: "req-eu", RequestedAt: h.now(),
+	}); err != nil {
+		t.Fatalf("MarkEndUser: %v", err)
 	}
-	if gone, err := core.Deletions.EndUserDeleted(ctx, "bl", "u_gone"); err != nil || !gone {
+	if gone, err := storage.EndUserDeleted(ctx, core.Deletions, "bl", "u_gone"); err != nil || !gone {
 		t.Fatalf("EndUserDeleted = (%v, %v), want (true, nil)", gone, err)
 	}
 	sid2 := h.sessionID("del_eu")
@@ -527,8 +527,12 @@ func testOutboxAndEpoch(t *testing.T, factory Factory) {
 	if err != nil || len(listed) != 1 || listed[0].EnvelopeID != env.EnvelopeID {
 		t.Fatalf("Outbox.List = (%+v, %v)", listed, err)
 	}
-	page, err := core.Outbox.Read(ctx, "bl", "", []string{"execution_completed"}, 10)
-	if err != nil || len(page.Events) != 1 || page.NextCursor == "" {
+	page, err := core.Outbox.Read(ctx, storage.OutboxRequest{
+		BusinessLine: "bl",
+		Kinds:        []storage.OutboxKind{storage.OutboxExecutionCompleted},
+		Limit:        10,
+	})
+	if err != nil || len(page.Events) != 1 || page.Next == "" {
 		t.Fatalf("Outbox.Read = (%+v, %v)", page, err)
 	}
 
@@ -539,13 +543,20 @@ func testOutboxAndEpoch(t *testing.T, factory Factory) {
 		}
 		t.Fatalf("RotateEpoch: %v", err)
 	}
-	if _, err := core.Outbox.Read(ctx, "bl", page.NextCursor, []string{"execution_completed"}, 10); !errors.Is(err, storage.ErrEpoch) {
+	if _, err := core.Outbox.Read(ctx, storage.OutboxRequest{
+		BusinessLine: "bl",
+		After:        page.Next,
+		Kinds:        []storage.OutboxKind{storage.OutboxExecutionCompleted},
+		Limit:        10,
+	}); !errors.Is(err, storage.ErrEpoch) {
 		t.Fatalf("Read with pre-rotation cursor = %v, want ErrEpoch", err)
 	}
 
 	// DeleteSession clears ordinary envelopes while preserving session_deleted envelopes.
-	if err := core.Deletions.MarkDeleted(ctx, sid, "bl", "cleanup", "req-del"); err != nil {
-		t.Fatalf("MarkDeleted: %v", err)
+	if _, err := core.Deletions.Mark(ctx, &storage.SessionTombstone{
+		SessionID: sid, BusinessLine: "bl", Reason: "cleanup", RequestID: "req-del", RequestedAt: h.now(),
+	}); err != nil {
+		t.Fatalf("Mark: %v", err)
 	}
 	if err := core.Outbox.DeleteSession(ctx, sid); err != nil {
 		t.Fatalf("Outbox.DeleteSession: %v", err)
@@ -558,79 +569,5 @@ func testOutboxAndEpoch(t *testing.T, factory Factory) {
 		if e.Kind != "session_deleted" {
 			t.Fatalf("ordinary envelope %q survived DeleteSession", e.Kind)
 		}
-	}
-}
-
-func testShardSlotFencing(t *testing.T, factory Factory) {
-	h, core := openHarness(t, factory)
-	if core.ShardFence == nil {
-		t.Skip("backend does not expose ShardFencer (unsharded)")
-	}
-	ctx := t.Context()
-	sid := h.sessionID("fence")
-	slot := core.ShardFence.SlotForSession(sid)
-	scope := storage.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u1"}
-
-	if err := core.ShardFence.FenceSlot(ctx, slot); err != nil {
-		t.Fatalf("FenceSlot(%d): %v", slot, err)
-	}
-	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u1")); !errors.Is(err, storage.ErrSlotFenced) {
-		t.Fatalf("Append on fenced slot = %v, want ErrSlotFenced", err)
-	}
-	if err := core.ShardFence.UnfenceSlot(ctx, slot); err != nil {
-		t.Fatalf("UnfenceSlot(%d): %v", slot, err)
-	}
-	if head, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u1")); err != nil || head != 1 {
-		t.Fatalf("Append after UnfenceSlot = (%d, %v), want (1, nil)", head, err)
-	}
-}
-
-func testClaimStore(t *testing.T, factory Factory) {
-	h, core := openHarness(t, factory)
-	if core.Claims == nil {
-		t.Skip("backend does not expose A2A ClaimStore")
-	}
-	ctx := t.Context()
-	now := h.now()
-	exp := now.Add(time.Hour)
-	c := storage.Claim{JTI: "jti-1", EffectID: "eff-1", ExpiresAt: exp}
-
-	got, dup, err := core.Claims.Claim(ctx, c)
-	if err != nil || dup || got.JTI != "jti-1" {
-		t.Fatalf("1st Claim = (%+v, %v, %v)", got, dup, err)
-	}
-	// Idempotent duplicate claim.
-	got, dup, err = core.Claims.Claim(ctx, c)
-	if err != nil || !dup || got.JTI != "jti-1" {
-		t.Fatalf("duplicate Claim = (%+v, %v, %v)", got, dup, err)
-	}
-	// Replay conflicts: same JTI different effect, or same effect different JTI.
-	if _, _, err := core.Claims.Claim(ctx, storage.Claim{JTI: "jti-1", EffectID: "eff-2", ExpiresAt: exp}); !errors.Is(err, storage.ErrReplayConflict) {
-		t.Fatalf("conflicting effect Claim = %v, want ErrReplayConflict", err)
-	}
-	if _, _, err := core.Claims.Claim(ctx, storage.Claim{JTI: "jti-2", EffectID: "eff-1", ExpiresAt: exp}); !errors.Is(err, storage.ErrReplayConflict) {
-		t.Fatalf("conflicting JTI Claim = %v, want ErrReplayConflict", err)
-	}
-	// BindTask single-bind invariant.
-	if err := core.Claims.BindTask(ctx, "eff-1", "task-A", now); err != nil {
-		t.Fatalf("BindTask: %v", err)
-	}
-	if err := core.Claims.BindTask(ctx, "eff-1", "task-A", now); err != nil {
-		t.Fatalf("idempotent BindTask: %v", err)
-	}
-	if err := core.Claims.BindTask(ctx, "eff-1", "task-B", now); !errors.Is(err, storage.ErrReplayConflict) {
-		t.Fatalf("conflicting BindTask = %v, want ErrReplayConflict", err)
-	}
-	loaded, err := core.Claims.Get(ctx, "eff-1", now)
-	if err != nil || loaded.RemoteTaskID != "task-A" {
-		t.Fatalf("Get = (%+v, %v)", loaded, err)
-	}
-	// Expiry and pruning.
-	afterExp := exp.Add(time.Second)
-	if _, err := core.Claims.Get(ctx, "eff-1", afterExp); !errors.Is(err, storage.ErrClaimMissing) {
-		t.Fatalf("Get expired = %v, want ErrClaimMissing", err)
-	}
-	if err := core.Claims.Prune(ctx, afterExp); err != nil {
-		t.Fatalf("Prune: %v", err)
 	}
 }

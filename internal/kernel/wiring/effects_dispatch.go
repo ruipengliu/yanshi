@@ -11,20 +11,17 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -34,7 +31,7 @@ func (k *Kernel) DispatchPendingEffect(ctx context.Context, st *session.State, e
 }
 
 // DispatchPendingEffectWithEvents 与 DispatchPendingEffect 相同，并在内置输出直接提交时返回已提交事件，避免 Worker 二次读日志。
-func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v2.Event, error) {
+func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v1.Event, error) {
 	if k == nil || k.Stores.Effects == nil || k.Service == nil || k.Store == nil || st == nil {
 		return false, nil, nil
 	}
@@ -94,7 +91,7 @@ func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *sessio
 	return false, nil, nil
 }
 
-func (k *Kernel) dispatchReadyEffectWithEvents(ctx context.Context, st *session.State, row effect.Effect) (bool, []*v2.Event, error) {
+func (k *Kernel) dispatchReadyEffectWithEvents(ctx context.Context, st *session.State, row effect.Effect) (bool, []*v1.Event, error) {
 	if row.ApprovalProofID != "" {
 		if err := row.CheckApprovalLifetime(st.Created.GetBusinessLine(), k.Service.KernelKeys, k.now()); err != nil {
 			return true, nil, err
@@ -120,11 +117,7 @@ func (k *Kernel) dispatchReadyEffectWithEvents(ctx context.Context, st *session.
 }
 
 func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.AdapterClient, sent effect.Effect) (evidence *effect.Evidence, err error) {
-	kind := "custom"
-	if sent.AdapterID == effect.ThirdPartyA2AAdapterID {
-		kind = "a2a"
-	}
-	defer func() { recordDispatch(kind, err) }()
+	defer func() { recordDispatch("custom", err) }()
 	if k.Authority.AdapterCatalog == nil {
 		return nil, service.ErrExecutionConfiguration
 	}
@@ -145,7 +138,7 @@ func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.Ad
 	return cc.DispatchControlled(callCtx, sent, d)
 }
 
-func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v2.Event, error) {
+func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v1.Event, error) {
 	if err := k.checkChildDelegationLimits(ctx, st, row.EffectID); err != nil {
 		return nil, err
 	}
@@ -190,13 +183,13 @@ func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.S
 					Outcome:           effect.FailedConfirmed,
 				}, nil
 			}
-			inv := &v2.Invoke{
-				SessionId:     st.SessionID,
-				ExecId:        row.ExecID,
-				CallId:        sent.EffectID,
-				Capability:    targetID,
-				ArgumentsJson: string(argsBytes),
-				Deadline:      timestamppb.New(sent.ReconcileUntil),
+			inv := &v1.DispatchInvoke{
+				SessionId:  st.SessionID,
+				ExecId:     row.ExecID,
+				CallId:     sent.EffectID,
+				Capability: targetID,
+				ParamsJson: argsBytes,
+				Deadline:   timestamppb.New(sent.ReconcileUntil),
 			}
 			if err := k.Delegator.Dispatch(callCtx, delegation.NodeID(childID), inv); err != nil {
 				return nil, err
@@ -206,7 +199,7 @@ func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.S
 	}, service.ApprovalProofFromEffect(row))
 }
 
-func (k *Kernel) dispatchCatalogCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v2.Event, error) {
+func (k *Kernel) dispatchCatalogCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v1.Event, error) {
 	tool, ok, err := k.findCatalogTool(ctx, st, row.CapabilityID, row.CapabilityVersion, row.Recipient)
 	if err != nil {
 		return nil, err
@@ -239,53 +232,24 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 	}
 	var res capability.Result
 	var execErr error
-	mcp := capname.IsMCP(tool.Spec.Name)
-	ci, controlled := tool.Local.(capability.ControlledInvoker)
-	security := k.opts.Security
-	keys := security.KernelKeys
-	enabled := mcp && keys != nil && keys.HasExecutionKeys()
-	if mcp {
-		defer func() { recordDispatch("mcp", err) }()
-	}
-	if enabled && controlled {
-		d, err := k.Service.BuildControlledDispatch(callCtx, sent.Key, service.ControlledDispatchOptions{Audience: sent.AdapterID})
-		if err != nil {
-			return nil, err
-		}
-		if sent.DispatchEpoch < 0 || sent.DeliveryNo < 0 || d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
-			return nil, effect.ErrTransition
-		}
-		res, execErr = ci.InvokeControlled(callCtx, d)
+	if ri, ok := tool.Local.(capability.ResultInvoker); ok {
+		res, execErr = ri.InvokeResult(callCtx, inv)
 	} else {
-		if mcp {
-			// 有签发能力或开启强制受控时拒绝直调降级；仅未启用密钥的非生产环境允许只读直调。
-			if enabled || security.RequireControlledDispatch || !tool.Spec.ReadOnly || sent.ApprovalProofID != "" || tool.RequiresApproval() {
-				return nil, service.ErrExecutionConfiguration
-			}
-		}
-		if ri, ok := tool.Local.(capability.ResultInvoker); ok {
-			res, execErr = ri.InvokeResult(callCtx, inv)
-		} else {
-			res.Content, execErr = tool.Local.Invoke(callCtx, inv)
-		}
+		res.Content, execErr = tool.Local.Invoke(callCtx, inv)
 	}
 	if errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
 		return nil, execErr
 	}
-	if execErr != nil && mcp && !capability.IsToolError(execErr) && (!tool.Spec.ReadOnly || isControlledAuthError(execErr)) {
-		return nil, execErr
-	}
-	untrusted := mcp
 	outcome := effect.Succeeded
 	isErr := false
 	if execErr != nil {
 		outcome = effect.FailedConfirmed
 		isErr = true
 		if len(res.Content) == 0 {
-			res.Content = model.TextBlocks(execErr.Error())
+			res.Content = []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: execErr.Error()}}}}
 		}
 	}
-	ref, sha, mediaType, artErr := k.Service.StoreEffectResultArtifact(context.WithoutCancel(callCtx), sent.SessionID, sent.EffectID, sent.DeliveryNo, &v2.EffectResultBody{
+	ref, sha, mediaType, artErr := k.Service.StoreEffectResultArtifact(context.WithoutCancel(callCtx), sent.SessionID, sent.EffectID, sent.DeliveryNo, &v1.EffectResultBody{
 		Content: res.Content,
 		IsError: isErr,
 	})
@@ -303,7 +267,6 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		EvidenceRef:       ref,
 		EvidenceSHA256:    sha,
 		EvidenceMediaType: mediaType,
-		Untrusted:         untrusted,
 	}, nil
 }
 
@@ -350,11 +313,10 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 			}
 			return k.Service.AuthorizeEffectDispatch(ctx, e)
 		},
-		ReconcileBudgets: k.Service.ReconcileBudgets,
-		RecordEvidence:   k.Service.RecordEffectEvidence,
-		FinishUnknown:    k.Service.FinishUnknownEffect,
-		SessionStatus:    k.Service.EffectSessionStatus,
-		OnOutcome:        func(context.Context, effect.Effect, bool) {},
+		RecordEvidence: k.Service.RecordEffectEvidence,
+		FinishUnknown:  k.Service.FinishUnknownEffect,
+		SessionStatus:  k.Service.EffectSessionStatus,
+		OnOutcome:      func(context.Context, effect.Effect, bool) {},
 	}
 }
 
@@ -411,23 +373,6 @@ func (k *Kernel) RunReconciler(ctx context.Context, interval time.Duration, batc
 		case <-ticker.C:
 		}
 	}
-}
-
-type budgetReconcileEffects struct {
-	effect.Effects
-	holdUnknown func(context.Context, effect.Key) error
-}
-
-func (x budgetReconcileEffects) FinishReconcile(ctx context.Context, key effect.Key, claim int64, next time.Time) (effect.Effect, error) {
-	row, err := x.Effects.FinishReconcile(ctx, key, claim, next)
-	if err != nil || row.OutcomeKnowledge != effect.Unknown {
-		return row, err
-	}
-	err = x.holdUnknown(context.WithoutCancel(ctx), key)
-	if errors.Is(err, service.ErrNotFound) || errors.Is(err, session.ErrGone) || errors.Is(err, usage.ErrBudgetDeleted) {
-		err = errors.Join(effect.ErrDeleted, err)
-	}
-	return row, err
 }
 
 type disclosureEffects struct {

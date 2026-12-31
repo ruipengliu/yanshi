@@ -7,14 +7,14 @@ import (
 	"io"
 	"slices"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 type disclosureBinding struct {
 	Exit                 policy.ExitKind
-	Kind                 v2.EffectKind
+	Kind                 v1.EffectKind
 	Taint                policy.TaintContext
 	ArtifactRefs         []string
 	RequiresApproval     bool
@@ -119,7 +119,7 @@ func decodeDisclosure(st *session.State, id string, data []byte) (*disclosureBin
 		return nil, policy.ErrDenied
 	}
 	b := &record.Binding
-	if b.SessionSeq == 0 || b.SessionSeq > st.Seq || !policy.ValidConsentOrigins(b.Taint.Labels, b.Taint.ConsentOrigins) {
+	if b.SessionSeq == 0 || b.SessionSeq > st.Seq {
 		return nil, policy.ErrDenied
 	}
 	var ids []string

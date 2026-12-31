@@ -16,7 +16,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
@@ -50,7 +50,7 @@ func newTestDeciderServer(t *testing.T) (*httptest.Server, *blockingDecider) {
 	mux := http.NewServeMux()
 	mux.Handle("POST /negotiate", profile.HTTPHandler())
 	mux.HandleFunc("POST /echo/decide", func(w http.ResponseWriter, r *http.Request) {
-		var req v2.DecideRequest
+		var req v1.DecideRequest
 		raw, _ := io.ReadAll(r.Body)
 		if err := protojson.Unmarshal(raw, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -69,23 +69,23 @@ func newTestDeciderServer(t *testing.T) (*httptest.Server, *blockingDecider) {
 		reply := "echo: " + text
 		params := []byte(`{"text":` + mustJSONString(reply) + `}`)
 		digest, _ := jcs.ParamsSHA256(params)
-		prop := &v2.Proposal{
+		prop := &v1.Proposal{
 			ExecId:           req.GetExecId(),
 			ExecEpoch:        req.GetExecEpoch(),
 			ProposalId:       "prop_" + req.GetExecId(),
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
-			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
-			Intents: []*v2.EffectIntent{{
+			Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			Intents: []*v1.EffectIntent{{
 				IntentId:          "out_" + req.GetExecId(),
-				Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+				Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 				CapabilityId:      "output",
 				CapabilityVersion: "v1",
 				Recipient:         "end_user",
 				Resource:          "output://end_user/out_1",
 				ParamsJson:        params,
-				SafetyProjection: &v2.SafetyProjection{
+				SafetyProjection: &v1.SafetyProjection{
 					Recipient:     "end_user",
 					PayloadSha256: digest,
 					Texts:         []string{reply},
@@ -167,7 +167,6 @@ func setup(t *testing.T) (*httptest.Server, *blockingDecider) {
 	srv := httptest.NewServer((&httpapi.Server{
 		Service:   k.Service,
 		Targets:   targets,
-		Grants:    k.Grants,
 		Live:      bus,
 		Artifacts: k.Artifacts,
 	}).Handler())
@@ -193,7 +192,7 @@ func createSession(t *testing.T, srv *httptest.Server, targetID string) string {
 	var res struct {
 		SessionID string `json:"session_id"`
 	}
-	if code := post(t, srv.URL+"/v2/sessions", map[string]string{"business_line": "bl", "end_user": "u", "target_id": targetID}, &res); code != http.StatusCreated {
+	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"business_line": "bl", "end_user": "u", "target_id": targetID}, &res); code != http.StatusCreated {
 		t.Fatalf("create: %d", code)
 	}
 	return res.SessionID
@@ -202,10 +201,10 @@ func createSession(t *testing.T, srv *httptest.Server, targetID string) string {
 type sseItem struct {
 	kind      string
 	id        string
-	event     *v2.Event
+	event     *v1.Event
 	delta     string
 	live      live.Delta
-	cancelled *v2.StreamCancelled
+	cancelled *v1.StreamCancelled
 }
 
 // readSSE 读取流直到 stop 返回 true。
@@ -236,12 +235,12 @@ func readSSE(t *testing.T, url string, header http.Header, stop func(sseItem) bo
 			data := []byte(strings.TrimPrefix(line, "data: "))
 			switch cur.kind {
 			case "event":
-				cur.event = &v2.Event{}
+				cur.event = &v1.Event{}
 				if err := protojson.Unmarshal(data, cur.event); err != nil {
 					t.Fatal(err)
 				}
 			case "stream_cancelled":
-				cur.cancelled = &v2.StreamCancelled{}
+				cur.cancelled = &v1.StreamCancelled{}
 				if err := protojson.Unmarshal(data, cur.cancelled); err != nil {
 					t.Fatal(err)
 				}
@@ -272,10 +271,10 @@ func TestExecutionStreamsAndCompletes(t *testing.T) {
 		ExecID  string `json:"exec_id"`
 		Steered bool   `json:"steered"`
 	}
-	if code := post(t, srv.URL+"/v2/sessions/"+sid+"/inputs", map[string]string{"text": "你好"}, &sub); code != http.StatusAccepted || sub.Steered || sub.ExecID == "" {
+	if code := post(t, srv.URL+"/v1/sessions/"+sid+"/inputs", map[string]string{"text": "你好"}, &sub); code != http.StatusAccepted || sub.Steered || sub.ExecID == "" {
 		t.Fatalf("submit: %d %+v", code, sub)
 	}
-	items := readSSE(t, srv.URL+"/v2/sessions/"+sid+"/stream", nil, func(i sseItem) bool {
+	items := readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", nil, func(i sseItem) bool {
 		return i.event.GetOutputDelivered() != nil
 	})
 	var deliveredParams string
@@ -288,7 +287,7 @@ func TestExecutionStreamsAndCompletes(t *testing.T) {
 		t.Fatalf("output delivered = %q", deliveredParams)
 	}
 
-	resumed := readSSE(t, srv.URL+"/v2/sessions/"+sid+"/stream", http.Header{"Last-Event-ID": {"2"}}, func(i sseItem) bool {
+	resumed := readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", http.Header{"Last-Event-ID": {"2"}}, func(i sseItem) bool {
 		return i.event.GetOutputDelivered() != nil
 	})
 	if first := resumed[0]; first.event.GetSeq() != 3 {
@@ -302,16 +301,16 @@ func TestInterruptCancelsInFlightDeciderCall(t *testing.T) {
 	var sub struct {
 		ExecID string `json:"exec_id"`
 	}
-	post(t, srv.URL+"/v2/sessions/"+sid+"/inputs", map[string]string{"text": "hi"}, &sub)
+	post(t, srv.URL+"/v1/sessions/"+sid+"/inputs", map[string]string{"text": "hi"}, &sub)
 
 	var first live.Delta
-	readSSE(t, srv.URL+"/v2/sessions/"+sid+"/stream", nil, func(i sseItem) bool {
+	readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", nil, func(i sseItem) bool {
 		if i.delta == "thinking" && first.Generation == 0 {
 			first = i.live
 			if i.id != "" || first.Generation == 0 || first.ChunkSeq == 0 || first.StreamID != sub.ExecID {
 				t.Fatalf("SSE 增量 = %+v，id = %q", first, i.id)
 			}
-			if code := post(t, srv.URL+"/v2/sessions/"+sid+"/executions/"+sub.ExecID+"/interrupt", struct{}{}, nil); code != http.StatusNoContent {
+			if code := post(t, srv.URL+"/v1/sessions/"+sid+"/executions/"+sub.ExecID+"/interrupt", struct{}{}, nil); code != http.StatusNoContent {
 				t.Fatalf("interrupt: %d", code)
 			}
 		}
@@ -335,7 +334,7 @@ func TestInterruptCancelsInFlightDeciderCall(t *testing.T) {
 			Status string `json:"status"`
 		} `json:"executions"`
 	}
-	resp, err := http.Get(srv.URL + "/v2/sessions/" + sid)
+	resp, err := http.Get(srv.URL + "/v1/sessions/" + sid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,10 +347,10 @@ func TestInterruptCancelsInFlightDeciderCall(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	srv, _ := setup(t)
-	if code := post(t, srv.URL+"/v2/sessions", map[string]string{"business_line": "bl", "end_user": "u", "target_id": "nope"}, nil); code != http.StatusBadRequest {
+	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"business_line": "bl", "end_user": "u", "target_id": "nope"}, nil); code != http.StatusBadRequest {
 		t.Fatalf("unknown target: %d", code)
 	}
-	if code := post(t, srv.URL+"/v2/sessions/missing/inputs", map[string]string{"text": "x"}, nil); code != http.StatusNotFound {
+	if code := post(t, srv.URL+"/v1/sessions/missing/inputs", map[string]string{"text": "x"}, nil); code != http.StatusNotFound {
 		t.Fatalf("missing session: %d", code)
 	}
 }
@@ -360,7 +359,7 @@ func TestArtifacts(t *testing.T) {
 	srv, _ := setup(t)
 	sid := createSession(t, srv, "echo")
 	data := []byte("周一例会纪要")
-	resp, err := http.Post(srv.URL+"/v2/sessions/"+sid+"/artifacts?name=notes.txt", "application/octet-stream", bytes.NewReader(data))
+	resp, err := http.Post(srv.URL+"/v1/sessions/"+sid+"/artifacts?name=notes.txt", "application/octet-stream", bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +374,7 @@ func TestArtifacts(t *testing.T) {
 		t.Fatalf("upload: %d %+v", resp.StatusCode, m)
 	}
 
-	resp, err = http.Get(srv.URL + "/v2/artifacts/" + m.ID)
+	resp, err = http.Get(srv.URL + "/v1/artifacts/" + m.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +387,7 @@ func TestArtifacts(t *testing.T) {
 	var list struct {
 		Artifacts []struct{ ID string } `json:"artifacts"`
 	}
-	r2, _ := http.Get(srv.URL + "/v2/sessions/" + sid + "/artifacts")
+	r2, _ := http.Get(srv.URL + "/v1/sessions/" + sid + "/artifacts")
 	_ = json.NewDecoder(r2.Body).Decode(&list)
 	r2.Body.Close()
 	if len(list.Artifacts) != 1 || list.Artifacts[0].ID != m.ID {
@@ -396,11 +395,11 @@ func TestArtifacts(t *testing.T) {
 	}
 
 	for path, want := range map[string]int{
-		"/v2/artifacts/art_missing":       404,
-		"/v2/artifacts/art_missing/meta":  404,
-		"/v2/artifacts/art_v9_000_x/meta": 404,
-		"/v2/sessions/ses_legacy":         404,
-		"/v2/sessions/ses_v1_100_000_x":   404,
+		"/v1/artifacts/art_missing":       404,
+		"/v1/artifacts/art_missing/meta":  404,
+		"/v1/artifacts/art_v9_000_x/meta": 404,
+		"/v1/sessions/ses_legacy":         404,
+		"/v1/sessions/ses_v1_100_000_x":   404,
 	} {
 		r, _ := http.Get(srv.URL + path)
 		r.Body.Close()
@@ -408,12 +407,12 @@ func TestArtifacts(t *testing.T) {
 			t.Fatalf("%s: %d", path, r.StatusCode)
 		}
 	}
-	r3, _ := http.Post(srv.URL+"/v2/sessions/"+sid+"/artifacts?name=big", "", bytes.NewReader(make([]byte, 2<<20)))
+	r3, _ := http.Post(srv.URL+"/v1/sessions/"+sid+"/artifacts?name=big", "", bytes.NewReader(make([]byte, 2<<20)))
 	r3.Body.Close()
 	if r3.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversize upload: %d", r3.StatusCode)
 	}
-	r4, _ := http.Post(srv.URL+"/v2/sessions/missing/artifacts?name=x", "", strings.NewReader("x"))
+	r4, _ := http.Post(srv.URL+"/v1/sessions/missing/artifacts?name=x", "", strings.NewReader("x"))
 	r4.Body.Close()
 	if r4.StatusCode != http.StatusNotFound {
 		t.Fatalf("upload to missing session: %d", r4.StatusCode)

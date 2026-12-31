@@ -15,7 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -53,22 +53,22 @@ func TestSSEInteractionViewUsesCommittedEvents(t *testing.T) {
 	executionMust(t, svc.Close(ctx, sid, "user", "done"))
 	log, err := stores.Log.Read(ctx, sid, after, 0)
 	executionMust(t, err)
-	var want []*v2.Event
+	var want []*v1.Event
 	for _, e := range log {
-		view := &v2.Event{Id: e.GetId(), Seq: e.GetSeq(), SessionId: sid, Time: e.GetTime()}
+		view := &v1.Event{Id: e.GetId(), Seq: e.GetSeq(), SessionId: sid, Time: e.GetTime()}
 		switch {
 		case e.GetInteractionOpened() != nil:
 			if e.GetInteractionOpened().GetPayloadRef() != ref || e.GetEnvelope() == nil {
 				t.Fatal("missing private fields on committed open")
 			}
-			view.Payload = &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
+			view.Payload = &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 				InteractionId: interactionID, Version: 1, Deadline: timestamppb.New(deadline),
 			}}
 		case e.GetInteractionResponded() != nil:
 			if e.GetInteractionResponded().GetResponseRef() != ref || e.GetInteractionResponded().GetResponseSha256() == "" {
 				t.Fatal("missing private fields on committed response")
 			}
-			view.Payload = &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{
+			view.Payload = &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
 				InteractionId: interactionID, Version: 1,
 			}}
 		default:
@@ -96,7 +96,7 @@ func TestSSEInteractionViewUsesCommittedEvents(t *testing.T) {
 	for _, tc := range []struct {
 		name, query, token string
 		status             int
-		want               []*v2.Event
+		want               []*v1.Event
 	}{
 		{"default", "", owner, http.StatusOK, nil},
 		{"interactions.v1", "?event_view=interactions.v1", owner, http.StatusOK, want},
@@ -106,7 +106,7 @@ func TestSSEInteractionViewUsesCommittedEvents(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v2/sessions/"+sid+"/stream"+tc.query, nil)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/sessions/"+sid+"/stream"+tc.query, nil)
 			executionMust(t, err)
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			req.Header.Set("Last-Event-ID", strconv.FormatUint(after, 10))
@@ -132,9 +132,9 @@ func TestSSEInteractionViewUsesCommittedEvents(t *testing.T) {
 	}
 }
 
-func scanInteractionSSE(t *testing.T, resp *http.Response) []*v2.Event {
+func scanInteractionSSE(t *testing.T, resp *http.Response) []*v1.Event {
 	t.Helper()
-	var got []*v2.Event
+	var got []*v1.Event
 	var id string
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
@@ -145,7 +145,7 @@ func scanInteractionSSE(t *testing.T, resp *http.Response) []*v2.Event {
 		if !ok {
 			continue
 		}
-		e := &v2.Event{}
+		e := &v1.Event{}
 		executionMust(t, protojson.Unmarshal([]byte(raw), e))
 		if id != fmt.Sprint(e.GetSeq()) {
 			t.Fatalf("SSE cursor %q differs from event seq %d", id, e.GetSeq())

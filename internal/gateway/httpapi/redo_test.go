@@ -9,21 +9,19 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func httpRedoFixture(t *testing.T) (*authzEnv, string, string) {
 	t.Helper()
 	e := newAuthzFixture(t)
 	s := e.api.Service
-	s.Quotas = nil
 	sid, err := s.Create(t.Context(), service.CreateRequest{BusinessLine: "demo", EndUser: "u1", TargetID: "echo"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.Submit(t.Context(), sid, model.TextBlocks("问题"))
+	res, err := s.Submit(t.Context(), sid, testTextBlocks("问题"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,8 +30,8 @@ func httpRedoFixture(t *testing.T) (*authzEnv, string, string) {
 		t.Fatal(err)
 	}
 	if err := s.Store.Commit(t.Context(), st,
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: res.ExecID, BizVersion: "1", ExecEpoch: 1, WorkerId: "w"}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{ExecId: res.ExecID, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: res.ExecID, BizVersion: "1", ExecEpoch: 1, WorkerId: "w"}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: res.ExecID, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +53,7 @@ func TestHTTPRedoValidationAndConflict(t *testing.T) {
 	e, sid, execID := httpRedoFixture(t)
 	handler := e.api.Handler()
 	token := e.token(t, "demo/u1", time.Hour)
-	path := "/v2/sessions/" + sid + "/inputs"
+	path := "/v1/sessions/" + sid + "/inputs"
 	for _, body := range []string{
 		`{"redo":true}`,
 		`{"redo":true,"expected_exec_id":""}`,
@@ -110,7 +108,7 @@ func TestHTTPRedoAuthorization(t *testing.T) {
 	} {
 		t.Run(principal, func(t *testing.T) {
 			e, sid, execID := httpRedoFixture(t)
-			code, body := postRedo(t, e.api.Handler(), "/v2/sessions/"+sid+"/inputs", e.token(t, principal, time.Hour),
+			code, body := postRedo(t, e.api.Handler(), "/v1/sessions/"+sid+"/inputs", e.token(t, principal, time.Hour),
 				fmt.Sprintf(`{"redo":true,"input_id":"redo","expected_exec_id":%q}`, execID))
 			if code != want {
 				t.Fatalf("got %d %s, want %d", code, body, want)

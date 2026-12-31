@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
@@ -17,39 +17,28 @@ import (
 // TestSnapshotCoversEveryField 用反射守护 State 及嵌套结构体的每个持久化字段都被 Snapshot/FromSnapshot 完整覆盖。
 func TestSnapshotCoversEveryField(t *testing.T) {
 	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
-	toolEv := &v2.Event{
-		Id:        "ev-tool-1",
+	inputEv := &v1.Event{
+		Id:        "ev-input-1",
 		SessionId: "s",
 		Seq:       6,
-		Payload: &v2.Event_StreamToolRequested{StreamToolRequested: &v2.StreamToolRequested{
-			StreamId:           "st-1",
-			Generation:         1,
-			ProviderToolCallId: "ptc-1",
-			ToolName:           "lookup",
-			Params:             []byte(`{"k":"v"}`),
-			Provenance:         v2.Provenance_PROVENANCE_MODEL_RELAY,
-		}},
+		Payload:   &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec-1", InputId: "in-1", Input: textBlocks("hi")}},
 	}
 	st := &State{
 		SessionID:           "s",
 		Seq:                 10,
-		Created:             &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "t1", Version: "v1"}},
-		CreatedEnvelope:     &v2.EventEnvelope{DataLabels: []string{"origin:bl:bl"}},
-		compactedDisclosure: &v2.EventEnvelope{DataLabels: []string{"origin:bl:ext"}},
-		Target:              &v2.TargetRef{TargetId: "t1", Version: "v2"},
+		Created:             &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "t1", Version: "v1"}},
+		CreatedEnvelope:     &v1.EventEnvelope{DataLabels: []string{"origin:bl:bl"}},
+		compactedDisclosure: &v1.EventEnvelope{DataLabels: []string{"origin:bl:ext"}},
+		Target:              &v1.TargetRef{TargetId: "t1", Version: "v2"},
 		SupersededExecs:     map[string]bool{"old-exec": true},
-		ContextFacts:        []*v2.Event{toolEv},
-		streamToolRequests:  map[streamToolRequestKey]struct{}{{streamID: "st-1", generation: 1, providerToolCallID: "ptc-1"}: {}},
-		pendingCallTools:    map[string]*v2.Event{"ev-tool-1": toolEv},
-		Closed:              &v2.SessionClosed{By: "user", Reason: "done"},
+		ContextFacts:        []*v1.Event{inputEv},
+		Closed:              &v1.SessionClosed{By: "user", Reason: "done"},
 		Inputs:              []InputRef{{ID: "in-1", ExecID: "exec-1", Steered: true}},
-		ActiveCall:          &ActiveCall{ID: "call-1", DeviceID: "dev-1", StartedAt: now, streamID: "st-1"},
 		DelegatedExecID:     "exec-1",
 		Schedules: map[string]*Schedule{
 			"sched-1": {
-				Created:  &v2.ScheduleCreated{ScheduleId: "sched-1"},
-				Envelope: &v2.EventEnvelope{ExecId: "exec-1"},
-				Last:     now,
+				Created:  &v1.ScheduleCreated{ScheduleId: "sched-1"},
+				Envelope: &v1.EventEnvelope{ExecId: "exec-1"},
 				NextDue:  now.Add(time.Hour),
 			},
 		},
@@ -67,25 +56,24 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 			BizStateVersion:  "b1",
 			Active:           true,
 			Status:           ExecutionWaiting,
-			ControlKind:      v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
+			ControlKind:      v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
 			WaitEffectIDs:    []string{"eff-1"},
 			EffectIDs:        []string{"eff-1"},
 			ResumeAt:         now.Add(time.Minute),
 			FailureCode:      "none",
-			CallBudget:       &v2.ExecutionCallBudget{Version: 1, Limit: proto.Int64(10)},
+			CallBudget:       &v1.ExecutionCallBudget{Version: 1, Limit: proto.Int64(10)},
 			RequestedAt:      now,
-			LiveEndpoint:     "http://127.0.0.1:7070",
 			SuspendReason:    "wait",
 			SuspendedUntil:   now.Add(2 * time.Minute),
 			Resume:           true,
-		}, Execution{ExecID: "finished", RootExecID: "finished", Status: ExecutionDone, FirstResultSeq: 7}),
+		}, Execution{ExecID: "finished", RootExecID: "finished", Status: ExecutionDone}),
 		EffectStates: NewEffectIndex(map[string]EffectTrack{
 			"eff-1": {
 				Dispatched: true, disclosure: []byte(`{"ok":true}`),
-				Approval:          &v2.ApprovalRequested{ExecId: "exec-1", EffectId: "eff-1", Deadline: timestamppb.New(now.Add(time.Minute))},
-				Decision:          &v2.ApprovalDecided{ExecId: "exec-1", EffectId: "eff-1", Approved: true, By: "u"},
-				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
-				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
+				Approval:          &v1.ApprovalRequested{ExecId: "exec-1", EffectId: "eff-1", Deadline: timestamppb.New(now.Add(time.Minute))},
+				Decision:          &v1.ApprovalDecided{ExecId: "exec-1", EffectId: "eff-1", Approved: true, By: "u"},
+				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 				OutcomeSeq:        7,
 			},
 		}),
@@ -111,13 +99,6 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 			// WorkerID 属于运行期非持久化字段。
 			continue
 		}
-		// 等待中的执行没有完成序号，用独立的已完成执行验证该字段。
-		if name == "FirstResultSeq" {
-			if st.Executions.Get("finished").FirstResultSeq != 7 {
-				t.Fatal("missing first result sequence in completed fixture")
-			}
-			continue
-		}
 		if ev.Field(i).IsZero() {
 			t.Fatalf("Execution.%s is zero in fixture; add it to TestSnapshotCoversEveryField and Snapshot/FromSnapshot", name)
 		}
@@ -131,7 +112,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoded := &v2.SessionSnapshot{}
+	decoded := &v1.SessionSnapshot{}
 	if err := proto.Unmarshal(raw, decoded); err != nil {
 		t.Fatal(err)
 	}
@@ -142,66 +123,11 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 	if !Equal(st, got) {
 		t.Fatal("FromSnapshot diverged from original State")
 	}
-	if got.Executions.Get("finished").FirstResultSeq != 7 {
-		t.Fatal("first result sequence lost during snapshot round trip")
-	}
 	if got.Active() != got.Executions.Get("exec-1") || len(got.Executions.active) != 1 {
 		t.Fatal("active index not rebuilt")
 	}
 	if !got.Executions.Get("exec-1").Resume {
 		t.Fatal("Execution.Resume was not preserved across snapshot round-trip")
-	}
-}
-
-// TestSnapshotPendingCallToolsKeyMatchesReduce 验证快照恢复后的 pendingCallTools 键与 Reduce 完全一致，
-// 且随后追加 StreamToolSettled 不会被拒绝。
-func TestSnapshotPendingCallToolsKeyMatchesReduce(t *testing.T) {
-	t0 := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
-	events := build(
-		created(),
-		&v2.Event{Id: "st1", Time: timestamppb.New(t0), Payload: &v2.Event_CallStarted{CallStarted: &v2.CallStarted{CallId: "c1", DeviceId: "d1"}}},
-		&v2.Event{Id: "evt_req_1", Time: timestamppb.New(t0), Payload: &v2.Event_StreamToolRequested{StreamToolRequested: &v2.StreamToolRequested{
-			StreamId:           "st1",
-			Generation:         1,
-			ProviderToolCallId: "provider_call_99",
-			ToolName:           "weather",
-			Params:             []byte(`{"city":"SG"}`),
-			Provenance:         v2.Provenance_PROVENANCE_MODEL_RELAY,
-		}}},
-	)
-	reduced, err := Reduce(events)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restored, err := FromSnapshot(reduced.Snapshot())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !Equal(reduced, restored) {
-		t.Fatal("FromSnapshot diverged from Reduce for pendingCallTools")
-	}
-	if restored.pendingCallTools["evt_req_1"] == nil {
-		t.Fatalf("pendingCallTools not keyed by event ID: %+v", restored.pendingCallTools)
-	}
-	settle := &v2.Event{
-		SessionId: reduced.SessionID,
-		Seq:       reduced.Seq + 1,
-		Envelope:  &v2.EventEnvelope{CausalEventId: "evt_req_1"},
-		Payload: &v2.Event_StreamToolSettled{StreamToolSettled: &v2.StreamToolSettled{
-			StreamId:           "st1",
-			Generation:         1,
-			ProviderToolCallId: "provider_call_99",
-			Disposition:        v2.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS,
-		}},
-	}
-	if err := reduced.Apply(settle); err != nil {
-		t.Fatalf("reduced.Apply(StreamToolSettled): %v", err)
-	}
-	if err := restored.Apply(settle); err != nil {
-		t.Fatalf("restored.Apply(StreamToolSettled): %v", err)
-	}
-	if !Equal(reduced, restored) {
-		t.Fatal("states diverged after StreamToolSettled")
 	}
 }
 
@@ -230,14 +156,14 @@ func TestCorruptSnapshotFallsBackToFullReplay(t *testing.T) {
 // TestApprovalAndOutputProjectionGuards 验证审批与输出事件的投影守卫。
 func TestApprovalAndOutputProjectionGuards(t *testing.T) {
 	deadline := timestamppb.New(time.Date(2026, 5, 1, 10, 5, 0, 0, time.UTC))
-	base := func(extra ...*v2.Event) *State {
-		evts := append([]*v2.Event{
+	base := func(extra ...*v1.Event) *State {
+		evts := append([]*v1.Event{
 			created(),
 			requested("r1"),
 			attempt("r1", 1),
-			{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", StateRev: 1, ConsumedSeq: 2, EffectIds: []string{"e1"},
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"e1"},
+				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"e1"},
 			}}},
 		}, extra...)
 		st, err := Reduce(build(evts...))
@@ -246,65 +172,65 @@ func TestApprovalAndOutputProjectionGuards(t *testing.T) {
 		}
 		return st
 	}
-	applyNext := func(st *State, e *v2.Event) error {
+	applyNext := func(st *State, e *v1.Event) error {
 		e.SessionId, e.Seq = st.SessionID, st.Seq+1
 		return st.Apply(e)
 	}
 
 	// ApprovalRequested 缺少 deadline 必须拒绝。
-	if err := applyNext(base(), &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 		ExecId: "r1", EffectId: "e1",
 	}}}); err == nil {
 		t.Fatal("ApprovalRequested without deadline was accepted")
 	}
 	// 重复 ApprovalRequested 必须拒绝。
-	st := base(&v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
+	st := base(&v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 		ExecId: "r1", EffectId: "e1", Deadline: deadline,
 	}}})
-	if err := applyNext(st.Clone(), &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
+	if err := applyNext(st.Clone(), &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 		ExecId: "r1", EffectId: "e1", Deadline: deadline,
 	}}}); err == nil {
 		t.Fatal("duplicate ApprovalRequested was accepted")
 	}
 	// 已派发的效果不允许再请求审批。
-	stDispatched := base(&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+	stDispatched := base(&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 		EffectId: "e1", AdapterId: "node", CapabilityVersion: "1",
 	}}})
-	if err := applyNext(stDispatched.Clone(), &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
+	if err := applyNext(stDispatched.Clone(), &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 		ExecId: "r1", EffectId: "e1", Deadline: deadline,
 	}}}); err == nil {
 		t.Fatal("ApprovalRequested after EffectDispatched was accepted")
 	}
 	// ApprovalDecided 的 exec_id 不匹配必须拒绝。
-	if err := applyNext(st.Clone(), &v2.Event{Payload: &v2.Event_ApprovalDecided{ApprovalDecided: &v2.ApprovalDecided{
+	if err := applyNext(st.Clone(), &v1.Event{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{
 		ExecId: "other-exec", EffectId: "e1", Approved: true, By: "u",
 	}}}); err == nil {
 		t.Fatal("ApprovalDecided with mismatched exec_id was accepted")
 	}
 	// OutputDelivered 未派发必须拒绝。
-	if err := applyNext(base(), &v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 		ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{"text":"hi"}`),
 	}}}); err == nil {
 		t.Fatal("OutputDelivered for undispatched effect was accepted")
 	}
 	// OutputDelivered 缺少 params_json 必须拒绝。
-	if err := applyNext(stDispatched.Clone(), &v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+	if err := applyNext(stDispatched.Clone(), &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 		ExecId: "r1", ProposalId: "p1", EffectId: "e1",
 	}}}); err == nil {
 		t.Fatal("OutputDelivered without params_json was accepted")
 	}
 	// OutputBlocked 未知 exec_id 或空 reason 必须拒绝。
-	if err := applyNext(base(), &v2.Event{Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 		ExecId: "unknown", Reason: "moderation",
 	}}}); err == nil {
 		t.Fatal("OutputBlocked for unknown execution was accepted")
 	}
-	if err := applyNext(base(), &v2.Event{Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 		ExecId: "r1",
 	}}}); err == nil {
 		t.Fatal("OutputBlocked without reason was accepted")
 	}
-	if err := applyNext(stDispatched.Clone(), &v2.Event{Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+	if err := applyNext(stDispatched.Clone(), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 		ExecId: "r1", EffectId: "e1", Reason: "moderation",
 	}}}); err == nil {
 		t.Fatal("OutputBlocked for already-dispatched effect was accepted")
@@ -319,7 +245,7 @@ func TestReadyToResumeHonorsSuspendedUntil(t *testing.T) {
 		created(),
 		requested("r1"),
 		attempt("r1", 1),
-		&v2.Event{Payload: &v2.Event_ExecutionSuspended{ExecutionSuspended: &v2.ExecutionSuspended{
+		&v1.Event{Payload: &v1.Event_ExecutionSuspended{ExecutionSuspended: &v1.ExecutionSuspended{
 			ExecId: "r1", ExecEpoch: 1, Reason: "backoff", Until: timestamppb.New(until),
 		}}},
 	))
@@ -361,7 +287,7 @@ func TestCheckDoesNotMutate(t *testing.T) {
 	if !Equal(before, st) {
 		t.Fatal("Check mutated State on valid event")
 	}
-	bad := &v2.Event{SessionId: st.SessionID, Seq: st.Seq + 1, Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{ExecId: "missing"}}}
+	bad := &v1.Event{SessionId: st.SessionID, Seq: st.Seq + 1, Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{ExecId: "missing"}}}
 	if err := st.Check(bad); err == nil {
 		t.Fatal("expected Check to reject invalid event")
 	}
@@ -374,9 +300,9 @@ func TestContinueBackoffAfterLostReply(t *testing.T) {
 	until := time.Unix(2000, 0)
 	st, err := Reduce(build(
 		created(), requested("r1"), attempt("r1", 1),
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", StateRev: 1, ConsumedSeq: 3,
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
 		}}},
 		suspended("r1", 1),
 	))
@@ -396,7 +322,7 @@ func TestTailCacheForkIsolation(t *testing.T) {
 	for _, gap := range []bool{false, true} {
 		s := &State{SessionID: "s", Seq: maxTailEvents}
 		for i := range maxTailEvents {
-			s.recordTailEvent(&v2.Event{SessionId: s.SessionID, Seq: uint64(i + 1)})
+			s.recordTailEvent(&v1.Event{SessionId: s.SessionID, Seq: uint64(i + 1)})
 		}
 		before, ok := s.CachedEventsRange(0, s.Seq)
 		if !ok || len(before) != maxTailEvents {
@@ -407,7 +333,7 @@ func TestTailCacheForkIsolation(t *testing.T) {
 		if gap {
 			cp.Seq++
 		}
-		last := &v2.Event{SessionId: s.SessionID, Seq: cp.Seq}
+		last := &v1.Event{SessionId: s.SessionID, Seq: cp.Seq}
 		cp.recordTailEvent(last)
 		if got, ok := cp.CachedEventsRange(cp.Seq-1, cp.Seq); !ok || len(got) != 1 || got[0] != last {
 			t.Errorf("missing new event, gap=%t", gap)

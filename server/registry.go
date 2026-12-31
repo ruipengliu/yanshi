@@ -1,8 +1,8 @@
 // Package server provides the public, embeddable assembly layer for Yanshi.
 //
-// Open-source builds (cmd/yanshi) and private company-cloud builds share this
-// package: callers construct a Registry, register built-in and custom strategy
-// providers and Profiles, and delegate execution to server.Main or AppBuilder.
+// Callers construct a Registry, register built-in and custom strategy
+// providers and optional Profiles, and delegate CLI execution to server.Main
+// or NewApp.
 package server
 
 import (
@@ -20,15 +20,10 @@ import (
 	"github.com/ruipengliu/yanshi/spi/eventbus"
 	spikms "github.com/ruipengliu/yanshi/spi/kms"
 	"github.com/ruipengliu/yanshi/spi/livebus"
-	spimodel "github.com/ruipengliu/yanshi/spi/model"
-	spinotify "github.com/ruipengliu/yanshi/spi/notify"
 	spiobs "github.com/ruipengliu/yanshi/spi/observability"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
-	spirealtime "github.com/ruipengliu/yanshi/spi/realtime"
-	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
-	spispeech "github.com/ruipengliu/yanshi/spi/speech"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -36,27 +31,19 @@ import (
 type Domain string
 
 const (
-	DomainStorage      Domain = "storage"
-	DomainEventBus     Domain = "eventbus"
-	DomainLiveBus      Domain = "livebus"
-	DomainBlob         Domain = "blob"
-	DomainSandbox      Domain = "sandbox"
-	DomainAuth         Domain = "auth"
-	DomainKMS          Domain = "kms"
-	DomainSecrets      Domain = "secrets"
-	DomainModeration   Domain = "moderation"
-	DomainDisclosure   Domain = "disclosure"
-	DomainRelay        Domain = "relay"
-	DomainRateLimit    Domain = "ratelimit"
-	DomainAdmission    Domain = "admission"
-	DomainModel        Domain = "model"
-	DomainSpeech       Domain = "speech"
-	DomainRealtime     Domain = "realtime"
-	DomainNotifyPusher Domain = "notify.pusher"
-	DomainNotifyWaker  Domain = "notify.waker"
-	DomainLogging      Domain = "observability.logging"
-	DomainTracing      Domain = "observability.tracing"
-	DomainMetrics      Domain = "observability.metrics"
+	DomainStorage   Domain = "storage"
+	DomainEventBus  Domain = "eventbus"
+	DomainLiveBus   Domain = "livebus"
+	DomainBlob      Domain = "blob"
+	DomainAuth      Domain = "auth"
+	DomainKMS       Domain = "kms"
+	DomainSecrets   Domain = "secrets"
+	DomainPolicy    Domain = "policy"
+	DomainRateLimit Domain = "ratelimit"
+	DomainAdmission Domain = "admission"
+	DomainLogging   Domain = "observability.logging"
+	DomainTracing   Domain = "observability.tracing"
+	DomainMetrics   Domain = "observability.metrics"
 )
 
 // StrategyMeta describes a registered strategy provider's semantic
@@ -67,9 +54,8 @@ type StrategyMeta struct {
 	Validate     func(raw spi.RawConfig, prod spi.ProductionMode) error
 }
 
-// Profile defines a named deployment preset (such as local, selfhost, or
-// company-cloud) combining default YAML v2 settings with optional
-// environment-specific fail-closed validation.
+// Profile defines a named deployment preset combining default YAML v1 settings
+// with optional environment-specific fail-closed validation.
 type Profile struct {
 	Name        string
 	Description string
@@ -78,70 +64,79 @@ type Profile struct {
 }
 
 // HTTPExtensionFactory constructs optional HTTP routes mounted on the gateway
-// mux (for example, the built-in dev /console UI or custom company debug/admin
-// handlers). Returning (nil, nil) indicates the extension is inactive for cfg.
+// mux. Returning (nil, nil) indicates the extension is inactive for cfg.
 type HTTPExtensionFactory func(cfg *Config) (map[string]http.Handler, error)
 
 // Registry holds all registered deployment Profiles, dynamic configuration
 // sources, and strategy providers for a Yanshi binary.
 type Registry struct {
-	mu                  sync.RWMutex
-	profiles            map[string]Profile
-	configSources       map[string]spiconfig.ByteSourceFactory
-	strategies          map[Domain]map[string]StrategyMeta
-	storageProviders    map[string]storage.Provider
-	eventBusFactories   map[string]eventbus.Factory
-	liveBusFactories    map[string]livebus.Factory
-	blobFactories       map[string]spiblob.Factory
-	sandboxFactories    map[string]spisandbox.Factory
-	authFactories       map[string]spiauth.Factory
-	kmsFactories        map[string]spikms.Factory
-	secretsFactories    map[string]spisecrets.Factory
-	moderationFactories map[string]spipolicy.ModeratorFactory
-	disclosureFactories map[string]spipolicy.DisclosureFactory
-	relayFactories      map[string]spipolicy.RelayFactory
-	rateLimitFactories  map[string]spiratelimit.Factory
-	admissionFactories  map[string]spipolicy.AdmissionFactory
-	modelFactories      map[string]spimodel.Factory
-	speechFactories     map[string]spispeech.Factory
-	realtimeFactories   map[string]spirealtime.Factory
-	notifyPusherFactory map[string]spinotify.PusherFactory
-	notifyWakerFactory  map[string]spinotify.WakerFactory
-	loggingFactories    map[string]spiobs.LogHandlerFactory
-	tracingFactories    map[string]spiobs.SpanExporterFactory
-	metricsFactories    map[string]spiobs.MetricsExporterFactory
-	httpExtensions      map[string]HTTPExtensionFactory
+	mu                 sync.RWMutex
+	profiles           map[string]Profile
+	configSources      map[string]spiconfig.ByteSourceFactory
+	strategies         map[Domain]map[string]StrategyMeta
+	storageProviders   map[string]storage.Provider
+	eventBusFactories  map[string]eventbus.Factory
+	liveBusFactories   map[string]livebus.Factory
+	blobFactories      map[string]spiblob.Factory
+	authFactories      map[string]spiauth.Factory
+	kmsFactories       map[string]spikms.Factory
+	secretsFactories   map[string]spisecrets.Factory
+	policyFactories    map[string]spipolicy.EvaluatorFactory
+	rateLimitFactories map[string]spiratelimit.Factory
+	admissionFactories map[string]spipolicy.AdmissionFactory
+	loggingFactories   map[string]spiobs.LogHandlerFactory
+	tracingFactories   map[string]spiobs.SpanExporterFactory
+	metricsFactories   map[string]spiobs.MetricsExporterFactory
+	httpExtensions     map[string]HTTPExtensionFactory
 }
 
 // NewRegistry creates an empty Registry ready for built-in and custom registrations.
 func NewRegistry() *Registry {
 	return &Registry{
-		profiles:            make(map[string]Profile),
-		configSources:       make(map[string]spiconfig.ByteSourceFactory),
-		strategies:          make(map[Domain]map[string]StrategyMeta),
-		storageProviders:    make(map[string]storage.Provider),
-		eventBusFactories:   make(map[string]eventbus.Factory),
-		liveBusFactories:    make(map[string]livebus.Factory),
-		blobFactories:       make(map[string]spiblob.Factory),
-		sandboxFactories:    make(map[string]spisandbox.Factory),
-		authFactories:       make(map[string]spiauth.Factory),
-		kmsFactories:        make(map[string]spikms.Factory),
-		secretsFactories:    make(map[string]spisecrets.Factory),
-		moderationFactories: make(map[string]spipolicy.ModeratorFactory),
-		disclosureFactories: make(map[string]spipolicy.DisclosureFactory),
-		relayFactories:      make(map[string]spipolicy.RelayFactory),
-		rateLimitFactories:  make(map[string]spiratelimit.Factory),
-		admissionFactories:  make(map[string]spipolicy.AdmissionFactory),
-		modelFactories:      make(map[string]spimodel.Factory),
-		speechFactories:     make(map[string]spispeech.Factory),
-		realtimeFactories:   make(map[string]spirealtime.Factory),
-		notifyPusherFactory: make(map[string]spinotify.PusherFactory),
-		notifyWakerFactory:  make(map[string]spinotify.WakerFactory),
-		loggingFactories:    make(map[string]spiobs.LogHandlerFactory),
-		tracingFactories:    make(map[string]spiobs.SpanExporterFactory),
-		metricsFactories:    make(map[string]spiobs.MetricsExporterFactory),
-		httpExtensions:      make(map[string]HTTPExtensionFactory),
+		profiles:           make(map[string]Profile),
+		configSources:      make(map[string]spiconfig.ByteSourceFactory),
+		strategies:         make(map[Domain]map[string]StrategyMeta),
+		storageProviders:   make(map[string]storage.Provider),
+		eventBusFactories:  make(map[string]eventbus.Factory),
+		liveBusFactories:   make(map[string]livebus.Factory),
+		blobFactories:      make(map[string]spiblob.Factory),
+		authFactories:      make(map[string]spiauth.Factory),
+		kmsFactories:       make(map[string]spikms.Factory),
+		secretsFactories:   make(map[string]spisecrets.Factory),
+		policyFactories:    make(map[string]spipolicy.EvaluatorFactory),
+		rateLimitFactories: make(map[string]spiratelimit.Factory),
+		admissionFactories: make(map[string]spipolicy.AdmissionFactory),
+		loggingFactories:   make(map[string]spiobs.LogHandlerFactory),
+		tracingFactories:   make(map[string]spiobs.SpanExporterFactory),
+		metricsFactories:   make(map[string]spiobs.MetricsExporterFactory),
+		httpExtensions:     make(map[string]HTTPExtensionFactory),
 	}
+}
+
+func registerFactory[F any](r *Registry, domain Domain, m map[string]F, name string, meta StrategyMeta, factory F, isNil bool) error {
+	name = strings.TrimSpace(name)
+	if name == "" || isNil {
+		return fmt.Errorf("server: %s name and factory are required", domain)
+	}
+	meta.Name = name
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := m[name]; exists {
+		return fmt.Errorf("server: %s %q already registered", domain, name)
+	}
+	if r.strategies[domain] == nil {
+		r.strategies[domain] = make(map[string]StrategyMeta)
+	}
+	r.strategies[domain][name] = meta
+	m[name] = factory
+	return nil
+}
+
+func lookupFactory[F any](r *Registry, m map[string]F, name string) (F, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	f, ok := m[strings.TrimSpace(name)]
+	return f, ok
 }
 
 // RegisterProfile registers a deployment Profile by name.
@@ -187,7 +182,7 @@ func (r *Registry) ProfileNames() []string {
 	return names
 }
 
-// RegisterConfigSource registers a ByteSourceFactory under name (e.g. "file", "company-cfg").
+// RegisterConfigSource registers a ByteSourceFactory under name (e.g. "file").
 func (r *Registry) RegisterConfigSource(name string, factory spiconfig.ByteSourceFactory) error {
 	name = strings.TrimSpace(name)
 	if name == "" || factory == nil {
@@ -257,107 +252,266 @@ func (r *Registry) Strategy(domain Domain, name string) (StrategyMeta, bool) {
 	return m, ok
 }
 
-// RegisterStorage registers a storage.Provider and its StrategyMeta under name.
+// --- Storage ---
+
 func (r *Registry) RegisterStorage(name string, meta StrategyMeta, provider storage.Provider) error {
-	name = strings.TrimSpace(name)
-	if name == "" || provider == nil {
-		return errors.New("server: storage provider name and implementation are required")
-	}
-	meta.Name = name
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.storageProviders[name]; exists {
-		return fmt.Errorf("server: storage provider %q already registered", name)
-	}
-	if r.strategies[DomainStorage] == nil {
-		r.strategies[DomainStorage] = make(map[string]StrategyMeta)
-	}
-	r.strategies[DomainStorage][name] = meta
-	r.storageProviders[name] = provider
-	return nil
+	return registerFactory(r, DomainStorage, r.storageProviders, name, meta, provider, provider == nil)
 }
 
-// MustRegisterStorage registers a storage.Provider or panics on error.
 func (r *Registry) MustRegisterStorage(name string, meta StrategyMeta, provider storage.Provider) {
 	if err := r.RegisterStorage(name, meta, provider); err != nil {
 		panic(err)
 	}
 }
 
-// StorageProvider looks up a registered storage.Provider by name.
 func (r *Registry) StorageProvider(name string) (storage.Provider, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	p, ok := r.storageProviders[strings.TrimSpace(name)]
-	return p, ok
+	return lookupFactory(r, r.storageProviders, name)
 }
 
-// RegisterEventBus registers an eventbus.Factory and its StrategyMeta under name.
+// --- EventBus ---
+
 func (r *Registry) RegisterEventBus(name string, meta StrategyMeta, factory eventbus.Factory) error {
-	name = strings.TrimSpace(name)
-	if name == "" || factory == nil {
-		return errors.New("server: eventbus name and factory are required")
-	}
-	meta.Name = name
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.eventBusFactories[name]; exists {
-		return fmt.Errorf("server: eventbus %q already registered", name)
-	}
-	if r.strategies[DomainEventBus] == nil {
-		r.strategies[DomainEventBus] = make(map[string]StrategyMeta)
-	}
-	r.strategies[DomainEventBus][name] = meta
-	r.eventBusFactories[name] = factory
-	return nil
+	return registerFactory(r, DomainEventBus, r.eventBusFactories, name, meta, factory, factory == nil)
 }
 
-// MustRegisterEventBus registers an eventbus.Factory or panics on error.
 func (r *Registry) MustRegisterEventBus(name string, meta StrategyMeta, factory eventbus.Factory) {
 	if err := r.RegisterEventBus(name, meta, factory); err != nil {
 		panic(err)
 	}
 }
 
-// EventBusFactory looks up a registered eventbus.Factory by name.
 func (r *Registry) EventBusFactory(name string) (eventbus.Factory, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	f, ok := r.eventBusFactories[strings.TrimSpace(name)]
-	return f, ok
+	return lookupFactory(r, r.eventBusFactories, name)
 }
 
-// RegisterLiveBus registers a livebus.Factory and its StrategyMeta under name.
+// --- LiveBus ---
+
 func (r *Registry) RegisterLiveBus(name string, meta StrategyMeta, factory livebus.Factory) error {
-	name = strings.TrimSpace(name)
-	if name == "" || factory == nil {
-		return errors.New("server: livebus name and factory are required")
-	}
-	meta.Name = name
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, exists := r.liveBusFactories[name]; exists {
-		return fmt.Errorf("server: livebus %q already registered", name)
-	}
-	if r.strategies[DomainLiveBus] == nil {
-		r.strategies[DomainLiveBus] = make(map[string]StrategyMeta)
-	}
-	r.strategies[DomainLiveBus][name] = meta
-	r.liveBusFactories[name] = factory
-	return nil
+	return registerFactory(r, DomainLiveBus, r.liveBusFactories, name, meta, factory, factory == nil)
 }
 
-// MustRegisterLiveBus registers a livebus.Factory or panics on error.
 func (r *Registry) MustRegisterLiveBus(name string, meta StrategyMeta, factory livebus.Factory) {
 	if err := r.RegisterLiveBus(name, meta, factory); err != nil {
 		panic(err)
 	}
 }
 
-// LiveBusFactory looks up a registered livebus.Factory by name.
 func (r *Registry) LiveBusFactory(name string) (livebus.Factory, bool) {
+	return lookupFactory(r, r.liveBusFactories, name)
+}
+
+// --- Blob ---
+
+func (r *Registry) RegisterBlob(name string, meta StrategyMeta, factory spiblob.Factory) error {
+	return registerFactory(r, DomainBlob, r.blobFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterBlob(name string, meta StrategyMeta, factory spiblob.Factory) {
+	if err := r.RegisterBlob(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) BlobFactory(name string) (spiblob.Factory, bool) {
+	return lookupFactory(r, r.blobFactories, name)
+}
+
+// --- Auth ---
+
+func (r *Registry) RegisterAuth(name string, meta StrategyMeta, factory spiauth.Factory) error {
+	return registerFactory(r, DomainAuth, r.authFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterAuth(name string, meta StrategyMeta, factory spiauth.Factory) {
+	if err := r.RegisterAuth(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) AuthFactory(name string) (spiauth.Factory, bool) {
+	return lookupFactory(r, r.authFactories, name)
+}
+
+// --- KMS ---
+
+func (r *Registry) RegisterKMS(name string, meta StrategyMeta, factory spikms.Factory) error {
+	return registerFactory(r, DomainKMS, r.kmsFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterKMS(name string, meta StrategyMeta, factory spikms.Factory) {
+	if err := r.RegisterKMS(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) KMSFactory(name string) (spikms.Factory, bool) {
+	return lookupFactory(r, r.kmsFactories, name)
+}
+
+// --- Secrets ---
+
+func (r *Registry) RegisterSecrets(name string, meta StrategyMeta, factory spisecrets.Factory) error {
+	return registerFactory(r, DomainSecrets, r.secretsFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterSecrets(name string, meta StrategyMeta, factory spisecrets.Factory) {
+	if err := r.RegisterSecrets(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) SecretsFactory(name string) (spisecrets.Factory, bool) {
+	return lookupFactory(r, r.secretsFactories, name)
+}
+
+// --- Policy (unified fail-closed Evaluator) ---
+
+func (r *Registry) RegisterPolicy(name string, meta StrategyMeta, factory spipolicy.EvaluatorFactory) error {
+	return registerFactory(r, DomainPolicy, r.policyFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterPolicy(name string, meta StrategyMeta, factory spipolicy.EvaluatorFactory) {
+	if err := r.RegisterPolicy(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) PolicyFactory(name string) (spipolicy.EvaluatorFactory, bool) {
+	return lookupFactory(r, r.policyFactories, name)
+}
+
+// --- RateLimit ---
+
+func (r *Registry) RegisterRateLimit(name string, meta StrategyMeta, factory spiratelimit.Factory) error {
+	return registerFactory(r, DomainRateLimit, r.rateLimitFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterRateLimit(name string, meta StrategyMeta, factory spiratelimit.Factory) {
+	if err := r.RegisterRateLimit(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) RateLimitFactory(name string) (spiratelimit.Factory, bool) {
+	return lookupFactory(r, r.rateLimitFactories, name)
+}
+
+// --- Admission ---
+
+func (r *Registry) RegisterAdmission(name string, meta StrategyMeta, factory spipolicy.AdmissionFactory) error {
+	return registerFactory(r, DomainAdmission, r.admissionFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterAdmission(name string, meta StrategyMeta, factory spipolicy.AdmissionFactory) {
+	if err := r.RegisterAdmission(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) AdmissionFactory(name string) (spipolicy.AdmissionFactory, bool) {
+	return lookupFactory(r, r.admissionFactories, name)
+}
+
+// --- Observability (Logging / Tracing / Metrics) ---
+
+func (r *Registry) RegisterLogging(name string, meta StrategyMeta, factory spiobs.LogHandlerFactory) error {
+	return registerFactory(r, DomainLogging, r.loggingFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterLogging(name string, meta StrategyMeta, factory spiobs.LogHandlerFactory) {
+	if err := r.RegisterLogging(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) LoggingFactory(name string) (spiobs.LogHandlerFactory, bool) {
+	return lookupFactory(r, r.loggingFactories, name)
+}
+
+func (r *Registry) RegisterTracing(name string, meta StrategyMeta, factory spiobs.SpanExporterFactory) error {
+	return registerFactory(r, DomainTracing, r.tracingFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterTracing(name string, meta StrategyMeta, factory spiobs.SpanExporterFactory) {
+	if err := r.RegisterTracing(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) TracingFactory(name string) (spiobs.SpanExporterFactory, bool) {
+	return lookupFactory(r, r.tracingFactories, name)
+}
+
+func (r *Registry) RegisterMetrics(name string, meta StrategyMeta, factory spiobs.MetricsExporterFactory) error {
+	return registerFactory(r, DomainMetrics, r.metricsFactories, name, meta, factory, factory == nil)
+}
+
+func (r *Registry) MustRegisterMetrics(name string, meta StrategyMeta, factory spiobs.MetricsExporterFactory) {
+	if err := r.RegisterMetrics(name, meta, factory); err != nil {
+		panic(err)
+	}
+}
+
+func (r *Registry) MetricsFactory(name string) (spiobs.MetricsExporterFactory, bool) {
+	return lookupFactory(r, r.metricsFactories, name)
+}
+
+// --- Gateway HTTP Extensions ---
+
+// RegisterHTTPExtension registers an optional HTTP extension plugin mounted on the gateway mux.
+func (r *Registry) RegisterHTTPExtension(name string, factory HTTPExtensionFactory) error {
+	name = strings.TrimSpace(name)
+	if name == "" || factory == nil {
+		return fmt.Errorf("server: http extension name and factory are required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.httpExtensions[name]; exists {
+		return fmt.Errorf("server: http extension %q already registered", name)
+	}
+	r.httpExtensions[name] = factory
+	return nil
+}
+
+// MustRegisterHTTPExtension registers an HTTP extension plugin or panics on error.
+func (r *Registry) MustRegisterHTTPExtension(name string, factory HTTPExtensionFactory) {
+	if err := r.RegisterHTTPExtension(name, factory); err != nil {
+		panic(err)
+	}
+}
+
+// HTTPExtensions builds all active gateway HTTP extension routes for cfg.
+func (r *Registry) HTTPExtensions(cfg *Config) (map[string]http.Handler, error) {
+	if r == nil {
+		return nil, nil
+	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	f, ok := r.liveBusFactories[strings.TrimSpace(name)]
-	return f, ok
+	names := make([]string, 0, len(r.httpExtensions))
+	for name := range r.httpExtensions {
+		names = append(names, name)
+	}
+	factories := make(map[string]HTTPExtensionFactory, len(r.httpExtensions))
+	for k, v := range r.httpExtensions {
+		factories[k] = v
+	}
+	r.mu.RUnlock()
+	if len(names) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]http.Handler)
+	for _, name := range names {
+		routes, err := factories[name](cfg)
+		if err != nil {
+			return nil, fmt.Errorf("http extension %q: %w", name, err)
+		}
+		for pattern, h := range routes {
+			if h != nil {
+				out[pattern] = h
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }

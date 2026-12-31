@@ -1,37 +1,12 @@
 package sim
 
 import (
-	"context"
 	"strings"
 	"testing"
-	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/notify"
-	"github.com/ruipengliu/yanshi/internal/kernel/presence"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 )
-
-// lateWorkspaceStop 用保留的工作区模拟 Stop 在最终 Destroy 之后提交的归档。
-type lateWorkspaceStop struct {
-	sandbox.Provider
-	beforeCommit func() error
-}
-
-func (p lateWorkspaceStop) Stop(ctx context.Context, id string) error {
-	if err := p.beforeCommit(); err != nil {
-		return err
-	}
-	if err := p.Ensure(ctx, id); err != nil {
-		return err
-	}
-	if err := p.Provider.Stop(ctx, id); err != nil {
-		return err
-	}
-	return sandbox.ErrStopConflict
-}
 
 func TestDeletionResidueInterleavings(t *testing.T) {
 	w, err := New(Options{Sessions: 1})
@@ -46,48 +21,26 @@ func TestDeletionResidueInterleavings(t *testing.T) {
 		}
 	}
 	sid, user := w.sessions[0], w.users[0]
-	id := sandbox.NodeID(sid)
-	must(w.provider.Ensure(ctx, id))
-	must(w.activity.Touch(ctx, id, w.clock.Now()))
-	must(w.stores.Inbox.Put(ctx, user, id, &v2.Invoke{SessionId: sid, CallId: "call"}))
-	must(w.stores.Inbox.Remove(ctx, user, id, "call"))
-	must(w.stores.Presence.Put(ctx, &presence.Entry{SessionID: sid, ConnID: "conn", Expires: w.clock.Now().Add(time.Minute)}))
-	must(w.stores.Presence.Remove(ctx, sid, "conn"))
-	w.clock.Advance(time.Hour)
-	c := w.newController()
-	c.Provider = lateWorkspaceStop{Provider: w.provider, beforeCommit: func() error {
-		must(w.svc.Delete(ctx, sid, "end_user", ""))
-		if did, err := w.janitors[0].Step(ctx); !did || err != nil {
-			t.Fatalf("Janitor Step = %v, %v", did, err)
-		}
-		w.deleted = append(w.deleted, sid)
-		must(w.checkDeleted(false))
-		return nil
-	}}
-	must(c.Reap(ctx))
-	if len(w.deleted) != 1 {
-		t.Fatal("Stop did not reach its commit gate")
+	must(w.stores.Inbox.Put(ctx, user, "dev-1", &v1.DispatchInvoke{SessionId: sid, CallId: "call"}))
+	must(w.stores.Inbox.Remove(ctx, user, "dev-1", "call"))
+	must(w.svc.Delete(ctx, sid, "end_user", ""))
+	if did, err := w.janitors[0].Step(ctx); !did || err != nil {
+		t.Fatalf("Janitor Step = %v, %v", did, err)
 	}
+	w.deleted = append(w.deleted, sid)
 	must(w.checkDeleted(true))
 
 	const eu = "late-account"
 	_, err = w.svc.DeleteEndUser(ctx, "bl", eu)
 	must(err)
 	must(w.janitors[0].Sweep(ctx))
-	at := w.clock.Now()
 	// 写方已提交数据就退出，屏障仍在宽限期内。
 	_, _, err = w.stores.Dir.Register(ctx, node.Info{NodeID: "late", Scope: node.Scope{BusinessLine: "bl", EndUser: eu}})
 	must(err)
-	must(w.stores.Inbox.Put(ctx, eu, "late", &v2.Invoke{CallId: "late"}))
-	must(w.stores.Push.Register(ctx, &notify.Device{BusinessLine: "bl", EndUser: eu, DeviceID: "late", Token: "token"}, at))
-	must(w.stores.Usage.Record(ctx, &usage.Entry{ID: "late", BusinessLine: "bl", EndUser: eu, Kind: usage.Model, Cost: 7, At: at}))
+	must(w.stores.Inbox.Put(ctx, eu, "late", &v1.DispatchInvoke{CallId: "late"}))
 	w.deletedUsers = append(w.deletedUsers, eu)
 	must(w.expireEndUserBarriers())
 	must(w.checkDeleted(true))
-	rows, err := w.stores.Usage.Report(ctx, usage.Query{BusinessLine: "bl", From: at, To: at.Add(time.Hour), GroupBy: usage.ByEndUser})
-	if err != nil || len(rows) != 1 || rows[0].Key != usage.Anonymous || rows[0].Cost != 7 {
-		t.Fatalf("anonymous usage = %v, %v", rows, err)
-	}
 	requireCoverage(t, w.Stats, "DeletedSessionVersionsChecked")
 }
 
@@ -98,7 +51,7 @@ func TestCompletedDeletionFingerprintAndResidue(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, sid := t.Context(), w.sessions[0]
-	if err := w.stores.Snapshots.Put(ctx, &v2.SessionSnapshot{SessionId: sid, Seq: 1}); err != nil {
+	if err := w.stores.Snapshots.Put(ctx, &v1.SessionSnapshot{SessionId: sid, Seq: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.svc.Delete(ctx, sid, "end_user", ""); err != nil {

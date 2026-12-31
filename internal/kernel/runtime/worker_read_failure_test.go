@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -16,10 +16,10 @@ import (
 // 只在接管回查时注错，Load 和每次重试前的 Sync 照常成功。
 type takeoverReadLog struct {
 	eventlog.Log
-	readPage func() ([]*v2.Event, error)
+	readPage func() ([]*v1.Event, error)
 }
 
-func (l *takeoverReadLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *takeoverReadLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	if limit > 0 && l.readPage != nil {
 		return l.readPage()
 	}
@@ -46,7 +46,7 @@ func TestTakeoverReadFailureBudget(t *testing.T) {
 			d, log := setupTakeoverRead(t)
 			w := d.w
 			boom := errors.New("storage unavailable")
-			log.readPage = func() ([]*v2.Event, error) { return nil, boom }
+			log.readPage = func() ([]*v1.Event, error) { return nil, boom }
 			if _, err := w.Step(t.Context()); !errors.Is(err, boom) || w.lease == nil {
 				t.Fatalf("first read: lease=%v err=%v", w.lease, err)
 			}
@@ -71,8 +71,8 @@ func TestTakeoverReadFailureBudget(t *testing.T) {
 
 func TestCorruptTakeoverPageParksImmediately(t *testing.T) {
 	d, log := setupTakeoverRead(t)
-	log.readPage = func() ([]*v2.Event, error) {
-		return []*v2.Event{{SessionId: d.sid, Seq: 1}}, nil
+	log.readPage = func() ([]*v1.Event, error) {
+		return []*v1.Event{{SessionId: d.sid, Seq: 1}}, nil
 	}
 	if _, err := d.w.Step(t.Context()); !errors.Is(err, errInvalidTakeoverLog) || d.w.lease != nil || !d.q.Has(d.sid) {
 		t.Fatalf("corrupt log: lease=%v err=%v", d.w.lease, err)
@@ -91,7 +91,7 @@ func TestCanceledReadKeepsLeaseForStop(t *testing.T) {
 			if phase == "takeover" {
 				var log *takeoverReadLog
 				d, log = setupTakeoverRead(t)
-				log.readPage = func() ([]*v2.Event, error) {
+				log.readPage = func() ([]*v1.Event, error) {
 					cancel()
 					return nil, ctx.Err()
 				}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -158,17 +157,6 @@ func (w *World) fingerprintOutbox(dst io.Writer) {
 			return
 		}
 		rows = append(rows, effRows...)
-	}
-	if w.opts.CompareShards {
-		sort.Slice(rows, func(i, j int) bool {
-			if rows[i].SessionID != rows[j].SessionID {
-				return rows[i].SessionID < rows[j].SessionID
-			}
-			if rows[i].Seq != rows[j].Seq {
-				return rows[i].Seq < rows[j].Seq
-			}
-			return rows[i].EnvelopeID < rows[j].EnvelopeID
-		})
 	}
 	if rows == nil {
 		rows = []outbox.Envelope{}

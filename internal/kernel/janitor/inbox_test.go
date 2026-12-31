@@ -6,16 +6,14 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
 
@@ -29,7 +27,7 @@ type reusedNodeInbox struct {
 	beforePut func()
 }
 
-func (in reusedNodeInbox) PutItem(ctx context.Context, endUser, id string, item *v2.InboxItem) error {
+func (in reusedNodeInbox) PutItem(ctx context.Context, endUser, id string, item *v1.InboxItem) error {
 	in.beforePut()
 	return in.Inbox.PutItem(ctx, endUser, id, item)
 }
@@ -38,7 +36,7 @@ func TestForgetDoesNotFollowNodeReusedByAnotherBusinessLine(t *testing.T) {
 	ctx := t.Context()
 	e := newEnv(t)
 	sid := e.session(t, "day")
-	sub, err := e.core.Service.Submit(ctx, sid, model.TextBlocks("任务"))
+	sub, err := e.core.Service.Submit(ctx, sid, textBlocks("任务"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,13 +46,13 @@ func TestForgetDoesNotFollowNodeReusedByAnotherBusinessLine(t *testing.T) {
 	}
 	const id = "device"
 	if err := e.core.Store.Commit(ctx, st,
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: sub.ExecID, ExecEpoch: 1, ProposalId: "p1", StateRev: 1, ConsumedSeq: st.Seq,
 			EffectIds:   []string{"c"},
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"c"},
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"c"},
 		}}},
-		&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 			EffectId: "c", AdapterId: "node", CapabilityVersion: "1", Recipient: id,
 		}}},
 	); err != nil {
@@ -67,7 +65,7 @@ func TestForgetDoesNotFollowNodeReusedByAnotherBusinessLine(t *testing.T) {
 	if err := e.core.Service.Delete(ctx, sid, "end_user", ""); err != nil {
 		t.Fatal(err)
 	}
-	j := e.core.Janitor("j", nil, nil, 0)
+	j := e.core.Janitor("j", nil)
 	reused := false
 	j.Inbox = reusedNodeInbox{Inbox: j.Inbox, beforePut: func() {
 		if _, err := e.stors.Dir.DeleteScope(ctx, scope); err != nil {
@@ -109,16 +107,15 @@ func TestInboxDeletionWithAndWithoutSessionIndex(t *testing.T) {
 					IDs:     ids.Sequential,
 					Targets: newTargets(t, "a"),
 					Blobs:   artifact.NewMemBlobs(),
-					Models:  wiring.ModelOptions{Model: model.NewGateway()},
 				})
 				sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := in.Put(ctx, "u", "same", &v2.Invoke{SessionId: sid, CallId: "c"}); err != nil {
+				if err := in.Put(ctx, "u", "same", &v1.DispatchInvoke{SessionId: sid, CallId: "c"}); err != nil {
 					t.Fatal(err)
 				}
-				if err := in.Put(ctx, "other", "same", &v2.Invoke{SessionId: "ses_v1_000_000_keep", CallId: "c"}); err != nil {
+				if err := in.Put(ctx, "other", "same", &v1.DispatchInvoke{SessionId: "ses_v1_000_000_keep", CallId: "c"}); err != nil {
 					t.Fatal(err)
 				}
 				if err := core.Service.Delete(ctx, sid, "end_user", ""); err != nil {
@@ -137,11 +134,11 @@ func TestInboxDeletionWithAndWithoutSessionIndex(t *testing.T) {
 						}
 					}
 				}
-				j := core.Janitor("j", sandbox.NewFake(), nil, 0)
+				j := core.Janitor("j", nil)
 				j.BeforeStage = func(ctx context.Context, stage string) {
 					if stage == "sweep" {
 						// 第一遍清扫后到达的投递仍须由第二遍撤回。
-						if err := in.Put(ctx, "u", "same", &v2.Invoke{SessionId: sid, CallId: "late"}); err != nil {
+						if err := in.Put(ctx, "u", "same", &v1.DispatchInvoke{SessionId: sid, CallId: "late"}); err != nil {
 							t.Fatal(err)
 						}
 					}

@@ -8,7 +8,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -18,7 +18,7 @@ import (
 // stampingLog 在判定冲突之前就给事件编号（早先 pglog 的行为）。
 type stampingLog struct{ *memlog.Log }
 
-func (l stampingLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l stampingLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	for i, e := range events {
 		e.Seq = expected + uint64(i) + 1
 	}
@@ -68,14 +68,10 @@ func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
 	e := created()
 	update := func() error {
 		return store.Update(ctx, st, func(*State) (Decision, error) {
-			return Decision{Events: []*v2.Event{e}, PreserveEventID: e}, nil
+			return Decision{Events: []*v1.Event{e}, PreserveEventID: e}, nil
 		})
 	}
-	foreignID, err := gen.ForSession("evt", "ses_v1_001_000_other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, invalid := range []string{"", sid, foreignID} {
+	for _, invalid := range []string{"", sid, "bad_prefix"} {
 		e.Id = invalid
 		if err := update(); !errors.Is(err, ErrInvalid) || st.Seq != 0 {
 			t.Fatalf("预分配 ID %q 的提交错误 = %v，序号 = %d", e.Id, err, st.Seq)
@@ -93,7 +89,7 @@ func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
 
 type wrongSnapshotLog struct {
 	*memlog.Log
-	snap *v2.SessionSnapshot
+	snap *v1.SessionSnapshot
 }
 
 func (l wrongSnapshotLog) LoadProjection(ctx context.Context, sid string, include, _ bool) (eventlog.Projection, error) {

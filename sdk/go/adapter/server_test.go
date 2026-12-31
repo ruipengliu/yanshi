@@ -12,26 +12,26 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 type stubBaseAdapter struct {
-	spec *v2.AdapterCapabilitySpec
+	spec *v1.AdapterCapabilitySpec
 }
 
-func (s stubBaseAdapter) Spec() *v2.AdapterCapabilitySpec { return s.spec }
-func (s stubBaseAdapter) Prepare(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error) {
-	return &v2.PrepareResponse{}, nil
+func (s stubBaseAdapter) Spec() *v1.AdapterCapabilitySpec { return s.spec }
+func (s stubBaseAdapter) Prepare(context.Context, *v1.PrepareRequest) (*v1.PrepareResponse, error) {
+	return &v1.PrepareResponse{}, nil
 }
-func (s stubBaseAdapter) Dispatch(context.Context, *v2.DispatchRequest) (*v2.DispatchResponse, error) {
-	return &v2.DispatchResponse{Evidence: &v2.AdapterEvidence{ReceiverReceiptId: "legacy"}}, nil
+func (s stubBaseAdapter) Dispatch(context.Context, *v1.DispatchRequest) (*v1.DispatchResponse, error) {
+	return &v1.DispatchResponse{Evidence: &v1.AdapterEvidence{ReceiverReceiptId: "legacy"}}, nil
 }
-func (s stubBaseAdapter) Reconcile(context.Context, *v2.ReconcileRequest) (*v2.ReconcileResponse, error) {
-	return &v2.ReconcileResponse{}, nil
+func (s stubBaseAdapter) Reconcile(context.Context, *v1.ReconcileRequest) (*v1.ReconcileResponse, error) {
+	return &v1.ReconcileResponse{}, nil
 }
-func (s stubBaseAdapter) Cancel(context.Context, *v2.CancelEffectRequest) (*v2.CancelEffectResponse, error) {
-	return &v2.CancelEffectResponse{}, nil
+func (s stubBaseAdapter) Cancel(context.Context, *v1.CancelEffectRequest) (*v1.CancelEffectResponse, error) {
+	return &v1.CancelEffectResponse{}, nil
 }
 
 func TestProtectedHandlerAndGuardedControlledAdapter(t *testing.T) {
@@ -47,16 +47,16 @@ func TestProtectedHandlerAndGuardedControlledAdapter(t *testing.T) {
 			Resource:      f.d.Command.Resource,
 		},
 		Guard: f.guard,
-		Expectation: func(*v2.ControlledDispatch) adapter.ControlledExpectation {
+		Expectation: func(*v1.ControlledDispatch) adapter.ControlledExpectation {
 			return f.expected
 		},
-		OnDispatch: func(_ context.Context, _ *v2.ControlledDispatch, d adapter.ControlledDecision) (*v2.DispatchResponse, error) {
+		OnDispatch: func(_ context.Context, _ *v1.ControlledDispatch, d adapter.ControlledDecision) (*v1.DispatchResponse, error) {
 			dispatched++
 			if d.ApprovalJTI != "approval" {
 				return nil, errors.New("unexpected approval jti")
 			}
-			return &v2.DispatchResponse{
-				Evidence: &v2.AdapterEvidence{ReceiverReceiptId: "rcpt-1"},
+			return &v1.DispatchResponse{
+				Evidence: &v1.AdapterEvidence{ReceiverReceiptId: "rcpt-1"},
 			}, nil
 		},
 	}
@@ -78,7 +78,7 @@ func TestProtectedHandlerAndGuardedControlledAdapter(t *testing.T) {
 	}
 
 	// Missing or wrong adapter token returns 401.
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v2/adapter/descriptors", bytes.NewReader([]byte(`{}`)))
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/adapter/descriptors", bytes.NewReader([]byte(`{}`)))
 	resp, err = srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -88,9 +88,9 @@ func TestProtectedHandlerAndGuardedControlledAdapter(t *testing.T) {
 		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
 	}
 
-	// Legacy /v2/adapter/dispatch is blocked by default with 403.
-	legacyBody, _ := protojson.Marshal(&v2.DispatchRequest{CapabilityId: "mail"})
-	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v2/adapter/dispatch", bytes.NewReader(legacyBody))
+	// Legacy /v1/adapter/dispatch is blocked by default with 403.
+	legacyBody, _ := protojson.Marshal(&v1.DispatchRequest{CapabilityId: "mail"})
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v1/adapter/dispatch", bytes.NewReader(legacyBody))
 	req.Header.Set("Content-Type", adapter.ContentTypeJSON)
 	req.Header.Set(adapter.AdapterTokenHeader, "adapter-secret")
 	resp, err = srv.Client().Do(req)
@@ -108,7 +108,7 @@ func TestProtectedHandlerAndGuardedControlledAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v2/adapter/controlled-dispatch", bytes.NewReader(jsonBody))
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v1/adapter/controlled-dispatch", bytes.NewReader(jsonBody))
 	req.Header.Set("Content-Type", adapter.ContentTypeJSON)
 	req.Header.Set(adapter.AdapterTokenHeader, "adapter-secret")
 	resp, err = srv.Client().Do(req)
@@ -135,7 +135,7 @@ func TestProtectedHandlerAndGuardedControlledAdapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v2/adapter/controlled-dispatch", bytes.NewReader(protoBody))
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v1/adapter/controlled-dispatch", bytes.NewReader(protoBody))
 	req.Header.Set("Content-Type", adapter.ContentTypeProto)
 	req.Header.Set(adapter.AdapterTokenHeader, "adapter-secret")
 	resp, err = srv.Client().Do(req)
@@ -152,7 +152,7 @@ func TestProtectedHandlerAndGuardedControlledAdapter(t *testing.T) {
 	bad := proto.CloneOf(f.d)
 	bad.Authorization.ExecutionProof = "tampered.token.sig"
 	badBody, _ := protojson.Marshal(bad)
-	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v2/adapter/controlled-dispatch", bytes.NewReader(badBody))
+	req, _ = http.NewRequest(http.MethodPost, srv.URL+"/v1/adapter/controlled-dispatch", bytes.NewReader(badBody))
 	req.Header.Set("Content-Type", adapter.ContentTypeJSON)
 	req.Header.Set(adapter.AdapterTokenHeader, "adapter-secret")
 	resp, err = srv.Client().Do(req)

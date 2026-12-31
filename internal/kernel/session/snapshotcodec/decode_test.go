@@ -7,12 +7,12 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-func compressedFixture(t testing.TB, marker byte, n int) (*v2.SessionSnapshot, []byte) {
+func compressedFixture(t testing.TB, marker byte, n int) (*v1.SessionSnapshot, []byte) {
 	t.Helper()
-	snap := &v2.SessionSnapshot{SessionId: "s", Seq: 8, EffectDisclosures: map[string][]byte{"e": bytes.Repeat([]byte{marker}, n)}}
+	snap := &v1.SessionSnapshot{SessionId: "s", Seq: 8, EffectDisclosures: map[string][]byte{"e": bytes.Repeat([]byte{marker}, n)}}
 	frame, err := Encode(snap)
 	if err != nil || len(frame) == 0 || frame[0] != compressed {
 		t.Fatalf("expected compressed frame: %v", err)

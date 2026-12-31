@@ -6,8 +6,10 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"testing"
+	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
 )
 
@@ -114,7 +116,7 @@ func (tx *abaCheckpointTx) ClaimEnvelope(id string) (bool, error) {
 	return fresh, nil
 }
 
-func (tx *abaCheckpointTx) ApplyEnvelope(e *v2.OutboxEnvelope) error {
+func (tx *abaCheckpointTx) ApplyEnvelope(e *v1.OutboxEnvelope) error {
 	id := e.GetEnvelopeId()
 	if _, exists := tx.data.applied[id]; exists {
 		return errors.New("duplicate outbox effect")
@@ -123,7 +125,7 @@ func (tx *abaCheckpointTx) ApplyEnvelope(e *v2.OutboxEnvelope) error {
 	return nil
 }
 
-func (tx *abaCheckpointTx) ApplyFacts(sid string, facts []*v2.Event) error {
+func (tx *abaCheckpointTx) ApplyFacts(sid string, facts []*v1.Event) error {
 	for _, fact := range facts {
 		if fact.GetSeq() <= tx.data.facts[sid] {
 			return errors.New("duplicate outbox fact")
@@ -150,4 +152,25 @@ func (a abaAccounts) NextAccount(_ context.Context, after string) (string, error
 		}
 	}
 	return "", nil
+}
+
+func abaFollowing(state *abaCheckpoint, key sdk.PartitionKey) func() bool {
+	return func() bool {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.data.progress[key].Phase == sdk.Follow
+	}
+}
+
+func abaUntil(t *testing.T, c *sdk.Consumer, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for outbox consumer condition")
+		}
+		if _, err := c.Cycle(t.Context()); err != nil && !errors.Is(err, errLostOutboxCommit) {
+			t.Fatalf("outbox consumer cycle: %v", err)
+		}
+	}
 }

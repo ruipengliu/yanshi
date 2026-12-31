@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // ErrExecutionDenied indicates a missing, negative or inconsistent online authorization.
@@ -20,7 +20,7 @@ const DefaultMaxCheckWindow = 2 * time.Second
 
 // ExecutionChecker contacts the authenticated authority to consume one delivery.
 type ExecutionChecker interface {
-	CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error)
+	CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error)
 }
 
 // ControlledExpectation supplies trusted receiver configuration independent of the envelope.
@@ -29,7 +29,7 @@ type ControlledExpectation struct {
 	Domain, Audience, AdapterID, ReceiverID             string
 	PolicyVersion, ExpectedOperation, ExpectedRecipient string
 	AllowedBusinessLines                                []string
-	Spec                                                *v2.AdapterCapabilitySpec
+	Spec                                                *v1.AdapterCapabilitySpec
 	RequireApproval                                     bool
 	RequestID                                           string
 }
@@ -52,7 +52,7 @@ func hasUnknownFields(messages ...proto.Message) bool {
 	return false
 }
 
-func (e ControlledExpectation) binding(d *v2.ControlledDispatch) (ExecutionProofBinding, error) {
+func (e ControlledExpectation) binding(d *v1.ControlledDispatch) (ExecutionProofBinding, error) {
 	r, c, a := d.Request, d.Command, d.Authorization
 	spec := e.Spec
 	if !validText(e.Domain, e.Audience, e.AdapterID, e.ReceiverID) || spec == nil ||
@@ -100,8 +100,8 @@ func (e ControlledExpectation) binding(d *v2.ControlledDispatch) (ExecutionProof
 // making any local replay claims. Callers must use the strict v2 envelope decoders.
 // When Deduper is nil, callers must deduplicate by effect_id in their own durable ledger
 // rather than relying on ControlledDecision.Replay.
-func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v2.ControlledDispatch, expected ControlledExpectation) (ControlledDecision, error) {
-	if err := v2.ValidateControlledDispatch(dispatch); err != nil {
+func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v1.ControlledDispatch, expected ControlledExpectation) (ControlledDecision, error) {
+	if err := v1.ValidateControlledDispatch(dispatch); err != nil {
 		return ControlledDecision{}, ErrInvalidToken
 	}
 	b, err := expected.binding(dispatch)
@@ -162,7 +162,7 @@ func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v2.Contro
 	if requestID == "" {
 		requestID = "chk:" + b.EffectID + ":" + strconv.FormatUint(b.DeliveryNo, 10)
 	}
-	resp, err := g.Checker.CheckExecution(ctx, &v2.ExecutionCheckRequest{
+	resp, err := g.Checker.CheckExecution(ctx, &v1.ExecutionCheckRequest{
 		RequestId: requestID, SessionId: b.SessionID, EffectId: b.EffectID, DispatchEpoch: b.DispatchEpoch,
 		DeliveryNo: b.DeliveryNo, ExecutionProof: a.ExecutionProof,
 	})
@@ -193,7 +193,7 @@ func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v2.Contro
 	if g.Deduper != nil {
 		// 先认领单次投递的 exec.JTI 再认领 approval.JTI；若后者冲突，
 		// 在线 CheckExecution 已消费本次 delivery_no，残留 exec.JTI 不会阻止合法新投递。
-		replay, err := g.Deduper.Claim(ctx, b.EffectID, exec.JTI, v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE)
+		replay, err := g.Deduper.Claim(ctx, b.EffectID, exec.JTI, v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE)
 		if err != nil {
 			return ControlledDecision{}, err
 		}
@@ -205,8 +205,8 @@ func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v2.Contro
 			if err != nil {
 				return ControlledDecision{}, err
 			}
-		} else if expected.Spec.GetIdempotencyMode() == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
-			decision.Replay, err = g.Deduper.Claim(ctx, b.EffectID, "effect:"+b.SessionID+":"+b.EffectID, v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY)
+		} else if expected.Spec.GetIdempotencyMode() == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
+			decision.Replay, err = g.Deduper.Claim(ctx, b.EffectID, "effect:"+b.SessionID+":"+b.EffectID, v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY)
 			if err != nil {
 				return ControlledDecision{}, err
 			}

@@ -11,7 +11,6 @@ def request():
         "execId": "e",
         "execEpoch": "1",
         "bizVersion": "v1",
-        "allowedModels": ["echo"],
         "stepToken": "test",
         "factsThrough": "5",
         "supersededFacts": [{"fromSeq": "1", "throughSeq": "3"}],
@@ -48,12 +47,11 @@ def decode_raw(raw, name="DecideRequest"):
 class ExecutionWireTest(unittest.TestCase):
     def test_kernel_facts_and_control_metadata(self):
         data = request()
-        data["factsThrough"] = "8"
+        data["factsThrough"] = "7"
         data["newFacts"].extend([
-            {"sessionId": "s", "seq": "6", "callTranscript": {"playback": "PLAYBACK_UNVERIFIED"}},
             {
                 "sessionId": "s",
-                "seq": "7",
+                "seq": "6",
                 "effectEvidenceRecorded": {
                     "effectId": "f",
                     "evidenceRef": "artifact://a",
@@ -61,13 +59,12 @@ class ExecutionWireTest(unittest.TestCase):
                     "evidenceMediaType": "application/vnd.yanshi.effect-result+json",
                 },
             },
-            {"sessionId": "s", "seq": "8", "outputDelivered": {"effectId": "f"}},
+            {"sessionId": "s", "seq": "7", "outputDelivered": {"effectId": "f"}},
         ])
         data["effectResults"] = [{"effectId": "f", "evidenceRef": "artifact://a", "inlineOmitted": True}]
         req = decode(data)
-        self.assertEqual(req["factsThrough"], 8)
+        self.assertEqual(req["factsThrough"], 7)
         self.assertEqual(req["newFacts"][1]["executionStarted"]["callBudget"]["limit"], 0)
-        self.assertEqual(req["newFacts"][2]["callTranscript"]["playback"], "PLAYBACK_UNVERIFIED")
         self.assertEqual(req["newFacts"][0]["inputAccepted"]["input"][0]["text"]["text"], "重答")
 
     def test_integer_bounds_and_unknown_fields(self):
@@ -104,8 +101,6 @@ class ExecutionWireTest(unittest.TestCase):
             b'{"stateRev":NaN}',
             b'{"stateRev":Infinity}',
             b'{"stateRev":-Infinity}',
-            b'{"newFacts":[{"decisionMade":{"confidence":NaN}}]}',
-            b'{"newFacts":[{"decisionMade":{"confidence":Infinity}}]}',
         ):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 decode_raw(raw)
@@ -172,7 +167,7 @@ class ExecutionWireTest(unittest.TestCase):
     def test_negotiate_request(self):
         req = decode(
             {
-                "protocol_major": 2,
+                "protocol_major": 1,
                 "protocolMinor": 2**32 - 1,
                 "guaranteeTier": "TIER_L0_MEDIATED",
                 "requiredSemantics": ["effect_intents"],
@@ -180,65 +175,17 @@ class ExecutionWireTest(unittest.TestCase):
             },
             "NegotiateRequest",
         )
-        self.assertEqual(req["protocolMajor"], 2)
+        self.assertEqual(req["protocolMajor"], 1)
         self.assertEqual(req["protocolMinor"], 2**32 - 1)
 
         for raw in (
-            b'{"protocolMajor":2,"unknown":true}',
-            b'{"protocolMajor":2,"protocolMajor":2}',
-            b'{"protocolMajor":2,"protocol_major":2}',
-            b'{"protocolMajor":2,"protocolMinor":NaN}',
-            b'{"protocolMajor":2,"protocolMinor":4294967296}',
-            b'{"protocolMajor":2,"protocolMinor":-1}',
-            b'{"protocolMajor":2,"requiredSemantics":[{}]}',
+            b'{"protocolMajor":1,"unknown":true}',
+            b'{"protocolMajor":1,"protocolMajor":1}',
+            b'{"protocolMajor":1,"protocol_major":1}',
+            b'{"protocolMajor":1,"protocolMinor":NaN}',
+            b'{"protocolMajor":1,"protocolMinor":4294967296}',
+            b'{"protocolMajor":1,"protocolMinor":-1}',
+            b'{"protocolMajor":1,"requiredSemantics":[{}]}',
         ):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 decode_raw(raw, "NegotiateRequest")
-
-    def test_prepare_call_request(self):
-        encoded = base64.urlsafe_b64encode(b"audio").rstrip(b"=").decode("ascii")
-        req = decode(
-            {
-                "sessionId": "s1",
-                "businessLine": "support",
-                "endUser": "u1",
-                "target": {"targetId": "voice", "version": "v1"},
-                "callId": "call-1",
-                "streamId": "stream-1",
-                "factsThrough": str(2**64 - 1),
-                "recentEvents": [
-                    {
-                        "seq": "1",
-                        "time": "2026-12-25T10:59:00Z",
-                        "callStarted": {"callId": "call-1", "deviceId": "dev-1"},
-                    },
-                    {
-                        "seq": "2",
-                        "inputAccepted": {
-                            "input": [{"media": {"mimeType": "audio/wav", "data": encoded}}],
-                        },
-                    },
-                ],
-                "validSummaries": [{"summaryId": "sum-1", "fromSeq": "1", "throughSeq": "2"}],
-                "stepToken": "st_1",
-                "allowedRealtimeModels": ["realtime-1"],
-            },
-            "PrepareCallRequest",
-        )
-        self.assertEqual(req["factsThrough"], 2**64 - 1)
-        self.assertEqual(
-            req["recentEvents"][1]["inputAccepted"]["input"][0]["media"]["data"],
-            base64.b64encode(b"audio").decode("ascii"),
-        )
-
-        for raw in (
-            b'{"sessionId":"s1","unknown":true}',
-            b'{"sessionId":"a","sessionId":"b"}',
-            b'{"factsThrough":NaN}',
-            b'{"factsThrough":"18446744073709551616"}',
-            b'{"recentEvents":[{"time":"2026-02-30T00:00:00Z"}]}',
-            b'{"recentEvents":[{"callStarted":{},"callEnded":{}}]}',
-            b'{"recentEvents":[{"inputAccepted":{"input":[{"media":{"data":"not!base64"}}]}}]}',
-        ):
-            with self.subTest(raw=raw), self.assertRaises(ValueError):
-                decode_raw(raw, "PrepareCallRequest")

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -38,7 +38,7 @@ type visibilitySink struct {
 	afterFirst func() error
 }
 
-func (s *visibilitySink) Event(*v2.Event) error {
+func (s *visibilitySink) Event(*v1.Event) error {
 	s.sent++
 	if s.sent == 1 && s.afterFirst != nil {
 		return s.afterFirst()
@@ -89,7 +89,7 @@ func TestStreamChecksVisibilityBeforeDelivery(t *testing.T) {
 				appendN(t, log, 1, 2)
 			}
 			src := Source{Log: log, Deletions: watch, Live: bus}
-			st := &session.State{SessionID: sid, Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+			st := &session.State{SessionID: sid, Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
 			err := src.Stream(ctx, st, 0, sink)
 			if !errors.Is(err, wantErr) || sink.sent != wantSent {
 				t.Fatalf("sent %d and returned %v, want %d and %v", sink.sent, err, wantSent, wantErr)
@@ -134,7 +134,7 @@ func TestStreamLeasesVisibilityWithTrustedWatch(t *testing.T) {
 			}
 			return nil
 		},
-		event: func(*v2.Event) error { return nil },
+		event: func(*v1.Event) error { return nil },
 	}
 	src := Source{
 		Log:       log,
@@ -148,7 +148,7 @@ func TestStreamLeasesVisibilityWithTrustedWatch(t *testing.T) {
 			}
 		},
 	}
-	st := &session.State{SessionID: sid, Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+	st := &session.State{SessionID: sid, Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
 	err := src.Stream(ctx, st, 0, sink)
 	if !errors.Is(err, ErrDeleted) {
 		t.Fatalf("Stream = %v, want ErrDeleted", err)

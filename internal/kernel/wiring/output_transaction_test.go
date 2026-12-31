@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -42,7 +42,7 @@ func TestOutputAppendRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = stores.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "user"}}})
+			_, err = stores.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "user"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestOutputAppendRollback(t *testing.T) {
 					if _, err := x.Effects.CompleteOutput(ctx, before, effect.VerifiedApproval{}, "receipt"); err != nil {
 						return err
 					}
-					_, err := x.Store.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, &v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{EffectId: key.EffectID}}})
+					_, err := x.Store.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{EffectId: key.EffectID}}})
 					return err
 				})
 			}

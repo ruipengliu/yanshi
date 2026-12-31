@@ -15,7 +15,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -28,7 +28,7 @@ const (
 type Config struct {
 	Recipient, ScheduleID, SourceRef, SummaryRef string
 	ResumeAt                                     time.Time
-	ReadArtifact                                 func(context.Context, *v2.DecideRequest, string) ([]byte, error)
+	ReadArtifact                                 func(context.Context, *v1.DecideRequest, string) ([]byte, error)
 }
 
 type flow struct {
@@ -39,7 +39,7 @@ type flow struct {
 func (*flow) SupportedMandatoryKinds() []string { return []string{InheritedDisclosure} }
 
 // ValidateMandatory 识别此流程用到的定时权限上界。所有派发仍由内核校验继承权限。
-func ValidateMandatory(c *v2.MandatoryConstraint) bool {
+func ValidateMandatory(c *v1.MandatoryConstraint) bool {
 	if c.GetKind() != InheritedDisclosure || c.GetVersion() != 1 {
 		return false
 	}
@@ -85,7 +85,7 @@ func New(config Config) orchestrator.Decider {
 			if ok, err := s.Get("source_read_ref", &readRef); !ok || err != nil || readRef != config.SourceRef {
 				return errors.New("已读取的来源版本与当前授权不一致")
 			}
-			return s.Set("source_version", f.source())
+			return s.Set("source_version", config.SourceRef)
 		}).
 		Step("model_reservation", func(s *orchestrator.StepContext) error {
 			if err := capability("model")(s); err != nil {
@@ -170,7 +170,7 @@ func New(config Config) orchestrator.Decider {
 	return f
 }
 
-func (f *flow) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (f *flow) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	if err := orchestrator.ValidateDecide(req); err != nil {
 		return nil, err
 	}
@@ -194,7 +194,7 @@ func (f *flow) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 			}
 			ev := fact.GetEffectEvidenceRecorded()
 			if modelEffect != "" && ev.GetEffectId() == modelEffect &&
-				ev.GetOutcomeKnowledge() == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED && ev.GetEvidenceRef() != "" {
+				ev.GetOutcomeKnowledge() == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED && ev.GetEvidenceRef() != "" {
 				digestKey, readRef = "model_digest", ev.GetEvidenceRef()
 			}
 		}
@@ -216,18 +216,7 @@ func (f *flow) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 	if err != nil {
 		return nil, err
 	}
-	if req.GetStateRev() == 2 {
-		p.Summaries = []*v2.SummaryProposal{{
-			SummaryId: p.GetProposalId(), StrategyVersion: Version, FromSeq: 1, ThroughSeq: req.GetFactsThrough(),
-			SummaryRef: f.config.SummaryRef, SourceDependencies: []*v2.SourceVersion{f.source()},
-		}}
-	}
 	return p, nil
-}
-
-func (f *flow) source() *v2.SourceVersion {
-	return &v2.SourceVersion{SourceKind: "artifact", SourceId: strings.TrimPrefix(f.config.SourceRef, "artifact://"),
-		SourceEpoch: 1, VersionRef: f.config.SourceRef}
 }
 
 func acceptInput(s *orchestrator.StepContext) error {
@@ -274,10 +263,10 @@ func consumeAnswer(s *orchestrator.StepContext) error {
 	return errors.New("缺少胜出的交互响应")
 }
 
-func payment(target orchestrator.EffectTarget, name string) (*v2.EffectIntent, error) {
+func payment(target orchestrator.EffectTarget, name string) (*v1.EffectIntent, error) {
 	target.Resource = "claims/" + name
 	target.Texts = []string{name + " CAD 100.00"}
-	intent := &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: name, CapabilityVersion: "v1",
+	intent := &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: name, CapabilityVersion: "v1",
 		ParamsJson: []byte(`{"amount":"100.00","currency":"CAD","recipient":"claimant"}`)}
 	return intent, orchestrator.BindIntent(intent, target)
 }
@@ -304,7 +293,7 @@ func consumeOutcome(s *orchestrator.StepContext) error {
 		ev := fact.GetEffectEvidenceRecorded()
 		if ev.GetEffectId() == id {
 			switch ev.GetOutcomeKnowledge() {
-			case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
 				return s.Set("transfer_outcome", ev.GetOutcomeKnowledge())
 			}
 		}
@@ -317,7 +306,7 @@ func compensate(s *orchestrator.StepContext, target orchestrator.EffectTarget) e
 	if err != nil {
 		return err
 	}
-	var outcome v2.OutcomeKnowledge
+	var outcome v1.OutcomeKnowledge
 	if ok, err := s.Get("transfer_outcome", &outcome); !ok || err != nil {
 		return errors.New("缺少已消费的对账结论")
 	}
@@ -326,7 +315,7 @@ func compensate(s *orchestrator.StepContext, target orchestrator.EffectTarget) e
 			outcome = ev.GetOutcomeKnowledge()
 		}
 	}
-	if outcome != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+	if outcome != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 		return s.Fail("manual_review_required")
 	}
 	refund, err := payment(target, "refund")
@@ -359,7 +348,7 @@ func closeClaim(s *orchestrator.StepContext) error {
 		succeeded := false
 		for _, fact := range s.Request.GetNewFacts() {
 			if ev := fact.GetEffectEvidenceRecorded(); ev.GetEffectId() == id {
-				succeeded = ev.GetOutcomeKnowledge() == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
+				succeeded = ev.GetOutcomeKnowledge() == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
 			}
 		}
 		if !succeeded {

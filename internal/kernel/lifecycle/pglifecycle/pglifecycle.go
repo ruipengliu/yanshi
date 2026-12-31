@@ -13,12 +13,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type Index struct {
-	Pool   *pgxpool.Pool
-	Select pg.PoolSelector
+	Pool *pgxpool.Pool
 }
 
 var _ lifecycle.Index = Index{}
@@ -56,7 +54,6 @@ func (x Index) SetNextDue(ctx context.Context, endUser, id string, at time.Time)
 func (x Index) ScheduledAfter(ctx context.Context, businessLine, afterID string, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND session_id > $2
 		AND closed_at IS NULL AND next_due IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
 		ORDER BY session_id LIMIT $3`, businessLine, afterID, limit)
 }
 
@@ -87,45 +84,19 @@ func scan(row pgx.CollectableRow) (*lifecycle.Session, error) {
 }
 
 func (x Index) Get(ctx context.Context, endUser, id string) (*lifecycle.Session, error) {
-	slot := pg.UserSlotArg(endUser)
-	if slot < 0 {
-		rows, err := x.Pool.Query(ctx, `SELECT `+columns+` FROM sessions WHERE end_user = $2 AND session_id = $1`, id, endUser)
-		if err != nil {
-			return nil, err
-		}
-		s, err := pgx.CollectExactlyOneRow(rows, scan)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, lifecycle.ErrNotFound
-		}
-		return s, err
-	}
-	var batch pgx.Batch
-	var fenced bool
-	var s *lifecycle.Session
-	var scanErr error
-	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&fenced)
-	})
-	batch.Queue(`SELECT `+columns+` FROM sessions WHERE end_user = $2 AND session_id = $1`, id, endUser).Query(func(rows pgx.Rows) error {
-		s, scanErr = pgx.CollectExactlyOneRow(rows, scan)
-		if errors.Is(scanErr, pgx.ErrNoRows) {
-			scanErr = lifecycle.ErrNotFound
-			return nil
-		}
-		return scanErr
-	})
-	if err := x.Pool.SendBatch(ctx, &batch).Close(); err != nil {
+	rows, err := x.Pool.Query(ctx, `SELECT `+columns+` FROM sessions WHERE end_user = $2 AND session_id = $1`, id, endUser)
+	if err != nil {
 		return nil, err
 	}
-	if fenced {
-		return nil, shard.ErrSlotFenced
+	s, err := pgx.CollectExactlyOneRow(rows, scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, lifecycle.ErrNotFound
 	}
-	return s, scanErr
+	return s, err
 }
 
 func (x Index) List(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
-	q := `SELECT ` + columns + ` FROM sessions WHERE business_line = $1 AND ($2 = '' OR end_user = $2) AND NOT hidden_from_list
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')`
+	q := `SELECT ` + columns + ` FROM sessions WHERE business_line = $1 AND ($2 = '' OR end_user = $2) AND NOT hidden_from_list`
 	args := []any{businessLine, endUser, limit + 1}
 	if cursor != "" {
 		t, id, err := lifecycle.DecodeCursor(cursor)
@@ -142,11 +113,6 @@ func (x Index) List(ctx context.Context, businessLine, endUser, cursor string, l
 	page, err := pgx.CollectRows(rows, scan)
 	if err != nil {
 		return nil, "", err
-	}
-	if len(page) == 0 && endUser != "" {
-		if err := pg.CheckUserSlotFence(ctx, x.Pool, endUser); err != nil {
-			return nil, "", err
-		}
 	}
 	if len(page) <= limit {
 		return page, "", nil
@@ -166,8 +132,7 @@ func (x Index) listStableFiltered(ctx context.Context, businessLine, endUser, cu
 	if businessLine == "" || endUser == "" || limit < 1 || limit > 200 {
 		return nil, "", errors.New("lifecycle: invalid stable list scope or limit")
 	}
-	q := `SELECT ` + columns + ` FROM sessions WHERE business_line=$1 AND end_user=$2 AND session_id COLLATE "C">$3
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')`
+	q := `SELECT ` + columns + ` FROM sessions WHERE business_line=$1 AND end_user=$2 AND session_id COLLATE "C">$3`
 	if excludeHidden {
 		q += ` AND NOT hidden_from_list`
 	}
@@ -179,11 +144,6 @@ func (x Index) listStableFiltered(ctx context.Context, businessLine, endUser, cu
 	page, err := pgx.CollectRows(rows, scan)
 	if err != nil {
 		return nil, "", err
-	}
-	if len(page) == 0 {
-		if err := pg.CheckUserSlotFence(ctx, x.Pool, endUser); err != nil {
-			return nil, "", err
-		}
 	}
 	if len(page) <= limit {
 		return page, "", nil
@@ -200,38 +160,23 @@ func (x Index) ids(ctx context.Context, q string, args ...any) ([]string, error)
 }
 
 func (x Index) IDsOf(ctx context.Context, businessLine, endUser string) ([]string, error) {
-	// 与内存实现同序：调用方按此顺序逐个删除，顺序不定会让同一输入产生不同的日志（模拟测试的差分）。
-	ids, err := x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND end_user = $2
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
+	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND end_user = $2
 		ORDER BY last_input_at DESC, session_id DESC`, businessLine, endUser)
-	if err != nil {
-		return nil, err
-	}
-	if len(ids) == 0 {
-		if err := pg.CheckUserSlotFence(ctx, x.Pool, endUser); err != nil {
-			return nil, err
-		}
-	}
-	return ids, nil
 }
 
-// 按执行目标筛选：只含某个名称时走 (business_line, target_id, …) 的索引，排除若干名称时走业务线的索引。
 const agentMatch = `($3 = '' AND NOT (target_id = ANY($4)) OR target_id = $3)`
 
 func (x Index) IdleBefore(ctx context.Context, businessLine string, agents lifecycle.AgentFilter, t time.Time, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+agentMatch+` AND closed_at IS NULL AND next_due IS NULL
 		AND last_input_at < $2 AND session_id > $6
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
 		ORDER BY session_id LIMIT $5`, businessLine, t, agents.Only, except(agents), limit, lifecycle.ScanAfter(ctx))
 }
 
 func (x Index) ClosedBefore(ctx context.Context, businessLine string, agents lifecycle.AgentFilter, t time.Time, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+agentMatch+` AND closed_at < $2 AND session_id > $6
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
 		ORDER BY session_id LIMIT $5`, businessLine, t, agents.Only, except(agents), limit, lifecycle.ScanAfter(ctx))
 }
 
-// except 返回要排除的名称；不能是 nil：ANY(NULL) 为 NULL，NOT 之后仍为 NULL，会排除全部。
 func except(f lifecycle.AgentFilter) []string {
 	if f.Except == nil {
 		return []string{}
@@ -245,49 +190,19 @@ func (x Index) Delete(ctx context.Context, endUser, id string) error {
 }
 
 func (x Index) LookupSession(ctx context.Context, id string) (*lifecycle.Session, error) {
-	pool, err := pg.SelectPool(x.Select, x.Pool, shard.Target{Kind: shard.SessionIndex, Key: id})
+	rows, err := x.Pool.Query(ctx, `SELECT `+columns+` FROM sessions WHERE session_id = $1`, id)
 	if err != nil {
 		return nil, err
 	}
-	slot := pg.SessionSlotArg(id)
-	if slot < 0 {
-		rows, err := pool.Query(ctx, `SELECT `+columns+` FROM sessions WHERE session_id = $1`, id)
-		if err != nil {
-			return nil, err
-		}
-		s, err := pgx.CollectExactlyOneRow(rows, scan)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, lifecycle.ErrNotFound
-		}
-		return s, err
+	s, err := pgx.CollectExactlyOneRow(rows, scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, lifecycle.ErrNotFound
 	}
-	var batch pgx.Batch
-	var fenced bool
-	var s *lifecycle.Session
-	var scanErr error
-	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&fenced)
-	})
-	batch.Queue(`SELECT `+columns+` FROM sessions WHERE session_id = $1`, id).Query(func(rows pgx.Rows) error {
-		s, scanErr = pgx.CollectExactlyOneRow(rows, scan)
-		if errors.Is(scanErr, pgx.ErrNoRows) {
-			scanErr = lifecycle.ErrNotFound
-			return nil
-		}
-		return scanErr
-	})
-	if err := pool.SendBatch(ctx, &batch).Close(); err != nil {
-		return nil, err
-	}
-	if fenced {
-		return nil, shard.ErrSlotFenced
-	}
-	return s, scanErr
+	return s, err
 }
 
 type Deletions struct {
-	Pool *pgxpool.Pool
-	// Notifier 非 nil 时，WaitDeleted 等删除记录写入时的通知，只以很长的间隔查询兜底。
+	Pool     *pgxpool.Pool
 	Notifier *pg.Notifier
 }
 
@@ -321,7 +236,6 @@ func (d Deletions) Mark(ctx context.Context, t *lifecycle.Tombstone) (bool, erro
 func (d Deletions) mark(ctx context.Context, t *lifecycle.Tombstone, creationOnly bool) (bool, error) {
 	var marked bool
 	err := pg.BeginSessionTx(ctx, d.Pool, t.SessionID, func(ctx context.Context, tx pgx.Tx) error {
-		// 加锁后的新快照才能看见等待期间完成的重放或新写入。
 		if creationOnly {
 			var confirmed bool
 			err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM session_creation_replays WHERE session_id=$1)
@@ -334,7 +248,6 @@ func (d Deletions) mark(ctx context.Context, t *lifecycle.Tombstone, creationOnl
 		if t.RequestID != "" {
 			req = &t.RequestID
 		}
-		// 删除信封只在首次 Mark 产生，与删除记录、通知一起提交或回滚。
 		err := tx.QueryRow(ctx, `
 			WITH ins AS (
 				INSERT INTO session_tombstones (session_id, business_line, reason, request_id, requested_at)
@@ -357,7 +270,6 @@ func (d Deletions) mark(ctx context.Context, t *lifecycle.Tombstone, creationOnl
 	return marked && err == nil, err
 }
 
-// noNotifierPoll 是没有 Notifier 时等待删除的轮询间隔。有 Notifier 时靠通知，兜底由 Notifier 的校准统一限速。
 const noNotifierPoll = 15 * time.Second
 
 func (d Deletions) WaitDeleted(ctx context.Context, sessionID string) error {
@@ -385,50 +297,19 @@ func (d Deletions) Get(ctx context.Context, id string) (*lifecycle.Tombstone, er
 		return nil, err
 	}
 	query := d.Pool.QueryRow
-	sendBatch := d.Pool.SendBatch
 	if joined {
 		query = tx.QueryRow
-		sendBatch = tx.SendBatch
 	}
-	slot := pg.SessionSlotArg(id)
 	t := &lifecycle.Tombstone{SessionID: id}
 	var req *string
 	var done *time.Time
-	if slot < 0 {
-		err = query(ctx, `SELECT business_line, reason, request_id, requested_at, completed_at
-			FROM session_tombstones WHERE session_id = $1`, id).Scan(&t.BusinessLine, &t.Reason, &req, &t.RequestedAt, &done)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, lifecycle.ErrNotFound
-		}
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		var batch pgx.Batch
-		var fenced bool
-		var scanErr error
-		batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&fenced)
-		})
-		batch.Queue(`SELECT business_line, reason, request_id, requested_at, completed_at
-			FROM session_tombstones WHERE session_id = $1`, id).QueryRow(func(row pgx.Row) error {
-			err := row.Scan(&t.BusinessLine, &t.Reason, &req, &t.RequestedAt, &done)
-			if errors.Is(err, pgx.ErrNoRows) {
-				scanErr = lifecycle.ErrNotFound
-				return nil
-			}
-			scanErr = err
-			return err
-		})
-		if err := sendBatch(ctx, &batch).Close(); err != nil {
-			return nil, err
-		}
-		if fenced {
-			return nil, shard.ErrSlotFenced
-		}
-		if scanErr != nil {
-			return nil, scanErr
-		}
+	err = query(ctx, `SELECT business_line, reason, request_id, requested_at, completed_at
+		FROM session_tombstones WHERE session_id = $1`, id).Scan(&t.BusinessLine, &t.Reason, &req, &t.RequestedAt, &done)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, lifecycle.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
 	}
 	t.RequestedAt = t.RequestedAt.UTC()
 	if req != nil {
@@ -448,7 +329,6 @@ func (d Deletions) Complete(ctx context.Context, id string, at time.Time) error 
 func (d Deletions) Pending(ctx context.Context, limit int) ([]string, error) {
 	rows, err := d.Pool.Query(ctx, `SELECT session_id FROM session_tombstones
 		WHERE completed_at IS NULL AND session_id > $2
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state = 'fenced')
 		ORDER BY session_id LIMIT $1`, limit, lifecycle.ScanAfter(ctx))
 	if err != nil {
 		return nil, err
@@ -489,6 +369,5 @@ func (d Deletions) CountRequest(ctx context.Context, id string) (int, int, error
 
 func (x Index) DueBefore(ctx context.Context, businessLine string, t time.Time, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE ($1 = '' OR business_line = $1) AND delete_at < $2 AND session_id > $4
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
 		ORDER BY session_id LIMIT $3`, businessLine, t, limit, lifecycle.ScanAfter(ctx))
 }

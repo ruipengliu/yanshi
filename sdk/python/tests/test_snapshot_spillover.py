@@ -9,7 +9,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from yanshi import DecideContext, ModelGatewayClient
+from yanshi import DecideContext, SnapshotClient
 from yanshi.decider import MAX_EXACT_SNAPSHOT_BYTES
 
 
@@ -24,7 +24,7 @@ class TestSnapshotSpillover(unittest.TestCase):
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:  # noqa: N802
-                if self.path != "/v2/model/snapshots":
+                if self.path != "/v1/snapshots":
                     self.send_response(404)
                     self.end_headers()
                     return
@@ -41,7 +41,7 @@ class TestSnapshotSpillover(unittest.TestCase):
                 self.wfile.write(payload)
 
             def do_GET(self) -> None:  # noqa: N802
-                prefix = "/v2/model/snapshots/"
+                prefix = "/v1/snapshots/"
                 if not self.path.startswith(prefix):
                     self.send_response(404)
                     self.end_headers()
@@ -65,7 +65,7 @@ class TestSnapshotSpillover(unittest.TestCase):
         thread = threading.Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         try:
-            client = ModelGatewayClient(f"http://127.0.0.1:{srv.server_port}")
+            client = SnapshotClient(f"http://127.0.0.1:{srv.server_port}")
             ctx = DecideContext.from_payload(
                 {
                     "sessionId": "ses_1",

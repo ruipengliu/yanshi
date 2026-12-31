@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
@@ -44,7 +44,7 @@ func TestApprovalBindingParity(t *testing.T) {
 	in.Projection.Recipient = in.Recipient
 	in.ParamsJSON = []byte(`{"amount":1,"amount":2}`)
 	check(t, in, false)
-	in.Prepared = &v2.PrepareResponse{ImmutableCommand: []byte("abc"), ResourceVersion: "v1", DisplayManifestJcs: []byte(`{"amount":"10"}`), SafetyProjection: in.Projection}
+	in.Prepared = &v1.PrepareResponse{ImmutableCommand: []byte("abc"), ResourceVersion: "v1", DisplayManifestJcs: []byte(`{"amount":"10"}`), SafetyProjection: in.Projection}
 	in.Prepared.SafetyProjection.PayloadSha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	in.RequiresPrepare, in.ParamsJSON, in.Projection = true, nil, nil
 	check(t, in, true)

@@ -6,26 +6,26 @@ import (
 	"encoding/json"
 	"net/http"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// AdapterTokenHeader carries the shared caller authentication token for /v2/adapter/* requests.
+// AdapterTokenHeader carries the shared caller authentication token for /v1/adapter/* requests.
 const AdapterTokenHeader = "X-Yanshi-Adapter-Token" //nolint:gosec // G101: HTTP header name, not a credential
 
 // ServerConfig configures NewProtectedHandler.
 type ServerConfig struct {
-	// Token, when non-empty, requires callers on /v2/adapter/* to supply a matching X-Yanshi-Adapter-Token header.
+	// Token, when non-empty, requires callers on /v1/adapter/* to supply a matching X-Yanshi-Adapter-Token header.
 	Token string
-	// AllowLegacyDispatch enables the uncontrolled POST /v2/adapter/dispatch route when true.
+	// AllowLegacyDispatch enables the uncontrolled POST /v1/adapter/dispatch route when true.
 	// By default it is rejected with HTTP 403 Forbidden.
 	AllowLegacyDispatch bool
 	// Adapters registers the capability adapters exposed by the server.
 	Adapters []Adapter
 }
 
-// NewProtectedHandler serves GET /readyz and /v2/adapter/* with Cache-Control: no-store,
+// NewProtectedHandler serves GET /readyz and /v1/adapter/* with Cache-Control: no-store,
 // constant-time X-Yanshi-Adapter-Token verification (when Token is set), and default rejection
-// of uncontrolled POST /v2/adapter/dispatch requests.
+// of uncontrolled POST /v1/adapter/dispatch requests.
 func NewProtectedHandler(cfg ServerConfig) http.Handler {
 	inner := NewHTTPHandler(cfg.Adapters...)
 	expectedToken := []byte(cfg.Token)
@@ -46,7 +46,7 @@ func NewProtectedHandler(cfg ServerConfig) http.Handler {
 				return
 			}
 		}
-		if !cfg.AllowLegacyDispatch && r.URL.Path == "/v2/adapter/dispatch" {
+		if !cfg.AllowLegacyDispatch && r.URL.Path == "/v1/adapter/dispatch" {
 			http.Error(w, ErrExecutionDenied.Error(), http.StatusForbidden)
 			return
 		}
@@ -60,8 +60,8 @@ type GuardedControlledAdapter struct {
 	Adapter
 	Desc        Descriptor
 	Guard       ProofGuard
-	Expectation func(*v2.ControlledDispatch) ControlledExpectation
-	OnDispatch  func(ctx context.Context, req *v2.ControlledDispatch, decision ControlledDecision) (*v2.DispatchResponse, error)
+	Expectation func(*v1.ControlledDispatch) ControlledExpectation
+	OnDispatch  func(ctx context.Context, req *v1.ControlledDispatch, decision ControlledDecision) (*v1.DispatchResponse, error)
 }
 
 // Descriptor returns the published capability descriptor, filling Spec from the embedded Adapter when omitted.
@@ -74,7 +74,7 @@ func (g *GuardedControlledAdapter) Descriptor() Descriptor {
 }
 
 // Dispatch fails closed with ErrExecutionDenied when no inner Adapter is configured.
-func (g *GuardedControlledAdapter) Dispatch(ctx context.Context, req *v2.DispatchRequest) (*v2.DispatchResponse, error) {
+func (g *GuardedControlledAdapter) Dispatch(ctx context.Context, req *v1.DispatchRequest) (*v1.DispatchResponse, error) {
 	if g.Adapter == nil {
 		return nil, ErrExecutionDenied
 	}
@@ -82,7 +82,7 @@ func (g *GuardedControlledAdapter) Dispatch(ctx context.Context, req *v2.Dispatc
 }
 
 // DispatchControlled verifies the ControlledDispatch envelope via ProofGuard before calling OnDispatch.
-func (g *GuardedControlledAdapter) DispatchControlled(ctx context.Context, req *v2.ControlledDispatch) (*v2.DispatchResponse, error) {
+func (g *GuardedControlledAdapter) DispatchControlled(ctx context.Context, req *v1.ControlledDispatch) (*v1.DispatchResponse, error) {
 	if g.Expectation == nil || g.OnDispatch == nil {
 		return nil, ErrExecutionDenied
 	}

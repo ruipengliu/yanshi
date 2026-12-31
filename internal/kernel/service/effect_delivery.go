@@ -9,13 +9,12 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
@@ -46,14 +45,14 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 
 // DispatchEffectWithState 复用调用方已加载的会话投影与效果账本行，沿用增量同步路径并在完成后回写最新投影；
 // 若本次连续提交未穿插其他并发事件，同时返回已提交事件供 Worker 免去二次读日志。
-func (s *Service) DispatchEffectWithState(ctx context.Context, knownSt *session.State, knownRow effect.Effect, adapter EffectDispatchAdapter, proof effect.ApprovalProof) ([]*v2.Event, error) {
+func (s *Service) DispatchEffectWithState(ctx context.Context, knownSt *session.State, knownRow effect.Effect, adapter EffectDispatchAdapter, proof effect.ApprovalProof) ([]*v1.Event, error) {
 	if knownSt == nil {
 		return s.dispatchEffect(ctx, knownRow.SessionID, knownRow.EffectID, nil, effect.Effect{}, adapter, proof)
 	}
 	return s.dispatchEffect(ctx, knownSt.SessionID, knownRow.EffectID, knownSt, knownRow, adapter, proof)
 }
 
-func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, knownSt *session.State, knownRow effect.Effect, adapter EffectDispatchAdapter, proof effect.ApprovalProof) (_ []*v2.Event, err error) {
+func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, knownSt *session.State, knownRow effect.Effect, adapter EffectDispatchAdapter, proof effect.ApprovalProof) (_ []*v1.Event, err error) {
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 		return nil, err
 	}
@@ -61,12 +60,8 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 		return nil, ErrInvalid
 	}
 	span := s.Tracer.Start(tracing.EffectDispatch, tracing.Session(sid), tracing.EffectID(effectID))
-	defer func() { span.End(model.TraceOutcome(err)) }()
+	defer func() { span.End(tracing.OutcomeFromError(err)) }()
 	key := effect.Key{SessionID: sid, EffectID: effectID}
-	budgeted := isBudgetedEffect(effectID)
-	if budgeted && (s.Budgets == nil || s.Effects == nil) {
-		return nil, ErrExecutionConfiguration
-	}
 	var st *session.State
 	var row effect.Effect
 	var startSeq uint64
@@ -76,10 +71,7 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 			return nil, ErrExecutionConfiguration
 		}
 		if err := txscope.RequireOutside(ctx); err != nil {
-			if !budgeted {
-				return nil, errors.Join(policy.ErrDenied, err)
-			}
-			return nil, err
+			return nil, errors.Join(policy.ErrDenied, err)
 		}
 		if !hasSessionAccess(ctx, knownSt) {
 			return nil, ErrNotFound
@@ -87,7 +79,7 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 		st, row = knownSt, knownRow
 		startSeq = knownSt.Seq
 	} else {
-		st, row, err = s.loadForEffectCheck(ctx, key, !budgeted)
+		st, row, err = s.loadForEffectCheck(ctx, key, true)
 		if err != nil {
 			return nil, err
 		}
@@ -97,22 +89,12 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 	command.RequiredParams = slices.Clone(command.RequiredParams)
 	command.Projection = proto.CloneOf(command.Projection)
 	command.Prepared = proto.CloneOf(command.Prepared)
-	if budgeted {
-		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
-			return nil, err
-		}
-	}
 	checkedAt, err := s.checkEffectDisclosureWith(ctx, st, row, adapter.ID, command, &proof)
 	if errors.Is(err, eventlog.ErrConflict) && usedKnown {
 		// 调用方缓存投影已落后于日志头时回退到权威读取重验一次。
-		st, row, err = s.loadForEffectCheck(ctx, key, !budgeted)
+		st, row, err = s.loadForEffectCheck(ctx, key, true)
 		if err != nil {
 			return nil, err
-		}
-		if budgeted {
-			if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
-				return nil, err
-			}
 		}
 		checkedAt, err = s.checkEffectDisclosureWith(ctx, st, row, adapter.ID, command, &proof)
 	}
@@ -161,15 +143,15 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 		if sent.DeliveryNo < 0 || sent.DispatchEpoch < 0 {
 			return session.Decision{}, effect.ErrInvalid
 		}
-		event := &v2.Event{
+		event := &v1.Event{
 			Envelope: executionEnvelope(st, st.Executions.Get(sent.ExecID)),
-			Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 				EffectId: sent.EffectID, AdapterId: sent.AdapterID, CapabilityVersion: sent.CapabilityVersion,
 				DeliveryNo: uint64(sent.DeliveryNo), DispatchEpoch: uint64(sent.DispatchEpoch),
 				ParamsSha256: sent.ParamsSHA256, ApprovalProofId: sent.ApprovalProofID, Recipient: sent.Recipient,
 			}},
 		}
-		return session.Decision{Events: []*v2.Event{event}}, nil
+		return session.Decision{Events: []*v1.Event{event}}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -204,7 +186,7 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 	finalSt, evidenceEvents, recErr := s.recordEffectEvidenceWithState(context.WithoutCancel(ctx), updatedSt, *ev, nil)
 	if callErr == nil && recErr == nil && knownSt != nil && finalSt != nil {
 		*knownSt = *finalSt
-		combined := make([]*v2.Event, 0, len(dispatchEvents)+len(evidenceEvents))
+		combined := make([]*v1.Event, 0, len(dispatchEvents)+len(evidenceEvents))
 		combined = append(combined, dispatchEvents...)
 		combined = append(combined, evidenceEvents...)
 		if usedKnown && finalSt.Seq == startSeq+uint64(len(combined)) {
@@ -265,7 +247,6 @@ func (s *Service) CancelExpiredApproval(ctx context.Context, key effect.Key) err
 
 func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reason, proofID string) error {
 	key := effect.Key{SessionID: sid, EffectID: effectID}
-	var budget effectSettlement
 	var cancelNode struct {
 		endUser, nodeID string
 		needed          bool
@@ -275,7 +256,6 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		needed  bool
 	}
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		budget = effectSettlement{}
 		cancelNode = struct {
 			endUser, nodeID string
 			needed          bool
@@ -288,7 +268,7 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		if !exists {
 			return session.Decision{}, ErrNotFound
 		}
-		isReplay := track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE
+		isReplay := track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE
 		var row effect.Effect
 		var err error
 		if isReplay {
@@ -311,10 +291,7 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		if err != nil {
 			return session.Decision{}, err
 		}
-		if err := budget.capture(st, row); err != nil {
-			return session.Decision{}, err
-		}
-		if (row.AdapterID == effect.NodeAdapterID || row.AdapterID == effect.SandboxAdapterID) &&
+		if row.AdapterID == effect.NodeAdapterID &&
 			(row.DispatchStage == effect.DispatchStarted || track.Dispatched) {
 			cancelNode.endUser = st.Created.GetEndUser()
 			cancelNode.nodeID = row.Recipient
@@ -330,15 +307,15 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 			return session.Decision{}, nil
 		}
 		env := executionEnvelope(st, exec)
-		events := []*v2.Event{{
+		events := []*v1.Event{{
 			Envelope: env,
-			Payload:  &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: effectID, Reason: reason}},
+			Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effectID, Reason: reason}},
 		}}
 		if row.AdapterID == effect.OutputAdapterID && row.CancelDisposition == effect.CancelledBeforeDispatch && exec != nil {
 			if !exec.Status.Terminal() || exec.Status == session.ExecutionInterrupted {
-				events = append(events, &v2.Event{
+				events = append(events, &v1.Event{
 					Envelope: env,
-					Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+					Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 						ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: row.ProposalID, EffectId: effectID, Reason: cmp.Or(reason, "interrupted"),
 					}},
 				})
@@ -356,10 +333,7 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 			return cancelErr
 		}
 	}
-	if budget.row.CancelDisposition != effect.CancelledBeforeDispatch {
-		return err
-	}
-	return s.settleCommitted(ctx, &budget, err)
+	return err
 }
 
 const effectCallTimeout = 5 * time.Second
@@ -435,14 +409,6 @@ func (s *Service) recheckDeliveryWithState(ctx context.Context, known *session.S
 				return nil, err
 			}
 		}
-		var root string
-		if isBudgetedEffect(sent.EffectID) {
-			var err error
-			root, err = s.checkEffectBudgetForDispatchWith(ctx, st, sent)
-			if err != nil {
-				return nil, err
-			}
-		}
 		if !knownFreshHead(st, known) {
 			if err := s.checkLiveHead(ctx, st); errors.Is(err, eventlog.ErrConflict) {
 				known = nil
@@ -458,11 +424,6 @@ func (s *Service) recheckDeliveryWithState(ctx context.Context, known *session.S
 		// 钩子可能跨过取消、撤权或另一轮投递。账本更新不一定会推进会话日志。
 		if err := s.requireDelivery(ctx, sent); err != nil {
 			return nil, err
-		}
-		if root != "" && root != sent.SessionID {
-			if err := s.checkExecutionDeletion(ctx, root); err != nil {
-				return nil, err
-			}
 		}
 		if err := s.checkLiveHead(ctx, st); errors.Is(err, eventlog.ErrConflict) {
 			continue

@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -17,7 +17,7 @@ import (
 var ErrPrepareUnavailable = tracing.NewError("prepare_unavailable", "adapter preparation unavailable")
 
 // prepareCommand 只在提案的事务外预检调用。派发、重投和审批均从账本重建命令。
-func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent *v2.EffectIntent, item *checkedDisclosure) error {
+func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent *v1.EffectIntent, item *checkedDisclosure) error {
 	// 持有的投影可能早于撤回、插话或目标变更，不能仅靠最终提交时的版本检查保护本次披露。
 	current, err := s.Load(ctx, st.SessionID)
 	if err != nil {
@@ -39,7 +39,6 @@ func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent 
 			return policy.ErrDenied
 		}
 		b.Taint.Labels, b.Taint.Destinations, b.Taint.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
-		b.Taint.ConsentOrigins = d.ConsentOrigins
 		// 策略或工件查询本身也可能阻塞。核对后才可披露参数或沿用返回的命令。
 		return s.checkLiveHead(ctx, current)
 	}
@@ -52,7 +51,7 @@ func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent 
 	spec := item.rules.Capability
 	callCtx, cancel := context.WithTimeout(ctx, effectCallTimeout)
 	defer cancel()
-	resp, err := item.rules.Preparer(callCtx, &v2.PrepareRequest{
+	resp, err := item.rules.Preparer(callCtx, &v1.PrepareRequest{
 		EffectId: item.effectID, CapabilityId: spec.GetCapabilityId(), CapabilityVersion: spec.GetCapabilityVersion(),
 		ParamsJson: slices.Clone(intent.GetParamsJson()), Recipient: intent.GetRecipient(), Resource: intent.GetResource(),
 	})

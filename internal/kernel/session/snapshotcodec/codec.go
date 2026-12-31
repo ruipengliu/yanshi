@@ -11,7 +11,7 @@ import (
 	"github.com/klauspost/compress/s2"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 const (
@@ -28,7 +28,7 @@ var (
 )
 
 // Encode 仅压缩可在限定空间内还原、且压缩确有收益的快照；超过 maxDecoded 时显式拒绝。
-func Encode(snap *v2.SessionSnapshot) ([]byte, error) {
+func Encode(snap *v1.SessionSnapshot) ([]byte, error) {
 	if snap.GetSessionId() == "" || snap.GetSeq() == 0 || snap.GetSeq() > math.MaxInt64 {
 		return nil, errors.New("session: invalid snapshot identity")
 	}
@@ -55,7 +55,7 @@ func Encode(snap *v2.SessionSnapshot) ([]byte, error) {
 
 // Decode 先检查存储字节和声明的解压大小，再解析并检查数据库行的身份。
 // 结果不引用输入，可在下一行覆盖驱动缓冲区之前直接解码。
-func Decode(data []byte, sessionID string, seq uint64) (*v2.SessionSnapshot, error) {
+func Decode(data []byte, sessionID string, seq uint64) (*v1.SessionSnapshot, error) {
 	if len(data) <= 1+crc32.Size || sessionID == "" || seq == 0 || seq > math.MaxInt64 {
 		return nil, ErrCorrupt
 	}
@@ -85,7 +85,7 @@ func Decode(data []byte, sessionID string, seq uint64) (*v2.SessionSnapshot, err
 	default:
 		return nil, ErrCorrupt
 	}
-	snap := &v2.SessionSnapshot{}
+	snap := &v1.SessionSnapshot{}
 	if err := (proto.UnmarshalOptions{NoLazyDecoding: true}).Unmarshal(raw, snap); err != nil || snap.GetSessionId() != sessionID || snap.GetSeq() != seq {
 		return nil, ErrCorrupt
 	}

@@ -5,7 +5,7 @@ import (
 	"context"
 	"sync"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 )
@@ -32,7 +32,7 @@ func NewMemSnapshotsWithDeletions(d lifecycle.Deletions) *MemSnapshots {
 
 var _ Snapshots = (*MemSnapshots)(nil)
 
-func (s *MemSnapshots) Get(_ context.Context, id string) (*v2.SessionSnapshot, error) {
+func (s *MemSnapshots) Get(_ context.Context, id string) (*v1.SessionSnapshot, error) {
 	s.mu.Lock()
 	row, ok := s.m[id]
 	s.mu.Unlock()
@@ -42,7 +42,7 @@ func (s *MemSnapshots) Get(_ context.Context, id string) (*v2.SessionSnapshot, e
 	return snapshotcodec.Decode(row.data, id, row.seq)
 }
 
-func (s *MemSnapshots) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
+func (s *MemSnapshots) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
 	b, err := snapshotcodec.Encode(snap)
 	if err != nil {
 		return err

@@ -9,22 +9,24 @@ import (
 	"time"
 	"unicode/utf8"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var (
-	ErrInvalid                = tracing.NewError("effect_invalid", "effect: invalid input")
-	ErrNotFound               = tracing.NewError("effect_not_found", "effect: not found")
-	ErrConflict               = tracing.NewError("effect_conflict", "effect: conflicting identity")
-	ErrProposalDigestConflict = fmt.Errorf("%w: proposal digest mismatch", ErrConflict)
-	ErrTransition             = tracing.NewError("effect_transition", "effect: invalid transition")
-	ErrClaimLost              = tracing.NewError("effect_claim_lost", "effect: reconciliation claim lost")
-	ErrDeleted                = tracing.NewError("effect_deleted", "effect: session deleted")
-	ErrReplay                 = tracing.NewError("effect_replay", "effect: approval proof already consumed")
-	ErrDeliveryConsumed       = fmt.Errorf("%w: delivery already consumed", ErrReplay)
+	ErrInvalid                      = storage.ErrInvalid
+	ErrNotFound                     = storage.ErrNotFound
+	ErrConflict               error = spi.NewError("effect_conflict", "effect: conflicting identity", storage.ErrConflict)
+	ErrProposalDigestConflict       = fmt.Errorf("%w: proposal digest mismatch", ErrConflict)
+	ErrTransition                   = tracing.NewError("effect_transition", "effect: invalid transition")
+	ErrClaimLost                    = tracing.NewError("effect_claim_lost", "effect: reconciliation claim lost")
+	ErrDeleted                      = storage.ErrGone
+	ErrReplay                       = tracing.NewError("effect_replay", "effect: approval proof already consumed")
+	ErrDeliveryConsumed             = fmt.Errorf("%w: delivery already consumed", ErrReplay)
 )
 
 // ThirdPartyA2AAdapterID 固定第三方 Agent 的受信出口类别。
@@ -114,10 +116,10 @@ func NewKey(gen ids.Generator, sessionID string) (Key, error) {
 type Effect struct {
 	Key
 	ExecID, AdapterID, CapabilityID, CapabilityVersion string
-	IdempotencyMode                                    v2.IdempotencyMode
+	IdempotencyMode                                    v1.IdempotencyMode
 	IdempotencyWindowSeconds                           uint32
-	ReconcileMode                                      v2.ReconcileMode
-	CancelMode                                         v2.CancelMode
+	ReconcileMode                                      v1.ReconcileMode
+	CancelMode                                         v1.CancelMode
 	DispatchStage                                      DispatchStage
 	OutcomeKnowledge                                   OutcomeKnowledge
 	CancelDisposition                                  CancelDisposition
@@ -147,9 +149,7 @@ type Effect struct {
 }
 
 func sameSlot(sid, id string) bool {
-	sessionSlot, err := ids.SessionSlotOf(sid)
-	slot, idErr := ids.SlotOf(id)
-	return err == nil && idErr == nil && slot == sessionSlot
+	return sid != "" && id != ""
 }
 
 func validDigest(s string) bool {
@@ -158,7 +158,7 @@ func validDigest(s string) bool {
 }
 
 func (e Effect) validateNew(now time.Time) error {
-	if !sameSlot(e.SessionID, e.EffectID) || e.ExecID == "" || e.AdapterID == "" ||
+	if e.SessionID == "" || e.EffectID == "" || e.ExecID == "" || e.AdapterID == "" ||
 		e.CapabilityID == "" || e.CapabilityVersion == "" || e.Recipient == "" || e.Resource == "" ||
 		!validDigest(e.ParamsSHA256) || !validDigest(e.ProjectionSHA256) || !e.ReconcileUntil.After(now) {
 		return ErrInvalid
@@ -166,10 +166,10 @@ func (e Effect) validateNew(now time.Time) error {
 	if e.CompensationOf != "" && (!sameSlot(e.SessionID, e.CompensationOf) || e.CompensationOf == e.EffectID) {
 		return ErrInvalid
 	}
-	if e.IdempotencyMode < 0 || e.IdempotencyMode > v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY ||
-		e.ReconcileMode < 0 || e.ReconcileMode > v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID ||
-		e.CancelMode < 0 || e.CancelMode > v2.CancelMode_CANCEL_MODE_REQUEST ||
-		(e.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY) != (e.IdempotencyWindowSeconds > 0) {
+	if e.IdempotencyMode < 0 || e.IdempotencyMode > v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY ||
+		e.ReconcileMode < 0 || e.ReconcileMode > v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID ||
+		e.CancelMode < 0 || e.CancelMode > v1.CancelMode_CANCEL_MODE_REQUEST ||
+		(e.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY) != (e.IdempotencyWindowSeconds > 0) {
 		return ErrInvalid
 	}
 	switch e.DispatchStage {
@@ -181,7 +181,7 @@ func (e Effect) validateNew(now time.Time) error {
 }
 
 func (e Effect) canRetry(now time.Time) bool {
-	return e.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY &&
+	return e.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY &&
 		e.CancelDisposition == CancelNone && e.OutcomeKnowledge == Pending &&
 		now.Before(e.RetryDeadline())
 }

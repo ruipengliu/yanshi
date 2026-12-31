@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -68,7 +68,7 @@ type Target struct {
 
 // SandboxTools 配置沙箱能力；Catalog.Sandbox 为 nil 时不提供沙箱。
 type SandboxTools struct {
-	Specs  []*v2.CapabilitySpec
+	Specs  []*v1.CapabilitySpec
 	NodeID func(sessionID string) string
 }
 
@@ -86,7 +86,7 @@ type Tool struct {
 	ValidateUserArguments func(string) error
 }
 
-func (t *Tool) RequiresApproval() bool { return t.Spec.Risk != v2.Risk_RISK_LOW }
+func (t *Tool) RequiresApproval() bool { return t.Spec.Risk != v1.Risk_RISK_LOW }
 
 // UserTool 是装配层登记的用户交互能力。Catalog 决定其固定路由。
 type UserTool struct {
@@ -242,7 +242,7 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 				desc = "把任务委托给 Agent " + a.Name
 			}
 			agents = append(agents, Tool{
-				Spec:     Spec{Name: capname.Routed(capname.AgentLabel, a.Name), Description: desc, InputSchema: json.RawMessage(agentSchema), Risk: v2.Risk_RISK_LOW},
+				Spec:     Spec{Name: capname.Routed(capname.AgentLabel, a.Name), Description: desc, InputSchema: json.RawMessage(agentSchema), Risk: v1.Risk_RISK_LOW},
 				TargetID: a.Name, Capability: a.Name, Timeout: a.Timeout,
 			})
 		}
@@ -252,7 +252,7 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 		for _, cs := range c.Sandbox.Specs {
 			if matchAny(sandboxGlobs, cs.GetName()) {
 				out = append(out, Tool{
-					Spec:   Spec{Name: capname.Routed(capname.SandboxLabel, cs.GetName()), Description: cs.GetDescription(), InputSchema: json.RawMessage(cs.GetInputSchemaJson()), Idempotent: cs.GetIdempotent(), Risk: cs.GetRisk()},
+					Spec:   Spec{Name: capname.Routed(capname.SandboxLabel, cs.GetName()), Description: cs.GetDescription(), InputSchema: json.RawMessage(cs.GetParamsSchemaJson()), Idempotent: cs.GetIdempotent(), Risk: cs.GetRisk()},
 					NodeID: c.Sandbox.NodeID(target.SessionID), Capability: cs.GetName(),
 					Timeout: time.Duration(cs.GetTimeoutSeconds()) * time.Second,
 				})
@@ -313,8 +313,8 @@ func matchAny(globs []string, name string) bool {
 
 // deviceTool 是设备能力对应的工具。描述只含设备的标签与类型，不含在线状态：工具定义在请求前缀中，手机等设备
 // 频繁上下线会使同一 Run 中之后每次请求的前缀缓存失效。调用离线设备时 Run 挂起，设备被唤醒、上线后继续。
-func (c *Catalog) deviceTool(n *node.Info, cs *v2.CapabilitySpec) Tool {
-	schema := json.RawMessage(cs.GetInputSchemaJson())
+func (c *Catalog) deviceTool(n *node.Info, cs *v1.CapabilitySpec) Tool {
+	schema := json.RawMessage(cs.GetParamsSchemaJson())
 	if len(schema) == 0 {
 		schema = json.RawMessage(`{"type":"object"}`)
 	}

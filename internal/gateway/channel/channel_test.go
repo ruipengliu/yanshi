@@ -6,13 +6,12 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -21,17 +20,17 @@ import (
 
 type outbox struct {
 	mu   sync.Mutex
-	msgs []*v2.GatewayMessage
+	msgs []*v1.GatewayMessage
 }
 
-func (o *outbox) send(m *v2.GatewayMessage) error {
+func (o *outbox) send(m *v1.GatewayMessage) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.msgs = append(o.msgs, m)
 	return nil
 }
 
-func (o *outbox) find(pred func(*v2.GatewayMessage) bool) bool {
+func (o *outbox) find(pred func(*v1.GatewayMessage) bool) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, m := range o.msgs {
@@ -52,15 +51,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// slowRemove 让撤下记录变慢（如数据库延迟），暴露旧订阅撤下与新订阅写入之间的竞争。
-type slowRemove struct{ *presence.Mem }
-
-func (s slowRemove) Remove(ctx context.Context, sid, conn string) error {
-	time.Sleep(20 * time.Millisecond)
-	return s.Mem.Remove(ctx, sid, conn)
-}
-
-func setup(t *testing.T) (*channel.Handler, *presence.Mem, string) {
+func setup(t *testing.T) (*channel.Handler, string) {
 	targets, err := target.NewRegistry(
 		&target.Target{BusinessLine: "bl", ID: "a", Version: "1", Default: true, Decider: target.DeciderEndpoint{URL: "https://decider.example"}},
 		&target.Target{BusinessLine: "bl", ID: "a", Version: "2", Decider: target.DeciderEndpoint{URL: "https://decider.example"}},
@@ -79,19 +70,18 @@ func setup(t *testing.T) (*channel.Handler, *presence.Mem, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mem := presence.NewMem()
-	return &channel.Handler{Service: svc, Live: live.NewMemBus(), Presence: &presence.Service{Store: slowRemove{mem}, Clock: clock.Real{}}}, mem, sid
+	return &channel.Handler{Service: svc, Live: live.NewMemBus()}, sid
 }
 
 var me = channel.Identity{BusinessLine: "bl", EndUser: "u", DeviceID: "d1", Label: "phone", Kind: "mobile"}
 
-func subscribe(sid string) *v2.NodeMessage {
-	return &v2.NodeMessage{Msg: &v2.NodeMessage_Subscribe{Subscribe: &v2.Subscribe{SessionId: sid}}}
+func subscribe(sid string) *v1.NodeMessage {
+	return &v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: sid}}}
 }
 
 func TestKeyedCreateConnection(t *testing.T) {
 	ctx := context.Background()
-	h, _, _ := setup(t)
+	h, _ := setup(t)
 	h.Service.Index = lifecycle.NewMemIndex()
 	h.Service.Deletions = lifecycle.NewMemDeletions()
 	h.Service.SessionKeySecret = []byte("yanshi-test-session-key-secret-v1")
@@ -119,7 +109,7 @@ func TestKeyedCreateConnection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, err := authenticator.Authenticate(ctx, &v2.Hello{Token: token})
+		id, err := authenticator.Authenticate(ctx, &v1.Hello{Token: token})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -127,8 +117,8 @@ func TestKeyedCreateConnection(t *testing.T) {
 	}
 	create := func(id channel.Identity, key, version, wantCode string) string {
 		t.Helper()
-		resp := h.Request(ctx, id, &v2.ClientRequest{RequestId: "create", Op: &v2.ClientRequest_CreateSession{
-			CreateSession: &v2.CreateSession{TargetId: "a", TargetVersion: version, IdempotencyKey: key},
+		resp := h.Request(ctx, id, &v1.ClientRequest{RequestId: "create", Op: &v1.ClientRequest_CreateSession{
+			CreateSession: &v1.CreateSession{TargetId: "a", TargetVersion: version, IdempotencyKey: key},
 		}})
 		if resp.GetError().GetCode() != wantCode || (resp.GetSessionId() != "") != (wantCode == "") {
 			t.Fatalf("create response = %v; want error code %q", resp, wantCode)
@@ -155,62 +145,21 @@ func TestKeyedCreateConnection(t *testing.T) {
 	create(owner, "unconfigured", "", "invalid")
 }
 
-// TestResubscribeKeepsPresence：重复订阅时旧订阅撤下记录在前、新订阅写入在后，记录不会被旧订阅误删；
-// 前台状态沿用。连接关闭后记录撤下。
-func TestResubscribeKeepsPresence(t *testing.T) {
-	h, mem, sid := setup(t)
-	var out outbox
-	c := h.Open(context.Background(), me, out.send)
-	c.Handle(subscribe(sid))
-	c.Handle(&v2.NodeMessage{Msg: &v2.NodeMessage_Activity{Activity: &v2.Activity{SessionId: sid, Focused: true}}})
-	focused := func() bool {
-		es, _, _ := mem.List(context.Background(), sid, time.Now())
-		return len(es) == 1 && es[0].Focused && es[0].DeviceID == "d1"
-	}
-	// 每次都等前一个订阅写入记录之后再重复订阅（或先退订再订阅）：此时旧订阅退出时一定会撤下记录。
-	for i := range 4 {
-		eventually(t, "focused entry", focused)
-		if i%2 == 1 {
-			c.Handle(&v2.NodeMessage{Msg: &v2.NodeMessage_Unsubscribe{Unsubscribe: &v2.Unsubscribe{SessionId: sid}}})
-			c.Handle(subscribe(sid))
-			c.Handle(&v2.NodeMessage{Msg: &v2.NodeMessage_Activity{Activity: &v2.Activity{SessionId: sid, Focused: true}}})
-			continue
-		}
-		c.Handle(subscribe(sid))
-	}
-	eventually(t, "one focused entry after resubscribing", focused)
-	time.Sleep(100 * time.Millisecond)
-	if !focused() {
-		t.Fatal("presence entry lost after resubscribing")
-	}
-	c.Close()
-	if mem.HasSession(sid) {
-		t.Fatal("presence entry left after the connection closed")
-	}
-}
-
-// TestForeignSessionLeavesNoPresence：订阅他人的 Session 以 not_found 结束，不留下在场记录；
-// 对未订阅的 Session 报告状态也不写入。
-func TestForeignSessionLeavesNoPresence(t *testing.T) {
-	h, mem, sid := setup(t)
+func TestForeignSessionEndsNotFound(t *testing.T) {
+	h, sid := setup(t)
 	var out outbox
 	other := me
 	other.EndUser = "someone-else"
 	c := h.Open(context.Background(), other, out.send)
 	defer c.Close()
-	c.Handle(&v2.NodeMessage{Msg: &v2.NodeMessage_Activity{Activity: &v2.Activity{SessionId: sid, Focused: true}}})
 	c.Handle(subscribe(sid))
-	c.Handle(&v2.NodeMessage{Msg: &v2.NodeMessage_Activity{Activity: &v2.Activity{SessionId: sid, Focused: true}}})
 	eventually(t, "not_found", func() bool {
-		return out.find(func(m *v2.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "not_found" })
+		return out.find(func(m *v1.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "not_found" })
 	})
-	if mem.HasSession(sid) {
-		t.Fatal("a foreign subscription wrote presence")
-	}
 }
 
 func TestSubscriptionLimit(t *testing.T) {
-	h, _, _ := setup(t)
+	h, _ := setup(t)
 	var out outbox
 	c := h.Open(context.Background(), me, out.send)
 	defer c.Close()
@@ -223,12 +172,12 @@ func TestSubscriptionLimit(t *testing.T) {
 		c.Handle(subscribe(sid))
 	}
 	eventually(t, "limit", func() bool {
-		return out.find(func(m *v2.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "limit" })
+		return out.find(func(m *v1.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "limit" })
 	})
 }
 
 func TestChannelClientAccessHardening(t *testing.T) {
-	h, _, sid := setup(t)
+	h, sid := setup(t)
 	access, err := auth.NewClientAccess([]auth.BusinessLine{
 		{
 			Name:                       "bl",
@@ -244,20 +193,20 @@ func TestChannelClientAccessHardening(t *testing.T) {
 	h.ClientAccess = access
 
 	ctx := context.Background()
-	resp := h.Request(ctx, me, &v2.ClientRequest{
+	resp := h.Request(ctx, me, &v1.ClientRequest{
 		RequestId: "req-create",
-		Op:        &v2.ClientRequest_CreateSession{CreateSession: &v2.CreateSession{TargetId: "a"}},
+		Op:        &v1.ClientRequest_CreateSession{CreateSession: &v1.CreateSession{TargetId: "a"}},
 	})
 	if resp.GetError() == nil || resp.GetError().GetCode() != "forbidden" {
 		t.Fatalf("CreateSession expected forbidden, got %+v", resp.GetError())
 	}
 
 	// 允许的操作正常执行：Submit
-	resp = h.Request(ctx, me, &v2.ClientRequest{
+	resp = h.Request(ctx, me, &v1.ClientRequest{
 		RequestId: "req-submit",
-		Op: &v2.ClientRequest_Submit{Submit: &v2.SubmitInput{
+		Op: &v1.ClientRequest_Submit{Submit: &v1.SubmitInput{
 			SessionId: sid,
-			Input:     []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "hi"}}}},
+			Input:     []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "hi"}}}},
 		}},
 	})
 	if resp.GetError() != nil || resp.GetExecId() == "" {
@@ -267,13 +216,13 @@ func TestChannelClientAccessHardening(t *testing.T) {
 	// 未授权的 Interrupt / Close / Decide / RespondInteraction / CancelEffect 全部被拒。
 	for _, tc := range []struct {
 		name string
-		op   *v2.ClientRequest
+		op   *v1.ClientRequest
 	}{
-		{"interrupt", &v2.ClientRequest{RequestId: "r-int", Op: &v2.ClientRequest_Interrupt{Interrupt: &v2.InterruptExecution{SessionId: sid, ExecId: resp.GetExecId()}}}},
-		{"close", &v2.ClientRequest{RequestId: "r-cls", Op: &v2.ClientRequest_Close{Close: &v2.CloseSession{SessionId: sid}}}},
-		{"decide", &v2.ClientRequest{RequestId: "r-dec", Op: &v2.ClientRequest_Decide{Decide: &v2.DecideApproval{SessionId: sid, EffectId: "c1", Approve: true}}}},
-		{"respond_interaction", &v2.ClientRequest{RequestId: "r-ans", Op: &v2.ClientRequest_RespondInteraction{RespondInteraction: &v2.RespondInteraction{SessionId: sid, InteractionId: "q1", ResponseId: "r1", PayloadJson: []byte(`{"text":"ok"}`)}}}},
-		{"cancel_effect", &v2.ClientRequest{RequestId: "r-bg", Op: &v2.ClientRequest_CancelEffect{CancelEffect: &v2.CancelEffect{SessionId: sid, EffectId: "b1"}}}},
+		{"interrupt", &v1.ClientRequest{RequestId: "r-int", Op: &v1.ClientRequest_Interrupt{Interrupt: &v1.InterruptExecution{SessionId: sid, ExecId: resp.GetExecId()}}}},
+		{"close", &v1.ClientRequest{RequestId: "r-cls", Op: &v1.ClientRequest_Close{Close: &v1.CloseSession{SessionId: sid}}}},
+		{"decide", &v1.ClientRequest{RequestId: "r-dec", Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, EffectId: "c1", Approve: true}}}},
+		{"respond_interaction", &v1.ClientRequest{RequestId: "r-ans", Op: &v1.ClientRequest_RespondInteraction{RespondInteraction: &v1.RespondInteraction{SessionId: sid, InteractionId: "q1", ResponseId: "r1", PayloadJson: []byte(`{"text":"ok"}`)}}}},
+		{"cancel_effect", &v1.ClientRequest{RequestId: "r-bg", Op: &v1.ClientRequest_CancelEffect{CancelEffect: &v1.CancelEffect{SessionId: sid, EffectId: "b1"}}}},
 	} {
 		r := h.Request(ctx, me, tc.op)
 		if r.GetError() == nil || r.GetError().GetCode() != "forbidden" {
@@ -294,13 +243,6 @@ func TestChannelClientAccessHardening(t *testing.T) {
 	defer c.Close()
 	c.Handle(subscribe(sid))
 	eventually(t, "forbidden subscription end", func() bool {
-		return out.find(func(m *v2.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "forbidden" })
-	})
-	// CallStart 在未授予 sessions.speech 时同样返回 forbidden。
-	c.Handle(&v2.NodeMessage{Msg: &v2.NodeMessage_CallStart{CallStart: &v2.CallStart{SessionId: sid, CallId: "call-1"}}})
-	eventually(t, "forbidden call error", func() bool {
-		return out.find(func(m *v2.GatewayMessage) bool {
-			return m.GetCallEvent().GetError().GetCode() == "forbidden"
-		})
+		return out.find(func(m *v1.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "forbidden" })
 	})
 }

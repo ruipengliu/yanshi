@@ -94,20 +94,6 @@ func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser strin
 				h.Invalidate(businessLine, endUser)
 			}
 		}
-	} else {
-		// 保留独立装配 Service 时的固定清理。
-		if s.Tiers != nil {
-			if err := s.Tiers.Delete(ctx, businessLine, endUser); err != nil {
-				return "", err
-			}
-		}
-		for _, r := range []UserDataRemover{s.Consents, s.Revocations, s.Budgets} {
-			if r != nil {
-				if err := r.DeleteEndUser(ctx, businessLine, endUser); err != nil {
-					return "", err
-				}
-			}
-		}
 	}
 	for _, r := range removers {
 		if r != nil {

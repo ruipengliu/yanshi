@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -104,53 +104,47 @@ func (ds *drafts) cancel(f *output, seq uint64, reason string) error {
 	return ds.write(f.last.Cancel(reason))
 }
 
-func (ds *drafts) before(e *v2.Event) error {
+func (ds *drafts) before(e *v1.Event) error {
 	seq := e.GetSeq()
 	if seq <= ds.through {
 		return nil
 	}
 	switch p := e.GetPayload().(type) {
-	case *v2.Event_ExecutionStarted:
+	case *v1.Event_ExecutionStarted:
 		m := p.ExecutionStarted
 		f := ds.lookup(m.GetExecId())
 		f.epoch, f.blocked = m.GetExecEpoch(), false
 		if f.last != nil && f.last.ExecEpoch < f.epoch {
 			return ds.cancel(f, seq, "interrupted")
 		}
-	case *v2.Event_ExecutionSuspended:
+	case *v1.Event_ExecutionSuspended:
 		m := p.ExecutionSuspended
 		f := ds.lookup(m.GetExecId())
 		f.blocked = true
 		if m.GetReason() == "moderation" {
 			return ds.cancel(f, seq, "moderation")
 		}
-	case *v2.Event_ContentModerated:
-		if p.ContentModerated.GetStage() == "output" {
-			f := ds.lookup(p.ContentModerated.GetExecId())
-			f.settled = seq
-			return ds.cancel(f, seq, "moderation")
-		}
-	case *v2.Event_OutputDelivered:
+	case *v1.Event_OutputDelivered:
 		return ds.finish(p.OutputDelivered.GetExecId(), 0, seq)
-	case *v2.Event_OutputBlocked:
+	case *v1.Event_OutputBlocked:
 		f := ds.lookup(p.OutputBlocked.GetExecId())
 		f.settled = seq
 		return ds.cancel(f, seq, "moderation")
-	case *v2.Event_ProposalAccepted:
+	case *v1.Event_ProposalAccepted:
 		m := p.ProposalAccepted
 		switch m.GetControlKind() {
-		case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
-			v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+		case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+			v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
 			if err := ds.finish(m.GetExecId(), m.GetExecEpoch(), seq); err != nil {
 				return err
 			}
 			ds.lookup(m.GetExecId()).blocked = true
 		}
-	case *v2.Event_ExecutionInterrupted:
+	case *v1.Event_ExecutionInterrupted:
 		f := ds.lookup(p.ExecutionInterrupted.GetExecId())
 		f.blocked = true
 		return ds.cancel(f, seq, "interrupted")
-	case *v2.Event_SessionClosed:
+	case *v1.Event_SessionClosed:
 		ds.closed = true
 	}
 	return nil

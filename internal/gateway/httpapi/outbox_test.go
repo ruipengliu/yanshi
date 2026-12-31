@@ -18,9 +18,9 @@ func TestOutboxWithoutV2Keys(t *testing.T) {
 	api := &httpapi.Server{Outbox: memoutbox.New(), OutboxWait: time.Millisecond}
 	handler := api.Handler()
 	for _, path := range []string{
-		"/v2/outbox/partitions",
-		"/v2/outbox/partitions/handle/events",
-		"/v2/outbox/partitions/handle/recovery",
+		"/v1/outbox/partitions",
+		"/v1/outbox/partitions/handle/events",
+		"/v1/outbox/partitions/handle/recovery",
 	} {
 		t.Run(path, func(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path+"?business_line=demo", nil)
@@ -50,7 +50,7 @@ func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 		t.Fatal(err)
 	}
 	handle := e.api.OutboxTokens.Handle("demo", 0)
-	code, body := e.do(t, http.MethodGet, "/v2/outbox/partitions/"+handle+"/events?kinds=output_delivered,output_blocked", e.token(t, "demo/", time.Hour), nil)
+	code, body := e.do(t, http.MethodGet, "/v1/outbox/partitions/"+handle+"/events?kinds=output_delivered,output_blocked", e.token(t, "demo/", time.Hour), nil)
 	if code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", code, body)
 	}
@@ -133,7 +133,7 @@ func TestOutboxV2RejectsInvalidReaderPage(t *testing.T) {
 			e.srv = httptest.NewServer(e.api.Handler())
 			t.Cleanup(e.srv.Close)
 			handle := e.api.OutboxTokens.Handle("demo", 0)
-			path := "/v2/outbox/partitions/" + handle + "/events?kinds=execution_completed&limit=2"
+			path := "/v1/outbox/partitions/" + handle + "/events?kinds=execution_completed&limit=2"
 			status, body := e.do(t, http.MethodGet, path, e.token(t, "demo/", time.Hour), nil)
 			if status != http.StatusServiceUnavailable || strings.Contains(body, "private_marker") ||
 				strings.Contains(body, "nextToken") || strings.Contains(body, "envelopeId") {
@@ -149,7 +149,7 @@ func TestOutboxV2DiscoveryRequiresUsableHead(t *testing.T) {
 		e.api.Outbox = invalidOutboxReader{Reader: e.api.Outbox, head: head}
 		e.srv = httptest.NewServer(e.api.Handler())
 		t.Cleanup(e.srv.Close)
-		status, body := e.do(t, http.MethodGet, "/v2/outbox/partitions", e.token(t, "demo/", time.Hour), nil)
+		status, body := e.do(t, http.MethodGet, "/v1/outbox/partitions", e.token(t, "demo/", time.Hour), nil)
 		if status != http.StatusOK || !strings.Contains(body, "OUTBOX_PARTITION_STATUS_UNAVAILABLE") ||
 			strings.Contains(body, "recoveryToken") {
 			t.Errorf("discovery with %d-byte head returned status %d or advertised an invalid token", len(head), status)

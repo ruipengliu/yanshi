@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -30,14 +30,14 @@ func (q *countingQueue) Claim(ctx context.Context, holder string, ttl time.Durat
 }
 
 type fakeLoop struct {
-	decide       func(context.Context, *v2.DecideRequest) (*v2.Proposal, error)
-	decideStream func(context.Context, *v2.DecideRequest, func(text, reasoning string)) (*v2.Proposal, error)
+	decide       func(context.Context, *v1.DecideRequest) (*v1.Proposal, error)
+	decideStream func(context.Context, *v1.DecideRequest, func(text, reasoning string)) (*v1.Proposal, error)
 	timeout      time.Duration
 	debounce     time.Duration
 	maxRetries   int
 }
 
-func (f fakeLoop) Decide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (f fakeLoop) Decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	return f.decide(ctx, req)
 }
 func (f fakeLoop) Timeout() time.Duration  { return f.timeout }
@@ -51,16 +51,16 @@ func (l fakeLoops) ExecutionLoop(string, string, string) (ExecutionLoop, bool, e
 }
 
 type fakeExecService struct {
-	build    func(context.Context, *session.State, string) (*v2.DecideRequest, error)
-	submit   func(context.Context, string, *v2.Proposal) (*v2.SubmitProposalResponse, error)
+	build    func(context.Context, *session.State, string) (*v1.DecideRequest, error)
+	submit   func(context.Context, string, *v1.Proposal) (*v1.SubmitProposalResponse, error)
 	dispatch func(context.Context, *session.State, string) (bool, error)
 }
 
-func (s fakeExecService) ExecutionRoot(_ context.Context, _ *session.State, execID string) (string, *v2.ExecutionCallBudget, error) {
+func (s fakeExecService) ExecutionRoot(_ context.Context, _ *session.State, execID string) (string, *v1.ExecutionCallBudget, error) {
 	return execID, nil, nil
 }
 
-func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v2.DecideRequest) error) (*v2.DecideRequest, error) {
+func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v1.DecideRequest) error) (*v1.DecideRequest, error) {
 	if s.build != nil {
 		req, err := s.build(ctx, st, execID)
 		if err != nil {
@@ -69,22 +69,22 @@ func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.Sta
 		return req, check(req)
 	}
 	exec := st.Executions.Get(execID)
-	req := &v2.DecideRequest{
+	req := &v1.DecideRequest{
 		SessionId: st.SessionID, ExecId: execID, ExecEpoch: exec.ExecEpoch,
 		StateRev: exec.StateRev, FactsThrough: st.Seq,
 	}
 	return req, check(req)
 }
 
-func (s fakeExecService) SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, *service.CommittedProposal, error) {
+func (s fakeExecService) SubmitProposalWithState(ctx context.Context, st *session.State, p *v1.Proposal) (*v1.SubmitProposalResponse, *service.CommittedProposal, error) {
 	if s.submit != nil {
 		res, err := s.submit(ctx, st.SessionID, p)
 		return res, nil, err
 	}
-	return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
+	return &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
 }
 
-func (s fakeExecService) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v2.Event, error) {
+func (s fakeExecService) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v1.Event, error) {
 	if s.dispatch != nil {
 		ok, err := s.dispatch(ctx, st, execID)
 		return ok, nil, err
@@ -92,9 +92,9 @@ func (s fakeExecService) DispatchPendingEffectWithEvents(ctx context.Context, st
 	return false, nil, nil
 }
 
-func sessionCreated() *v2.Event {
-	return &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-		BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "t", Version: "1"},
+func sessionCreated() *v1.Event {
+	return &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+		BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "t", Version: "1"},
 	}}}
 }
 
@@ -151,12 +151,12 @@ func TestPoisonStepFailsExecutionAfterMaxModelErrors(t *testing.T) {
 	boom := errors.New("decider unavailable")
 	w := New(Config{
 		ID: "w", Store: store, Queue: q, Targets: testTargetRegistry(t),
-		ExecutionLoops:   fakeLoops{loop: fakeLoop{decide: func(context.Context, *v2.DecideRequest) (*v2.Proposal, error) { return nil, boom }}},
+		ExecutionLoops:   fakeLoops{loop: fakeLoop{decide: func(context.Context, *v1.DecideRequest) (*v1.Proposal, error) { return nil, boom }}},
 		ExecutionService: fakeExecService{},
 		MaxModelErrors:   2,
 	})
 	st := &session.State{SessionID: "ses_v1_000_000_s"}
-	if err := store.Commit(ctx, st, sessionCreated(), &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec1"}}}); err != nil {
+	if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec1"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.Enqueue(ctx, st.SessionID, workqueue.Class{}); err != nil {
@@ -224,14 +224,14 @@ func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
 	beforeDone, beforeDoneDur := gatherRunTerminalMetrics(t, "done", agent)
 	beforeFail, beforeFailDur := gatherRunTerminalMetrics(t, "failed", agent)
 
-	created := &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-		BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "metrics-target", Version: "v1"},
+	created := &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+		BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "metrics-target", Version: "v1"},
 	}}}
 
 	// 1. 验证 ExecutionDone 在 Tracer == nil 时记录且不重复计数。
 	doneSID := "ses_v1_000_000_done"
 	stDone := &session.State{SessionID: doneSID}
-	if err := store.Commit(ctx, stDone, created, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec_done"}}}); err != nil {
+	if err := store.Commit(ctx, stDone, created, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec_done"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.Enqueue(ctx, doneSID, workqueue.Class{}); err != nil {
@@ -239,29 +239,29 @@ func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
 	}
 	wDone := New(Config{
 		ID: "w-done", Store: store, Queue: q, Targets: reg,
-		ExecutionLoops: fakeLoops{loop: fakeLoop{decide: func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+		ExecutionLoops: fakeLoops{loop: fakeLoop{decide: func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 			clk.Advance(2 * time.Second)
-			return &v2.Proposal{
+			return &v1.Proposal{
 				ProposalId: "p-done", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
-				ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+				ConsumedSeq: req.GetFactsThrough(), Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		}}},
 		ExecutionService: fakeExecService{
-			submit: func(ctx context.Context, sid string, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+			submit: func(ctx context.Context, sid string, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 				st, err := store.Load(ctx, sid)
 				if err != nil {
 					return nil, err
 				}
-				ev := &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+				ev := &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: p.GetExecId(), ExecEpoch: p.GetExecEpoch(), ProposalId: p.GetProposalId(),
 					StateRev: p.GetExpectedStateRev() + 1, ConsumedSeq: p.GetConsumedSeq(),
-					ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 				}}}
 				if err := store.Commit(ctx, st, ev); err != nil {
 					return nil, err
 				}
-				return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
+				return &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
 			},
 		},
 	})
@@ -279,7 +279,7 @@ func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
 	// 2. 验证 ExecutionFailed 在 Tracer == nil 时记录且不重复计数。
 	failSID := "ses_v1_000_000_fail"
 	stFail := &session.State{SessionID: failSID}
-	if err := store.Commit(ctx, stFail, created, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec_fail"}}}); err != nil {
+	if err := store.Commit(ctx, stFail, created, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec_fail"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.Enqueue(ctx, failSID, workqueue.Class{}); err != nil {
@@ -287,7 +287,7 @@ func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
 	}
 	wFail := New(Config{
 		ID: "w-fail", Store: store, Queue: q, Targets: reg,
-		ExecutionLoops: fakeLoops{loop: fakeLoop{decide: func(context.Context, *v2.DecideRequest) (*v2.Proposal, error) {
+		ExecutionLoops: fakeLoops{loop: fakeLoop{decide: func(context.Context, *v1.DecideRequest) (*v1.Proposal, error) {
 			clk.Advance(time.Second)
 			return nil, errors.New("boom")
 		}}},

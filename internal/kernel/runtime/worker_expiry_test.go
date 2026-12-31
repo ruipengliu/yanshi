@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -17,7 +17,7 @@ type beforeFirstRead struct {
 	first func()
 }
 
-func (l *beforeFirstRead) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *beforeFirstRead) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	if first := l.first; first != nil {
 		l.first = nil
 		first()
@@ -77,13 +77,13 @@ func TestExpiredWorkerStopsAtLeaseBoundary(t *testing.T) {
 			case "shutdown":
 				reclaim()
 			case "decision":
-				f.w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(_ context.Context, r *v2.DecideRequest) (*v2.Proposal, error) {
+				f.w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(_ context.Context, r *v1.DecideRequest) (*v1.Proposal, error) {
 					reclaim()
-					return &v2.Proposal{ProposalId: "stale", ExecId: r.GetExecId(), ExecEpoch: r.GetExecEpoch(), ConsumedSeq: r.GetFactsThrough()}, nil
+					return &v1.Proposal{ProposalId: "stale", ExecId: r.GetExecId(), ExecEpoch: r.GetExecEpoch(), ConsumedSeq: r.GetFactsThrough()}, nil
 				}}}
-				f.w.cfg.ExecutionService = fakeExecService{submit: func(context.Context, string, *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+				f.w.cfg.ExecutionService = fakeExecService{submit: func(context.Context, string, *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 					t.Error("expired decision submitted")
-					return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
+					return &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
 				}}
 				mustStep(t, f.w)
 			}
@@ -112,7 +112,7 @@ func TestFailedHeartbeatDropsStaleToken(t *testing.T) {
 	f.w.cfg.Heartbeat = time.Second
 	f.w.cfg.HeartbeatTicker = func(time.Duration) (<-chan time.Time, func()) { return ticks, func() {} }
 	var next *workqueue.Lease
-	f.w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(call context.Context, _ *v2.DecideRequest) (*v2.Proposal, error) {
+	f.w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(call context.Context, _ *v1.DecideRequest) (*v1.Proposal, error) {
 		if err := f.q.Remove(ctx, f.sid); err != nil {
 			t.Fatal(err)
 		}
@@ -158,11 +158,11 @@ func TestWorkerRechecksBeforeSyntheticDecision(t *testing.T) {
 			expire := func() { f.store.Clock.(*clock.Fake).Advance(f.w.cfg.LeaseTTL) }
 			var err error
 			if mode == "rejected-expired" {
-				f.w.cfg.ExecutionService = fakeExecService{submit: func(context.Context, string, *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+				f.w.cfg.ExecutionService = fakeExecService{submit: func(context.Context, string, *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 					expire()
-					return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_REJECTED}, nil
+					return &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_REJECTED}, nil
 				}}
-				err = f.w.commitDecision(ctx, exec, &v2.Proposal{ProposalId: "reject"}, 0)
+				err = f.w.commitDecision(ctx, exec, &v1.Proposal{ProposalId: "reject"}, 0)
 			} else {
 				f.store.Log = &beforeFirstRead{Log: f.store.Log, first: func() {
 					switch mode {

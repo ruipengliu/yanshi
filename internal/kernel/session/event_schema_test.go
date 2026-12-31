@@ -4,45 +4,41 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-func sampleContractEvents() []*v2.Event {
-	return []*v2.Event{
-		{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", BizVersion: "v1", ExecEpoch: 1}}},
-		{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+func sampleContractEvents() []*v1.Event {
+	return []*v1.Event{
+		{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", BizVersion: "v1", ExecEpoch: 1}}},
+		{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "exec", ProposalId: "p", ExecEpoch: 1, StateRev: 1, ExactSnapshot: []byte{1, 2},
 		}}},
-		{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{EffectId: "effect", AdapterId: "adapter", CapabilityVersion: "v1"}}},
-		{Payload: &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: "effect"}}},
-		{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
-			EffectId: "effect", FactId: "fact", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "effect", AdapterId: "adapter", CapabilityVersion: "v1"}}},
+		{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: "effect"}}},
+		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "effect", FactId: "fact", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}}},
-		{Payload: &v2.Event_SummaryCheckpointRecorded{SummaryCheckpointRecorded: &v2.SummaryCheckpointRecorded{Summary: &v2.SummaryCheckpointMeta{SummaryId: "summary"}}}},
-		{Payload: &v2.Event_SummaryCheckpointInvalidated{SummaryCheckpointInvalidated: &v2.SummaryCheckpointInvalidated{SummaryId: "summary"}}},
-		{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{InteractionId: "interaction", ExecId: "exec"}}},
-		{Payload: &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{InteractionId: "interaction", ResponseId: "reply"}}},
-		{Payload: &v2.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: &v2.StreamEvidenceRecorded{StreamId: "stream", TerminalId: "terminal"}}},
+		{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: "interaction", ExecId: "exec"}}},
+		{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{InteractionId: "interaction", ResponseId: "reply"}}},
 	}
 }
 
-func p0EventName(e *v2.Event) string {
+func p0EventName(e *v1.Event) string {
 	r := e.ProtoReflect()
 	return string(r.WhichOneof(r.Descriptor().Oneofs().ByName("payload")).Name())
 }
 
-func applyNext(st *session.State, e *v2.Event) error {
+func applyNext(st *session.State, e *v1.Event) error {
 	e.SessionId, e.Seq = st.SessionID, st.Seq+1
 	return st.Apply(e)
 }
@@ -52,13 +48,13 @@ func TestP0EventReplay(t *testing.T) {
 	ctx := context.Background()
 	log := memlog.New()
 	legacy := richLog()
-	added := append(sampleContractEvents(), &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
+	added := append(sampleContractEvents(), &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
 	for _, event := range added {
-		event.Envelope = &v2.EventEnvelope{ExecId: "exec", BizVersion: "v1"}
+		event.Envelope = &v1.EventEnvelope{ExecId: "exec", BizVersion: "v1"}
 	}
 	// 保留旧事件引用的序号，把新事件插在关闭之前。
 	beforeClose := len(legacy) - 1
-	events := make([]*v2.Event, 0, len(legacy)+len(added))
+	events := make([]*v1.Event, 0, len(legacy)+len(added))
 	events = append(events, legacy[:beforeClose]...)
 	events = append(events, added...)
 	events = append(events, legacy[beforeClose])
@@ -154,7 +150,7 @@ func TestP0MissingEventFields(t *testing.T) {
 			t.Fatalf("valid fixture %s: %v", p0EventName(event), err)
 		}
 	}
-	unknown := &v2.Event{}
+	unknown := &v1.Event{}
 	unknown.ProtoReflect().SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 49, protowire.BytesType), nil))
 	if err := applyNext(st, unknown); err == nil || !strings.Contains(err.Error(), "unknown event payload") {
 		t.Fatalf("unknown event: %v", err)
@@ -163,15 +159,15 @@ func TestP0MissingEventFields(t *testing.T) {
 
 func TestP0ClosedEventAllowlist(t *testing.T) {
 	_, st, schedule, clk := scheduleProjection(t)
-	if err := applyNext(st, &v2.Event{
-		Time: timestamppb.New(clk.Now()), Payload: &v2.Event_ScheduleCreated{ScheduleCreated: schedule},
+	if err := applyNext(st, &v1.Event{
+		Time: timestamppb.New(clk.Now()), Payload: &v1.Event_ScheduleCreated{ScheduleCreated: schedule},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyNext(st, sampleContractEvents()[2]); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "end_user"}}}); err != nil {
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "end_user"}}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -188,24 +184,17 @@ func TestP0ClosedEventAllowlist(t *testing.T) {
 		})
 	}
 
-	clk.Advance(time.Hour)
-	skip := &v2.Event{Time: timestamppb.New(clk.Now()), Payload: &v2.Event_ScheduleSkipped{ScheduleSkipped: &v2.ScheduleSkipped{
-		ScheduleId: schedule.GetScheduleId(), FirstDue: schedule.GetNextDue(), LastDue: schedule.GetNextDue(), Count: 1, Reason: "closed",
-	}}}
-	if err := applyNext(st, skip); err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range []*v2.Event{
-		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r"}}},
-		{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: "effect"}}},
-		{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: "unknown", FactId: "late"}}},
+	for _, e := range []*v1.Event{
+		{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}},
+		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: "effect"}}},
+		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: "unknown", FactId: "late"}}},
 	} {
 		if err := applyNext(st, e); err == nil {
 			t.Fatalf("closed session accepted %T", e.GetPayload())
 		}
 	}
-	if st.Seq != 6 {
-		t.Fatalf("closed session seq = %d, want 6", st.Seq)
+	if st.Seq != 5 {
+		t.Fatalf("closed session seq = %d, want 5", st.Seq)
 	}
 }
 
@@ -219,14 +208,14 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 	closeEvent := events[len(events)-1]
 	events[len(events)-1] = sampleContractEvents()[2]
 	events = append(events, closeEvent)
-	late := &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+	late := &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 		EffectId: "effect", FactId: "late",
 	}}}
 	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, append(events, late)...); err != nil {
 		t.Fatal(err)
 	}
 	snapshots := session.NewMemSnapshots()
-	stale := &v2.SessionSnapshot{Version: 29, Seq: uint64(len(events)), SessionId: "s", Created: &v2.SessionCreated{BusinessLine: "stale"}}
+	stale := &v1.SessionSnapshot{Version: 29, Seq: uint64(len(events)), SessionId: "s", Created: &v1.SessionCreated{BusinessLine: "stale"}}
 	if err := snapshots.Put(ctx, stale); err != nil {
 		t.Fatal(err)
 	}

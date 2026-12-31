@@ -4,14 +4,14 @@ import (
 	"context"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestFollowCountsCommittedAttempt(t *testing.T) {
 	store := &consumerTestStore{attempts: 2}
-	c := &Consumer{store: store, source: consumerTestSource{t: t, page: &v2.ReadOutboxResponse{
+	c := &Consumer{store: store, source: consumerTestSource{t: t, page: &v1.ReadOutboxResponse{
 		NextToken: "next",
-		Events:    []*v2.OutboxEnvelope{{EnvelopeId: "e1", SessionId: "s1", BusinessLine: "bl", Seq: 1, Kind: "session_closed"}},
+		Events:    []*v1.OutboxEnvelope{{EnvelopeId: "e1", SessionId: "s1", BusinessLine: "bl", Seq: 1, Kind: "session_closed"}},
 	}}}
 	n, err := c.follow(t.Context(), PartitionKey{Handle: "partition"}, Checkpoint{Cursor: "old"})
 	if err != nil || n != 1 || store.committed.applied != 1 || store.committed.saved.Cursor != "next" {
@@ -21,9 +21,9 @@ func TestFollowCountsCommittedAttempt(t *testing.T) {
 
 func TestFollowRejectsContradictoryDeletionFromSource(t *testing.T) {
 	store := &consumerTestStore{attempts: 1}
-	c := &Consumer{store: store, source: consumerTestSource{t: t, page: &v2.ReadOutboxResponse{
+	c := &Consumer{store: store, source: consumerTestSource{t: t, page: &v1.ReadOutboxResponse{
 		NextToken: "next",
-		Events: []*v2.OutboxEnvelope{
+		Events: []*v1.OutboxEnvelope{
 			{EnvelopeId: "e1", SessionId: "s1", BusinessLine: "bl", Seq: 1, Kind: "session_closed"},
 			{EnvelopeId: "e2", SessionId: "s1", BusinessLine: "bl", Seq: 3, Kind: "session_deleted"},
 		},
@@ -56,14 +56,14 @@ func TestScanSkipsCoveredSnapshot(t *testing.T) {
 type consumerTestSource struct {
 	Source
 	t    *testing.T
-	page *v2.ReadOutboxResponse
+	page *v1.ReadOutboxResponse
 }
 
-func (s consumerTestSource) Read(context.Context, string, string, int) (*v2.ReadOutboxResponse, error) {
+func (s consumerTestSource) Read(context.Context, string, string, int) (*v1.ReadOutboxResponse, error) {
 	return s.page, nil
 }
 
-func (s consumerTestSource) Facts(context.Context, string, string, string, uint64, uint64, int) (*v2.RecoverOutboxResponse, error) {
+func (s consumerTestSource) Facts(context.Context, string, string, string, uint64, uint64, int) (*v1.RecoverOutboxResponse, error) {
 	s.t.Helper()
 	s.t.Fatal("已覆盖的快照仍发起了补读请求")
 	return nil, nil
@@ -114,7 +114,7 @@ func (tx *consumerTestTx) SaveSession(_ string, state SessionCheckpoint) error {
 
 func (tx *consumerTestTx) ClaimEnvelope(string) (bool, error) { return tx.applied == 0, nil }
 
-func (tx *consumerTestTx) ApplyEnvelope(*v2.OutboxEnvelope) error {
+func (tx *consumerTestTx) ApplyEnvelope(*v1.OutboxEnvelope) error {
 	tx.applied++
 	return nil
 }

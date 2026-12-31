@@ -20,11 +20,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
-const MaxExactSnapshotBytes = v2.MaxExactSnapshotBytes
+const MaxExactSnapshotBytes = v1.MaxExactSnapshotBytes
 
 // ArtifactUploader writes immutable content idempotently by (sessionID, proposalID), returning the same ref on retry.
 type ArtifactUploader interface {
@@ -82,7 +82,7 @@ func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow 
 			if err := branches[name](ctx); err != nil {
 				return err
 			}
-			if ctx.nextSet || ctx.proposal.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
+			if ctx.nextSet || ctx.proposal.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 				return errors.New("parallel branches must emit intents without changing workflow control")
 			}
 		}
@@ -92,10 +92,10 @@ func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow 
 }
 
 type Runner struct {
-	Workflow     *Workflow
-	Uploader     ArtifactUploader
-	Reader       ArtifactReader
-	ModelGateway *ModelGatewayClient
+	Workflow  *Workflow
+	Uploader  ArtifactUploader
+	Reader    ArtifactReader
+	Snapshots *SnapshotClient
 }
 
 type checkpoint struct {
@@ -109,10 +109,10 @@ type checkpoint struct {
 
 type StepContext struct {
 	// Request is supplied by the kernel and is read-only during decision.
-	Request *v2.DecideRequest
+	Request *v1.DecideRequest
 
 	state    *checkpoint
-	proposal *v2.Proposal
+	proposal *v1.Proposal
 	workflow *Workflow
 	draft    kernel.DraftWriter
 	step     string
@@ -167,7 +167,7 @@ func (s *StepContext) WaitEffects(ids ...string) error {
 	if len(ids) == 0 && len(s.proposal.GetIntents()) == 0 {
 		return errors.New("wait requires effects")
 	}
-	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: slices.Clone(ids)})
+	return s.control(&v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: slices.Clone(ids)})
 }
 
 func (s *StepContext) WaitTimer(at time.Time) error {
@@ -175,27 +175,27 @@ func (s *StepContext) WaitTimer(at time.Time) error {
 	if at.IsZero() || ts.CheckValid() != nil {
 		return errors.New("invalid resume time")
 	}
-	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, ResumeAt: ts})
+	return s.control(&v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, ResumeAt: ts})
 }
 
 func (s *StepContext) Done() error {
-	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE})
+	return s.control(&v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE})
 }
 
 func (s *StepContext) Fail(code string) error {
-	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: code})
+	return s.control(&v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: code})
 }
 
-func (s *StepContext) control(value *v2.WaitOrDone) error {
-	if s.proposal.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
+func (s *StepContext) control(value *v1.WaitOrDone) error {
+	if s.proposal.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 		return errors.New("workflow step has multiple control decisions")
 	}
 	s.proposal.Control = value
-	s.proposal.Barrier = v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS
+	s.proposal.Barrier = v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS
 	return nil
 }
 
-func (s *StepContext) Emit(key string, input *v2.EffectIntent) (string, error) {
+func (s *StepContext) Emit(key string, input *v1.EffectIntent) (string, error) {
 	if key == "" || input == nil {
 		return "", errors.New("intent key and effect are required")
 	}
@@ -207,8 +207,8 @@ func (s *StepContext) Emit(key string, input *v2.EffectIntent) (string, error) {
 		}
 	}
 	s.proposal.Intents = append(s.proposal.Intents, intent)
-	if s.proposal.Barrier == v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY {
-		s.proposal.Barrier = v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS
+	if s.proposal.Barrier == v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY {
+		s.proposal.Barrier = v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS
 	}
 	return intent.IntentId, nil
 }
@@ -220,7 +220,7 @@ type EffectTarget struct {
 }
 
 // BindIntent binds raw parameters and safety projection; callers must supply matching Recipient and Resource.
-func BindIntent(intent *v2.EffectIntent, target EffectTarget) error {
+func BindIntent(intent *v1.EffectIntent, target EffectTarget) error {
 	if intent == nil || target.Recipient == "" || target.Resource == "" {
 		return errors.New("intent recipient and resource are required")
 	}
@@ -230,14 +230,14 @@ func BindIntent(intent *v2.EffectIntent, target EffectTarget) error {
 	}
 	intent.Recipient, intent.Resource = target.Recipient, target.Resource
 	intent.ArtifactRefs = slices.Clone(target.ArtifactRefs)
-	intent.SafetyProjection = &v2.SafetyProjection{
+	intent.SafetyProjection = &v1.SafetyProjection{
 		Recipient: target.Recipient, PayloadSha256: hash, Texts: slices.Clone(target.Texts),
 		ArtifactRefs: slices.Clone(target.ArtifactRefs), ExternalUrls: slices.Clone(target.ExternalURLs),
 	}
 	return nil
 }
 
-func (s *StepContext) emitBound(key string, intent *v2.EffectIntent, target EffectTarget) (string, error) {
+func (s *StepContext) emitBound(key string, intent *v1.EffectIntent, target EffectTarget) (string, error) {
 	if err := BindIntent(intent, target); err != nil {
 		return "", err
 	}
@@ -245,30 +245,30 @@ func (s *StepContext) emitBound(key string, intent *v2.EffectIntent, target Effe
 }
 
 func (s *StepContext) Capability(key, id, version string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: id, CapabilityVersion: version, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: id, CapabilityVersion: version, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Output(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Interaction(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_INTERACTION, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Schedule(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_SCHEDULE, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) SpawnChild(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Cancel(key, effectID string, target EffectTarget) (string, error) {
-	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_CANCEL, TargetEffectId: effectID, ParamsJson: []byte("{}")}, target)
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CANCEL, TargetEffectId: effectID, ParamsJson: []byte("{}")}, target)
 }
 
-func (s *StepContext) Compensate(key, effectID string, input *v2.EffectIntent) (string, error) {
+func (s *StepContext) Compensate(key, effectID string, input *v1.EffectIntent) (string, error) {
 	if effectID == "" || input == nil {
 		return "", errors.New("compensation requires an effect to compensate and a new intent")
 	}
@@ -277,7 +277,7 @@ func (s *StepContext) Compensate(key, effectID string, input *v2.EffectIntent) (
 	return s.Emit(key, intent)
 }
 
-func stableID(prefix string, req *v2.DecideRequest, keys ...string) string {
+func stableID(prefix string, req *v1.DecideRequest, keys ...string) string {
 	parts := append([]string{prefix, req.GetExecId(), strconv.FormatUint(req.GetStateRev(), 10)}, keys...)
 	h := sha256.New()
 	for _, part := range parts {
@@ -287,12 +287,12 @@ func stableID(prefix string, req *v2.DecideRequest, keys ...string) string {
 }
 
 // HandleDecide restores the step cursor and emits the updated cursor and intents in the same proposal.
-func (r Runner) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	return r.HandleDecideStream(ctx, req, nil)
 }
 
 // HandleDecideStream runs the current workflow step with optional incremental draft streaming.
-func (r Runner) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
+func (r Runner) HandleDecideStream(ctx context.Context, req *v1.DecideRequest, draft kernel.DraftWriter) (*v1.Proposal, error) {
 	w := r.Workflow
 	if w == nil || w.BizVersion == "" || w.BizStateVersion == "" || len(w.steps) == 0 {
 		return nil, errors.New("workflow requires both versions and at least one step")
@@ -319,11 +319,11 @@ func (r Runner) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, d
 	}
 
 	current := w.steps[state.Cursor]
-	proposal := &v2.Proposal{
+	proposal := &v1.Proposal{
 		ProposalId: stableID("proposal", req, current.key), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 		ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(), BizStateVersion: w.BizStateVersion,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
 	sc := &StepContext{Request: req, workflow: w, proposal: proposal, state: state, draft: draft, step: current.key}
 	if err := current.run(sc); err != nil {
@@ -333,13 +333,13 @@ func (r Runner) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, d
 	if !sc.nextSet {
 		state.Cursor++
 	}
-	if state.Cursor == len(w.steps) && proposal.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
+	if state.Cursor == len(w.steps) && proposal.GetControl().GetKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 		if err := sc.Done(); err != nil {
 			return nil, err
 		}
 	}
-	if state.Cursor == len(w.steps) && (proposal.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER ||
-		proposal.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS) {
+	if state.Cursor == len(w.steps) && (proposal.GetControl().GetKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER ||
+		proposal.GetControl().GetKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS) {
 		return nil, errors.New("waiting workflow needs a continuation step")
 	}
 	state.Pending = nil
@@ -356,8 +356,8 @@ func (r Runner) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, d
 		return proposal, nil
 	}
 	uploader := r.Uploader
-	if uploader == nil && r.ModelGateway != nil && req.GetStepToken() != "" {
-		uploader = r.ModelGateway.SnapshotStore(req.GetStepToken())
+	if uploader == nil && r.Snapshots != nil && req.GetStepToken() != "" {
+		uploader = r.Snapshots.SnapshotStore(req.GetStepToken())
 	}
 	if uploader == nil {
 		return nil, errors.New("workflow snapshot exceeds 64 KiB and no artifact uploader is configured")
@@ -373,7 +373,7 @@ func (r Runner) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, d
 	return proposal, nil
 }
 
-func (r Runner) restore(ctx context.Context, req *v2.DecideRequest, keys map[string]bool) (*checkpoint, error) {
+func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[string]bool) (*checkpoint, error) {
 	raw := req.GetExactSnapshot()
 	ref := req.GetExactSnapshotArtifactRef()
 	if req.GetStateRev() == 0 && len(raw) == 0 && ref == "" && req.GetBizStateVersion() == "" {
@@ -387,8 +387,8 @@ func (r Runner) restore(ctx context.Context, req *v2.DecideRequest, keys map[str
 		if reader == nil {
 			reader, _ = r.Uploader.(ArtifactReader)
 		}
-		if reader == nil && r.ModelGateway != nil && req.GetStepToken() != "" {
-			reader = r.ModelGateway.SnapshotStore(req.GetStepToken())
+		if reader == nil && r.Snapshots != nil && req.GetStepToken() != "" {
+			reader = r.Snapshots.SnapshotStore(req.GetStepToken())
 		}
 		if reader == nil {
 			return nil, errors.New("workflow snapshot artifact reader is unavailable")
@@ -479,7 +479,7 @@ func validateStrictJSONValue(dec *json.Decoder, depth int) error {
 	return nil
 }
 
-// decodeStrictCheckpoint matches field names strictly and rejects duplicate/unknown keys, null cursors, and trailing bytes without encoding/json/v2.
+// decodeStrictCheckpoint matches field names strictly and rejects duplicate/unknown keys, null cursors, and trailing bytes without encoding/json/v1.
 func decodeStrictCheckpoint(raw []byte, dst *checkpoint) error {
 	if !validateStrictJSON(raw) {
 		return errors.New("invalid json")
@@ -541,8 +541,8 @@ func decodeStrictCheckpoint(raw []byte, dst *checkpoint) error {
 }
 
 // Every committed acceptance event follows the proposal consumed watermark; verify restored revision even without pending effects.
-func (state *checkpoint) bindEffects(req *v2.DecideRequest) error {
-	var receipt *v2.ProposalAccepted
+func (state *checkpoint) bindEffects(req *v1.DecideRequest) error {
+	var receipt *v1.ProposalAccepted
 	for _, fact := range req.GetNewFacts() {
 		p := fact.GetProposalAccepted()
 		if p == nil || p.GetExecId() != req.GetExecId() || p.GetStateRev() != req.GetStateRev() {

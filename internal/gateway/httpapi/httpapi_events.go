@@ -13,7 +13,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -193,7 +193,7 @@ func (k sseSink) setWriteDeadline() {
 	_ = k.rc.SetWriteDeadline(time.Now().Add(k.writeTimeout))
 }
 
-func (k sseSink) Event(e *v2.Event) error {
+func (k sseSink) Event(e *v1.Event) error {
 	b, err := pj.Marshal(e)
 	if err != nil {
 		return err

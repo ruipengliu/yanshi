@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // WaitingView describes a pending approval blocking an execution.
@@ -47,7 +47,7 @@ type ParentRef struct {
 	EffectID  string `json:"effect_id"`
 }
 
-// SessionDetail is returned by GET /v2/sessions/{id}.
+// SessionDetail is returned by GET /v1/sessions/{id}.
 type SessionDetail struct {
 	SessionID    string           `json:"session_id"`
 	Seq          uint64           `json:"seq"`
@@ -55,12 +55,11 @@ type SessionDetail struct {
 	EndUser      string           `json:"end_user"`
 	Target       SessionTargetRef `json:"target"`
 	Executions   []ExecutionView  `json:"executions"`
-	TimeZone     string           `json:"time_zone"`
 	Closed       bool             `json:"closed"`
 	Parent       *ParentRef       `json:"parent,omitempty"`
 }
 
-// SessionSummary is an entry in GET /v2/sessions.
+// SessionSummary is an entry in GET /v1/sessions.
 type SessionSummary struct {
 	SessionID   string     `json:"session_id"`
 	EndUser     string     `json:"end_user"`
@@ -70,7 +69,7 @@ type SessionSummary struct {
 	ClosedAt    *time.Time `json:"closed_at,omitempty"`
 }
 
-// ListSessionsOptions configures GET /v2/sessions pagination and scope filters.
+// ListSessionsOptions configures GET /v1/sessions pagination and scope filters.
 type ListSessionsOptions struct {
 	BusinessLine string
 	EndUser      string
@@ -79,7 +78,7 @@ type ListSessionsOptions struct {
 	Order        string
 }
 
-// SessionPage is a paginated response from GET /v2/sessions.
+// SessionPage is a paginated response from GET /v1/sessions.
 type SessionPage struct {
 	Sessions   []SessionSummary `json:"sessions"`
 	NextCursor string           `json:"next_cursor,omitempty"`
@@ -92,16 +91,16 @@ type SessionDeletion struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 }
 
-// ListEventsOptions configures GET /v2/sessions/{id}/events pagination.
+// ListEventsOptions configures GET /v1/sessions/{id}/events pagination.
 type ListEventsOptions struct {
 	After             uint64
 	Limit             int
 	ExcludeSuperseded bool
 }
 
-// EventPage contains decoded public events returned by GET /v2/sessions/{id}/events.
+// EventPage contains decoded public events returned by GET /v1/sessions/{id}/events.
 type EventPage struct {
-	Events          []*v2.Event
+	Events          []*v1.Event
 	NextAfter       uint64
 	SupersededExecs []string
 }
@@ -124,105 +123,22 @@ type InteractionResponseReceipt struct {
 	ResponseRef    string `json:"response_ref,omitempty"`
 }
 
-// CreateScheduleRequest creates a delayed or recurring input trigger on a session.
+// CreateScheduleRequest creates a one-shot UTC wake trigger on a session.
 type CreateScheduleRequest struct {
 	ScheduleID string    `json:"schedule_id,omitempty"`
 	Input      string    `json:"input"`
-	At         string    `json:"at,omitempty"`
-	RRule      string    `json:"rrule,omitempty"`
-	TimeZone   string    `json:"time_zone,omitempty"`
-	Until      time.Time `json:"until,omitempty"`
+	DueAt      time.Time `json:"due_at"`
 }
 
-// Schedule describes a scheduled trigger returned by /v2/sessions/{id}/schedules.
+// Schedule describes a scheduled one-shot trigger returned by /v1/sessions/{id}/schedules.
 type Schedule struct {
-	ScheduleID   string     `json:"schedule_id"`
-	Input        string     `json:"input"`
-	At           string     `json:"at,omitempty"`
-	RRule        string     `json:"rrule,omitempty"`
-	TimeZone     string     `json:"time_zone"`
-	Until        *time.Time `json:"until,omitempty"`
-	Start        time.Time  `json:"start"`
-	NextDue      *time.Time `json:"next_due,omitempty"`
-	NextDueLocal string     `json:"next_due_local"`
-	By           string     `json:"by"`
+	ScheduleID string    `json:"schedule_id"`
+	Input      string    `json:"input"`
+	DueAt      time.Time `json:"due_at"`
+	By         string    `json:"by"`
 }
 
-// TierStatus describes an end user's active quota tier and daily limit in micro yuan.
-type TierStatus struct {
-	Tier        string `json:"tier"`
-	LimitMicros int64  `json:"limit_micros"`
-}
-
-// QuotaPeriod describes a single quota window returned by GET /v2/quota.
-type QuotaPeriod struct {
-	Tier         string    `json:"tier,omitempty"`
-	Scope        string    `json:"scope"`
-	LimitMicros  int64     `json:"limit_micros"`
-	SpentMicros  int64     `json:"spent_micros"`
-	Start        time.Time `json:"start"`
-	ResetsAt     time.Time `json:"resets_at"`
-	Exceeded     bool      `json:"exceeded"`
-	BusinessLine string    `json:"business_line"`
-	EndUser      string    `json:"end_user,omitempty"`
-}
-
-// UsageQuery configures GET /v2/usage aggregation filters.
-type UsageQuery struct {
-	BusinessLine string
-	EndUser      string
-	From         string
-	To           string
-	GroupBy      string
-}
-
-// UsageRow is an aggregated row returned by GET /v2/usage.
-type UsageRow struct {
-	Key               string `json:"key"`
-	Calls             int64  `json:"calls"`
-	CostMicros        int64  `json:"cost_micros"`
-	InputTokens       uint64 `json:"input_tokens"`
-	CachedInputTokens uint64 `json:"cached_input_tokens"`
-	OutputTokens      uint64 `json:"output_tokens"`
-	SandboxMillis     uint64 `json:"sandbox_millis"`
-}
-
-// UsageReport is returned by GET /v2/usage.
-type UsageReport struct {
-	BusinessLine string     `json:"business_line"`
-	EndUser      string     `json:"end_user,omitempty"`
-	From         time.Time  `json:"from"`
-	To           time.Time  `json:"to"`
-	GroupBy      string     `json:"group_by"`
-	Unit         string     `json:"unit"`
-	Rows         []UsageRow `json:"rows"`
-}
-
-// RevokeSourceRequest registers or advances an external source revocation barrier.
-type RevokeSourceRequest struct {
-	BusinessLine  string `json:"business_line,omitempty"`
-	EndUser       string `json:"end_user"`
-	Kind          string `json:"kind"`
-	ID            string `json:"id"`
-	MinValidEpoch uint64 `json:"min_valid_epoch"`
-	SessionID     string `json:"session_id,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-}
-
-// RevocationRecord is the persisted source revocation barrier returned by POST /v2/revocations.
-type RevocationRecord struct {
-	BusinessLine  string    `json:"business_line"`
-	EndUser       string    `json:"end_user"`
-	Kind          string    `json:"kind"`
-	ID            string    `json:"id"`
-	MinValidEpoch uint64    `json:"min_valid_epoch"`
-	SessionID     string    `json:"session_id,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
-	RevokedAt     time.Time `json:"revoked_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-}
-
-// GetSession fetches session metadata and executions from GET /v2/sessions/{id}.
+// GetSession fetches session metadata and executions from GET /v1/sessions/{id}.
 func (c *Client) GetSession(ctx context.Context, sessionID string) (*SessionDetail, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
@@ -237,7 +153,7 @@ func (c *Client) GetSession(ctx context.Context, sessionID string) (*SessionDeta
 	return &out, nil
 }
 
-// ListSessions fetches a page of sessions from GET /v2/sessions.
+// ListSessions fetches a page of sessions from GET /v1/sessions.
 func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*SessionPage, error) {
 	q := url.Values{}
 	if opts.BusinessLine != "" {
@@ -255,7 +171,7 @@ func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*S
 	if opts.Order != "" {
 		q.Set("order", opts.Order)
 	}
-	path := "/v2/sessions"
+	path := "/v1/sessions"
 	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
@@ -269,7 +185,7 @@ func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*S
 	return &out, nil
 }
 
-// CloseSession closes a session via POST /v2/sessions/{id}/close.
+// CloseSession closes a session via POST /v1/sessions/{id}/close.
 func (c *Client) CloseSession(ctx context.Context, sessionID, reason string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return ErrInvalidRequest
@@ -281,7 +197,7 @@ func (c *Client) CloseSession(ctx context.Context, sessionID, reason string) err
 	return c.doJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/close", body, nil, http.StatusNoContent)
 }
 
-// DeleteSession requests asynchronous session deletion via DELETE /v2/sessions/{id}.
+// DeleteSession requests asynchronous session deletion via DELETE /v1/sessions/{id}.
 // When erasure is true, ?reason=erasure is appended (requires a service token).
 func (c *Client) DeleteSession(ctx context.Context, sessionID string, erasure bool) error {
 	if strings.TrimSpace(sessionID) == "" {
@@ -294,7 +210,7 @@ func (c *Client) DeleteSession(ctx context.Context, sessionID string, erasure bo
 	return c.doJSON(ctx, http.MethodDelete, path, nil, nil, http.StatusAccepted)
 }
 
-// GetSessionDeletion fetches tombstone deletion status from GET /v2/sessions/{id}/deletion.
+// GetSessionDeletion fetches tombstone deletion status from GET /v1/sessions/{id}/deletion.
 func (c *Client) GetSessionDeletion(ctx context.Context, businessLine, sessionID string) (*SessionDeletion, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
@@ -310,7 +226,7 @@ func (c *Client) GetSessionDeletion(ctx context.Context, businessLine, sessionID
 	return &out, nil
 }
 
-// ListEvents reads a page of committed public events from GET /v2/sessions/{id}/events.
+// ListEvents reads a page of committed public events from GET /v1/sessions/{id}/events.
 func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEventsOptions) (*EventPage, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
@@ -340,9 +256,9 @@ func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEven
 	if raw.Events == nil {
 		return nil, ErrInvalidResponse
 	}
-	events := make([]*v2.Event, 0, len(raw.Events))
+	events := make([]*v1.Event, 0, len(raw.Events))
 	for _, item := range raw.Events {
-		ev := &v2.Event{}
+		ev := &v1.Event{}
 		if err := protojson.Unmarshal(item, ev); err != nil {
 			return nil, ErrInvalidResponse
 		}
@@ -355,7 +271,7 @@ func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEven
 	}, nil
 }
 
-// RespondInteraction submits a response via POST /v2/sessions/{id}/interactions/{interaction_id}/responses.
+// RespondInteraction submits a response via POST /v1/sessions/{id}/interactions/{interaction_id}/responses.
 func (c *Client) RespondInteraction(ctx context.Context, sessionID, interactionID string, req InteractionResponseRequest) (*InteractionResponseReceipt, error) {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(interactionID) == "" {
 		return nil, ErrInvalidRequest
@@ -371,7 +287,7 @@ func (c *Client) RespondInteraction(ctx context.Context, sessionID, interactionI
 	return &out, nil
 }
 
-// CancelEffect requests cancellation of an effect via POST /v2/sessions/{id}/effects/{effect_id}/cancel.
+// CancelEffect requests cancellation of an effect via POST /v1/sessions/{id}/effects/{effect_id}/cancel.
 func (c *Client) CancelEffect(ctx context.Context, sessionID, effectID string) error {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(effectID) == "" {
 		return ErrInvalidRequest
@@ -380,7 +296,7 @@ func (c *Client) CancelEffect(ctx context.Context, sessionID, effectID string) e
 	return c.doJSON(ctx, http.MethodPost, path, nil, nil, http.StatusNoContent)
 }
 
-// CreateSchedule creates a trigger via POST /v2/sessions/{id}/schedules.
+// CreateSchedule creates a one-shot UTC trigger via POST /v1/sessions/{id}/schedules.
 func (c *Client) CreateSchedule(ctx context.Context, sessionID string, req CreateScheduleRequest) (*Schedule, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
@@ -395,7 +311,7 @@ func (c *Client) CreateSchedule(ctx context.Context, sessionID string, req Creat
 	return &out, nil
 }
 
-// ListSchedules lists active triggers via GET /v2/sessions/{id}/schedules.
+// ListSchedules lists active triggers via GET /v1/sessions/{id}/schedules.
 func (c *Client) ListSchedules(ctx context.Context, sessionID string) ([]Schedule, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
@@ -412,99 +328,11 @@ func (c *Client) ListSchedules(ctx context.Context, sessionID string) ([]Schedul
 	return resp.Schedules, nil
 }
 
-// CancelSchedule cancels a scheduled trigger via DELETE /v2/sessions/{id}/schedules/{schedule_id}.
+// CancelSchedule cancels a scheduled trigger via DELETE /v1/sessions/{id}/schedules/{schedule_id}.
 func (c *Client) CancelSchedule(ctx context.Context, sessionID, scheduleID string) error {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(scheduleID) == "" {
 		return ErrInvalidRequest
 	}
 	path := sessionPath(sessionID) + "/schedules/" + url.PathEscape(scheduleID)
 	return c.doJSON(ctx, http.MethodDelete, path, nil, nil, http.StatusNoContent)
-}
-
-// PutTier sets an end user's quota tier via PUT /v2/end_users/{id}/tier.
-func (c *Client) PutTier(ctx context.Context, businessLine, endUser, tier string) (*TierStatus, error) {
-	if strings.TrimSpace(endUser) == "" || strings.TrimSpace(tier) == "" {
-		return nil, ErrInvalidRequest
-	}
-	path := "/v2/end_users/" + url.PathEscape(endUser) + "/tier"
-	var out TierStatus
-	if err := c.doJSON(ctx, http.MethodPut, path, map[string]string{
-		"business_line": businessLine,
-		"tier":          tier,
-	}, &out, http.StatusOK); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// DeleteTier clears an end user's quota tier override via DELETE /v2/end_users/{id}/tier.
-func (c *Client) DeleteTier(ctx context.Context, businessLine, endUser string) (*TierStatus, error) {
-	if strings.TrimSpace(endUser) == "" {
-		return nil, ErrInvalidRequest
-	}
-	path := withScope("/v2/end_users/"+url.PathEscape(endUser)+"/tier", businessLine, "")
-	var out TierStatus
-	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &out, http.StatusOK); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// GetQuota retrieves active quota periods from GET /v2/quota.
-func (c *Client) GetQuota(ctx context.Context, businessLine, endUser string) ([]QuotaPeriod, error) {
-	path := withScope("/v2/quota", businessLine, endUser)
-	var resp struct {
-		Periods []QuotaPeriod `json:"periods"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
-		return nil, err
-	}
-	if resp.Periods == nil {
-		return nil, ErrInvalidResponse
-	}
-	return resp.Periods, nil
-}
-
-// GetUsage retrieves aggregated usage metrics from GET /v2/usage.
-func (c *Client) GetUsage(ctx context.Context, query UsageQuery) (*UsageReport, error) {
-	q := url.Values{}
-	if query.BusinessLine != "" {
-		q.Set("business_line", query.BusinessLine)
-	}
-	if query.EndUser != "" {
-		q.Set("end_user", query.EndUser)
-	}
-	if query.From != "" {
-		q.Set("from", query.From)
-	}
-	if query.To != "" {
-		q.Set("to", query.To)
-	}
-	if query.GroupBy != "" {
-		q.Set("group_by", query.GroupBy)
-	}
-	path := "/v2/usage"
-	if len(q) > 0 {
-		path += "?" + q.Encode()
-	}
-	var out UsageReport
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out, http.StatusOK); err != nil {
-		return nil, err
-	}
-	if out.Rows == nil {
-		return nil, ErrInvalidResponse
-	}
-	return &out, nil
-}
-
-// RevokeSource registers or advances a source revocation barrier via POST /v2/revocations.
-func (c *Client) RevokeSource(ctx context.Context, req RevokeSourceRequest) (*RevocationRecord, error) {
-	var out RevocationRecord
-	if err := c.doJSON(ctx, http.MethodPost, "/v2/revocations", req, &out, http.StatusOK); err != nil {
-		return nil, err
-	}
-	if out.Kind == "" || out.ID == "" {
-		return nil, ErrInvalidResponse
-	}
-	return &out, nil
 }

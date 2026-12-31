@@ -21,6 +21,6 @@ fi
 printf '%s  %s\n' "$digest" "$jar" | sha256sum -c -
 cp ./*.tla ./*.cfg "$work/"
 cd "$work"
-for model in SlotReshardFence EventLogTombstone EffectLifecycle OutboxWatermark; do
+for model in EventLogTombstone EffectLifecycle OutboxWatermark ExecutionBarrier; do
   java -Xmx768m -XX:+UseParallelGC -cp "$jar" tlc2.TLC -metadir "$work/$model" -config "$model.cfg" "$model.tla"
 done

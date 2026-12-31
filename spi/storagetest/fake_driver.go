@@ -2,10 +2,7 @@ package storagetest
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"maps"
 	"slices"
@@ -15,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
 	"github.com/ruipengliu/yanshi/spi/storage"
@@ -29,8 +26,6 @@ type FakeProvider struct {
 	mu             sync.Mutex
 	MigrationsRun  int
 	EpochRotations int
-	ReshardMoves   int
-	ReshardPurges  int
 	LastBackend    *FakeBackend
 	ForceUnhealthy atomic.Bool
 }
@@ -73,53 +68,15 @@ func (p *FakeProvider) RotateOutboxEpoch(ctx context.Context, _ spi.RawConfig, _
 	return nil
 }
 
-func (p *FakeProvider) Reshard(_ context.Context, _ spi.RawConfig, _ storage.OpenOptions) (storage.Resharder, error) {
-	return &fakeResharder{p: p}, nil
-}
-
-func (p *FakeProvider) OpenClaimStore(_ context.Context, _ spi.RawConfig, _ storage.ClaimStoreOptions) (storage.ClaimStore, error) {
-	return newFakeClaimStore(), nil
-}
-
-type fakeResharder struct{ p *FakeProvider }
-
-func (r *fakeResharder) MoveSlots(_ context.Context, req storage.MoveSlotsRequest) (*storage.MoveSlotsReport, error) {
-	r.p.mu.Lock()
-	r.p.ReshardMoves++
-	r.p.mu.Unlock()
-	return &storage.MoveSlotsReport{
-		MoveID:      "fake-move-1",
-		SourceShard: req.FromShard,
-		TargetShard: req.TargetShard,
-		Slots:       slices.Clone(req.Slots),
-		Generation:  req.Generation,
-		DryRun:      req.DryRun,
-		PreCopied:   req.PreCopy,
-		Purged:      req.PurgeSource,
-	}, nil
-}
-
-func (r *fakeResharder) PurgeFenced(_ context.Context, req storage.PurgeFencedRequest) (*storage.PurgeFencedReport, error) {
-	r.p.mu.Lock()
-	r.p.ReshardPurges++
-	r.p.mu.Unlock()
-	return &storage.PurgeFencedReport{
-		SourceShard: req.FromShard,
-		Slots:       slices.Clone(req.Slots),
-		DryRun:      req.DryRun,
-	}, nil
-}
-
 // FakeBackend is the runtime backend opened by FakeProvider.
 type FakeBackend struct {
 	provider *FakeProvider
 	nowFn    func() time.Time
 	bus      eventbus.Bus
-	claims   *fakeClaimStore
 
 	mu                 sync.Mutex
 	sessionMu          map[string]*sync.Mutex
-	logs               map[string][]*v2.Event
+	logs               map[string][]*v1.Event
 	logWaiters         map[string][]chan struct{}
 	queue              map[string]*fakeQueueItem
 	nextSeq            uint64
@@ -132,16 +89,14 @@ type FakeBackend struct {
 	effects            map[string]storage.EffectRecord
 	effectBlobs        map[string]storage.EffectBlob
 	proposals          map[string]storage.ProposalRecord
-	fencedSlots        map[int]bool
 	sessions           map[string]storage.SessionRecord
 	artifacts          map[string]storage.ArtifactMeta
-	snapshots          map[string]*v2.SessionSnapshot
+	snapshots          map[string]*v1.SessionSnapshot
 	tombstones         map[string]storage.SessionTombstone
 	confirmedCreations map[string]bool
 	delRequests        map[string]storage.DeletionRequest
 	euTombstones       map[string]storage.EndUserTombstone
 	janitorQueue       *fakeQueue
-	sandboxQueue       *fakeQueue
 	inputState         map[string]storage.InputIndexState
 	inputRows          map[string][]storage.InputAcceptance
 	interWatermark     map[string]uint64
@@ -181,9 +136,8 @@ func newFakeBackend(p *FakeProvider, opts storage.OpenOptions) *FakeBackend {
 		provider:           p,
 		nowFn:              nowFn,
 		bus:                bus,
-		claims:             newFakeClaimStore(),
 		sessionMu:          make(map[string]*sync.Mutex),
-		logs:               make(map[string][]*v2.Event),
+		logs:               make(map[string][]*v1.Event),
 		logWaiters:         make(map[string][]chan struct{}),
 		queue:              make(map[string]*fakeQueueItem),
 		deletedSess:        make(map[string]bool),
@@ -192,16 +146,14 @@ func newFakeBackend(p *FakeProvider, opts storage.OpenOptions) *FakeBackend {
 		effects:            make(map[string]storage.EffectRecord),
 		effectBlobs:        make(map[string]storage.EffectBlob),
 		proposals:          make(map[string]storage.ProposalRecord),
-		fencedSlots:        make(map[int]bool),
 		sessions:           make(map[string]storage.SessionRecord),
 		artifacts:          make(map[string]storage.ArtifactMeta),
-		snapshots:          make(map[string]*v2.SessionSnapshot),
+		snapshots:          make(map[string]*v1.SessionSnapshot),
 		tombstones:         make(map[string]storage.SessionTombstone),
 		confirmedCreations: make(map[string]bool),
 		delRequests:        make(map[string]storage.DeletionRequest),
 		euTombstones:       make(map[string]storage.EndUserTombstone),
 		janitorQueue:       newFakeQueue(nowFn),
-		sandboxQueue:       newFakeQueue(nowFn),
 		inputState:         make(map[string]storage.InputIndexState),
 		inputRows:          make(map[string][]storage.InputAcceptance),
 		interWatermark:     make(map[string]uint64),
@@ -210,13 +162,10 @@ func newFakeBackend(p *FakeProvider, opts storage.OpenOptions) *FakeBackend {
 	}
 }
 
-func (b *FakeBackend) Close() error                              { return nil }
-func (b *FakeBackend) Health() storage.HealthChecker             { return b }
-func (b *FakeBackend) EventBus() eventbus.Bus                    { return b.bus }
-func (b *FakeBackend) ShardCount() int                           { return 1 }
-func (b *FakeBackend) RoutingDigest() string                     { return "" }
-func (b *FakeBackend) SwapShards([]byte) (string, string, error) { return "", "", nil }
-func (b *FakeBackend) IsUnavailable(err error) bool              { return err == storage.ErrUnavailable }
+func (b *FakeBackend) Close() error                  { return nil }
+func (b *FakeBackend) Health() storage.HealthChecker { return b }
+func (b *FakeBackend) EventBus() eventbus.Bus        { return b.bus }
+func (b *FakeBackend) IsUnavailable(err error) bool  { return err == storage.ErrUnavailable }
 
 func (b *FakeBackend) CheckHealth(_ context.Context, _ map[spi.Role]bool) storage.HealthReport {
 	if b.provider != nil && b.provider.ForceUnhealthy.Load() {
@@ -240,9 +189,6 @@ func (b *FakeBackend) CoreStores() storage.CoreStores {
 		Interactions: fakeInteractionIndex{b},
 		Snapshots:    fakeSnapshots{b},
 		JanitorQueue: b.janitorQueue,
-		SandboxQueue: b.sandboxQueue,
-		ShardFence:   b,
-		Claims:       b.claims,
 	}
 }
 
@@ -259,9 +205,6 @@ func (b *FakeBackend) checkWriteLocked(scope storage.Scope) error {
 	if err := scope.Validate(); err != nil {
 		return err
 	}
-	if b.fencedSlots[b.SlotForSession(scope.SessionID)] {
-		return storage.ErrSlotFenced
-	}
 	if b.deletedSess[scope.SessionID] {
 		return storage.ErrGone
 	}
@@ -271,7 +214,7 @@ func (b *FakeBackend) checkWriteLocked(scope storage.Scope) error {
 	return nil
 }
 
-func (b *FakeBackend) appendLocked(scope storage.Scope, expectedSeq uint64, envelopes []storage.OutboxEnvelope, events []*v2.Event) (uint64, error) {
+func (b *FakeBackend) appendLocked(scope storage.Scope, expectedSeq uint64, envelopes []storage.OutboxEnvelope, events []*v1.Event) (uint64, error) {
 	if err := b.checkWriteLocked(scope); err != nil {
 		return 0, err
 	}
@@ -307,7 +250,7 @@ func (b *FakeBackend) appendLocked(scope storage.Scope, expectedSeq uint64, enve
 	return seq, nil
 }
 
-func (b *FakeBackend) Append(ctx context.Context, scope storage.Scope, expectedSeq uint64, envelopes []storage.OutboxEnvelope, events ...*v2.Event) (uint64, error) {
+func (b *FakeBackend) Append(ctx context.Context, scope storage.Scope, expectedSeq uint64, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -320,7 +263,7 @@ func (b *FakeBackend) Append(ctx context.Context, scope storage.Scope, expectedS
 	return head, err
 }
 
-func (b *FakeBackend) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
+func (b *FakeBackend) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -334,7 +277,7 @@ func (b *FakeBackend) Read(ctx context.Context, sessionID string, after uint64, 
 	if limit > 0 && len(slice) > limit {
 		slice = slice[:limit]
 	}
-	out := make([]*v2.Event, len(slice))
+	out := make([]*v1.Event, len(slice))
 	copy(out, slice)
 	return out, nil
 }
@@ -368,7 +311,7 @@ func (b *FakeBackend) Delete(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-func (b *FakeBackend) AppendAndEnqueue(ctx context.Context, scope storage.Scope, expectedSeq uint64, wake storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v2.Event) (uint64, error) {
+func (b *FakeBackend) AppendAndEnqueue(ctx context.Context, scope storage.Scope, expectedSeq uint64, wake storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -596,82 +539,6 @@ func (b *FakeBackend) Depths(ctx context.Context) ([]storage.WorkDepth, error) {
 	return out, nil
 }
 
-func (b *FakeBackend) MarkDeleted(ctx context.Context, sessionID, businessLine, reason, requestID string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	if !b.deletedSess[sessionID] {
-		b.deletedSess[sessionID] = true
-		b.tombstones[sessionID] = storage.SessionTombstone{
-			SessionID:    sessionID,
-			BusinessLine: businessLine,
-			Reason:       reason,
-			RequestID:    requestID,
-			RequestedAt:  b.nowFn(),
-		}
-		b.outboxRowID++
-		sum := sha256.Sum256([]byte(fmt.Sprintf("%d:%s:0:session_deleted", len(sessionID), sessionID)))
-		b.outbox = append(b.outbox, fakeOutboxRow{
-			rowID: b.outboxRowID,
-			envelope: storage.OutboxEnvelope{
-				EnvelopeID:        "out_" + hex.EncodeToString(sum[:]),
-				BusinessLine:      businessLine,
-				SessionID:         sessionID,
-				Kind:              "session_deleted",
-				Reason:            reason,
-				DeletionRequestID: requestID,
-			},
-		})
-	}
-	b.mu.Unlock()
-	if b.bus != nil {
-		_ = b.bus.Publish(ctx, eventbus.TopicDeletions, sessionID)
-		_ = b.bus.Publish(ctx, eventbus.TopicAuthority, "ses:"+sessionID)
-	}
-	return nil
-}
-
-func (b *FakeBackend) Deleted(ctx context.Context, sessionID string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.deletedSess[sessionID], nil
-}
-
-func (b *FakeBackend) MarkEndUserDeleted(ctx context.Context, businessLine, endUser, _, requestID string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	k := b.euKey(businessLine, endUser)
-	b.deletedEU[k] = true
-	if _, exists := b.euTombstones[k]; !exists {
-		b.euTombstones[k] = storage.EndUserTombstone{
-			BusinessLine: businessLine,
-			EndUser:      endUser,
-			RequestID:    requestID,
-			RequestedAt:  b.nowFn(),
-		}
-	}
-	b.mu.Unlock()
-	if b.bus != nil && endUser != "" {
-		_ = b.bus.Publish(ctx, eventbus.TopicAuthority, "eu:"+endUser)
-	}
-	return nil
-}
-
-func (b *FakeBackend) EndUserDeleted(ctx context.Context, businessLine, endUser string) (bool, error) {
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.deletedEU[b.euKey(businessLine, endUser)], nil
-}
-
 type fakeOutbox struct{ *FakeBackend }
 
 func (o fakeOutbox) List(ctx context.Context, businessLine string) ([]storage.OutboxEnvelope, error) {
@@ -690,7 +557,43 @@ func (o fakeOutbox) List(ctx context.Context, businessLine string) ([]storage.Ou
 	return out, nil
 }
 
-func (o fakeOutbox) Read(ctx context.Context, businessLine, afterCursor string, kinds []string, limit int) (storage.OutboxPage, error) {
+func (o fakeOutbox) Head(ctx context.Context, req storage.OutboxRequest) (string, error) {
+	r, err := req.Normalize()
+	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	b := o.FakeBackend
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r.After != "" {
+		parts := strings.Split(r.After, ":")
+		if len(parts) != 2 {
+			return "", storage.ErrCursor
+		}
+		ep, err1 := strconv.ParseInt(parts[0], 10, 64)
+		if err1 != nil {
+			return "", storage.ErrCursor
+		}
+		if ep != b.outboxEpoch {
+			return "", storage.ErrEpoch
+		}
+	}
+	return fmt.Sprintf("%d:%d", b.outboxEpoch, b.outboxRowID), nil
+}
+
+func (o fakeOutbox) Subscribe(string) (<-chan struct{}, func()) {
+	ch := make(chan struct{})
+	return ch, func() {}
+}
+
+func (o fakeOutbox) Read(ctx context.Context, req storage.OutboxRequest) (storage.OutboxPage, error) {
+	r, err := req.Normalize()
+	if err != nil {
+		return storage.OutboxPage{}, err
+	}
 	b := o.FakeBackend
 	if err := ctx.Err(); err != nil {
 		return storage.OutboxPage{}, err
@@ -698,45 +601,42 @@ func (o fakeOutbox) Read(ctx context.Context, businessLine, afterCursor string, 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var afterID int64
-	if afterCursor != "" {
-		parts := strings.Split(afterCursor, ":")
+	if r.After != "" {
+		parts := strings.Split(r.After, ":")
 		if len(parts) != 2 {
-			return storage.OutboxPage{}, storage.ErrInvalid
+			return storage.OutboxPage{}, storage.ErrCursor
 		}
 		ep, err1 := strconv.ParseInt(parts[0], 10, 64)
 		id, err2 := strconv.ParseInt(parts[1], 10, 64)
 		if err1 != nil || err2 != nil {
-			return storage.OutboxPage{}, storage.ErrInvalid
+			return storage.OutboxPage{}, storage.ErrCursor
 		}
 		if ep != b.outboxEpoch {
 			return storage.OutboxPage{}, storage.ErrEpoch
 		}
 		afterID = id
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	var events []storage.OutboxEnvelope
+	events := []storage.OutboxEnvelope{}
 	lastID := afterID
-	for _, r := range b.outbox {
-		if r.rowID <= afterID {
+	for _, row := range b.outbox {
+		if row.rowID <= afterID {
 			continue
 		}
-		if r.envelope.BusinessLine != businessLine {
+		if row.envelope.BusinessLine != r.BusinessLine {
 			continue
 		}
-		if len(kinds) > 0 && !slices.Contains(kinds, r.envelope.Kind) {
+		if len(r.Kinds) > 0 && !slices.Contains(r.Kinds, row.envelope.Kind) {
 			continue
 		}
-		events = append(events, r.envelope)
-		lastID = r.rowID
-		if len(events) >= limit {
+		events = append(events, row.envelope)
+		lastID = row.rowID
+		if len(events) >= r.Limit {
 			break
 		}
 	}
 	return storage.OutboxPage{
-		Events:     events,
-		NextCursor: fmt.Sprintf("%d:%d", b.outboxEpoch, lastID),
+		Events: events,
+		Next:   fmt.Sprintf("%d:%d", b.outboxEpoch, lastID),
 	}, nil
 }
 
@@ -930,107 +830,3 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 	}
 	return nil
 }
-
-func (b *FakeBackend) FenceSlot(_ context.Context, slot int) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.fencedSlots[slot] = true
-	return nil
-}
-
-func (b *FakeBackend) UnfenceSlot(_ context.Context, slot int) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.fencedSlots, slot)
-	return nil
-}
-
-func (b *FakeBackend) SlotForSession(sessionID string) int {
-	parts := strings.Split(sessionID, "_")
-	if len(parts) >= 4 && parts[1] == "v1" {
-		if v, err := strconv.Atoi(parts[2]); err == nil && v >= 0 && v <= 1023 {
-			return v
-		}
-	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(sessionID))
-	return int(h.Sum32() % 1024)
-}
-
-type fakeClaimStore struct {
-	mu       sync.Mutex
-	byEffect map[string]storage.Claim
-	byJTI    map[string]string
-}
-
-func newFakeClaimStore() *fakeClaimStore {
-	return &fakeClaimStore{
-		byEffect: make(map[string]storage.Claim),
-		byJTI:    make(map[string]string),
-	}
-}
-
-func (s *fakeClaimStore) Claim(ctx context.Context, c storage.Claim) (storage.Claim, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return storage.Claim{}, false, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if prior, ok := s.byEffect[c.EffectID]; ok && prior.JTI == c.JTI {
-		return prior, true, nil
-	}
-	if s.byJTI[c.JTI] != "" || s.byEffect[c.EffectID].JTI != "" {
-		return storage.Claim{}, false, storage.ErrReplayConflict
-	}
-	s.byEffect[c.EffectID] = c
-	s.byJTI[c.JTI] = c.EffectID
-	return c, false, nil
-}
-
-func (s *fakeClaimStore) Get(ctx context.Context, effectID string, now time.Time) (storage.Claim, error) {
-	if err := ctx.Err(); err != nil {
-		return storage.Claim{}, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.byEffect[effectID]
-	if !now.Before(c.ExpiresAt) {
-		return storage.Claim{}, storage.ErrClaimMissing
-	}
-	return c, nil
-}
-
-func (s *fakeClaimStore) BindTask(ctx context.Context, effectID, taskID string, now time.Time) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := s.byEffect[effectID]
-	if !now.Before(c.ExpiresAt) {
-		return storage.ErrClaimMissing
-	}
-	if c.RemoteTaskID != "" && c.RemoteTaskID != taskID {
-		return storage.ErrReplayConflict
-	}
-	c.RemoteTaskID = taskID
-	s.byEffect[effectID] = c
-	return nil
-}
-
-func (s *fakeClaimStore) Prune(ctx context.Context, now time.Time) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id, c := range s.byEffect {
-		if !now.Before(c.ExpiresAt) {
-			delete(s.byEffect, id)
-			delete(s.byJTI, c.JTI)
-		}
-	}
-	return nil
-}
-
-func (s *fakeClaimStore) Close() error { return nil }

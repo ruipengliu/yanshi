@@ -1,7 +1,7 @@
 // Fake WebSocket transport for unit tests: records outbound frames and lets tests drive inbound frames and disconnects.
 
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { GatewayMessageSchema, NodeMessageSchema, type NodeMessage } from "../src/gen/yanshi/v2/node_pb.js";
+import { GatewayMessageSchema, NodeMessageSchema, type NodeMessage } from "../src/gen/yanshi/v1/node_pb.js";
 import type { WebSocketLike } from "../src/client.js";
 
 type Msg = NodeMessage["msg"];

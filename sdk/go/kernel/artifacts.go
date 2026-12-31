@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strings"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 type artifactProof struct {
@@ -49,7 +49,7 @@ func (r *artifactReader) Read(p []byte) (int, error) {
 // UploadArtifact streams an object into sessionID. It accepts a media block
 // only after verifying the owner's ID, artifact URI, byte count and SHA-256
 // against the bytes actually sent. It does not retry ambiguous uploads.
-func (c *Client) UploadArtifact(ctx context.Context, sessionID, name, mimeType string, src io.Reader) (*v2.ContentBlock, error) {
+func (c *Client) UploadArtifact(ctx context.Context, sessionID, name, mimeType string, src io.Reader) (*v1.ContentBlock, error) {
 	if sessionID == "" || src == nil {
 		return nil, ErrInvalidRequest
 	}
@@ -89,8 +89,8 @@ func (c *Client) UploadArtifact(ctx context.Context, sessionID, name, mimeType s
 	default:
 		return nil, ErrInvalidResponse
 	}
-	media := &v2.Media{Uri: m.URI, Name: m.Name, MimeType: m.MimeType, Size: *m.Size}
-	return &v2.ContentBlock{Kind: &v2.ContentBlock_Media{Media: media}}, nil
+	media := &v1.Media{Uri: m.URI, Name: m.Name, MimeType: m.MimeType, Size: *m.Size}
+	return &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: media}}, nil
 }
 
 // DownloadArtifact accepts a bare artifact ID or artifact:// URI and verifies
@@ -102,7 +102,7 @@ func (c *Client) DownloadArtifact(ctx context.Context, sessionID, id string) (io
 	if sessionID == "" || id == "" {
 		return nil, "", ErrInvalidRequest
 	}
-	req, err := c.request(ctx, http.MethodGet, "/v2/artifacts/"+url.PathEscape(id), nil)
+	req, err := c.request(ctx, http.MethodGet, "/v1/artifacts/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, "", err
 	}

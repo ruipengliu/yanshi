@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
@@ -27,7 +27,7 @@ type AdapterClient interface {
 
 // ControlledAdapterClient 由支持受控派发信封的自定义适配器实现。
 type ControlledAdapterClient interface {
-	DispatchControlled(context.Context, Effect, *v2.ControlledDispatch) (*Evidence, error)
+	DispatchControlled(context.Context, Effect, *v1.ControlledDispatch) (*Evidence, error)
 }
 
 // SessionStatus 由既有的关闭检查返回，并携带该投影中的执行身份。
@@ -119,7 +119,7 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 	}
 	// 先处理取消，再查已有回执，最后才为确实需要的重投申请许可。
 	// 查询已经执行的事实不依赖再次执行的权限。
-	cancel := status.Open && e.CancelDisposition == CancelRequested && e.CancelMode == v2.CancelMode_CANCEL_MODE_REQUEST
+	cancel := status.Open && e.CancelDisposition == CancelRequested && e.CancelMode == v1.CancelMode_CANCEL_MODE_REQUEST
 	checkBeforePoll := status.Open && e.canRetry(now) && e.canPoll(true) && r.CheckBeforePoll != nil
 	var checkErr error
 	if cancel {
@@ -219,7 +219,7 @@ func dispatchRejected(err error) bool {
 }
 
 func (e Effect) canPoll(open bool) bool {
-	return e.ReconcileMode == v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID && (open || e.AcceptsLateEvidence)
+	return e.ReconcileMode == v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID && (open || e.AcceptsLateEvidence)
 }
 
 func (r Reconciler) dispatch(ctx context.Context, e Effect, status SessionStatus) error {

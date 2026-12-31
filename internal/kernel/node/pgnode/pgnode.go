@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -36,7 +36,7 @@ const lockEndUserInbox = `SELECT pg_advisory_xact_lock(hashtextextended('yanshi:
 const lockEndUserInboxShared = `SELECT pg_advisory_xact_lock_shared(hashtextextended('yanshi:node-inbox:' || $1::text, 0))`
 
 func (d *Directory) Register(ctx context.Context, info node.Info) (string, uint64, error) {
-	caps, err := proto.Marshal(&v2.CapabilitySet{Capabilities: info.Capabilities, DispatchSelection: info.DispatchSelection})
+	caps, err := proto.Marshal(&v1.CapabilitySet{Capabilities: info.Capabilities, DispatchSelection: info.DispatchSelection})
 	if err != nil {
 		return "", 0, err
 	}
@@ -130,7 +130,7 @@ func scanNode(r pgx.CollectableRow) (*node.Info, error) {
 	if err := r.Scan(&n.NodeID, &n.Scope.BusinessLine, &n.Scope.EndUser, &n.Label, &n.Kind, &n.HostApp, &caps, &n.Online, &n.LastSeen); err != nil {
 		return nil, err
 	}
-	set := &v2.CapabilitySet{}
+	set := &v1.CapabilitySet{}
 	if err := proto.Unmarshal(caps, set); err != nil {
 		return nil, err
 	}
@@ -184,11 +184,11 @@ func (in *Inbox) notify(ctx context.Context, tx pgx.Tx, endUser, nodeID string) 
 	return err
 }
 
-func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error {
-	return in.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_Invoke{Invoke: inv}})
+func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error {
+	return in.PutItem(ctx, endUser, nodeID, &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}})
 }
 
-func (in *Inbox) PutItem(ctx context.Context, endUser, nodeID string, item *v2.InboxItem) error {
+func (in *Inbox) PutItem(ctx context.Context, endUser, nodeID string, item *v1.InboxItem) error {
 	id, sid, _ := node.InboxItemMeta(item)
 	payload, err := node.EncodeInboxItem(item)
 	if err != nil {
@@ -282,12 +282,12 @@ func (in *Inbox) version(ctx context.Context, q interface {
 	return uint64(v), nil
 }
 
-func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
+func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error) {
 	return node.DirectPending(in.PendingItems(ctx, endUser, nodeID))
 }
 
-func (in *Inbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error) {
-	var items []*v2.InboxItem
+func (in *Inbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error) {
+	var items []*v1.InboxItem
 	var version uint64
 	// 可重复读事务保证条目与版本号来自同一快照。
 	err := pgx.BeginTxFunc(ctx, in.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -300,7 +300,7 @@ func (in *Inbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v
 		if err != nil {
 			return err
 		}
-		items, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.InboxItem, error) {
+		items, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v1.InboxItem, error) {
 			var p node.InboxPayload
 			if err := r.Scan(&p.Data, &p.Version); err != nil {
 				return nil, err

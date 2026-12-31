@@ -9,18 +9,12 @@ import (
 	"slices"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/notify"
-	"github.com/ruipengliu/yanshi/internal/kernel/presence"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 // Run 推进故障注入阶段，随后收敛并验证所有纯 L0 不变量。
@@ -80,8 +74,6 @@ func (w *World) tick(ctx context.Context) error {
 		if _, err := w.stepJanitorDid(0); err != nil {
 			return err
 		}
-	case x < 0.74:
-		return w.stepControllers()
 	case x < 0.78:
 		if w.opts.Effects {
 			return w.stepEffects(false)
@@ -96,9 +88,6 @@ func (w *World) tick(ctx context.Context) error {
 	case x < 0.94:
 		return w.exerciseLifecycleAction(ctx)
 	default:
-		if w.opts.Tiers {
-			return w.maybeSetTier(ctx)
-		}
 		if w.opts.Redo && w.chance(0.35) {
 			return w.maybeRedo(ctx)
 		}
@@ -154,30 +143,9 @@ func (w *World) stepWorker(i int) error {
 	return nil
 }
 
-func (w *World) stepControllers() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	c := w.controllers[0]
-	if w.faults && w.chance(0.05) {
-		w.Stats.ControllerCrashes++
-		w.controllers[0] = w.newController()
-		return nil
-	}
-	if _, err := c.Step(ctx); err != nil {
-		return fmt.Errorf("controller step: %w", err)
-	}
-	if w.chance(0.2) {
-		if err := c.Reap(ctx); err != nil && !errors.Is(err, sandbox.ErrStopConflict) {
-			return fmt.Errorf("controller reap: %w", err)
-		}
-		w.Stats.Reaps++
-	}
-	return nil
-}
-
-func openInteractions(st *session.State) []*v2.InteractionOpened {
+func openInteractions(st *session.State) []*v1.InteractionOpened {
 	responded := map[string]bool{}
-	var opened []*v2.InteractionOpened
+	var opened []*v1.InteractionOpened
 	for _, ev := range st.ContextFacts {
 		if o := ev.GetInteractionOpened(); o != nil {
 			opened = append(opened, o)
@@ -186,7 +154,7 @@ func openInteractions(st *session.State) []*v2.InteractionOpened {
 			responded[r.GetInteractionId()] = true
 		}
 	}
-	var pending []*v2.InteractionOpened
+	var pending []*v1.InteractionOpened
 	for _, o := range opened {
 		if !responded[o.GetInteractionId()] {
 			pending = append(pending, o)
@@ -195,7 +163,7 @@ func openInteractions(st *session.State) []*v2.InteractionOpened {
 	return pending
 }
 
-func (w *World) respondOpen(ctx context.Context, sid, responder string, o *v2.InteractionOpened) error {
+func (w *World) respondOpen(ctx context.Context, sid, responder string, o *v1.InteractionOpened) error {
 	w.nextInput++
 	payload := []byte(`{"ok":true}`)
 	sum := sha256.Sum256(payload)
@@ -254,29 +222,13 @@ func (w *World) submitInput(ctx context.Context, i int, sid string) error {
 	if w.opts.LongRuns {
 		text = fmt.Sprintf("[cap] long #%d", w.nextInput)
 	}
-	if w.chance(0.15) {
-		_ = w.presence.Put(ctx, &presence.Entry{
-			SessionID: sid, ConnID: fmt.Sprintf("conn-%d", i), DeviceID: "dev",
-			Expires: w.clock.Now().Add(time.Minute),
-		})
-		w.Stats.PresenceWrites++
-	}
-	if w.chance(0.08) {
-		_ = w.push.Register(ctx, &notify.Device{
-			BusinessLine: simBusinessLine, EndUser: w.users[i], DeviceID: fmt.Sprintf("dev-%d", i), Token: "tok",
-		}, w.clock.Now())
-	}
-	sub, err := w.svc.SubmitWithID(ctx, sid, inID, model.TextBlocks(text))
-	if w.submitOverQuota(err) || w.submitModerated(err) {
-		return nil
-	}
+	sub, err := w.svc.SubmitWithID(ctx, sid, inID, textBlocks(text))
 	var sf *storeFault
 	if errors.As(err, &sf) {
 		w.Stats.UncertainRetries++
-		_, retryErr := w.svc.SubmitWithID(ctx, sid, inID, model.TextBlocks(text))
+		_, retryErr := w.svc.SubmitWithID(ctx, sid, inID, textBlocks(text))
 		if retryErr != nil && !errors.As(retryErr, &sf) &&
-			!w.submitModerated(retryErr) && !w.submitOverQuota(retryErr) &&
-			!errors.Is(retryErr, session.ErrGone) && !errors.Is(retryErr, usage.ErrExceeded) &&
+			!errors.Is(retryErr, session.ErrGone) &&
 			!errors.Is(retryErr, service.ErrNotFound) && !errors.Is(retryErr, service.ErrConflict) {
 			return retryErr
 		}
@@ -292,7 +244,7 @@ func (w *World) submitInput(ctx context.Context, i int, sid string) error {
 		w.Stats.Steers++
 	}
 	if w.chance(0.08) {
-		dup, dupErr := w.svc.SubmitWithID(ctx, sid, inID, model.TextBlocks(text))
+		dup, dupErr := w.svc.SubmitWithID(ctx, sid, inID, textBlocks(text))
 		if dupErr == nil && dup.Duplicate {
 			w.Stats.DuplicateInputs++
 		}
@@ -348,12 +300,11 @@ func (w *World) maintainDuesAndSchedules(ctx context.Context) error {
 		due := w.clock.Now().Add(time.Duration(2+w.rng.IntN(6)) * time.Second)
 		_, err := w.svc.CreateSchedule(ctx, sid, service.CreateScheduleRequest{
 			ScheduleID: fmt.Sprintf("sch-%d", w.nextInput),
-			Input:      model.TextBlocks("scheduled check"),
-			TimeZone:   "UTC",
-			At:         due.Format("2006-01-02T15:04:05"),
+			Input:      textBlocks("scheduled check"),
+			DueAt:      due,
 			By:         "service",
 		})
-		if err != nil && !w.submitModerated(err) && !errors.Is(err, session.ErrGone) &&
+		if err != nil && !errors.Is(err, session.ErrGone) &&
 			!errors.Is(err, service.ErrConflict) && !errors.Is(err, service.ErrNotFound) {
 			return err
 		}
@@ -376,21 +327,6 @@ func (w *World) exerciseLifecycleAction(ctx context.Context) error {
 		}
 		return nil
 	}
-}
-
-func (w *World) maybeSetTier(ctx context.Context) error {
-	i := w.tierRNG.IntN(len(w.users))
-	eu := w.users[i]
-	if w.tierRNG.IntN(2) == 0 {
-		if _, err := w.svc.PutConsent(ctx, simBusinessLine, eu, consent.Kind("health")); err == nil {
-			w.Stats.ConsentsSet++
-		}
-		return nil
-	}
-	if _, err := w.svc.PutTier(ctx, simBusinessLine, eu, "pro"); err == nil {
-		w.Stats.TiersSet++
-	}
-	return nil
 }
 
 func (w *World) promoteQueues(ctx context.Context) error {
@@ -435,7 +371,6 @@ func (w *World) lifecycleDone(ctx context.Context) (bool, error) {
 func (w *World) quiesce() error {
 	ctx := context.Background()
 	w.faults = false
-	w.quotas.Limits = nil
 	w.invCache = map[string]*simSessionCache{}
 	idleRounds := 0
 	endUsersExpired := len(w.deletedUsers) == 0
@@ -467,8 +402,8 @@ func (w *World) quiesce() error {
 				active = true
 			}
 			for id, tr := range st.EffectStates.All {
-				if tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING &&
-					tr.CancelDisposition == v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+				if tr.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING &&
+					tr.CancelDisposition == v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 					active = true
 				}
 				if tr.Approval != nil && tr.Decision == nil {
@@ -505,9 +440,6 @@ func (w *World) quiesce() error {
 				return fmt.Errorf("quiesce worker %d: %w", i, err)
 			}
 			progress = progress || did
-		}
-		if _, err := w.controllers[0].Step(ctx); err != nil {
-			return fmt.Errorf("quiesce controller: %w", err)
 		}
 		didJ, err := w.stepJanitorDid(0)
 		if err != nil {

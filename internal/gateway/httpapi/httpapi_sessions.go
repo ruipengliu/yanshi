@@ -34,7 +34,6 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		TargetID       string          `json:"target_id"`
 		TargetVersion  string          `json:"target_version"`
 		DeleteAt       json.RawMessage `json:"delete_at"`
-		TimeZone       string          `json:"time_zone"`
 		IdempotencyKey json.RawMessage `json:"idempotency_key"`
 		HiddenFromList bool            `json:"hidden_from_list"`
 	}
@@ -77,7 +76,6 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		TargetID:       req.TargetID,
 		TargetVersion:  req.TargetVersion,
 		DeleteAt:       deleteAt,
-		TimeZone:       req.TimeZone,
 		HiddenFromList: req.HiddenFromList,
 		IdempotencyKey: key,
 	})
@@ -157,7 +155,6 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 		"end_user":      st.Created.GetEndUser(),
 		"target":        map[string]string{"target_id": st.Target.GetTargetId(), "version": st.Target.GetVersion()},
 		"executions":    executions,
-		"time_zone":     st.Created.GetTimeZone(),
 		"closed":        st.Closed != nil,
 		"parent":        parentView(st),
 	}

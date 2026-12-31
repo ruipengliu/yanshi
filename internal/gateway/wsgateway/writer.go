@@ -6,7 +6,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 type frame struct {
@@ -31,7 +31,7 @@ func newFrameWriter() frameWriter {
 
 // send 与写者共用连接上下文。等实际写完再返回，保证同一订阅的 End、取消或
 // 提交不会越过自己的增量，也让通话端能感知音频写失败。
-func (c *conn) send(ctx context.Context, m *v2.GatewayMessage) error {
+func (c *conn) send(ctx context.Context, m *v1.GatewayMessage) error {
 	typ, data, err := c.encode(m)
 	if err != nil || data == nil {
 		return err
@@ -51,16 +51,12 @@ func (c *conn) send(ctx context.Context, m *v2.GatewayMessage) error {
 			return nil
 		}
 	} else {
-		queue := w.control
-		if m.GetCallEvent().GetAudio() != nil {
-			queue = w.stream
-		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-w.done:
 			return w.err
-		case queue <- f:
+		case w.control <- f:
 		}
 	}
 	select {

@@ -11,15 +11,12 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 // ControlledDispatchOptions 的非空身份和策略字段只用于核对账本与提案固化的值。
@@ -44,11 +41,6 @@ func dispatchable(row effect.Effect, now time.Time) bool {
 func (s *Service) controlledCommand(ctx context.Context, st *session.State, row effect.Effect) (effect.ApprovalInput, error) {
 	if s.ResolveEffect == nil {
 		return effect.ApprovalInput{}, ErrExecutionConfiguration
-	}
-	if isBudgetedEffect(row.EffectID) {
-		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
-			return effect.ApprovalInput{}, err
-		}
 	}
 	cmd, err := ApprovalInputFromEffect(st, row)
 	if err != nil {
@@ -91,7 +83,7 @@ func executionBinding(st *session.State, row effect.Effect, d *disclosureBinding
 }
 
 // BuildControlledDispatch 从已开始派发的账本行恢复命令。只签发本次执行许可，绝不续签审批。
-func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, opts ControlledDispatchOptions) (*v2.ControlledDispatch, error) {
+func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, opts ControlledDispatchOptions) (*v1.ControlledDispatch, error) {
 	if s == nil || s.Store == nil || s.Store.Clock == nil || s.Effects == nil || s.KernelKeys == nil {
 		return nil, ErrExecutionConfiguration
 	}
@@ -108,7 +100,7 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 	}
 	now := s.Store.Clock.Now()
 	if !executionSourceRunOpen(st, st.Executions.Get(row.ExecID)) || row.Key != key || !dispatchable(row, now) || row.AuthorizationEpoch == 0 ||
-		(row.DeliveryNo >= 2 && (row.IdempotencyMode != v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY || !now.Before(row.RetryDeadline()))) {
+		(row.DeliveryNo >= 2 && (row.IdempotencyMode != v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY || !now.Before(row.RetryDeadline()))) {
 		return nil, effect.ErrTransition
 	}
 	cmd, err := s.controlledCommand(ctx, st, row)
@@ -142,7 +134,7 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 	if b.Deadline.Before(expires) {
 		expires = b.Deadline
 	}
-	a := &v2.Authorization{RevocationEpoch: b.RevocationEpoch}
+	a := &v1.Authorization{RevocationEpoch: b.RevocationEpoch}
 	if b.ApprovalRequired {
 		life, err := s.KernelKeys.VerifyApprovalProof(row.ApprovalProofToken, b.BusinessLine, auth.ApprovalProofBinding{
 			Audience: b.Audience, EffectID: b.EffectID, CapabilityVersion: b.CapabilityVersion, Resource: b.Resource,
@@ -157,9 +149,9 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 		if life.ExpiresAt.Before(expires) {
 			expires = life.ExpiresAt
 		}
-		a.Approval = &v2.Authorization_Approved{Approved: &v2.ApprovedExecution{ApprovalProof: row.ApprovalProofToken, Approver: row.ApprovalApprover}}
+		a.Approval = &v1.Authorization_Approved{Approved: &v1.ApprovedExecution{ApprovalProof: row.ApprovalProofToken, Approver: row.ApprovalApprover}}
 	} else {
-		a.Approval = &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}
+		a.Approval = &v1.Authorization_Exempt{Exempt: &v1.ExemptExecution{}}
 	}
 	expires = time.Unix(expires.Unix(), 0).UTC()
 	if !expires.After(now) {
@@ -174,18 +166,18 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 		return nil, err
 	}
 
-	c := &v2.BoundCommand{SessionId: b.SessionID, ExecId: b.ExecID, BusinessLine: b.BusinessLine, EndUser: b.EndUser,
+	c := &v1.BoundCommand{SessionId: b.SessionID, ExecId: b.ExecID, BusinessLine: b.BusinessLine, EndUser: b.EndUser,
 		AdapterId: b.AdapterID, ReceiverId: b.ReceiverID, Recipient: b.Recipient, Resource: b.Resource, Operation: b.Operation,
 		CanonicalizerVersion: b.CanonicalizerVersion, ProjectionSha256: b.ProjectionSHA256, SessionSeq: b.SessionSeq, DataLabels: labels, PolicyVersion: b.PolicyVersion}
 	if cmd.RequiresPrepare {
-		c.Payload = &v2.BoundCommand_Prepared{Prepared: cmd.Prepared}
+		c.Payload = &v1.BoundCommand_Prepared{Prepared: cmd.Prepared}
 	} else {
-		c.Payload = &v2.BoundCommand_Json{Json: &v2.JsonCommand{ParamsJson: cmd.ParamsJSON, SafetyProjection: cmd.Projection}}
+		c.Payload = &v1.BoundCommand_Json{Json: &v1.JsonCommand{ParamsJson: cmd.ParamsJSON, SafetyProjection: cmd.Projection}}
 	}
-	dispatch := &v2.ControlledDispatch{ProtocolVersion: b.ProtocolVersion, Command: c, Authorization: a,
-		Request: &v2.DispatchRequest{EffectId: b.EffectID, DeliveryNo: b.DeliveryNo, DispatchEpoch: b.DispatchEpoch,
+	dispatch := &v1.ControlledDispatch{ProtocolVersion: b.ProtocolVersion, Command: c, Authorization: a,
+		Request: &v1.DispatchRequest{EffectId: b.EffectID, DeliveryNo: b.DeliveryNo, DispatchEpoch: b.DispatchEpoch,
 			CapabilityId: b.CapabilityID, CapabilityVersion: b.CapabilityVersion, ParamsSha256: b.ParamsSHA256, Deadline: timestamppb.New(b.Deadline)}}
-	if err := v2.ValidateControlledDispatch(dispatch); err != nil {
+	if err := v1.ValidateControlledDispatch(dispatch); err != nil {
 		return nil, err
 	}
 	return dispatch, nil
@@ -247,7 +239,7 @@ func onlyCheckErrors(err error, known ...error) bool {
 }
 
 // CheckExecution 按权威状态重新构造全部绑定，原子消费一次投递。基础设施故障不构成拒绝裁决。
-func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest, caller ExecutionCaller) (resp *v2.ExecutionCheckResponse, err error) {
+func (s *Service) CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequest, caller ExecutionCaller) (resp *v1.ExecutionCheckResponse, err error) {
 	start := time.Now()
 	var denialReason string
 	defer func() {
@@ -263,7 +255,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 		}
 		metrics.RecordControlledCheck(kind, outcome, reason, metrics.Since(start))
 	}()
-	deny := func(code string, err error, known ...error) (*v2.ExecutionCheckResponse, error) {
+	deny := func(code string, err error, known ...error) (*v1.ExecutionCheckResponse, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -273,9 +265,9 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 		if denialReason == "" {
 			denialReason = checkRejectionReason(code, err)
 		}
-		return &v2.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: code}, nil
+		return &v1.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: code}, nil
 	}
-	proofFailure := func(err error) (*v2.ExecutionCheckResponse, error) {
+	proofFailure := func(err error) (*v1.ExecutionCheckResponse, error) {
 		code := "invalid_proof"
 		switch {
 		case errors.Is(err, auth.ErrExecutionExpired):
@@ -296,7 +288,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	}
 	key := effect.Key{SessionID: req.SessionId, EffectID: req.EffectId}
 	if err := s.checkExecutionDeletion(ctx, key.SessionID); err != nil {
-		return deny("session_deleted", err, session.ErrGone, ErrNotFound, shard.ErrInvalidID)
+		return deny("session_deleted", err, session.ErrGone, ErrNotFound)
 	}
 	st, err := s.Load(ctx, key.SessionID)
 	if err != nil {
@@ -342,8 +334,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	}
 	cmd, err := s.controlledCommand(ctx, st, row)
 	if err != nil {
-		return deny("policy_denied", err, policy.ErrDenied, usage.ErrBudgetExceeded, usage.ErrBudgetConflict,
-			moderation.ErrRejected, ErrConflict, ErrInvalid)
+		return deny("policy_denied", err, policy.ErrDenied, ErrConflict, ErrInvalid)
 	}
 	b, _, err := executionBinding(st, row, d)
 	if err != nil {
@@ -374,7 +365,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	// 消费与事件投影分属不同存储。使用增量同步复查墓碑、围栏与期间关闭的会话/执行，已消费的序号不回退。
 	current, err := s.syncVisible(ctx, st)
 	if err != nil {
-		return deny("session_deleted", err, session.ErrGone, ErrNotFound, shard.ErrInvalidID)
+		return deny("session_deleted", err, session.ErrGone, ErrNotFound)
 	}
 	if current.Closed != nil {
 		return deny("session_closed", nil)
@@ -396,7 +387,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	if !now.Before(until) {
 		return deny("execution_proof_expired", nil)
 	}
-	return &v2.ExecutionCheckResponse{RequestId: req.RequestId, Authorized: true, RevocationEpoch: consumed.AuthorizationEpoch, ValidUntil: timestamppb.New(until.UTC())}, nil
+	return &v1.ExecutionCheckResponse{RequestId: req.RequestId, Authorized: true, RevocationEpoch: consumed.AuthorizationEpoch, ValidUntil: timestamppb.New(until.UTC())}, nil
 }
 
 func checkRejectionReason(code string, err error) string {

@@ -1,9 +1,9 @@
 // Package adapter provides standalone public capability adapter interfaces, protected and reference
 // HTTP handlers, and zero-internal-dependency Ed25519 approval/execution proof verification (ProofGuard)
-// for Yanshi v2.
+// for Yanshi v1.
 //
 // Yanshi's L0 kernel invokes external HTTP v2 capability adapters on
-// /v2/adapter/{descriptors,prepare,controlled-dispatch,reconcile,cancel}. Prefer NewProtectedHandler
+// /v1/adapter/{descriptors,prepare,controlled-dispatch,reconcile,cancel}. Prefer NewProtectedHandler
 // with GuardedControlledAdapter when exposing an adapter over a network so X-Yanshi-Adapter-Token
 // verification, GET /readyz, Cache-Control: no-store, legacy /dispatch blocking, and ProofGuard
 // enforcement are enabled by default.
@@ -22,7 +22,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 const (
@@ -37,41 +37,41 @@ const (
 // ErrNotFound is returned when an adapter HTTP request targets an unknown capability.
 var ErrNotFound = errors.New("adapter: capability not found")
 
-// Descriptor describes a capability contract served on POST /v2/adapter/descriptors.
+// Descriptor describes a capability contract served on POST /v1/adapter/descriptors.
 type Descriptor struct {
 	AdapterID     string                    `json:"adapter_id"`
 	ReceiverID    string                    `json:"receiver_id"`
 	BusinessLines []string                  `json:"business_lines,omitempty"`
 	Recipient     string                    `json:"recipient"`
 	Resource      string                    `json:"resource"`
-	Spec          *v2.AdapterCapabilitySpec `json:"spec"`
+	Spec          *v1.AdapterCapabilitySpec `json:"spec"`
 }
 
 // Adapter implements a capability endpoint compatible with the Yanshi v2 side-effect ledger.
 type Adapter interface {
 	// Spec returns the capability contract declaring idempotency, reconciliation, and cancel modes.
-	Spec() *v2.AdapterCapabilitySpec
+	Spec() *v1.AdapterCapabilitySpec
 	// Prepare binds raw intent parameters into an immutable command and display manifest before approval.
-	Prepare(ctx context.Context, req *v2.PrepareRequest) (*v2.PrepareResponse, error)
+	Prepare(ctx context.Context, req *v1.PrepareRequest) (*v1.PrepareResponse, error)
 	// Dispatch executes an approved or low-risk capability delivery.
-	Dispatch(ctx context.Context, req *v2.DispatchRequest) (*v2.DispatchResponse, error)
+	Dispatch(ctx context.Context, req *v1.DispatchRequest) (*v1.DispatchResponse, error)
 	// Reconcile queries the authoritative external outcome by effect_id when a receipt is lost.
-	Reconcile(ctx context.Context, req *v2.ReconcileRequest) (*v2.ReconcileResponse, error)
+	Reconcile(ctx context.Context, req *v1.ReconcileRequest) (*v1.ReconcileResponse, error)
 	// Cancel attempts best-effort cancellation for an in-flight or queued effect.
-	Cancel(ctx context.Context, req *v2.CancelEffectRequest) (*v2.CancelEffectResponse, error)
+	Cancel(ctx context.Context, req *v1.CancelEffectRequest) (*v1.CancelEffectResponse, error)
 }
 
 // ControlledAdapter extends Adapter with descriptor publication and controlled dispatch execution
 // compatible with internal/extensions/httpadapter.Client.
 type ControlledAdapter interface {
 	Adapter
-	// Descriptor returns the adapter identity and capability contract exposed on /v2/adapter/descriptors.
+	// Descriptor returns the adapter identity and capability contract exposed on /v1/adapter/descriptors.
 	Descriptor() Descriptor
 	// DispatchControlled verifies and executes a ControlledDispatch envelope.
-	DispatchControlled(ctx context.Context, req *v2.ControlledDispatch) (*v2.DispatchResponse, error)
+	DispatchControlled(ctx context.Context, req *v1.ControlledDispatch) (*v1.DispatchResponse, error)
 }
 
-// NewHTTPHandler serves /v2/adapter/{specs,descriptors,prepare,dispatch,controlled-dispatch,reconcile,cancel}
+// NewHTTPHandler serves /v1/adapter/{specs,descriptors,prepare,dispatch,controlled-dispatch,reconcile,cancel}
 // for the given adapters. Endpoints accept both application/json and application/x-protobuf payloads.
 //
 // Callers MUST wrap this handler with caller authentication middleware before exposing it over a network,
@@ -79,7 +79,7 @@ type ControlledAdapter interface {
 func NewHTTPHandler(adapters ...Adapter) http.Handler {
 	byID := make(map[string]Adapter, len(adapters))
 	controlledByID := make(map[string]ControlledAdapter, len(adapters))
-	specs := make([]*v2.AdapterCapabilitySpec, 0, len(adapters))
+	specs := make([]*v1.AdapterCapabilitySpec, 0, len(adapters))
 	descriptors := make([]Descriptor, 0, len(adapters))
 	for _, a := range adapters {
 		if a == nil || a.Spec() == nil || a.Spec().GetCapabilityId() == "" {
@@ -98,7 +98,7 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v2/adapter/specs", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/adapter/specs", func(w http.ResponseWriter, _ *http.Request) {
 		out := make([]json.RawMessage, 0, len(specs))
 		for _, spec := range specs {
 			b, err := protojson.Marshal(spec)
@@ -111,7 +111,7 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		w.Header().Set("Content-Type", ContentTypeJSON)
 		_ = json.NewEncoder(w).Encode(map[string]any{"specs": out})
 	})
-	mux.HandleFunc("POST /v2/adapter/descriptors", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /v1/adapter/descriptors", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
 		if err != nil || len(raw) > MaxBodyBytes {
 			http.Error(w, "invalid body", http.StatusBadRequest)
@@ -151,8 +151,8 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		w.Header().Set("Content-Type", ContentTypeJSON)
 		_ = json.NewEncoder(w).Encode(out)
 	})
-	mux.HandleFunc("POST /v2/adapter/prepare", func(w http.ResponseWriter, r *http.Request) {
-		var req v2.PrepareRequest
+	mux.HandleFunc("POST /v1/adapter/prepare", func(w http.ResponseWriter, r *http.Request) {
+		var req v1.PrepareRequest
 		wantProto, ok := readProtoOrJSON(w, r, &req)
 		if !ok {
 			return
@@ -165,8 +165,8 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		resp, err := a.Prepare(r.Context(), &req)
 		writeAdapterResponse(w, resp, err, wantProto, false)
 	})
-	mux.HandleFunc("POST /v2/adapter/dispatch", func(w http.ResponseWriter, r *http.Request) {
-		var req v2.DispatchRequest
+	mux.HandleFunc("POST /v1/adapter/dispatch", func(w http.ResponseWriter, r *http.Request) {
+		var req v1.DispatchRequest
 		wantProto, ok := readProtoOrJSON(w, r, &req)
 		if !ok {
 			return
@@ -179,7 +179,7 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		resp, err := a.Dispatch(r.Context(), &req)
 		writeAdapterResponse(w, resp, err, wantProto, false)
 	})
-	mux.HandleFunc("POST /v2/adapter/controlled-dispatch", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /v1/adapter/controlled-dispatch", func(w http.ResponseWriter, r *http.Request) {
 		req, wantProto, ok := readControlledDispatch(w, r)
 		if !ok {
 			return
@@ -197,8 +197,8 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		resp, err := ca.DispatchControlled(r.Context(), req)
 		writeAdapterResponse(w, resp, err, wantProto, true)
 	})
-	mux.HandleFunc("POST /v2/adapter/reconcile", func(w http.ResponseWriter, r *http.Request) {
-		var req v2.ReconcileRequest
+	mux.HandleFunc("POST /v1/adapter/reconcile", func(w http.ResponseWriter, r *http.Request) {
+		var req v1.ReconcileRequest
 		wantProto, ok := readProtoOrJSON(w, r, &req)
 		if !ok {
 			return
@@ -211,8 +211,8 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		resp, err := a.Reconcile(r.Context(), &req)
 		writeAdapterResponse(w, resp, err, wantProto, false)
 	})
-	mux.HandleFunc("POST /v2/adapter/cancel", func(w http.ResponseWriter, r *http.Request) {
-		var req v2.CancelEffectRequest
+	mux.HandleFunc("POST /v1/adapter/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var req v1.CancelEffectRequest
 		wantProto, ok := readProtoOrJSON(w, r, &req)
 		if !ok {
 			return
@@ -268,7 +268,7 @@ func readProtoOrJSON(w http.ResponseWriter, r *http.Request, msg proto.Message) 
 	return prefersProto(r, media), true
 }
 
-func readControlledDispatch(w http.ResponseWriter, r *http.Request) (*v2.ControlledDispatch, bool, bool) {
+func readControlledDispatch(w http.ResponseWriter, r *http.Request) (*v1.ControlledDispatch, bool, bool) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
 	if err != nil || len(raw) > MaxBodyBytes {
 		http.Error(w, "invalid body", http.StatusBadRequest)
@@ -276,13 +276,13 @@ func readControlledDispatch(w http.ResponseWriter, r *http.Request) (*v2.Control
 	}
 	media := requestMediaType(r)
 	var (
-		req *v2.ControlledDispatch
+		req *v1.ControlledDispatch
 	)
 	switch media {
 	case ContentTypeProto:
-		req, err = v2.DecodeControlledDispatchProto(raw)
+		req, err = v1.DecodeControlledDispatchProto(raw)
 	case ContentTypeJSON, "":
-		req, err = v2.DecodeControlledDispatchJSON(raw)
+		req, err = v1.DecodeControlledDispatchJSON(raw)
 	default:
 		http.Error(w, "unsupported content type", http.StatusUnsupportedMediaType)
 		return nil, false, false

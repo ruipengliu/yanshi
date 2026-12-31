@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 固定 History 长度，单独测量投影表增长对 Check 的影响。
@@ -28,7 +28,7 @@ func cloneFixture(t testing.TB, n int) *State {
 		track.Dispatched = true
 		track.disclosure = []byte(`{"PolicyVersion":"v1","ReceiverID":"peer"}`)
 		st.setEffectTrack(id, track)
-		st.Schedules[id] = &Schedule{Created: &v2.ScheduleCreated{ScheduleId: id}}
+		st.Schedules[id] = &Schedule{Created: &v1.ScheduleCreated{ScheduleId: id}}
 	}
 	st.Schedules["id-0"].NextDue = time.Unix(100, 0)
 	return st
@@ -38,7 +38,7 @@ func BenchmarkStateCloneCheck(b *testing.B) {
 	for _, n := range []int{1, 256, 1024} {
 		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
 			st := cloneFixture(b, n)
-			e := &v2.Event{SessionId: st.SessionID, Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+			e := &v1.Event{SessionId: st.SessionID, Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 				ExecId: "live", ProposalId: "p", EffectId: "id-0", ParamsJson: []byte(`{}`),
 			}}}
 			b.ReportAllocs()
@@ -51,32 +51,25 @@ func BenchmarkStateCloneCheck(b *testing.B) {
 	}
 }
 
-func cloneProposal() *v2.Event {
-	return &v2.Event{
-		Envelope: &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{
+func cloneProposal() *v1.Event {
+	return &v1.Event{
+		Envelope: &v1.EventEnvelope{Mandatory: []*v1.MandatoryConstraint{{
 			Kind: EffectDisclosuresConstraint, Version: 1, Value: []byte(`{"new":"e30="}`),
 		}}},
-		Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "live", ProposalId: "p", ExecEpoch: 1, StateRev: 1, ConsumedSeq: 3,
 			EffectIds: []string{"new"}, ExactSnapshot: []byte("new snapshot"),
 		}},
 	}
 }
 
-func cloneDispatch(id string) *v2.Event {
-	return &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+func cloneDispatch(id string) *v1.Event {
+	return &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 		EffectId: id, AdapterId: "adapter", CapabilityVersion: "1",
 	}}}
 }
 
-func cloneToolRequest(id string) *v2.Event {
-	return &v2.Event{Id: id, Payload: &v2.Event_StreamToolRequested{StreamToolRequested: &v2.StreamToolRequested{
-		StreamId: "stream", Generation: 1, ProviderToolCallId: id, ToolName: "tool",
-		Params: []byte("{}"), Provenance: v2.Provenance_PROVENANCE_MODEL_RELAY,
-	}}}
-}
-
-func applyCloneEvents(t *testing.T, st *State, events ...*v2.Event) {
+func applyCloneEvents(t *testing.T, st *State, events ...*v1.Event) {
 	t.Helper()
 	for _, e := range events {
 		e.SessionId, e.Seq = st.SessionID, st.Seq+1
@@ -90,54 +83,49 @@ func TestStateCloneIsolation(t *testing.T) {
 	redo := requested("redo")
 	redo.GetInputAccepted().RedoOf = "old"
 	redo.GetInputAccepted().Input = textBlocks("again")
-	approve := &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
+	approve := &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 		ExecId: "live", EffectId: "pending", Deadline: timestamppb.New(time.Unix(100, 0)),
 	}}}
 	for _, tc := range []struct {
 		name   string
-		events []*v2.Event
+		events []*v1.Event
 	}{
-		{"input", []*v2.Event{requested("another")}},
-		{"redo", []*v2.Event{redo}},
-		{"proposal", []*v2.Event{cloneProposal()}},
-		{"takeover", []*v2.Event{attempt("live", 2)}},
-		{"suspend", []*v2.Event{suspended("live", 1)}},
-		{"interrupt", []*v2.Event{interrupted("live")}},
-		{"dispatch", []*v2.Event{cloneDispatch("pending"), cloneDispatch("untracked")}},
-		{"evidence", []*v2.Event{{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
-			EffectId: "id-0", FactId: "fact", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		{"input", []*v1.Event{requested("another")}},
+		{"redo", []*v1.Event{redo}},
+		{"proposal", []*v1.Event{cloneProposal()}},
+		{"takeover", []*v1.Event{attempt("live", 2)}},
+		{"suspend", []*v1.Event{suspended("live", 1)}},
+		{"interrupt", []*v1.Event{interrupted("live")}},
+		{"dispatch", []*v1.Event{cloneDispatch("pending"), cloneDispatch("untracked")}},
+		{"evidence", []*v1.Event{{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "id-0", FactId: "fact", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}}}}},
-		{"cancel", []*v2.Event{{Envelope: &v2.EventEnvelope{ExecId: "id-0"}, Payload: &v2.Event_EffectCancelRequested{
-			EffectCancelRequested: &v2.EffectCancelRequested{EffectId: "id-0"},
+		{"cancel", []*v1.Event{{Envelope: &v1.EventEnvelope{ExecId: "id-0"}, Payload: &v1.Event_EffectCancelRequested{
+			EffectCancelRequested: &v1.EffectCancelRequested{EffectId: "id-0"},
 		}}}},
-		{"approval_request", []*v2.Event{approve}},
-		{"approval_decision", []*v2.Event{{Payload: &v2.Event_ApprovalDecided{ApprovalDecided: &v2.ApprovalDecided{
+		{"approval_request", []*v1.Event{approve}},
+		{"approval_decision", []*v1.Event{{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{
 			ExecId: "live", EffectId: "awaiting", Approved: true,
 		}}}}},
-		{"interaction", []*v2.Event{{Payload: &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{
+		{"interaction", []*v1.Event{{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
 			InteractionId: "i", ResponseId: "answer",
 		}}}}},
-		{"schedule", []*v2.Event{{Payload: &v2.Event_ScheduleCancelled{ScheduleCancelled: &v2.ScheduleCancelled{
+		{"schedule", []*v1.Event{{Payload: &v1.Event_ScheduleCancelled{ScheduleCancelled: &v1.ScheduleCancelled{
 			ScheduleId: "id-0", By: "service",
-		}}}}},
-		{"stream", []*v2.Event{cloneToolRequest("next"), {Payload: &v2.Event_StreamToolSettled{StreamToolSettled: &v2.StreamToolSettled{
-			StreamId: "stream", Generation: 1, ProviderToolCallId: "first",
-			Disposition: v2.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS,
 		}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parent := cloneFixture(t, 256)
 			parent.setEffectTrack("pending", pendingEffect)
 			awaiting := pendingEffect
-			awaiting.Approval = &v2.ApprovalRequested{ExecId: "live", EffectId: "awaiting", Deadline: timestamppb.New(time.Unix(100, 0))}
+			awaiting.Approval = &v1.ApprovalRequested{ExecId: "live", EffectId: "awaiting", Deadline: timestamppb.New(time.Unix(100, 0))}
 			parent.setEffectTrack("awaiting", awaiting)
 			parent.SupersededExecs = map[string]bool{"prior": true}
-			parent.ActiveCall = &ActiveCall{ID: "call", streamID: "stream"}
 			old := requested("old")
 			old.GetInputAccepted().Input = textBlocks("again")
 			done := completed("old", 1)
 			done.GetProposalAccepted().ConsumedSeq = parent.Seq + 1
-			applyCloneEvents(t, parent, old, attempt("old", 1), done, cloneToolRequest("first"))
+			applyCloneEvents(t, parent, old, attempt("old", 1), done)
 			before := proto.CloneOf(parent.Snapshot())
 			child := parent.Clone()
 			applyCloneEvents(t, child, tc.events...)
@@ -212,23 +200,23 @@ func TestProposalCheckMatchesApply(t *testing.T) {
 	base := cloneFixture(t, 8)
 	for _, tc := range []struct {
 		name   string
-		change func(*State, *v2.Event)
+		change func(*State, *v1.Event)
 		valid  bool
 	}{
-		{"continue", func(*State, *v2.Event) {}, true},
-		{"closed", func(st *State, _ *v2.Event) { st.Closed = &v2.SessionClosed{} }, false},
-		{"wrong session", func(_ *State, e *v2.Event) { e.SessionId = "another" }, false},
-		{"gap", func(_ *State, e *v2.Event) { e.Seq++ }, false},
-		{"wrong epoch", func(_ *State, e *v2.Event) { e.GetProposalAccepted().ExecEpoch++ }, false},
-		{"disclosure missing", func(_ *State, e *v2.Event) { e.Envelope.Mandatory[0].Value = []byte("{}") }, false},
-		{"wait", func(_ *State, e *v2.Event) {
+		{"continue", func(*State, *v1.Event) {}, true},
+		{"closed", func(st *State, _ *v1.Event) { st.Closed = &v1.SessionClosed{} }, false},
+		{"wrong session", func(_ *State, e *v1.Event) { e.SessionId = "another" }, false},
+		{"gap", func(_ *State, e *v1.Event) { e.Seq++ }, false},
+		{"wrong epoch", func(_ *State, e *v1.Event) { e.GetProposalAccepted().ExecEpoch++ }, false},
+		{"disclosure missing", func(_ *State, e *v1.Event) { e.Envelope.Mandatory[0].Value = []byte("{}") }, false},
+		{"wait", func(_ *State, e *v1.Event) {
 			m := e.GetProposalAccepted()
-			m.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+			m.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 			m.WaitEffectIds = []string{"new"}
 		}, true},
-		{"unknown effect", func(_ *State, e *v2.Event) {
+		{"unknown effect", func(_ *State, e *v1.Event) {
 			m := e.GetProposalAccepted()
-			m.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+			m.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 			m.WaitEffectIds = []string{"missing"}
 		}, false},
 	} {

@@ -4,18 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"strconv"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
 func (s *Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error) {
 	r, err := req.Normalize()
-	if req.Shard != s.Shard {
-		err = outbox.ErrShard
-	}
 	if err != nil {
 		return outbox.Page{}, err
 	}
@@ -46,15 +42,12 @@ func (s *Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, erro
 		}
 	}
 	page.Next = s.state.Encode(r, next)
-	metrics.OutboxConsumerLag.WithLabelValues(strconv.Itoa(s.Shard), r.BusinessLine).Set(float64(watermark.XID - next.XID))
+	metrics.OutboxConsumerLag.WithLabelValues("0", r.BusinessLine).Set(float64(watermark.XID - next.XID))
 	return page, nil
 }
 
 func (s *Store) Head(ctx context.Context, req outbox.Request) (string, error) {
 	r, err := req.Normalize()
-	if req.Shard != s.Shard {
-		err = outbox.ErrShard
-	}
 	if err != nil {
 		return "", err
 	}
@@ -87,7 +80,7 @@ func (s *Store) Subscribe(bl string) (<-chan struct{}, func()) {
 	}
 }
 
-func (s *Store) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
+func (s *Store) Maintain(ctx context.Context, nowFn func() time.Time, batch int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -97,7 +90,12 @@ func (s *Store) Maintain(ctx context.Context, clk clock.Clock, batch int) error 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	xmin := s.nextXID + 1
-	now := clk.Now()
+	var now time.Time
+	if nowFn != nil {
+		now = nowFn()
+	} else {
+		now = time.Now()
+	}
 	if len(s.checkpoints) == 0 || s.checkpoints[len(s.checkpoints)-1].xmin != xmin {
 		s.checkpoints = append(s.checkpoints, checkpoint{xmin: xmin, at: now})
 	}

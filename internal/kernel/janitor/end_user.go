@@ -10,7 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
-func (j *Janitor) sweepEndUsers(ctx context.Context, now time.Time) (result error) {
+func (j *Janitor) sweepEndUsers(ctx context.Context, now time.Time) error {
 	if j.Deletions == nil {
 		return nil
 	}
@@ -24,10 +24,7 @@ func (j *Janitor) sweepEndUsers(ctx context.Context, now time.Time) (result erro
 	}
 	for _, b := range barriers {
 		if err := j.confirmEndUser(ctx, b, now, grace); err != nil {
-			if !j.ContinueIndependent {
-				return err
-			}
-			result = errors.Join(result, err)
+			return err
 		}
 	}
 	var cleanedMu sync.Mutex
@@ -42,7 +39,7 @@ func (j *Janitor) sweepEndUsers(ctx context.Context, now time.Time) (result erro
 			}
 		}
 	}()
-	err = j.Deletions.PruneEndUsers(ctx, now, 100, func(ctx context.Context, bl, eu string) error {
+	return j.Deletions.PruneEndUsers(ctx, now, 100, func(ctx context.Context, bl, eu string) error {
 		cleanedMu.Lock()
 		cleaned = append(cleaned, [2]string{bl, eu})
 		cleanedMu.Unlock()
@@ -53,10 +50,6 @@ func (j *Janitor) sweepEndUsers(ctx context.Context, now time.Time) (result erro
 		}
 		return nil
 	})
-	if !j.ContinueIndependent {
-		return err
-	}
-	return errors.Join(result, err)
 }
 
 func (j *Janitor) confirmEndUser(ctx context.Context, b *lifecycle.EndUserTombstone, now time.Time, grace time.Duration) error {

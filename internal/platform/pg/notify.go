@@ -56,7 +56,6 @@ const (
 type Notifier struct {
 	pool      *pgxpool.Pool
 	authority *pgxpool.Pool
-	accept    func(DatabaseID) bool
 	logger    *slog.Logger
 	shards    uint32
 	prefix    string

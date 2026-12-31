@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
@@ -14,7 +14,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type argBuilder struct {
@@ -73,7 +72,7 @@ func (c *captureChanges) Settle(string, string, string, uint64, bool) { c.otherC
 
 func (c *captureChanges) Invalidate(string, string, uint64) { c.otherCount++ }
 
-func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v2.Event) (inputPlan, interPlan, bool) {
+func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v1.Event) (inputPlan, interPlan, bool) {
 	var ip inputPlan
 	if l.inputs != nil {
 		pgIn, ok := l.inputs.(pginputindex.Store)
@@ -135,31 +134,28 @@ func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows
 	pSID := b.add(sessionID)
 	pExpected := b.add(expectedSeq)
 	pRows := b.add(rows)
-	pSlot := b.add(pg.SessionSlotArg(sessionID))
 	key := eventKey(sessionID)
 	pEvCh := b.add(l.notifier.Channel(pg.TopicEvents, key))
 	pEvPayload := b.add(fmt.Sprintf("%s:%d", key, endSeq))
 
-	fenceSQL := fmt.Sprintf("(%s::int >= 0 AND NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = %s AND state <> 'fenced'))", pSlot, pSlot)
 	deletedExpr := "yanshi_session_deleted(" + pSID + ")"
 	if locked {
 		deletedExpr = "EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = " + pSID + ")"
 	}
 	if owner := batch.scope; owner.EndUser != "" {
-		slot, line, user := b.add(shard.Hash(owner.EndUser)), b.add(owner.BusinessLine), b.add(owner.EndUser)
-		fenceSQL += " OR NOT EXISTS (SELECT FROM slot_fences WHERE slot = " + slot + " AND state <> 'fenced')"
+		line, user := b.add(owner.BusinessLine), b.add(owner.EndUser)
 		deletedExpr += " OR EXISTS (SELECT FROM end_user_tombstones WHERE business_line = " + line + " AND end_user = " + user + ")"
 	}
 
-	ctes := fmt.Sprintf(`fence AS (SELECT %s AS fenced, %s AS deleted),
+	ctes := fmt.Sprintf(`fence AS (SELECT %s AS deleted),
 ins AS (
 	INSERT INTO events (session_id, seq, data, schema_version)
-	SELECT %s, %s + t.ord, t.d, 2 FROM unnest(%s::bytea[]) WITH ORDINALITY AS t(d, ord)
-	WHERE NOT (SELECT fenced OR deleted FROM fence)
+	SELECT %s, %s + t.ord, t.d, %d FROM unnest(%s::bytea[]) WITH ORDINALITY AS t(d, ord)
+	WHERE NOT (SELECT deleted FROM fence)
 	  AND (SELECT coalesce(max(seq), 0) FROM events WHERE session_id = %s) = %s
 	RETURNING 1
 ),
-n AS (SELECT count(*) AS c FROM ins)`, fenceSQL, deletedExpr, pSID, pExpected, pRows, pSID, pExpected)
+n AS (SELECT count(*) AS c FROM ins)`, deletedExpr, pSID, pExpected, eventSchemaVersion, pRows, pSID, pExpected)
 
 	signals := fmt.Sprintf(`SELECT %s::text, %s::text FROM n WHERE n.c > 0`, pEvCh, pEvPayload)
 
@@ -302,27 +298,22 @@ ix_bind AS (
 		claimableExpr = "coalesce((SELECT claimable FROM up), false)"
 	}
 	sql := "WITH " + ctes + ", notifications AS (INSERT INTO event_notifications (channel,payload) " + signals +
-		") SELECT (SELECT fenced FROM fence), (SELECT deleted FROM fence), n.c, " + claimableExpr + " FROM n"
-	var fenced, deleted, claimable bool
+		") SELECT (SELECT deleted FROM fence), n.c, " + claimableExpr + " FROM n"
+	var deleted, claimable bool
 	var inserted int64
 	queryRow, sendBatch := l.pool.QueryRow, l.pool.SendBatch
 	if tx != nil {
 		queryRow, sendBatch = tx.QueryRow, tx.SendBatch
 	}
 	if batch.scope.EndUser != "" && !locked {
-		// 先锁后查，两个语句共用一次往返和一个事务。用户墓碑不能用等锁前的语句快照。
-		// 独立追加仍由 yanshi_session_deleted 核验 READ COMMITTED 隔离级别。
 		var stmts pgx.Batch
 		pg.QueueSessionLock(&stmts, sessionID)
 		stmts.Queue(sql, b.args...).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&fenced, &deleted, &inserted, &claimable)
+			return row.Scan(&deleted, &inserted, &claimable)
 		})
 		err = sendBatch(ctx, &stmts).Close()
 	} else {
-		err = queryRow(ctx, sql, b.args...).Scan(&fenced, &deleted, &inserted, &claimable)
-	}
-	if err == nil && fenced {
-		return false, shard.ErrSlotFenced
+		err = queryRow(ctx, sql, b.args...).Scan(&deleted, &inserted, &claimable)
 	}
 	if err == nil && deleted {
 		return false, eventlog.ErrGone

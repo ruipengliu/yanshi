@@ -71,7 +71,7 @@ for (const tc of vectors.poll) {
       fetch: async (input) => {
         const url = new URL(String(input));
         filters.push(url.searchParams.getAll("kinds"));
-        if (url.pathname === "/v2/outbox/partitions") return Response.json(tc.discovery);
+        if (url.pathname === "/v1/outbox/partitions") return Response.json(tc.discovery);
         requests.push(url.pathname + "?" + url.searchParams.get("token"));
         return Response.json(tc.page ?? {});
       },
@@ -99,7 +99,7 @@ for (const tc of vectors.poll) {
       assert.ok(filters.length > 0);
       for (const kinds of filters) assert.deepEqual(kinds, vectors.defaultKinds);
     }
-    assert.deepEqual(requests, Array(tc.reads).fill("/v2/outbox/partitions/p/events?old"));
+    assert.deepEqual(requests, Array(tc.reads).fill("/v1/outbox/partitions/p/events?old"));
     assert.equal(store.load("p"), tc.cursor);
     assert.equal(store.load("off"), "");
   });

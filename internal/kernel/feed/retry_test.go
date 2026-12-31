@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -21,7 +21,7 @@ type delayedLog struct {
 	reads atomic.Int32
 }
 
-func (l *delayedLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *delayedLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	switch l.reads.Add(1) {
 	case 1:
 		return nil, nil
@@ -98,7 +98,7 @@ func TestDeletionStopsSlowBatch(t *testing.T) {
 		dels := lifecycle.NewMemDeletions()
 		src := Source{Log: l, Hub: &Hub{Log: l}, Live: live.Discard{}, Deletions: dels}
 		const sid = "ses_v1_000_000_s1"
-		sink := slowSink{chanSink: chanSink{events: make(chan *v2.Event, 2)}, gate: make(chan struct{})}
+		sink := slowSink{chanSink: chanSink{events: make(chan *v1.Event, 2)}, gate: make(chan struct{})}
 		done := make(chan error, 1)
 		go func() { done <- src.Stream(t.Context(), &session.State{SessionID: sid}, 0, sink) }()
 		synctest.Wait()

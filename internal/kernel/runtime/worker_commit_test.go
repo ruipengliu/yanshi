@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -20,7 +20,7 @@ import (
 type commitFixture struct {
 	*drainSetup
 	decisions, submits int
-	submit             func(context.Context, *v2.Proposal) (*v2.SubmitProposalResponse, error)
+	submit             func(context.Context, *v1.Proposal) (*v1.SubmitProposalResponse, error)
 }
 
 func newCommitFixture(t *testing.T) *commitFixture {
@@ -28,15 +28,15 @@ func newCommitFixture(t *testing.T) *commitFixture {
 	f := &commitFixture{drainSetup: newDrainSetup(t, 0)}
 	f.w.cfg.MaxModelErrors = 1
 	f.w.cfg.StepErrorBudget = 3 * time.Second
-	f.w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	f.w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 		f.decisions++
-		return &v2.Proposal{
+		return &v1.Proposal{
 			ProposalId: fmt.Sprintf("p%d", f.decisions), ExecId: req.ExecId, ExecEpoch: req.ExecEpoch,
-			ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough, Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}}}
-	f.w.cfg.ExecutionService = fakeExecService{submit: func(ctx context.Context, _ string, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+	f.w.cfg.ExecutionService = fakeExecService{submit: func(ctx context.Context, _ string, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 		f.submits++
 		return f.submit(ctx, p)
 	}}
@@ -44,24 +44,24 @@ func newCommitFixture(t *testing.T) *commitFixture {
 	return f
 }
 
-func (f *commitFixture) accept(ctx context.Context, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+func (f *commitFixture) accept(ctx context.Context, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 	st, err := f.store.Load(ctx, f.sid)
 	if err != nil {
 		return nil, err
 	}
-	ev := &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+	ev := &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 		ExecId: p.ExecId, ExecEpoch: p.ExecEpoch, ProposalId: p.ProposalId, StateRev: p.ExpectedStateRev + 1,
 		ConsumedSeq: p.ConsumedSeq, ControlKind: p.Control.GetKind(), ExactSnapshot: p.NewExactSnapshot,
 	}}}
 	if err := f.store.Commit(ctx, st, ev); err != nil {
 		return nil, err
 	}
-	return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
+	return &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
 }
 
 func TestCommitRetryPreservesDecision(t *testing.T) {
 	f := newCommitFixture(t)
-	f.submit = func(ctx context.Context, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+	f.submit = func(ctx context.Context, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 		if p.ProposalId != "p1" {
 			t.Fatalf("changed proposal on retry: %s", p.ProposalId)
 		}
@@ -85,7 +85,7 @@ func TestCommitRetryPreservesDecision(t *testing.T) {
 
 func TestCommitLostResponseObservesLog(t *testing.T) {
 	f := newCommitFixture(t)
-	f.submit = func(ctx context.Context, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+	f.submit = func(ctx context.Context, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 		if _, err := f.accept(ctx, p); err != nil {
 			t.Fatal(err)
 		}
@@ -100,7 +100,7 @@ func TestCommitLostResponseObservesLog(t *testing.T) {
 
 func TestCommitUnavailableParksWithoutFailingExecution(t *testing.T) {
 	f := newCommitFixture(t)
-	f.submit = func(context.Context, *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+	f.submit = func(context.Context, *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 		return nil, errors.New("simulated outage")
 	}
 	ctx := t.Context()
@@ -121,7 +121,7 @@ func TestCommitUnavailableParksWithoutFailingExecution(t *testing.T) {
 
 func TestCommitRejectionIsNotDeciderFailure(t *testing.T) {
 	f := newCommitFixture(t)
-	f.submit = func(context.Context, *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+	f.submit = func(context.Context, *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 		return nil, service.ErrInvalid
 	}
 	mustStep(t, f.w)
@@ -135,7 +135,7 @@ func TestCommitRetryInvalidatedByNewFacts(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			f := newCommitFixture(t)
-			f.submit = func(ctx context.Context, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+			f.submit = func(ctx context.Context, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 				if f.submits == 1 {
 					return nil, errors.New("unavailable")
 				}
@@ -153,12 +153,12 @@ func TestCommitRetryInvalidatedByNewFacts(t *testing.T) {
 			}
 			switch change {
 			case "steer":
-				err = f.store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_InputAccepted{
-					InputAccepted: &v2.InputAccepted{ExecId: "r1", Steered: true},
+				err = f.store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InputAccepted{
+					InputAccepted: &v1.InputAccepted{ExecId: "r1", Steered: true},
 				}})
 			case "interrupt":
-				err = f.store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{
-					ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "r1", By: "user"},
+				err = f.store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{
+					ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "r1", By: "user"},
 				}})
 			case "lease_lost":
 				f.store.Clock.(*clock.Fake).Advance(f.w.cfg.LeaseTTL)
@@ -185,7 +185,7 @@ func TestDecisionBuildFailureDoesNotSpendModelBudget(t *testing.T) {
 		t.Run(cause.Error(), func(t *testing.T) {
 			f := newCommitFixture(t)
 			original := f.w.cfg.ExecutionService
-			f.w.cfg.ExecutionService = fakeExecService{build: func(context.Context, *session.State, string) (*v2.DecideRequest, error) { return nil, cause }}
+			f.w.cfg.ExecutionService = fakeExecService{build: func(context.Context, *session.State, string) (*v1.DecideRequest, error) { return nil, cause }}
 			_, err := f.w.Step(t.Context())
 			if errors.Is(cause, eventlog.ErrConflict) {
 				if err != nil || f.w.st != nil {
@@ -215,7 +215,7 @@ func TestDisclosureDenialAfterDeletionStopsWorker(t *testing.T) {
 			h := f.w.st.Seq
 			d := lifecycle.NewMemDeletions()
 			f.store.Deletions = d
-			f.w.cfg.ExecutionService = fakeExecService{build: func(ctx context.Context, st *session.State, _ string) (*v2.DecideRequest, error) {
+			f.w.cfg.ExecutionService = fakeExecService{build: func(ctx context.Context, st *session.State, _ string) (*v1.DecideRequest, error) {
 				var err error
 				if scope == "session" {
 					_, err = d.Mark(ctx, &lifecycle.Tombstone{SessionID: st.SessionID, BusinessLine: "bl", Reason: "end_user", RequestedAt: f.w.now()})

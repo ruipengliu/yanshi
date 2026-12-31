@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"slices"
 	"sync"
@@ -45,17 +46,11 @@ const (
 	ExecSubmit Name = iota
 	QueueClaim
 	ExecAttempt
-	ModelCall
-	ModelAdmission
 	ExecEnd
 	ToolCall
 	NodeDeliver
 	ToolResult
-	SandboxExec
-	SandboxPrepare
-	SandboxRun
 	LoopStep
-	LoopModel
 	LiveStream
 	ProposalCommit
 	EffectCommit
@@ -67,9 +62,9 @@ const (
 )
 
 var names = [...]string{
-	"exec.submit", "queue.claim", "exec.attempt", "model.call", "model.admission", "exec.end",
-	"tool.call", "node.deliver", "tool.result", "sandbox.exec", "sandbox.prepare", "sandbox.run",
-	"loop.step", "loop.model", "live.stream", "proposal.commit", "effect.commit", "effect.dispatch", "effect.reconcile",
+	"exec.submit", "queue.claim", "exec.attempt", "exec.end",
+	"tool.call", "node.deliver", "tool.result",
+	"loop.step", "live.stream", "proposal.commit", "effect.commit", "effect.dispatch", "effect.reconcile",
 	"effect.reconcile.attempt", "interaction.open", "interaction.respond",
 }
 
@@ -96,18 +91,30 @@ var outcomes = [...]string{
 	"dispatched", "backgrounded", "no_evidence",
 }
 
+// OutcomeFromError 将常规错误映射为追踪结果分类，避免各包重复依赖模型层辅助函数。
+func OutcomeFromError(err error) Outcome {
+	switch {
+	case err == nil:
+		return OK
+	case errors.Is(err, context.DeadlineExceeded):
+		return Timeout
+	case errors.Is(err, context.Canceled):
+		return Canceled
+	default:
+		return Error
+	}
+}
+
 type ToolKind uint8
 
 const (
 	Local ToolKind = iota
-	MCP
 	Node
-	Sandbox
 	Delegation
 	AskUser
 )
 
-var kinds = [...]string{"local", "mcp", "node", "sandbox", "delegation", "ask_user"}
+var kinds = [...]string{"local", "node", "delegation", "ask_user"}
 
 type CountName uint8
 
@@ -181,28 +188,18 @@ func nonzeroHex(id []byte) string {
 // Tracer 与其零值均可并发使用。nil 与零值关闭追踪。
 type Tracer struct {
 	logger      *slog.Logger
-	exporter    *Exporter
 	spiExporter spiobs.SpanExporter
 }
 
 func New(logger *slog.Logger) *Tracer { return &Tracer{logger: logger} }
 
-// NewWithExporter 构造同时或单独输出到 OTLP/HTTP Exporter 的 Tracer。
-func NewWithExporter(logger *slog.Logger, exp *Exporter) *Tracer {
-	return &Tracer{logger: logger, exporter: exp}
-}
-
 // NewWithSpanExporter 构造输出到任意 spi/observability.SpanExporter 的 Tracer。
-// 若传入的 exp 同时是内置 *Exporter，直接走零拷贝快速路径保留全部 OTLP 属性。
 func NewWithSpanExporter(logger *slog.Logger, exp spiobs.SpanExporter) *Tracer {
-	if raw, ok := exp.(*Exporter); ok {
-		return &Tracer{logger: logger, exporter: raw}
-	}
 	return &Tracer{logger: logger, spiExporter: exp}
 }
 
 func (t *Tracer) Enabled() bool {
-	return t != nil && (t.logger != nil || t.exporter != nil || t.spiExporter != nil)
+	return t != nil && (t.logger != nil || t.spiExporter != nil)
 }
 
 // Span 由开始它的同步路径持有，读方法（如 TraceContext）可并发安全调用。
@@ -439,7 +436,6 @@ func (s *Span) end(end time.Time, outcome Outcome) {
 	start := s.start
 	traceID := s.traceID
 	fallback := s.fallbackTraceID
-	flags := s.traceFlags
 	attrsCopy := slices.Clone(s.attrs)
 	s.mu.Unlock()
 
@@ -456,13 +452,6 @@ func (s *Span) end(end time.Time, outcome Outcome) {
 			attrs = append(attrs, slog.String(FieldTraceID, traceID))
 		}
 		tr.logger.LogAttrs(context.Background(), slog.LevelInfo, "span", append(attrs, attrsCopy...)...)
-	}
-	if tr.exporter != nil {
-		effectiveTID := traceID
-		if effectiveTID == "" {
-			effectiveTID = fallback
-		}
-		tr.exporter.enqueueFields(effectiveTID, spanID, parent, names[name], flags, start, end, outcome, attrsCopy)
 	}
 	if tr.spiExporter != nil {
 		effectiveTID := traceID
@@ -518,67 +507,6 @@ func buildSpanRecord(traceID, spanID, parentID, name string, start time.Time, du
 		}
 	}
 	return rec
-}
-
-// ExportSpan 使内置 OTLP/HTTP *Exporter 满足 spi/observability.SpanExporter。
-func (e *Exporter) ExportSpan(rec spiobs.SpanRecord) {
-	if e == nil {
-		return
-	}
-	var attrs []slog.Attr
-	if rec.LinkTraceID != "" {
-		attrs = append(attrs, slog.String(FieldLinkTraceID, rec.LinkTraceID))
-	}
-	if rec.SessionID != "" {
-		attrs = append(attrs, slog.String(FieldSession, rec.SessionID))
-	}
-	if rec.ExecID != "" {
-		attrs = append(attrs, slog.String(FieldExec, rec.ExecID))
-	}
-	if rec.CallID != "" {
-		attrs = append(attrs, slog.String(FieldCall, rec.CallID))
-	}
-	if rec.Worker != "" {
-		attrs = append(attrs, slog.String(FieldWorker, rec.Worker))
-	}
-	if rec.EffectID != "" {
-		attrs = append(attrs, slog.String(FieldEffectID, rec.EffectID))
-	}
-	if rec.Kind != "" {
-		attrs = append(attrs, slog.String(FieldKind, rec.Kind))
-	}
-	if rec.BizVersion != "" {
-		attrs = append(attrs, slog.String(FieldBizVersion, rec.BizVersion))
-	}
-	if rec.ExecEpoch != 0 {
-		attrs = append(attrs, slog.Uint64(FieldExecEpoch, rec.ExecEpoch))
-	}
-	if rec.Turn != 0 {
-		attrs = append(attrs, slog.Int(FieldTurn, rec.Turn))
-	}
-	if rec.Retries != 0 {
-		attrs = append(attrs, slog.Int(FieldRetries, rec.Retries))
-	}
-	if rec.Deltas != 0 {
-		attrs = append(attrs, slog.Int(FieldDeltas, rec.Deltas))
-	}
-	if rec.FirstTokenMS != 0 {
-		attrs = append(attrs, slog.Float64(FieldFirstToken, float64(rec.FirstTokenMS)))
-	}
-	if rec.QueueWaitMS != 0 {
-		attrs = append(attrs, slog.Float64(FieldQueueWait, float64(rec.QueueWaitMS)))
-	}
-	if rec.FirstDeltaMS != 0 {
-		attrs = append(attrs, slog.Float64(FieldFirstDelta, float64(rec.FirstDeltaMS)))
-	}
-	outcome := OK
-	for i, name := range outcomes {
-		if name == rec.Outcome {
-			outcome = Outcome(i)
-			break
-		}
-	}
-	e.enqueueFields(rec.TraceID, rec.SpanID, rec.ParentSpanID, rec.Name, 1, rec.Start, rec.Start.Add(rec.Duration), outcome, attrs)
 }
 
 type spanKey struct{}

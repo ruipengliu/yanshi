@@ -14,14 +14,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/presence"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 // retainedProbeStore 是仅供形式化验证轨迹回放使用的测试桩，
@@ -97,11 +94,10 @@ type traceEnv struct {
 	stores wiring.Stores
 	core   *wiring.Kernel
 	probe  *retainedProbeStore
-	pres   *presence.Mem
+	ord    *retainedProbeStore
 	sid    string
 
-	ordToConn map[string]string
-	steps     []traceObs
+	steps []traceObs
 }
 
 func newTraceEnv(t *testing.T) *traceEnv {
@@ -120,7 +116,6 @@ func newTraceEnv(t *testing.T) *traceEnv {
 		IDs:     ids.Sequential,
 		Targets: targets,
 		Blobs:   artifact.NewMemBlobs(),
-		Models:  wiring.ModelOptions{Model: model.NewGateway()},
 	})
 	sid, err := core.Service.Create(context.Background(), service.CreateRequest{
 		BusinessLine: "bl",
@@ -131,14 +126,13 @@ func newTraceEnv(t *testing.T) *traceEnv {
 		t.Fatal(err)
 	}
 	return &traceEnv{
-		t:         t,
-		clk:       clk,
-		stores:    stores,
-		core:      core,
-		probe:     newRetainedProbeStore(stores.Deletions),
-		pres:      stores.Presence.(*presence.Mem),
-		sid:       sid,
-		ordToConn: map[string]string{"d1": "conn-d1", "d2": "conn-d2"},
+		t:      t,
+		clk:    clk,
+		stores: stores,
+		core:   core,
+		probe:  newRetainedProbeStore(stores.Deletions),
+		ord:    newRetainedProbeStore(stores.Deletions),
+		sid:    sid,
 	}
 }
 
@@ -168,17 +162,9 @@ func (e *traceEnv) snapshot(action, janitorStage string) traceObs {
 		e.t.Fatalf("index.LookupSession: %v", err)
 	}
 
-	entries, _, err := e.stores.Presence.List(ctx, e.sid, time.Time{})
-	if err != nil {
-		e.t.Fatalf("presence.List: %v", err)
-	}
-	connPresent := map[string]bool{}
-	for _, en := range entries {
-		connPresent[en.ConnID] = true
-	}
 	var data []string
 	for _, id := range []string{"d1", "d2"} {
-		if connPresent[e.ordToConn[id]] {
+		if e.ord.Has(e.sid, id) {
 			data = append(data, id)
 		}
 	}
@@ -209,29 +195,27 @@ func (e *traceEnv) record(action, janitorStage string) {
 func (e *traceEnv) writePresence(id string) {
 	e.t.Helper()
 	ctx := context.Background()
-	svc := &presence.Service{Store: e.stores.Presence, Deletions: e.stores.Deletions, Clock: e.clk}
 	goneBefore, err := lifecycle.Deleted(ctx, e.stores.Deletions, e.sid)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if err := svc.Put(ctx, &presence.Entry{
-		SessionID: e.sid,
-		ConnID:    e.ordToConn[id],
-		DeviceID:  "dev-1",
-		Expires:   e.clk.Now().Add(time.Minute),
-	}); err != nil {
-		e.t.Fatalf("presence.Put(%s): %v", id, err)
-	}
+	err = e.ord.Save(ctx, e.sid, id)
 	if goneBefore {
+		if !errors.Is(err, lifecycle.ErrNotFound) {
+			e.t.Fatalf("late ord.Save(%s) = %v, want lifecycle.ErrNotFound", id, err)
+		}
 		e.steps = append(e.steps,
 			traceObs{action: fmt.Sprintf(`ordWrite("%s")`, id), tombstone: "none", janitorStage: "SKIP_ASSERT"},
 			traceObs{action: fmt.Sprintf(`ordRecheck("%s")`, id), tombstone: "none", janitorStage: "SKIP_ASSERT"},
 		)
 		e.record(fmt.Sprintf(`ordWithdraw("%s")`, id), "idle")
-		if has, err := e.pres.HasSessionData(ctx, e.sid); has || err != nil {
-			e.t.Fatalf("presence of deleted session %s survived Recheck", e.sid)
+		if e.ord.Has(e.sid, id) {
+			e.t.Fatalf("ordinary data of deleted session %s survived Recheck", e.sid)
 		}
 		return
+	}
+	if err != nil {
+		e.t.Fatalf("ord.Save(%s): %v", id, err)
 	}
 	e.steps = append(e.steps,
 		traceObs{action: fmt.Sprintf(`ordWrite("%s")`, id), tombstone: "none", janitorStage: "SKIP_ASSERT"},
@@ -277,12 +261,18 @@ func (e *traceEnv) deleteSession(reason string) {
 
 func (e *traceEnv) runJanitor(id string, crashAtStage string, onCrashAfterLateWrite func()) bool {
 	e.t.Helper()
-	j := e.core.Janitor(id, sandbox.NewFake(), nil, 0)
-	j.Data = append(j.Data, lifecycle.Holder{
-		Name:            "retained_probe",
-		KeepOnRetention: true,
-		DeleteSession:   e.probe.DeleteSession,
-	})
+	j := e.core.Janitor(id, nil)
+	j.Data = append(j.Data,
+		lifecycle.Holder{
+			Name:          "ordinary_probe",
+			DeleteSession: e.ord.DeleteSession,
+		},
+		lifecycle.Holder{
+			Name:            "retained_probe",
+			KeepOnRetention: true,
+			DeleteSession:   e.probe.DeleteSession,
+		},
+	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	crashed := false

@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -17,16 +17,16 @@ func TestEnvelopeSelectionAfterSnapshot(t *testing.T) {
 		selected := session.SelectEnvelope(st, e)
 		registered := false
 		switch p := e.GetPayload().(type) {
-		case *v2.Event_ApprovalRequested, *v2.Event_SessionClosed, *v2.Event_OutputDelivered, *v2.Event_OutputBlocked:
+		case *v1.Event_ApprovalRequested, *v1.Event_SessionClosed, *v1.Event_OutputDelivered, *v1.Event_OutputBlocked:
 			registered = true
-		case *v2.Event_InteractionOpened:
+		case *v1.Event_InteractionOpened:
 			registered = p.InteractionOpened.GetVersion() != 0
-		case *v2.Event_ProposalAccepted:
+		case *v1.Event_ProposalAccepted:
 			k := p.ProposalAccepted.GetControlKind()
-			registered = k == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE || k == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
-		case *v2.Event_EffectEvidenceRecorded:
-			registered = p.EffectEvidenceRecorded.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED &&
-				p.EffectEvidenceRecorded.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
+			registered = k == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE || k == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
+		case *v1.Event_EffectEvidenceRecorded:
+			registered = p.EffectEvidenceRecorded.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED &&
+				p.EffectEvidenceRecorded.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
 		}
 		if (selected != nil) != registered {
 			t.Fatalf("unexpected selection for %T: %+v", e.GetPayload(), selected)
@@ -56,10 +56,10 @@ func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
 	}
 	for _, closed := range []bool{false, true} {
 		if closed {
-			if err := applyNext(st, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}}); err != nil {
+			if err := applyNext(st, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}}); err != nil {
 				t.Fatal(err)
 			}
-			if err := applyNext(st, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}}); err != nil {
+			if err := applyNext(st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -67,12 +67,12 @@ func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for outcome, want := range map[v2.OutcomeKnowledge]outbox.Kind{
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:           "",
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:           outbox.EffectUnknown,
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:         outbox.EffectReconciled,
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:  outbox.EffectReconciled,
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW: outbox.EffectReconciled,
+		for outcome, want := range map[v1.OutcomeKnowledge]outbox.Kind{
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:           "",
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:           outbox.EffectUnknown,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:         outbox.EffectReconciled,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:  outbox.EffectReconciled,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW: outbox.EffectReconciled,
 		} {
 			if closed {
 				want = outbox.EffectReconciledAfterClose
@@ -93,10 +93,10 @@ func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
 
 func TestOutputEnvelopeSelectionAfterSnapshot(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r1"}}}); err != nil {
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r1"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "r1", BizVersion: "v1", ExecEpoch: 1}}}); err != nil {
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "r1", BizVersion: "v1", ExecEpoch: 1}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyNext(st, sampleContractEvents()[2]); err != nil {
@@ -106,11 +106,11 @@ func TestOutputEnvelopeSelectionAfterSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range []*v2.Event{
-		{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+	for _, e := range []*v1.Event{
+		{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 			ExecId: "r1", ProposalId: "p1", EffectId: "effect", ParamsJson: []byte(`{"text":"ok"}`),
 		}}},
-		{Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+		{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", EffectId: "effect", Reason: "moderation_blocked",
 		}}},
 	} {

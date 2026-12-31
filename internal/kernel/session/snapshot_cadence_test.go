@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 同一批启动的会话不应在同一轮全部重写快照。更换进程不改变各自的首次写入位置，
@@ -17,7 +17,7 @@ func TestSnapshotCadence(t *testing.T) {
 		t.Helper()
 		snaps := NewMemSnapshots()
 		store := Store{Snapshots: snaps, SnapshotEvery: every}
-		st := &State{SessionID: sid, Created: &v2.SessionCreated{}}
+		st := &State{SessionID: sid, Created: &v1.SessionCreated{}}
 		for st.Seq = 1; st.Seq <= 200; st.Seq++ {
 			if err := store.SnapshotIfDue(ctx, st, 0); err != nil {
 				t.Fatal(err)
@@ -41,7 +41,7 @@ func TestSnapshotCadence(t *testing.T) {
 		}
 		snaps := NewMemSnapshots()
 		store := Store{Snapshots: snaps}
-		st := &State{SessionID: sid, Created: &v2.SessionCreated{}, Seq: seq + 199}
+		st := &State{SessionID: sid, Created: &v1.SessionCreated{}, Seq: seq + 199}
 		if err := store.SnapshotIfDue(ctx, st, seq); err != nil || snaps.Has(sid) {
 			t.Fatalf("premature snapshot: %v", err)
 		}

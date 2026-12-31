@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/eventlogtest"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
@@ -51,7 +51,7 @@ func TestAdmissionAtCapacityWhileWriterHoldsLock(t *testing.T) {
 				return workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}, Admission: a}
 			}
 			const first, other = "ses_v1_000_000_first", "ses_v1_000_000_second"
-			if _, err := w.AppendAndEnqueue(ctx, lifecycle.SessionOnly(first), 0, wake(1), nil, &v2.Event{}); err != nil {
+			if _, err := w.AppendAndEnqueue(ctx, lifecycle.SessionOnly(first), 0, wake(1), nil, &v1.Event{}); err != nil {
 				t.Fatal(err)
 			}
 			guard, err := pool.Begin(ctx)
@@ -64,16 +64,16 @@ func TestAdmissionAtCapacityWhileWriterHoldsLock(t *testing.T) {
 			}
 			bounded, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()
-			if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly(other), 0, wake(1), nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
+			if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly(other), 0, wake(1), nil, &v1.Event{}); !errors.Is(err, workqueue.ErrFull) {
 				t.Fatalf("committed capacity exhausted: %v", err)
 			}
-			if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly(first), 0, wake(1), nil, &v2.Event{}); !errors.Is(err, eventlog.ErrConflict) {
+			if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly(first), 0, wake(1), nil, &v1.Event{}); !errors.Is(err, eventlog.ErrConflict) {
 				t.Fatalf("retry at capacity: %v", err)
 			}
 			// 尚有名额时不能绕过持锁事务，也不能把锁等待超时改报为满额。
 			wait, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer stop()
-			if _, err := w.AppendAndEnqueue(wait, lifecycle.SessionOnly(other), 0, wake(2), nil, &v2.Event{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, workqueue.ErrFull) {
+			if _, err := w.AppendAndEnqueue(wait, lifecycle.SessionOnly(other), 0, wake(2), nil, &v1.Event{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, workqueue.ErrFull) {
 				t.Fatalf("pending writer with room: %v", err)
 			}
 			if found, err := q.Contains(ctx, other); err != nil || found {
@@ -96,7 +96,7 @@ func TestAdmissionTransaction(t *testing.T) {
 	wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}, Admission: workqueue.Admission{MaxReady: 1, MaxActivePerUser: 1, UserTag: workqueue.UserTag{1}}}
 	const sid = "ses_v1_000_000_pending"
 	appendIn := func(ctx context.Context) error {
-		_, err := w.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, wake, nil, &v2.Event{})
+		_, err := w.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, wake, nil, &v1.Event{})
 		return err
 	}
 	for _, isolation := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
@@ -135,7 +135,7 @@ func TestAdmissionTransaction(t *testing.T) {
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	wake.MaxReady = 2
-	if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly("ses_v1_000_000_other"), 0, wake, nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
+	if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly("ses_v1_000_000_other"), 0, wake, nil, &v1.Event{}); !errors.Is(err, workqueue.ErrFull) {
 		t.Fatalf("full user blocked on business line: %v", err)
 	}
 }

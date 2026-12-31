@@ -7,11 +7,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -37,12 +36,12 @@ func (s *Service) RecordEffectEvidence(ctx context.Context, ev effect.Evidence) 
 	return s.recordEffectEvidenceWithEvents(ctx, ev, nil)
 }
 
-func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.Evidence, preEvents []*v2.Event) error {
+func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.Evidence, preEvents []*v1.Event) error {
 	_, _, err := s.recordEffectEvidenceWithState(ctx, nil, ev, preEvents)
 	return err
 }
 
-func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *session.State, ev effect.Evidence, preEvents []*v2.Event) (_ *session.State, _ []*v2.Event, err error) {
+func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *session.State, ev effect.Evidence, preEvents []*v1.Event) (_ *session.State, _ []*v1.Event, err error) {
 	defer func() {
 		// 对账器按效果错误判断已经清理的认领，同时保留服务调用方原有的错误分类。
 		switch {
@@ -56,10 +55,8 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 		return nil, nil, err
 	}
 	span := s.Tracer.Start(tracing.EffectReconcile, tracing.Session(ev.SessionID), tracing.EffectID(ev.EffectID))
-	defer func() { span.End(model.TraceOutcome(err)) }()
-	var budget effectSettlement
+	defer func() { span.End(tracing.OutcomeFromError(err)) }()
 	updatedSt, committed, err := s.updateExecutionWithState(ctx, ev.SessionID, knownSt, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		budget = effectSettlement{}
 		prior := st.EffectStates.Get(ev.EffectID)
 		if !prior.Dispatched {
 			return session.Decision{}, effect.ErrTransition
@@ -71,7 +68,7 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 			if err != nil {
 				return session.Decision{}, err
 			}
-			if binding.Kind == v2.EffectKind_EFFECT_KIND_INTERACTION {
+			if binding.Kind == v1.EffectKind_EFFECT_KIND_INTERACTION {
 				return session.Decision{}, effect.ErrTransition
 			}
 		}
@@ -81,9 +78,6 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 		}
 		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
-		if err := budget.capture(st, row); err != nil {
-			return session.Decision{}, err
-		}
 		if !inserted {
 			return session.Decision{}, nil
 		}
@@ -92,7 +86,7 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 			return session.Decision{}, err
 		}
 		outcome, cancel := effectKnowledge(row.OutcomeKnowledge), effectCancellation(row.CancelDisposition)
-		if outcome == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED || cancel == v2.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
+		if outcome == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED || cancel == v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
 			return session.Decision{}, effect.ErrInvalid
 		}
 		env := executionEnvelope(st, exec)
@@ -107,7 +101,7 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 			}
 			tc := policy.TaintContext{Labels: labels}
 			if ev.Untrusted {
-				tc.Provenance = v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
+				tc.Provenance = v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
 			}
 			tainted := session.TaintEnvelope(st, tc)
 			if env == nil {
@@ -121,53 +115,53 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 		if row.DispatchEpoch < 0 {
 			return session.Decision{}, effect.ErrInvalid
 		}
-		event := &v2.Event{
+		event := &v1.Event{
 			Envelope: env,
-			Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+			Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 				EffectId: ev.EffectID, FactId: factID, ReceiverReceiptId: ev.ReceiverReceiptID,
 				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: outcome, CancelDisposition: cancel,
 				EvidenceRef: ev.EvidenceRef, EvidenceSha256: ev.EvidenceSHA256, EvidenceMediaType: ev.EvidenceMediaType,
 			}},
 		}
-		events := make([]*v2.Event, 0, len(preEvents)+1)
+		events := make([]*v1.Event, 0, len(preEvents)+1)
 		events = append(events, preEvents...)
 		events = append(events, event)
 		wake := !ev.AfterClose && (prior.OutcomeKnowledge != outcome || prior.CancelDisposition != cancel)
 		return session.Decision{Events: events, Wake: wake}, nil
 	})
 
-	return updatedSt, committed, s.settleEvidence(ctx, &budget, &ev, err)
+	return updatedSt, committed, err
 }
 
-func effectKnowledge(outcome effect.OutcomeKnowledge) v2.OutcomeKnowledge {
+func effectKnowledge(outcome effect.OutcomeKnowledge) v1.OutcomeKnowledge {
 	switch outcome {
 	case effect.Pending:
-		return v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
+		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
 	case effect.Succeeded:
-		return v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
+		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
 	case effect.FailedConfirmed:
-		return v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
 	case effect.Unknown:
-		return v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
+		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
 	case effect.ConflictedReview:
-		return v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW
+		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW
 	default:
-		return v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED
+		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED
 	}
 }
 
-func effectCancellation(cancel effect.CancelDisposition) v2.CancelDisposition {
+func effectCancellation(cancel effect.CancelDisposition) v1.CancelDisposition {
 	switch cancel {
 	case effect.CancelNone:
-		return v2.CancelDisposition_CANCEL_DISPOSITION_NONE
+		return v1.CancelDisposition_CANCEL_DISPOSITION_NONE
 	case effect.CancelRequested:
-		return v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
+		return v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
 	case effect.CancelledBeforeDispatch:
-		return v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH
+		return v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH
 	case effect.CancellationAcknowledged:
-		return v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED
+		return v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED
 	default:
-		return v2.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED
+		return v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED
 	}
 }
 
@@ -191,7 +185,7 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 			return session.Decision{}, nil
 		}
 		track := st.EffectStates.Get(row.EffectID)
-		if !track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+		if !track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
 			return session.Decision{}, nil
 		}
 		factID, err := executionID("fact", st.SessionID, row.EffectID, "unknown")
@@ -199,21 +193,21 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 			return session.Decision{}, err
 		}
 		cancel := effectCancellation(updated.CancelDisposition)
-		if cancel == v2.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
-			cancel = v2.CancelDisposition_CANCEL_DISPOSITION_NONE
+		if cancel == v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
+			cancel = v1.CancelDisposition_CANCEL_DISPOSITION_NONE
 		}
 		if updated.DispatchEpoch < 0 {
 			return session.Decision{}, effect.ErrInvalid
 		}
 		return session.Decision{
-			Events: []*v2.Event{{
+			Events: []*v1.Event{{
 				Envelope: executionEnvelope(st, st.Executions.Get(updated.ExecID)),
-				Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId:          row.EffectID,
 					FactId:            factID,
 					ReceiverReceiptId: "reconcile:unknown",
 					DispatchEpoch:     uint64(updated.DispatchEpoch),
-					OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+					OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
 					CancelDisposition: cancel,
 				}},
 			}},
@@ -228,11 +222,6 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 			return effect.Effect{}, errors.Join(err, effect.ErrNotFound)
 		default:
 			return effect.Effect{}, err
-		}
-	}
-	if updated.OutcomeKnowledge == effect.Unknown {
-		if bErr := s.HoldUnknownEffectBudget(context.WithoutCancel(ctx), row.Key); bErr != nil {
-			return updated, bErr
 		}
 	}
 	return updated, nil

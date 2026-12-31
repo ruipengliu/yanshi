@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -22,7 +22,7 @@ type countingLog struct {
 	reads atomic.Int32
 }
 
-func (l *countingLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *countingLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	l.reads.Add(1)
 	return l.Log.Read(ctx, sid, after, limit)
 }
@@ -33,12 +33,12 @@ type slowSink struct {
 	gate chan struct{}
 }
 
-func (s slowSink) Event(e *v2.Event) error { <-s.gate; return s.chanSink.Event(e) }
+func (s slowSink) Event(e *v1.Event) error { <-s.gate; return s.chanSink.Event(e) }
 
 func appendN(t *testing.T, l *memlog.Log, from, n int) {
 	t.Helper()
 	for i := range n {
-		e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: fmt.Sprint(from + i)}}}
+		e := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: fmt.Sprint(from + i)}}}
 		if _, err := l.Append(context.Background(), lifecycle.SessionOnly("ses_v1_000_000_s1"), uint64(from+i-1), nil, e); err != nil {
 			t.Fatal(err)
 		}
@@ -78,10 +78,10 @@ func checkSharedReader(t *testing.T) {
 	defer wg.Wait()
 	defer cancel()
 	for i := range sinks {
-		sinks[i] = chanSink{events: make(chan *v2.Event, 1024)}
+		sinks[i] = chanSink{events: make(chan *v1.Event, 1024)}
 		wg.Go(func() { _ = src.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, sinks[i]) })
 	}
-	slow := slowSink{chanSink: chanSink{events: make(chan *v2.Event, 1024)}, gate: make(chan struct{})}
+	slow := slowSink{chanSink: chanSink{events: make(chan *v1.Event, 1024)}, gate: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(slow.gate) })
 	defer release()
 	wg.Go(func() { _ = src.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, slow) })
@@ -137,12 +137,12 @@ func TestHubIgnoresCursorBeyondHead(t *testing.T) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	defer cancel()
-	ahead := chanSink{events: make(chan *v2.Event, 16)}
+	ahead := chanSink{events: make(chan *v1.Event, 16)}
 	wg.Go(func() { _ = src.Stream(ctx, st, 1000, ahead) })
 	for hub.readers() == 0 {
 		time.Sleep(time.Millisecond)
 	}
-	normal := chanSink{events: make(chan *v2.Event, 16)}
+	normal := chanSink{events: make(chan *v1.Event, 16)}
 	wg.Go(func() { _ = src.Stream(ctx, st, 0, normal) })
 	receive(t, normal, 1, 3)
 	appendN(t, log, 4, 1)
@@ -171,7 +171,7 @@ func TestHubIndependentSessions(t *testing.T) {
 		f, stop := h.join("other", 0)
 		// 拿住映射锁期间读者也应能扇出。
 		h.mu.Lock()
-		_, err := log.Append(ctx, lifecycle.SessionOnly("other"), 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
+		_, err := log.Append(ctx, lifecycle.SessionOnly("other"), 0, nil, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}})
 		if err == nil {
 			select {
 			case batch := <-f.batches:
@@ -211,7 +211,7 @@ func TestHubConcurrentJoinLeave(t *testing.T) {
 		wg.Go(func() {
 			for seq := uint64(1); seq <= 50; seq++ {
 				f, leave := h.join(id, seq-1)
-				e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{}}}
+				e := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{}}}
 				if _, err := log.Append(ctx, lifecycle.SessionOnly(id), seq-1, nil, e); err != nil {
 					t.Error(err)
 					leave()

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -35,7 +35,7 @@ func TestCreationReplayAndWithdrawal(t *testing.T) {
 				sid := fmt.Sprintf("ses_v1_000_000_replay%d", i)
 				appendOne := func(seq uint64) {
 					t.Helper()
-					if _, err := stores.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, &v2.Event{Id: fmt.Sprintf("e%d", seq)}); err != nil {
+					if _, err := stores.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, &v1.Event{Id: fmt.Sprintf("e%d", seq)}); err != nil {
 						t.Fatal(err)
 					}
 				}

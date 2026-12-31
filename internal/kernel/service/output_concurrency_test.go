@@ -9,21 +9,20 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
-type outputReview func()
+type outputReview func() bool
 
-func (f outputReview) Check(context.Context, moderation.Request) (moderation.Verdict, error) {
-	f()
-	return moderation.Verdict{}, nil
+func (f outputReview) Evaluate(context.Context, spipolicy.Request, spipolicy.Decision) (spipolicy.Decision, error) {
+	return spipolicy.Decision{Allow: f()}, nil
 }
 
 func TestOutputAuthorizationRace(t *testing.T) {
@@ -37,19 +36,19 @@ func TestOutputAuthorizationRace(t *testing.T) {
 		{name: "continuous input", want: service.ErrConflict, transactions: 2},
 		{name: "withdrawn during review", blocked: 1, transactions: 1},
 		{name: "withdrawn after new input", blocked: 1, transactions: 2},
-		{name: "ledger changed during review", want: service.ErrConflict},
+		{name: "ledger changed during review", want: service.ErrConflict, transactions: 1},
 		{name: "ledger changed before commit", want: service.ErrConflict, transactions: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s, sid, _ := executionService(t)
 			denied := false
-			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+			s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 				if denied {
 					return service.EffectPolicy{}, policy.ErrDenied
 				}
 				return service.EffectPolicy{AdapterID: effect.OutputAdapterID, AllowWithoutApproval: true, LocalDestination: true,
-					Capability:     &v2.AdapterCapabilitySpec{CapabilityId: "output", CapabilityVersion: "1", CanonicalizerVersion: "jcs"},
+					Capability:     &v1.AdapterCapabilitySpec{CapabilityId: "output", CapabilityVersion: "1", CanonicalizerVersion: "jcs"},
 					ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil
 			}
 			params := []byte(`{"text":"ok"}`)
@@ -67,10 +66,10 @@ func TestOutputAuthorizationRace(t *testing.T) {
 			hash, err := jcs.ParamsSHA256(params)
 			requireInteractionError(t, err, nil)
 			p := baseProposal()
-			p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
-			p.Intents = []*v2.EffectIntent{{
-				IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply", ParamsJson: params, ArtifactRefs: refs,
-				SafetyProjection: &v2.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok"}, ArtifactRefs: refs},
+			p.Control.Kind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+			p.Intents = []*v1.EffectIntent{{
+				IntentId: "out", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply", ParamsJson: params, ArtifactRefs: refs,
+				SafetyProjection: &v1.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok"}, ArtifactRefs: refs},
 			}}
 			resp, err := s.SubmitProposal(ctx, sid, p, nil)
 			requireInteractionError(t, err, nil)
@@ -81,15 +80,24 @@ func TestOutputAuthorizationRace(t *testing.T) {
 				_, err := s.Effects.BumpAuthorizationEpoch(ctx, key)
 				requireInteractionError(t, err, nil)
 			}
-			s.Moderator = outputReview(func() {
-				reviews++
-				switch tc.name {
-				case "withdrawn during review":
-					denied = true
-				case "ledger changed during review":
-					changeLedger()
-				}
-			})
+			var artCheck policy.ArtifactCheck
+			if s.Artifacts != nil {
+				artCheck = s.Artifacts.Stat
+			}
+			s.Policy = &policy.Evaluator{
+				ArtifactBlocked: artCheck,
+				External: outputReview(func() bool {
+					reviews++
+					switch tc.name {
+					case "withdrawn during review":
+						denied = true
+						return false
+					case "ledger changed during review":
+						changeLedger()
+					}
+					return true
+				}),
+			}
 			// 在事务开始前精确插入并发写，避免用睡眠碰运气。
 			run := s.ExecutionTransaction
 			s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
@@ -102,7 +110,7 @@ func TestOutputAuthorizationRace(t *testing.T) {
 						st, err := s.Load(ctx, scope.SessionID)
 						requireInteractionError(t, err, nil)
 						id := "new" + strconv.Itoa(transactions)
-						err = s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{InputId: id, ExecId: id}}})
+						err = s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{InputId: id, ExecId: id}}})
 						requireInteractionError(t, err, nil)
 						denied = tc.name == "withdrawn after new input"
 					}
@@ -110,7 +118,7 @@ func TestOutputAuthorizationRace(t *testing.T) {
 				return run(ctx, scope, fn)
 			}
 			err = s.DeliverOutputEffect(ctx, sid, key.EffectID)
-			if !errors.Is(err, tc.want) || reviews != 1 || transactions != tc.transactions {
+			if !errors.Is(err, tc.want) || reviews < 1 || transactions != tc.transactions {
 				t.Fatalf("err=%v reviews=%d transactions=%d", err, reviews, transactions)
 			}
 			events, err := s.Store.Log.Read(ctx, sid, 0, 0)

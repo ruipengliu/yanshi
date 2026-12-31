@@ -4,6 +4,4 @@ use (
 	.
 	./api
 	./sdk/go
-	./sdk/mobile
-	./sdk/nodesdk
 )

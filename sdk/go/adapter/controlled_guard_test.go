@@ -18,19 +18,19 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
-type checkFunc func(*v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error)
+type checkFunc func(*v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error)
 
-func (f checkFunc) CheckExecution(_ context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+func (f checkFunc) CheckExecution(_ context.Context, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
 	return f(req)
 }
 
 type controlledFixture struct {
 	now            time.Time
-	d              *v2.ControlledDispatch
+	d              *v1.ControlledDispatch
 	expected       adapter.ControlledExpectation
 	guard          adapter.ProofGuard
 	keys           adapter.JWKS
@@ -83,26 +83,26 @@ func newControlled(t *testing.T, prepared, approved bool) *controlledFixture {
 		t.Fatal(err)
 	}
 	f.expected = adapter.ControlledExpectation{Domain: "prod", Audience: "svc", AdapterID: "adapter", ReceiverID: "node", ExpectedOperation: "send", ExpectedRecipient: "target",
-		PolicyVersion: "p", AllowedBusinessLines: []string{"line"}, Spec: &v2.AdapterCapabilitySpec{CapabilityId: "mail", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
-			RequiresPrepare: prepared, IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY}}
-	r := &v2.DispatchRequest{EffectId: "effect", DispatchEpoch: 2, CapabilityId: "mail", CapabilityVersion: "1", Deadline: timestamppb.New(f.now.Add(45*time.Second + 7))}
-	c := &v2.BoundCommand{SessionId: "session", ExecId: "exec", BusinessLine: "line", EndUser: "user", AdapterId: "adapter", ReceiverId: "node", Recipient: "target",
+		PolicyVersion: "p", AllowedBusinessLines: []string{"line"}, Spec: &v1.AdapterCapabilitySpec{CapabilityId: "mail", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
+			RequiresPrepare: prepared, IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY}}
+	r := &v1.DispatchRequest{EffectId: "effect", DispatchEpoch: 2, CapabilityId: "mail", CapabilityVersion: "1", Deadline: timestamppb.New(f.now.Add(45*time.Second + 7))}
+	c := &v1.BoundCommand{SessionId: "session", ExecId: "exec", BusinessLine: "line", EndUser: "user", AdapterId: "adapter", ReceiverId: "node", Recipient: "target",
 		Resource: "resource", Operation: "send", CanonicalizerVersion: "jcs", PolicyVersion: "p"}
-	a := &v2.Authorization{RevocationEpoch: 3}
-	f.d = &v2.ControlledDispatch{ProtocolVersion: 1, Request: r, Command: c, Authorization: a}
+	a := &v1.Authorization{RevocationEpoch: 3}
+	f.d = &v1.ControlledDispatch{ProtocolVersion: 1, Request: r, Command: c, Authorization: a}
 	raw := []byte(`{"x":1}`)
 	payload, err := jcs.ParamsSHA256(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	projection := &v2.SafetyProjection{Recipient: c.Recipient, PayloadSha256: payload}
+	projection := &v1.SafetyProjection{Recipient: c.Recipient, PayloadSha256: payload}
 	cmd := adapter.CommandInput{SessionID: c.SessionId, EffectID: r.EffectId, CapabilityID: r.CapabilityId, Recipient: c.Recipient, RequiresPrepare: prepared}
 	if prepared {
-		cmd.Prepared = &v2.PrepareResponse{ImmutableCommand: raw, DisplayManifestJcs: raw, ResourceVersion: "r1", SafetyProjection: projection}
-		c.Payload = &v2.BoundCommand_Prepared{Prepared: cmd.Prepared}
+		cmd.Prepared = &v1.PrepareResponse{ImmutableCommand: raw, DisplayManifestJcs: raw, ResourceVersion: "r1", SafetyProjection: projection}
+		c.Payload = &v1.BoundCommand_Prepared{Prepared: cmd.Prepared}
 	} else {
 		cmd.ParamsJSON, cmd.Projection = raw, projection
-		c.Payload = &v2.BoundCommand_Json{Json: &v2.JsonCommand{ParamsJson: raw, SafetyProjection: projection}}
+		c.Payload = &v1.BoundCommand_Json{Json: &v1.JsonCommand{ParamsJson: raw, SafetyProjection: projection}}
 	}
 	digests, err := adapter.ComputeDigestBinding(cmd)
 	if err != nil {
@@ -115,9 +115,9 @@ func newControlled(t *testing.T, prepared, approved bool) *controlledFixture {
 		f.approval = adapter.ApprovalProofBinding{Audience: "svc", EffectID: r.EffectId, CapabilityVersion: r.CapabilityVersion, Resource: c.Resource,
 			ParamsSHA256: r.ParamsSha256, ProjectionSHA256: c.ProjectionSha256, Approver: "alice", RevocationEpoch: 3}
 		proof := signTestProof(t, gateway, "gateway", "prod", f.approval, jti, f.now, f.now.Add(35*time.Second))
-		a.Approval = &v2.Authorization_Approved{Approved: &v2.ApprovedExecution{ApprovalProof: proof, Approver: "alice"}}
+		a.Approval = &v1.Authorization_Approved{Approved: &v1.ApprovedExecution{ApprovalProof: proof, Approver: "alice"}}
 	} else {
-		a.Approval = &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}
+		a.Approval = &v1.Authorization_Exempt{Exempt: &v1.ExemptExecution{}}
 	}
 	labels, err := adapter.ComputeDataLabelsSHA256(nil)
 	if err != nil {
@@ -135,7 +135,7 @@ func newControlled(t *testing.T, prepared, approved bool) *controlledFixture {
 		"protocol_version": 1, "dispatch_epoch": 2, "session_seq": 0, "revocation_epoch": 3, "deadline_seconds": r.Deadline.Seconds, "deadline_nanos": 7, "approval_required": approved}
 	f.issue(t, 1)
 	f.guard = adapter.ProofGuard{Now: func() time.Time { return f.now }, Verifier: static, Deduper: &adapter.MemDeduper{},
-		Checker: checkFunc(func(req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+		Checker: checkFunc(func(req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
 			f.checks++
 			id := f.expected.RequestID
 			if id == "" {
@@ -144,7 +144,7 @@ func newControlled(t *testing.T, prepared, approved bool) *controlledFixture {
 			if req.RequestId != id || req.ExecutionProof != a.ExecutionProof || req.DeliveryNo != r.DeliveryNo || req.DispatchEpoch != 2 || req.SessionId != "session" || req.EffectId != "effect" {
 				t.Fatal("wrong online request")
 			}
-			return &v2.ExecutionCheckResponse{RequestId: id, Authorized: true, RevocationEpoch: 3, ValidUntil: timestamppb.New(f.now.Add(time.Minute))}, nil
+			return &v1.ExecutionCheckResponse{RequestId: id, Authorized: true, RevocationEpoch: 3, ValidUntil: timestamppb.New(f.now.Add(time.Minute))}, nil
 		})}
 	return f
 }
@@ -180,7 +180,7 @@ func TestControlledDispatch(t *testing.T) {
 		})
 	}
 	f := newControlled(t, false, true)
-	f.expected.Spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE
+	f.expected.Spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE
 	if _, err := f.authorize(t); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestControlledOnlineRejectionDoesNotClaim(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newControlled(t, false, true)
 			good := f.guard.Checker
-			f.guard.Checker = checkFunc(func(req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+			f.guard.Checker = checkFunc(func(req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
 				resp, _ := good.CheckExecution(t.Context(), req)
 				switch name {
 				case "nil":

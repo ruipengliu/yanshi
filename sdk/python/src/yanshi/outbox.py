@@ -250,7 +250,7 @@ class OutboxClient:
         operation: str,
         params: list[tuple[str, str]],
     ) -> dict[str, Any]:
-        path = f"{self._base_url}/v2/outbox/partitions"
+        path = f"{self._base_url}/v1/outbox/partitions"
         if operation:
             if not _HANDLE_RE.fullmatch(handle):
                 raise ValueError("invalid partition handle")

@@ -130,7 +130,7 @@ class ExecutionChecker(Protocol):
 
 
 class HTTPExecutionChecker:
-    """HTTP client calling Yanshi's POST /v2/internal/effects/check-execution endpoint."""
+    """HTTP client calling Yanshi's POST /v1/internal/effects/check-execution endpoint."""
 
     def __init__(self, url: str, token: str, timeout: float = 5.0) -> None:
         self._url = url

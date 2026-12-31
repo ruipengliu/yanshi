@@ -11,29 +11,35 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
-func TestServiceValidateCoreDependenciesAndDomainViews(t *testing.T) {
+func TestServiceDeepModulesAndFailClosedConstructors(t *testing.T) {
 	var nilSvc *service.Service
 	if err := nilSvc.ValidateCoreDependencies(); !errors.Is(err, service.ErrExecutionConfiguration) {
 		t.Fatalf("expected ErrExecutionConfiguration for nil service, got %v", err)
 	}
+	if _, err := nilSvc.Engine(); !errors.Is(err, service.ErrExecutionConfiguration) {
+		t.Fatalf("expected Engine() fail-closed on nil service, got %v", err)
+	}
 
 	empty := &service.Service{}
-	if err := empty.ValidateCoreDependencies(); !errors.Is(err, service.ErrExecutionConfiguration) {
-		t.Fatalf("expected ErrExecutionConfiguration for empty service, got %v", err)
+	if _, err := empty.EffectGovernor(); !errors.Is(err, service.ErrExecutionConfiguration) {
+		t.Fatalf("expected EffectGovernor() fail-closed on empty service, got %v", err)
+	}
+	if _, err := empty.Lifecycle(); !errors.Is(err, service.ErrExecutionConfiguration) {
+		t.Fatalf("expected Lifecycle() fail-closed on empty service, got %v", err)
 	}
 
 	// Store with Log but missing Waking must still fail closed.
 	logOnly := &service.Service{
 		Store: &session.Store{Log: memlog.New()},
 	}
-	if err := logOnly.ValidateCoreDependencies(); !errors.Is(err, service.ErrExecutionConfiguration) {
+	if _, err := logOnly.Engine(); !errors.Is(err, service.ErrExecutionConfiguration) {
 		t.Fatalf("expected ErrExecutionConfiguration when Store.Waking is nil, got %v", err)
 	}
 	if caps := logOnly.Capabilities(); caps.CoreSessionLog {
 		t.Fatal("expected CoreSessionLog=false when Store.Waking is nil")
 	}
 
-	// Full memory wiring satisfies core dependencies and populates domain views honestly.
+	// Full memory wiring satisfies all three deep module constructors.
 	k := wiring.New(wiring.Memory(clock.Real{}), wiring.Options{Clock: clock.Real{}})
 	if err := k.Service.ValidateCoreDependencies(); err != nil {
 		t.Fatalf("ValidateCoreDependencies on full kernel: %v", err)
@@ -42,13 +48,13 @@ func TestServiceValidateCoreDependenciesAndDomainViews(t *testing.T) {
 	if !caps.CoreSessionLog || !caps.InputDedupIndex || !caps.Interactions || !caps.Effects || !caps.DeletionLifecycle {
 		t.Fatalf("unexpected core capabilities on full kernel: %+v", caps)
 	}
-	if k.Service.SessionExec().Store != k.Store {
-		t.Fatal("expected SessionExec().Store to match k.Store")
+	if _, err := k.Service.Engine(); err != nil {
+		t.Fatalf("Engine() failed on full kernel: %v", err)
 	}
-	if k.Service.EffectGovernance().Effects == nil {
-		t.Fatal("expected EffectGovernance().Effects to be populated")
+	if _, err := k.Service.EffectGovernor(); err != nil {
+		t.Fatalf("EffectGovernor() failed on full kernel: %v", err)
 	}
-	if k.Service.Compliance().Deletions == nil {
-		t.Fatal("expected Compliance().Deletions to be populated")
+	if _, err := k.Service.Lifecycle(); err != nil {
+		t.Fatalf("Lifecycle() failed on full kernel: %v", err)
 	}
 }

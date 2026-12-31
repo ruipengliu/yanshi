@@ -1,4 +1,4 @@
-// Package conformance 对任意实现了 yanshi.v2 /negotiate 与 /decide 的远端 Decider 运行协议一致性套件。
+// Package conformance 对任意实现了 yanshi.v1 /negotiate 与 /decide 的远端 Decider 运行协议一致性套件。
 package conformance
 
 import (
@@ -23,10 +23,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
-	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
 const (
@@ -115,19 +112,16 @@ func newHarness(opts Options) (*harness, error) {
 		return nil, err
 	}
 	targets, err := target.NewRegistry(&target.Target{
-		BusinessLine:  conformanceBusinessLine,
-		ID:            conformanceTargetID,
-		Version:       "1",
-		Default:       true,
-		Decider:       target.DeciderEndpoint{URL: url, Timeout: opts.Timeout, GuaranteeTier: orchestrator.TierL0Mediated},
-		AllowedModels: []string{"echo/any"},
-		Capabilities:  []string{"clock_now"},
+		BusinessLine: conformanceBusinessLine,
+		ID:           conformanceTargetID,
+		Version:      "1",
+		Default:      true,
+		Decider:      target.DeciderEndpoint{URL: url, Timeout: opts.Timeout, GuaranteeTier: decider.TierL0Mediated},
+		Capabilities: []string{"clock_now"},
 	})
 	if err != nil {
 		return nil, err
 	}
-	gw := model.NewGateway()
-	gw.Register("echo", echo.Provider{})
 	hc := &http.Client{Timeout: opts.Timeout}
 	k := wiring.New(wiring.Memory(clk), wiring.Options{
 		Clock:      clk,
@@ -137,7 +131,6 @@ func newHarness(opts Options) (*harness, error) {
 		Blobs:      artifact.NewMemBlobs(),
 		Local:      []capability.Capability{capability.ClockNow(clk)},
 		Security:   wiring.SecurityOptions{KernelKeys: keys, SessionKeySecret: []byte("yanshi-conformance-session-key")},
-		Models:     wiring.ModelOptions{Model: gw},
 		Limits:     wiring.LimitOptions{LeaseTTL: 15 * time.Second, DefaultTimeout: opts.Timeout},
 	})
 	rt := gateway.New(k, gateway.Options{})
@@ -162,7 +155,7 @@ func (h *harness) close() {
 	}
 }
 
-// Run 针对指定的 v2 Decider 根地址依次运行协议一致性用例。
+// Run 针对指定的 v1 Decider 根地址依次运行协议一致性用例。
 func Run(ctx context.Context, opts Options) (*Report, error) {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
@@ -183,7 +176,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		{"idempotent_decide_replay", h.testIdempotentDecideReplay},
 		{"multi_turn_followup", h.testMultiTurnFollowup},
 		{"exact_snapshot_continuity", h.testExactSnapshotContinuity},
-		{"step_token_model_gate", h.testStepTokenModelGate},
+		{"step_token_snapshot_gate", h.testStepTokenSnapshotGate},
 	}
 	report := &Report{Cases: make([]CaseResult, 0, len(cases))}
 	for _, tc := range cases {

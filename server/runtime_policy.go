@@ -17,26 +17,16 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/extensions/cli"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
-	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi"
 	spikms "github.com/ruipengliu/yanshi/spi/kms"
-	spinotify "github.com/ruipengliu/yanshi/spi/notify"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
-	spisandbox "github.com/ruipengliu/yanshi/spi/sandbox"
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 )
 
@@ -47,28 +37,10 @@ type authSpecConfig struct {
 }
 
 type queueAdmissionConfig struct {
-	MaxActivePerUser        *int   `yaml:"max_active_per_user"`
-	MaxReady                *int   `yaml:"max_ready"`
-	ClusterMaxActivePerUser *int   `yaml:"cluster_max_active_per_user"`
-	ClusterMaxReady         *int   `yaml:"cluster_max_ready"`
-	MaxWait                 string `yaml:"max_wait"`
-	ResumeWait              string `yaml:"resume_wait"`
-}
-
-type builtinModelConfig struct {
-	LoopModelConcurrency int      `yaml:"loop_model_concurrency"`
-	Timeout              string   `yaml:"timeout"`
-	Deadline             string   `yaml:"deadline"`
-	Retries              *int     `yaml:"retries"`
-	Concurrency          int      `yaml:"concurrency"`
-	MinBackground        *int     `yaml:"min_background"`
-	RPS                  float64  `yaml:"rps"`
-	BreakerThreshold     int      `yaml:"breaker_threshold"`
-	BreakerCooldown      string   `yaml:"breaker_cooldown"`
-	ASRModel             string   `yaml:"asr_model"`
-	TTSModel             string   `yaml:"tts_model"`
-	TTSVoice             string   `yaml:"tts_voice"`
-	ModelLimits          []string `yaml:"model_limits"`
+	MaxActivePerUser *int   `yaml:"max_active_per_user"`
+	MaxReady         *int   `yaml:"max_ready"`
+	MaxWait          string `yaml:"max_wait"`
+	ResumeWait       string `yaml:"resume_wait"`
 }
 
 func buildLogger(ctx context.Context, reg *Registry, out io.Writer, spec StrategySpec) (*slog.Logger, error) {
@@ -124,127 +96,28 @@ func buildAuthenticator(cfg *Config, lines []auth.BusinessLine, clk clock.Clock)
 	}
 }
 
-func buildModerator(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (moderation.Moderator, error) {
+func buildPolicyEvaluator(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (spipolicy.Evaluator, error) {
 	provider := strings.TrimSpace(spec.Provider)
-	if provider == "" {
-		provider = "none"
-	}
-	factory, ok := reg.ModerationFactory(provider)
-	if !ok {
-		if spec.Provider == "" {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("unknown strategies.moderation provider %q", spec.Provider)
-	}
-	var nowFn func() time.Time
-	if clk != nil {
-		nowFn = clk.Now
-	}
-	m, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
-		Production: prod,
-		Now:        nowFn,
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("strategies.moderation %q: %w", provider, err)
-	}
-	return adaptSPIModerator(m), nil
-}
-
-func buildDisclosureHooks(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) ([]policy.RiskHook, error) {
-	provider := strings.TrimSpace(spec.Provider)
-	if provider == "" {
+	if provider == "" || provider == "none" {
 		return nil, nil
 	}
-	factory, ok := reg.DisclosureFactory(provider)
+	factory, ok := reg.PolicyFactory(provider)
 	if !ok {
-		return nil, fmt.Errorf("unknown strategies.disclosure provider %q", spec.Provider)
+		return nil, fmt.Errorf("unknown strategies.policy provider %q", spec.Provider)
 	}
 	var nowFn func() time.Time
 	if clk != nil {
 		nowFn = clk.Now
 	}
-	hooks, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
+	ev, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
 		Production: prod,
 		Now:        nowFn,
 		Logger:     logger,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("strategies.disclosure %q: %w", provider, err)
+		return nil, fmt.Errorf("strategies.policy %q: %w", provider, err)
 	}
-	return adaptSPIDisclosureHooks(hooks), nil
-}
-
-func buildRelayPolicy(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (policy.RelayPolicy, error) {
-	provider := strings.TrimSpace(spec.Provider)
-	if provider == "" {
-		return nil, nil
-	}
-	factory, ok := reg.RelayFactory(provider)
-	if !ok {
-		return nil, fmt.Errorf("unknown strategies.relay provider %q", spec.Provider)
-	}
-	var nowFn func() time.Time
-	if clk != nil {
-		nowFn = clk.Now
-	}
-	rp, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
-		Production: prod,
-		Now:        nowFn,
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("strategies.relay %q: %w", provider, err)
-	}
-	return adaptSPIRelayPolicy(rp), nil
-}
-
-func buildNotifyPusher(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (notify.Pusher, error) {
-	provider := strings.TrimSpace(spec.Provider)
-	if provider == "" {
-		return nil, nil
-	}
-	factory, ok := reg.NotifyPusherFactory(provider)
-	if !ok {
-		return nil, fmt.Errorf("unknown strategies.notify.pusher provider %q", spec.Provider)
-	}
-	var nowFn func() time.Time
-	if clk != nil {
-		nowFn = clk.Now
-	}
-	p, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
-		Production: prod,
-		Now:        nowFn,
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("strategies.notify.pusher %q: %w", provider, err)
-	}
-	return adaptSPINotifyPusher(p), nil
-}
-
-func buildNotifyWaker(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (node.Waker, error) {
-	provider := strings.TrimSpace(spec.Provider)
-	if provider == "" {
-		return nil, nil
-	}
-	factory, ok := reg.NotifyWakerFactory(provider)
-	if !ok {
-		return nil, fmt.Errorf("unknown strategies.notify.waker provider %q", spec.Provider)
-	}
-	var nowFn func() time.Time
-	if clk != nil {
-		nowFn = clk.Now
-	}
-	w, err := factory(ctx, spec.Config.AsRawConfig(), spinotify.BuildOptions{
-		Production: prod,
-		Now:        nowFn,
-		Logger:     logger,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("strategies.notify.waker %q: %w", provider, err)
-	}
-	return adaptSPINotifyWaker(w, logger), nil
+	return ev, nil
 }
 
 func loadRoleKeysFromKMS(ctx context.Context, reg *Registry, spec StrategySpec, roles map[spi.Role]bool, prod spi.ProductionMode, clk clock.Clock) (*auth.KernelKeyring, error) {
@@ -324,89 +197,6 @@ func loadGatewaySecrets(ctx context.Context, reg *Registry, cfg *Config, roles m
 	return sessionKeySecret, outboxTokens, nil
 }
 
-func configureLineLimits(opts *wiring.Options, lines []auth.BusinessLine) {
-	opts.Limits.ManagedCallLimits = make(map[string]int64)
-	for _, line := range lines {
-		if line.ManagedCallLimit != nil {
-			opts.Limits.ManagedCallLimits[line.Name] = *line.ManagedCallLimit
-		}
-	}
-}
-
-type missingPrices struct {
-	models []string
-	quota  bool
-	noFile bool
-}
-
-func (e *missingPrices) Error() string {
-	source := "sources.pricing"
-	if e.noFile {
-		source = "no sources.pricing configured"
-	}
-	if e.quota {
-		return fmt.Sprintf("quotas are configured but %s has no price for %d models", source, len(e.models))
-	}
-	return fmt.Sprintf("%s has no price for %d custom provider models", source, len(e.models))
-}
-
-func loadPricingFromBytes(raw []byte, hasSource bool, lines []auth.BusinessLine, targets *target.MemRegistry, logger *slog.Logger, providers cli.Providers) (*usage.PriceList, map[string]usage.Limits, error) {
-	var prices *usage.PriceList
-	if hasSource && len(raw) > 0 {
-		var err error
-		prices, err = usage.ParsePriceList(raw)
-		if err != nil {
-			return nil, nil, errors.New("cannot load sources.pricing, check price definitions")
-		}
-	}
-	if prices != nil {
-		prices.CustomModelBase = providers.CustomModelBase
-	}
-	limits := extractQuotaLimits(lines)
-	var missing []string
-	checkPrice := func(ref string) {
-		if ref != "" && !prices.Has(ref) && !slices.Contains(missing, ref) {
-			missing = append(missing, ref)
-		}
-	}
-	for _, t := range targets.ListAll("") {
-		for _, m := range t.AllowedModels {
-			checkPrice(m)
-		}
-		for _, m := range t.AllowedRealtimeModels {
-			checkPrice(m)
-		}
-	}
-	if len(missing) > 0 {
-		if len(limits) > 0 {
-			return nil, nil, &missingPrices{models: missing, quota: true, noFile: !hasSource}
-		}
-		var custom []string
-		for _, ref := range missing {
-			if providers.HasCustomModel(ref) {
-				custom = append(custom, ref)
-			}
-		}
-		if len(custom) > 0 {
-			return nil, nil, &missingPrices{models: custom, noFile: !hasSource}
-		}
-		if logger != nil {
-			logger.Warn("models without price: usage is recorded at zero cost", "model_count", len(missing))
-		}
-	}
-	return prices, limits, nil
-}
-
-func extractQuotaLimits(lines []auth.BusinessLine) map[string]usage.Limits {
-	limits := map[string]usage.Limits{}
-	for _, bl := range lines {
-		if bl.Quota.Enabled() {
-			limits[bl.Name] = bl.Quota
-		}
-	}
-	return limits
-}
-
 func approvalSignerDomains(keys *auth.KernelKeyring) map[string]bool {
 	domains := make(map[string]bool)
 	if keys != nil {
@@ -419,42 +209,17 @@ func approvalSignerDomains(keys *auth.KernelKeyring) map[string]bool {
 	return domains
 }
 
-func validateTargetsAgainstKeys(cfg *Config, roles map[spi.Role]bool, targets *target.MemRegistry, kernelKeys *auth.KernelKeyring, logger *slog.Logger) error {
-	if cfg.IsProduction() {
-		approvals := approvalSignerDomains(kernelKeys)
-		for _, t := range targets.ListAll("") {
-			if roles[spi.RoleGateway] && !approvals[t.BusinessLine] {
-				return fmt.Errorf("production requires an approval signing key for business line %q", t.BusinessLine)
-			}
-			if workerHandlesLine(cfg, roles, t.BusinessLine) && (kernelKeys == nil || !kernelKeys.CanSignExecutionProof(t.BusinessLine)) {
-				return fmt.Errorf("production requires an execution signing key for business line %q", t.BusinessLine)
-			}
-		}
-	}
-	if cfg.Strategies.Auth.Provider != "none" {
-		if err := checkTargetStepKeys(targets, kernelKeys, roles, cfg.IsProduction(), logger); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func checkTargetStepKeys(targets *target.MemRegistry, keys *auth.KernelKeyring, roles map[spi.Role]bool, production bool, logger *slog.Logger) error {
-	if !roles[spi.RoleGateway] && !roles[spi.RoleWorker] {
+func validateTargetsAgainstKeys(cfg *Config, roles map[spi.Role]bool, targets *target.MemRegistry, kernelKeys *auth.KernelKeyring) error {
+	if !cfg.IsProduction() {
 		return nil
 	}
+	approvals := approvalSignerDomains(kernelKeys)
 	for _, t := range targets.ListAll("") {
-		if len(t.AllowedModels) == 0 {
-			continue
+		if roles[spi.RoleGateway] && !approvals[t.BusinessLine] {
+			return fmt.Errorf("production requires an approval signing key for business line %q", t.BusinessLine)
 		}
-		if keys == nil || !keys.CanSignStepToken(t.BusinessLine) {
-			if production {
-				return fmt.Errorf("production requires a step-token signing key for business line %q (target %q version %q)", t.BusinessLine, t.ID, t.Version)
-			}
-			if logger != nil {
-				logger.Warn("target allows kernel model calls but no step-token signing key is loaded for its business line",
-					"business_line", t.BusinessLine, "target", t.ID, "version", t.Version)
-			}
+		if workerHandlesLine(cfg, roles, t.BusinessLine) && (kernelKeys == nil || !kernelKeys.CanSignExecutionProof(t.BusinessLine)) {
+			return fmt.Errorf("production requires an execution signing key for business line %q", t.BusinessLine)
 		}
 	}
 	return nil
@@ -464,36 +229,10 @@ func workerHandlesLine(cfg *Config, roles map[spi.Role]bool, line string) bool {
 	return roles[spi.RoleWorker] && (len(cfg.Runtime.Workers.BusinessLines) == 0 || slices.Contains(cfg.Runtime.Workers.BusinessLines, line))
 }
 
-func buildSandboxProvider(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, blobs artifact.BlobStore, logger *slog.Logger) (sandbox.Provider, []any, error) {
-	provider := strings.TrimSpace(spec.Provider)
-	if provider == "" || provider == "none" {
-		return nil, nil, nil
-	}
-	factory, ok := reg.SandboxFactory(provider)
-	if !ok {
-		return nil, nil, fmt.Errorf("unknown strategies.sandbox provider %q", spec.Provider)
-	}
-	opts := spisandbox.BuildOptions{
-		Production: prod,
-		Logger:     logger,
-	}
-	if blobs != nil {
-		opts.Blobs = kernelBlobAsSPI{s: blobs}
-	}
-	p, err := factory(ctx, spec.Config.AsRawConfig(), opts)
-	if err != nil {
-		return nil, nil, fmt.Errorf("strategies.sandbox %q: %w", provider, err)
-	}
-	if p == nil {
-		return nil, nil, nil
-	}
-	return adaptSPISandboxProvider(p), []any{"provider", provider}, nil
-}
-
 // shouldStartDevDecider enables the built-in loopback echo Decider for
 // zero-config local runs when no user targets exist on disk.
 func shouldStartDevDecider(cfg *Config, roles map[spi.Role]bool, targets *target.MemRegistry, targetsFound bool) bool {
-	if cfg.IsProduction() || cfg.Profile != "local" || cfg.Strategies.Auth.Provider != "none" || cfg.Strategies.Storage.Provider != "memory" {
+	if cfg.IsProduction() || cfg.Profile != DefaultProfileName || cfg.Strategies.Auth.Provider != "none" || cfg.Strategies.Storage.Provider != "memory" {
 		return false
 	}
 	if !roles[spi.RoleGateway] && !roles[spi.RoleWorker] {
@@ -502,8 +241,8 @@ func shouldStartDevDecider(cfg *Config, roles map[spi.Role]bool, targets *target
 	return !targetsFound && (targets == nil || len(targets.ListAll("")) == 0)
 }
 
-// StartDevDecider starts the built-in loopback HTTP v2 echo Decider for local
-// zero-config development and benchmarking.
+// StartDevDecider starts the built-in loopback HTTP v1 echo Decider for local
+// zero-config development.
 func StartDevDecider() (*target.Target, func(), error) {
 	return startDevDecider()
 }
@@ -547,22 +286,22 @@ func handleDevDecide(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid decide request size", http.StatusBadRequest)
 		return
 	}
-	var req v2.DecideRequest
+	var req v1.DecideRequest
 	if err := protojson.Unmarshal(raw, &req); err != nil {
 		http.Error(w, "invalid decide request", http.StatusBadRequest)
 		return
 	}
-	if err := v2.ValidateDecide(&req); err != nil {
+	if err := v1.ValidateDecide(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
-	if err := v2.ValidateFactConstraints(&req, nil); err != nil {
+	if err := v1.ValidateFactConstraints(&req, nil); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	text, recipient, hasInput := extractLatestDevInput(req.GetNewFacts())
 	reply := ""
-	var intents []*v2.EffectIntent
+	var intents []*v1.EffectIntent
 	if hasInput {
 		if text == "" {
 			reply = "ready"
@@ -578,17 +317,17 @@ func handleDevDecide(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to build output intent", http.StatusInternalServerError)
 			return
 		}
-		intents = []*v2.EffectIntent{intent}
+		intents = []*v1.EffectIntent{intent}
 	}
-	prop := &v2.Proposal{
+	prop := &v1.Proposal{
 		ProposalId:       "dev-" + req.GetExecId() + "-" + strconv.FormatUint(req.GetStateRev(), 10),
 		ExecId:           req.GetExecId(),
 		ExecEpoch:        req.GetExecEpoch(),
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
-		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Intents:          intents,
-		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+		Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 	propBytes, err := protojson.Marshal(prop)
 	if err != nil {
@@ -622,7 +361,7 @@ func handleDevDecide(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(propBytes)
 }
 
-func extractLatestDevInput(facts []*v2.Event) (text, recipient string, ok bool) {
+func extractLatestDevInput(facts []*v1.Event) (text, recipient string, ok bool) {
 	recipient = "dev"
 	for _, ev := range facts {
 		in := ev.GetInputAccepted()
@@ -644,10 +383,9 @@ func extractLatestDevInput(facts []*v2.Event) (text, recipient string, ok bool) 
 	return text, recipient, ok
 }
 
-func buildDevOutputIntent(intentID, recipient, text string) (*v2.EffectIntent, error) {
+func buildDevOutputIntent(intentID, recipient, text string) (*v1.EffectIntent, error) {
 	params, err := json.Marshal(map[string]string{
-		"text":        text,
-		"speech_text": text,
+		"text": text,
 	})
 	if err != nil {
 		return nil, err
@@ -656,16 +394,15 @@ func buildDevOutputIntent(intentID, recipient, text string) (*v2.EffectIntent, e
 	if err != nil {
 		return nil, err
 	}
-	return &v2.EffectIntent{
+	return &v1.EffectIntent{
 		IntentId:          intentID,
-		Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+		Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 		CapabilityId:      "output",
 		CapabilityVersion: "v1",
 		Recipient:         recipient,
 		Resource:          "output://" + recipient + "/" + intentID,
 		ParamsJson:        params,
-		SpeechText:        text,
-		SafetyProjection: &v2.SafetyProjection{
+		SafetyProjection: &v1.SafetyProjection{
 			Recipient:     recipient,
 			PayloadSha256: sha,
 			Texts:         []string{text},

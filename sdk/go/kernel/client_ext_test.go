@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestClientExtendedControlPlane(t *testing.T) {
@@ -22,53 +22,43 @@ func TestClientExtendedControlPlane(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", ContentTypeJSON)
 		switch r.Method + " " + r.URL.Path {
-		case "GET /v2/sessions/s1":
+		case "GET /v1/sessions/s1":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"session_id": "s1", "seq": 3, "business_line": "acme", "end_user": "u1",
 				"target": map[string]string{"target_id": "bot", "version": "v1"},
 				"executions": []map[string]any{
 					{"exec_id": "e1", "status": "done", "state_rev": "2", "exec_epoch": "1", "active": false},
 				},
-				"time_zone": "UTC", "closed": false,
+				"closed": false,
 			})
-		case "GET /v2/sessions":
+		case "GET /v1/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"sessions":    []map[string]any{{"session_id": "s1", "end_user": "u1", "target_id": "bot", "created_at": now, "last_input_at": now}},
 				"next_cursor": "cur-2",
 			})
-		case "POST /v2/sessions/s1/close":
+		case "POST /v1/sessions/s1/close":
 			w.WriteHeader(http.StatusNoContent)
-		case "DELETE /v2/sessions/s1":
+		case "DELETE /v1/sessions/s1":
 			if r.URL.Query().Get("reason") != "erasure" {
 				t.Errorf("expected reason=erasure, got %q", r.URL.Query().Get("reason"))
 			}
 			w.WriteHeader(http.StatusAccepted)
-		case "GET /v2/sessions/s1/deletion":
+		case "GET /v1/sessions/s1/deletion":
 			_ = json.NewEncoder(w).Encode(map[string]any{"reason": "erasure", "requested_at": now, "completed_at": now})
-		case "GET /v2/sessions/s1/events":
-			evBytes, _ := protojson.Marshal(&v2.Event{Seq: 1, SessionId: "s1"})
+		case "GET /v1/sessions/s1/events":
+			evBytes, _ := protojson.Marshal(&v1.Event{Seq: 1, SessionId: "s1"})
 			_ = json.NewEncoder(w).Encode(map[string]any{"events": []json.RawMessage{evBytes}, "next_after": 1, "superseded_execs": []string{"e0"}})
-		case "POST /v2/sessions/s1/interactions/int1/responses":
+		case "POST /v1/sessions/s1/interactions/int1/responses":
 			_ = json.NewEncoder(w).Encode(map[string]any{"interaction_id": "int1", "response_id": "r1", "response_sha256": "abc"})
-		case "POST /v2/sessions/s1/effects/eff1/cancel":
+		case "POST /v1/sessions/s1/effects/eff1/cancel":
 			w.WriteHeader(http.StatusNoContent)
-		case "POST /v2/sessions/s1/schedules":
+		case "POST /v1/sessions/s1/schedules":
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"schedule_id": "sch1", "input": "ping", "time_zone": "UTC", "start": now, "next_due_local": "now", "by": "service"})
-		case "GET /v2/sessions/s1/schedules":
-			_ = json.NewEncoder(w).Encode(map[string]any{"schedules": []map[string]any{{"schedule_id": "sch1", "input": "ping", "time_zone": "UTC", "start": now, "next_due_local": "now", "by": "service"}}})
-		case "DELETE /v2/sessions/s1/schedules/sch1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"schedule_id": "sch1", "input": "ping", "due_at": now, "by": "service"})
+		case "GET /v1/sessions/s1/schedules":
+			_ = json.NewEncoder(w).Encode(map[string]any{"schedules": []map[string]any{{"schedule_id": "sch1", "input": "ping", "due_at": now, "by": "service"}}})
+		case "DELETE /v1/sessions/s1/schedules/sch1":
 			w.WriteHeader(http.StatusNoContent)
-		case "PUT /v2/end_users/u1/tier":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tier": "pro", "limit_micros": 1000})
-		case "DELETE /v2/end_users/u1/tier":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tier": "", "limit_micros": 100})
-		case "GET /v2/quota":
-			_ = json.NewEncoder(w).Encode(map[string]any{"periods": []map[string]any{{"scope": "end_user", "limit_micros": 100, "spent_micros": 10, "start": now, "resets_at": now, "exceeded": false, "business_line": "acme"}}})
-		case "GET /v2/usage":
-			_ = json.NewEncoder(w).Encode(map[string]any{"business_line": "acme", "from": now, "to": now, "group_by": "day", "unit": "micro_yuan", "rows": []map[string]any{{"key": "2026-12-28", "calls": 2, "cost_micros": 50}}})
-		case "POST /v2/revocations":
-			_ = json.NewEncoder(w).Encode(map[string]any{"business_line": "acme", "end_user": "u1", "kind": "acme.mem", "id": "m1", "min_valid_epoch": 3, "revoked_at": now, "updated_at": now})
 		default:
 			t.Errorf("unexpected route: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -108,7 +98,7 @@ func TestClientExtendedControlPlane(t *testing.T) {
 	if err := c.CancelEffect(ctx, "s1", "eff1"); err != nil {
 		t.Fatalf("CancelEffect: %v", err)
 	}
-	sch, err := c.CreateSchedule(ctx, "s1", CreateScheduleRequest{Input: "ping", At: "+1m"})
+	sch, err := c.CreateSchedule(ctx, "s1", CreateScheduleRequest{Input: "ping", DueAt: now})
 	if err != nil || sch.ScheduleID != "sch1" {
 		t.Fatalf("CreateSchedule: %+v err=%v", sch, err)
 	}
@@ -118,25 +108,5 @@ func TestClientExtendedControlPlane(t *testing.T) {
 	}
 	if err := c.CancelSchedule(ctx, "s1", "sch1"); err != nil {
 		t.Fatalf("CancelSchedule: %v", err)
-	}
-	tier, err := c.PutTier(ctx, "acme", "u1", "pro")
-	if err != nil || tier.Tier != "pro" || tier.LimitMicros != 1000 {
-		t.Fatalf("PutTier: %+v err=%v", tier, err)
-	}
-	cleared, err := c.DeleteTier(ctx, "acme", "u1")
-	if err != nil || cleared.LimitMicros != 100 {
-		t.Fatalf("DeleteTier: %+v err=%v", cleared, err)
-	}
-	periods, err := c.GetQuota(ctx, "acme", "u1")
-	if err != nil || len(periods) != 1 || periods[0].SpentMicros != 10 {
-		t.Fatalf("GetQuota: %+v err=%v", periods, err)
-	}
-	report, err := c.GetUsage(ctx, UsageQuery{BusinessLine: "acme", GroupBy: "day"})
-	if err != nil || len(report.Rows) != 1 || report.Rows[0].CostMicros != 50 {
-		t.Fatalf("GetUsage: %+v err=%v", report, err)
-	}
-	rev, err := c.RevokeSource(ctx, RevokeSourceRequest{BusinessLine: "acme", EndUser: "u1", Kind: "acme.mem", ID: "m1", MinValidEpoch: 3})
-	if err != nil || rev.MinValidEpoch != 3 {
-		t.Fatalf("RevokeSource: %+v err=%v", rev, err)
 	}
 }

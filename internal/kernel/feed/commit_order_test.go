@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -24,33 +24,33 @@ func TestQueuedDraftBeforeCommit(t *testing.T) {
 	end.End, end.Text, end.ChunkSeq = true, "", 2
 	next := text
 	next.Generation, next.AfterSeq, next.Text = 2, 2, "next"
-	msg := func() *v2.Event {
-		return &v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: run}}}
+	msg := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: run}}}
 	}
-	moderated := &v2.Event{Payload: &v2.Event_ContentModerated{ContentModerated: &v2.ContentModerated{ExecId: run, ExecEpoch: 1, Stage: "output"}}}
-	interrupted := &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: run}}}
+	blocked := &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{ExecId: run, ExecEpoch: 1, Reason: "policy_denied"}}}
+	interrupted := &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: run}}}
 	for _, tc := range []struct {
 		name   string
 		deltas []live.Delta
-		events []*v2.Event
+		events []*v1.Event
 		want   []string
 	}{
-		{"committed", []live.Delta{text, end}, []*v2.Event{msg()}, []string{"first", "end", "committed"}},
-		{"moderated", []live.Delta{text, end}, []*v2.Event{moderated, msg()}, []string{"committed"}},
-		{"moderated-legacy", []live.Delta{legacy}, []*v2.Event{moderated, msg()}, []string{"committed"}},
-		{"interrupted", []live.Delta{text, end}, []*v2.Event{interrupted, msg()}, []string{"committed"}},
-		{"late-first", []live.Delta{next, text, end}, []*v2.Event{msg(), msg()}, []string{"committed", "next", "committed"}},
-		{"missing-end", []live.Delta{text}, []*v2.Event{msg()}, []string{"first", "committed"}},
-		{"cancelled", []live.Delta{text.Cancel("interrupted"), text, end}, []*v2.Event{msg()}, []string{"cancelled", "committed"}},
-		{"next-turn", []live.Delta{text, end, next}, []*v2.Event{msg(), msg()}, []string{"first", "end", "committed", "next", "committed"}},
-		{"unrelated", []live.Delta{next}, []*v2.Event{msg(), msg()}, []string{"committed", "next", "committed"}},
+		{"committed", []live.Delta{text, end}, []*v1.Event{msg()}, []string{"first", "end", "committed"}},
+		{"blocked", []live.Delta{text, end}, []*v1.Event{blocked, msg()}, []string{"committed"}},
+		{"blocked-legacy", []live.Delta{legacy}, []*v1.Event{blocked, msg()}, []string{"committed"}},
+		{"interrupted", []live.Delta{text, end}, []*v1.Event{interrupted, msg()}, []string{"committed"}},
+		{"late-first", []live.Delta{next, text, end}, []*v1.Event{msg(), msg()}, []string{"committed", "next", "committed"}},
+		{"missing-end", []live.Delta{text}, []*v1.Event{msg()}, []string{"first", "committed"}},
+		{"cancelled", []live.Delta{text.Cancel("interrupted"), text, end}, []*v1.Event{msg()}, []string{"cancelled", "committed"}},
+		{"next-turn", []live.Delta{text, end, next}, []*v1.Event{msg(), msg()}, []string{"first", "end", "committed", "next", "committed"}},
+		{"unrelated", []live.Delta{next}, []*v1.Event{msg(), msg()}, []string{"committed", "next", "committed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			log := memlog.New()
-			events := append([]*v2.Event{{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: run, BizVersion: "v1", ExecEpoch: 1}}}}, tc.events...)
-			events = append(events, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
+			events := append([]*v1.Event{{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: run, BizVersion: "v1", ExecEpoch: 1}}}}, tc.events...)
+			events = append(events, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}})
 			if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, events...); err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +69,7 @@ func TestQueuedDraftBeforeCommit(t *testing.T) {
 					got = append(got, d.Text)
 				}
 				return nil
-			}, event: func(e *v2.Event) error {
+			}, event: func(e *v1.Event) error {
 				if e.GetOutputDelivered() != nil {
 					got = append(got, "committed")
 				}

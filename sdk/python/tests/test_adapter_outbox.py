@@ -301,7 +301,7 @@ def test_outbox_client_and_async_consumer() -> None:
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            if self.path.startswith("/v2/outbox/partitions?"):
+            if self.path.startswith("/v1/outbox/partitions?"):
                 body = {
                     "topologyVersion": "tv1",
                     "singlePartition": True,

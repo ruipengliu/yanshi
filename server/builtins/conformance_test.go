@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -54,21 +53,9 @@ func TestBuiltinPostgresStorageConformance(t *testing.T) {
 			notifier: notifier,
 		}
 		return storagetest.Harness{
-			Backend: &pgConformanceBackend{
-				postgresBackend: backend,
-				claims:          a2a.AsSPIClaimStore(&a2a.MemStore{}, nil),
-			},
+			Backend: backend,
 			Now:     clk.Now,
 			Advance: clk.Advance,
 		}
 	})
-}
-
-type pgConformanceBackend struct {
-	*postgresBackend
-	claims storage.ClaimStore
-}
-
-func (b *pgConformanceBackend) CoreStores() storage.CoreStores {
-	return wrapCoreStores(b.stores, b.clk, nil, b.claims)
 }

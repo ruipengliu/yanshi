@@ -5,19 +5,20 @@ import (
 	"errors"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
+
+var errOwnerUnavailable = errors.New("owner store unavailable")
 
 type unavailableOwner struct{ lifecycle.Deletions }
 
 func (unavailableOwner) GetEndUser(context.Context, string, string) (*lifecycle.EndUserTombstone, error) {
-	return nil, shard.ErrUnavailable
+	return nil, errOwnerUnavailable
 }
 
 // 已经发出的调用保留未知结果，归属核验失败不能把迟到的证据当成一次有效确认。
@@ -26,7 +27,7 @@ func TestEvidenceRechecksOwnerAtTransaction(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			ctx := t.Context()
 			s, sid, wake := executionService(t)
-			in, _ := submitInteractionEffect(t, s, sid, "user", v2.EffectKind_EFFECT_KIND_CAPABILITY, nil)
+			in, _ := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_CAPABILITY, nil)
 			key := effect.Key{SessionID: sid, EffectID: in.EffectID}
 			read := func() effect.Effect {
 				t.Helper()
@@ -83,7 +84,7 @@ func TestEvidenceRechecksOwnerAtTransaction(t *testing.T) {
 				if phase == "deleted" && (!errors.Is(err, session.ErrGone) || !errors.Is(err, effect.ErrDeleted)) {
 					t.Errorf("deleted owner: %v", err)
 				}
-				if phase == "offline" && !errors.Is(err, shard.ErrUnavailable) {
+				if phase == "offline" && !errors.Is(err, errOwnerUnavailable) {
 					t.Errorf("offline owner: %v", err)
 				}
 				if got := read(); got.OutcomeKnowledge != row.OutcomeKnowledge || wake.count != before {

@@ -14,16 +14,10 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/faults"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
-	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
-	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -40,11 +34,6 @@ type Reporter interface {
 	Reconcile(ctx context.Context, child *session.State) (bool, error)
 }
 
-// Notifier 处理提醒（由 notify.Notifier 实现）；不得阻塞 Step。
-type Notifier interface {
-	Notify(ctx context.Context, n notify.Notification)
-}
-
 // Config 定义纯 L0 Worker 的装配依赖与超时参数。
 type Config struct {
 	ID                     string
@@ -55,39 +44,27 @@ type Config struct {
 	ExecutionService       ExecutionService
 	ExecutionBackoff       time.Duration
 	Policy                 *policy.Evaluator
-	AcceptRelay            policy.RelayPolicy
 	CurrentCapabilityScope func(context.Context, *session.State) (policy.CapabilityScope, error)
-	RecoverCallTools       func(context.Context, *session.State) (bool, error)
 	Catalog                *capability.Catalog
 	Delegation             Reporter
 	Schedules              ScheduleFirer
-	ModelGateway           *modelgw.Gateway
 	Live                   live.Bus
-	LiveEndpoint           string
 	Logger                 *slog.Logger
 	Tracer                 *tracing.Tracer
-	Meter                  *usage.Meter
-	Quotas                 *usage.Quotas
-	Notify                 Notifier
-	NotifyRunsAfter        time.Duration
-	Faults                 *faults.Injector
 
 	LeaseTTL        time.Duration
 	Heartbeat       time.Duration
 	HeartbeatTicker func(time.Duration) (<-chan time.Time, func())
 	// MaxTakeovers 限制可推进执行的连续无进展接管，不含首次启动和正常恢复。
-	MaxTakeovers       int
-	ApprovalTimeout    time.Duration
-	MaxModelErrors     int
-	StepErrorBudget    time.Duration
-	IdleWait           time.Duration
-	Idle               *workqueue.IdleGate
-	Pool               workqueue.Pool
-	DrainTimeout       time.Duration
-	QuotaRecheck       time.Duration
-	ModerationRetry    time.Duration
-	ModerationRetryMax time.Duration
-	ModerationWaitMax  time.Duration
+	MaxTakeovers    int
+	ApprovalTimeout time.Duration
+	MaxModelErrors  int
+	StepErrorBudget time.Duration
+	IdleWait        time.Duration
+	Idle            *workqueue.IdleGate
+	Pool            workqueue.Pool
+	DrainTimeout    time.Duration
+	PolicyRetry     time.Duration
 }
 
 func (c *Config) defaults() {
@@ -118,20 +95,8 @@ func (c *Config) defaults() {
 	if c.DrainTimeout == 0 {
 		c.DrainTimeout = 20 * time.Second
 	}
-	if c.NotifyRunsAfter == 0 {
-		c.NotifyRunsAfter = 2 * time.Minute
-	}
-	if c.QuotaRecheck == 0 {
-		c.QuotaRecheck = 10 * time.Minute
-	}
-	if c.ModerationRetry == 0 {
-		c.ModerationRetry = 30 * time.Second
-	}
-	if c.ModerationRetryMax == 0 {
-		c.ModerationRetryMax = 10 * time.Minute
-	}
-	if c.ModerationWaitMax == 0 {
-		c.ModerationWaitMax = 6 * time.Hour
+	if c.PolicyRetry == 0 {
+		c.PolicyRetry = 30 * time.Second
 	}
 	if c.Live == nil {
 		c.Live = live.Discard{}
@@ -142,21 +107,20 @@ func (c *Config) defaults() {
 }
 
 type Worker struct {
-	cfg             Config
-	lease           *workqueue.Lease
-	st              *session.State
-	expiryMu        sync.Mutex
-	claimStart      time.Time
-	execID          string
-	execEpoch       uint64
-	generationSeq   uint32
-	attemptActive   bool
-	attemptSpan     *tracing.Span
-	modelErrors     int
-	pending         *pendingCommit
-	failingSince    time.Time
-	readDeadline    time.Time
-	callToolRetryAt time.Time
+	cfg           Config
+	lease         *workqueue.Lease
+	st            *session.State
+	expiryMu      sync.Mutex
+	claimStart    time.Time
+	execID        string
+	execEpoch     uint64
+	generationSeq uint32
+	attemptActive bool
+	attemptSpan   *tracing.Span
+	modelErrors   int
+	pending       *pendingCommit
+	failingSince  time.Time
+	readDeadline  time.Time
 
 	barrierExecID   string
 	barrierStateRev uint64
@@ -169,12 +133,6 @@ type Worker struct {
 
 func New(cfg Config) *Worker {
 	cfg.defaults()
-	if cfg.ModelGateway == nil {
-		cfg.ModelGateway = &modelgw.Gateway{Meter: cfg.Meter, Quotas: cfg.Quotas}
-		if cfg.Store != nil {
-			cfg.ModelGateway.Clock = cfg.Store.Clock
-		}
-	}
 	return &Worker{cfg: cfg}
 }
 
@@ -299,7 +257,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		}
 	} else if w.pending != nil {
 		// 丢回包后的第一次重试必须绕过可能滞后的日志头提示。
-		if err := w.syncAndNotify(ctx); err != nil {
+		if err := w.cfg.Store.Sync(ctx, w.st); err != nil {
 			return w.readFailure(ctx, err)
 		}
 		if !w.pending.current(w.st, w.st.Active()) {
@@ -315,9 +273,6 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	}
 	w.observeAttempt()
 
-	if changed, err := w.recoverCallTools(ctx); changed || err != nil {
-		return changed, err
-	}
 	exec := w.st.Active()
 	// 接管还要回查日志尾部，不能让重试前成功的 Sync 重置连续读错预算。
 	if exec == nil || w.owns(exec) {
@@ -349,9 +304,6 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			if err := w.cfg.Delegation.Report(ctx, w.st); err != nil {
 				return true, err
 			}
-		}
-		if !w.callToolRetryAt.IsZero() {
-			return true, w.park(ctx, w.callToolRetryAt)
 		}
 		if until, ok := w.st.NextScheduleDue(); ok {
 			return true, w.park(ctx, until)
@@ -393,15 +345,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	if !w.owns(exec) {
 		return true, w.startExecutionEpoch(ctx, exec)
 	}
-	ctx = faults.WithSession(ctx, w.st.SessionID)
 	err := w.advanceExecution(ctx, exec)
-	if err == nil && w.cfg.Faults != nil && w.lease != nil {
-		if _, crash := w.cfg.Faults.Take(ctx, faults.WorkerCrash); crash {
-			w.cfg.Logger.Warn("injected worker crash", "worker", w.cfg.ID)
-			w.drop()
-			return true, nil
-		}
-	}
 	if err == nil || ctx.Err() != nil || errors.Is(err, errCommitPending) {
 		w.failingSince = time.Time{}
 		return true, err
@@ -413,49 +357,4 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		return true, w.failExecution(ctx, exec, "internal_error")
 	}
 	return true, err
-}
-
-func (w *Worker) recoverCallTools(ctx context.Context) (bool, error) {
-	if !w.st.HasCallToolRequests() {
-		w.callToolRetryAt = time.Time{}
-		return false, nil
-	}
-	if w.cfg.RecoverCallTools == nil {
-		return false, service.ErrExecutionConfiguration
-	}
-	if w.now().Before(w.callToolRetryAt) {
-		return false, nil
-	}
-	sid := w.st.SessionID
-	changed, err := w.cfg.RecoverCallTools(ctx, w.st)
-	if errors.Is(err, session.ErrGone) {
-		return true, w.releaseAfterGone(ctx)
-	}
-	w.callToolRetryAt = time.Time{}
-	if changed {
-		w.st = nil
-	}
-	if errors.Is(err, service.ErrExecutionConfiguration) {
-		return changed, err
-	}
-	if err != nil {
-		now := w.now()
-		reason := "error"
-		delay := w.cfg.ModerationRetry
-		switch {
-		case errors.Is(err, usage.ErrExceeded):
-			reason = "quota"
-			delay = w.cfg.QuotaRecheck
-			var exceeded *usage.ExceededError
-			if errors.As(err, &exceeded) && exceeded.Period != nil && exceeded.Period.ResetAt.After(now) {
-				delay = min(delay, exceeded.Period.ResetAt.Sub(now))
-			}
-		case errors.Is(err, moderation.ErrUnavailable):
-			reason = "moderation"
-		}
-		w.callToolRetryAt = now.Add(max(delay, time.Millisecond))
-		metrics.CallToolRecoveryErrors.WithLabelValues(reason).Inc()
-		w.cfg.Logger.Warn("call tool recovery deferred", "session", sid, "worker", w.cfg.ID, "reason", reason)
-	}
-	return changed, nil
 }

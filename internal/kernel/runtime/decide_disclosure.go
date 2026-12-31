@@ -6,27 +6,26 @@ import (
 	"slices"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-func (w *Worker) authorizeV2Disclosure(ctx context.Context, tgt *target.Target, req *v2.DecideRequest) error {
+func (w *Worker) authorizeDecideDisclosure(ctx context.Context, tgt *target.Target, req *v1.DecideRequest) error {
 	if w.st == nil {
 		return policy.ErrDenied
 	}
 	if (tgt == nil || tgt.Decider.URL == "") && w.cfg.Policy == nil && !w.st.HasDisclosureConstraints() {
 		return ctx.Err()
 	}
-	return AuthorizeDecideRequest(ctx, w.st, req, w.disclosureEvaluator(), w.cfg.AcceptRelay)
+	return AuthorizeDecideRequest(ctx, w.st, req, w.disclosureEvaluator())
 }
 
 // AuthorizeDecideRequest 对 Worker 和 HTTP 暴露的决策视图执行相同的目的端校验。
 // 历史和恢复快照是必需输入，证据正文则逐项裁决，拒绝时保留引用。
-func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.DecideRequest, evaluator *policy.Evaluator, acceptRelay policy.RelayPolicy) error {
+func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v1.DecideRequest, evaluator *policy.Evaluator) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -34,7 +33,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 		st.Created.GetBusinessLine() == "" || st.Target.GetTargetId() == "" {
 		return policy.ErrDenied
 	}
-	base, err := st.DecisionDisclosure(ctx, acceptRelay)
+	base, err := st.DecisionDisclosure(ctx, evaluator)
 	if err != nil {
 		if failure := decideCheckFailure(ctx, err); failure != nil {
 			return failure
@@ -53,7 +52,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 		}
 		extraRefs = append(extraRefs, ref)
 	}
-	if len(evaluator.Hooks) == 0 && len(extraRefs) > 0 {
+	if evaluator.External == nil && len(extraRefs) > 0 {
 		allReq := base
 		allReq.ArtifactRefs = append(slices.Clip(base.ArtifactRefs), extraRefs...)
 		d, err := evaluator.AuthorizeDisclosure(ctx, allReq)
@@ -82,6 +81,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 			continue
 		}
 		checkReq := base
+		checkReq.Resource = view.GetEvidenceRef()
 		checkReq.ArtifactRefs = append(slices.Clip(base.ArtifactRefs), view.GetEvidenceRef())
 		d, err := evaluator.AuthorizeDisclosure(ctx, checkReq)
 		if failure := decideCheckFailure(ctx, err); failure != nil {
@@ -110,8 +110,7 @@ func decideCheckFailure(ctx context.Context, err error) error {
 		err = failure.Cause
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, policy.ErrCheckUnavailable) ||
-		errors.Is(err, shard.ErrUnavailable) || pg.IsUnavailable(err) {
+		errors.Is(err, policy.ErrCheckUnavailable) || pg.IsUnavailable(err) {
 		return err
 	}
 	return nil

@@ -19,14 +19,14 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/api/yanshi/v2/negotiation"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/api/yanshi/v1/negotiation"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const (
-	MaxHTTPBody           = v2.MaxDecisionBodyBytes
+	MaxHTTPBody           = v1.MaxDecisionBodyBytes
 	ContentTypeNDJSON     = "application/x-ndjson"
 	maxNegotiateCacheSize = 1024
 	negotiateCacheTTL     = 5 * time.Minute
@@ -58,7 +58,7 @@ type negotiationCacheKey struct {
 }
 
 type negotiationCacheEntry struct {
-	resp      *v2.NegotiateResponse
+	resp      *v1.NegotiateResponse
 	expiresAt time.Time
 }
 
@@ -67,7 +67,7 @@ type negotiationCache struct {
 	entries map[negotiationCacheKey]negotiationCacheEntry
 }
 
-func (n *negotiationCache) get(key negotiationCacheKey, now time.Time) (*v2.NegotiateResponse, bool) {
+func (n *negotiationCache) get(key negotiationCacheKey, now time.Time) (*v1.NegotiateResponse, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	entry, ok := n.entries[key]
@@ -81,7 +81,7 @@ func (n *negotiationCache) get(key negotiationCacheKey, now time.Time) (*v2.Nego
 	return entry.resp, true
 }
 
-func (n *negotiationCache) put(key negotiationCacheKey, resp *v2.NegotiateResponse, now time.Time) {
+func (n *negotiationCache) put(key negotiationCacheKey, resp *v1.NegotiateResponse, now time.Time) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if _, exists := n.entries[key]; !exists && len(n.entries) >= maxNegotiateCacheSize {
@@ -162,7 +162,7 @@ type Client struct {
 	Headers       map[string]string
 	HTTP          *http.Client
 	Profile       Profile
-	Mandatory     v2.MandatoryValidator
+	Mandatory     v1.MandatoryValidator
 	Clock         clock.Clock
 	Audit         func(context.Context, Audit)
 }
@@ -246,7 +246,7 @@ func (c Client) negotiateKey() negotiationCacheKey {
 	return negotiationCacheKey{endpoint: sum, client: c.httpClient()}
 }
 
-func (c Client) negotiateCached(ctx context.Context) (*v2.NegotiateResponse, negotiationCacheKey, error) {
+func (c Client) negotiateCached(ctx context.Context) (*v1.NegotiateResponse, negotiationCacheKey, error) {
 	// Cookie 随请求改变且由传输层管理，无法预先确定有效身份。
 	if c.httpClient().Jar != nil {
 		resp, err := c.Negotiate(ctx)
@@ -265,8 +265,8 @@ func (c Client) negotiateCached(ctx context.Context) (*v2.NegotiateResponse, neg
 	return resp, key, nil
 }
 
-func (c Client) Negotiate(ctx context.Context) (*v2.NegotiateResponse, error) {
-	req := &v2.NegotiateRequest{
+func (c Client) Negotiate(ctx context.Context) (*v1.NegotiateResponse, error) {
+	req := &v1.NegotiateRequest{
 		ProtocolMajor: ProtocolMajor, ProtocolMinor: ProtocolMinor, GuaranteeTier: c.Profile.Tier,
 		RequiredSemantics: c.Profile.Required, SupportedMandatoryKinds: c.Profile.Mandatory,
 	}
@@ -277,7 +277,7 @@ func (c Client) Negotiate(ctx context.Context) (*v2.NegotiateResponse, error) {
 	if status != http.StatusOK {
 		return nil, &StatusError{Status: status}
 	}
-	resp := &v2.NegotiateResponse{}
+	resp := &v1.NegotiateResponse{}
 	if err := protojson.Unmarshal(body, resp); err != nil {
 		return nil, errors.New("invalid negotiation response")
 	}
@@ -287,22 +287,22 @@ func (c Client) Negotiate(ctx context.Context) (*v2.NegotiateResponse, error) {
 	return resp, nil
 }
 
-func (c Client) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (c Client) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	return c.HandleDecideStream(ctx, req, nil)
 }
 
 // HandleDecideStream 调用远端决策端点。响应为 application/x-ndjson 时按行透传 DraftDelta 并在终行解码 Proposal；
 // 响应为 application/json 时直接解码单条 Proposal。
-func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, onDelta func(DraftDelta)) (*v2.Proposal, error) {
-	if err := v2.ValidateDecide(req); err != nil {
+func (c Client) HandleDecideStream(ctx context.Context, req *v1.DecideRequest, onDelta func(DraftDelta)) (*v1.Proposal, error) {
+	if err := v1.ValidateDecide(req); err != nil {
 		return nil, err
 	}
 	if len(c.Profile.Mandatory) > 0 && c.Mandatory == nil {
 		return nil, errors.New("mandatory validator required")
 	}
 	c.Mandatory = c.Profile.Validator(c.Mandatory)
-	binding := v2.BindingFor(req)
-	if err := v2.ValidateFactConstraints(req, c.Mandatory); err != nil {
+	binding := v1.BindingFor(req)
+	if err := v1.ValidateFactConstraints(req, c.Mandatory); err != nil {
 		return nil, err
 	}
 	protocol, cacheKey, err := c.negotiateCached(ctx)
@@ -331,7 +331,7 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 	}
 
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	var out *v2.Proposal
+	var out *v1.Proposal
 	if mediaType == ContentTypeNDJSON {
 		out, err = decodeNDJSONProposal(resp.Body, c.Mandatory, onDelta)
 	} else {
@@ -339,7 +339,7 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 		if readErr != nil || len(raw) > MaxHTTPBody {
 			return nil, fmt.Errorf("invalid execution response size")
 		}
-		out, err = v2.DecodeProposalJSON(raw, c.Mandatory)
+		out, err = v1.DecodeProposalJSON(raw, c.Mandatory)
 	}
 	if err != nil {
 		negCache.delete(cacheKey)
@@ -367,11 +367,11 @@ func shouldInvalidateNegotiation(status int) bool {
 	}
 }
 
-func decodeNDJSONProposal(r io.Reader, mandatory v2.MandatoryValidator, onDelta func(DraftDelta)) (*v2.Proposal, error) {
+func decodeNDJSONProposal(r io.Reader, mandatory v1.MandatoryValidator, onDelta func(DraftDelta)) (*v1.Proposal, error) {
 	limited := &io.LimitedReader{R: r, N: MaxHTTPBody + 1}
 	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 0, 64*1024), MaxHTTPBody)
-	var proposal *v2.Proposal
+	var proposal *v1.Proposal
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
@@ -380,7 +380,7 @@ func decodeNDJSONProposal(r io.Reader, mandatory v2.MandatoryValidator, onDelta 
 		if proposal != nil {
 			return nil, errors.New("unexpected trailing line after proposal")
 		}
-		frame, err := v2.DecodeDecideStreamLineJSON(line, mandatory)
+		frame, err := v1.DecodeDecideStreamLineJSON(line, mandatory)
 		if err != nil {
 			return nil, err
 		}
@@ -404,7 +404,7 @@ func decodeNDJSONProposal(r io.Reader, mandatory v2.MandatoryValidator, onDelta 
 	return proposal, nil
 }
 
-func (c Client) postNegotiation(ctx context.Context, payload *v2.NegotiateRequest) ([]byte, int, error) {
+func (c Client) postNegotiation(ctx context.Context, payload *v1.NegotiateRequest) ([]byte, int, error) {
 	resp, err := c.doPost(ctx, c.negotiatePath(), payload, "application/json", negotiation.MaxBodyBytes)
 	if err != nil {
 		return nil, 0, err

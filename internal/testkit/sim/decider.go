@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -53,7 +53,7 @@ func (r *responseCapture) Header() http.Header         { return r.header }
 func (r *responseCapture) WriteHeader(code int)        { r.code = code }
 func (r *responseCapture) Write(b []byte) (int, error) { return r.body.Write(b) }
 
-func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (d *simDecider) decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	w := d.w
 	if w.faults && w.chance(0.05) {
 		w.Stats.DeciderFaults++
@@ -97,14 +97,14 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 	if endUser == "" {
 		endUser = "user"
 	}
-	prop := &v2.Proposal{
+	prop := &v1.Proposal{
 		ProposalId:       fmt.Sprintf("p-%s-%d-%d", req.GetExecId(), req.GetExecEpoch(), req.GetStateRev()),
 		ExecId:           req.GetExecId(),
 		ExecEpoch:        req.GetExecEpoch(),
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
-		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+		Barrier:          v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 
 	if req.GetTarget().GetTargetId() == simChildTargetID {
@@ -123,57 +123,57 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 	case strings.Contains(lastText, "[delegate]") && !hasEvidence && req.GetStateRev() == 0:
 		args, _ := json.Marshal(map[string]string{"target": simChildTargetID, "task": "subtask"})
 		digest, _ := jcs.ParamsSHA256(args)
-		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
-		prop.Intents = []*v2.EffectIntent{{
+		prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+		prop.Intents = []*v1.EffectIntent{{
 			IntentId:          "child-1",
-			Kind:              v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
+			Kind:              v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
 			CapabilityId:      "child_execution",
 			CapabilityVersion: "v1",
 			Recipient:         simChildTargetID,
 			Resource:          "subtask",
 			ParamsJson:        args,
-			SafetyProjection:  &v2.SafetyProjection{Recipient: simChildTargetID, PayloadSha256: digest},
+			SafetyProjection:  &v1.SafetyProjection{Recipient: simChildTargetID, PayloadSha256: digest},
 		}}
 		return prop, nil
 	case strings.Contains(lastText, "[cap]") && !hasEvidence && simEchoVer != "":
 		args := json.RawMessage(`{}`)
 		digest, _ := jcs.ParamsSHA256(args)
-		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
-		prop.Intents = []*v2.EffectIntent{{
+		prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+		prop.Intents = []*v1.EffectIntent{{
 			IntentId:          "cap-1",
-			Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
+			Kind:              v1.EffectKind_EFFECT_KIND_CAPABILITY,
 			CapabilityId:      "sim_echo",
 			CapabilityVersion: simEchoVer,
 			Recipient:         "local",
 			Resource:          "cap://sim_echo",
 			ParamsJson:        args,
-			SafetyProjection:  &v2.SafetyProjection{Recipient: "local", PayloadSha256: digest},
+			SafetyProjection:  &v1.SafetyProjection{Recipient: "local", PayloadSha256: digest},
 		}}
 		return prop, nil
 	case strings.Contains(lastText, "[timer]") && req.GetStateRev() == 0:
 		resume := timestamppb.New(w.clock.Now().Add(2 * time.Second))
-		prop.Control = &v2.WaitOrDone{
-			Kind:     v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER,
+		prop.Control = &v1.WaitOrDone{
+			Kind:     v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER,
 			ResumeAt: resume,
 		}
 		return prop, nil
 	case strings.Contains(lastText, "[interact]") && !hasInteraction && !hasResponse:
 		payload, _ := json.Marshal(map[string]string{"question": "proceed?"})
 		digest, _ := jcs.ParamsSHA256(payload)
-		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
-		prop.Intents = []*v2.EffectIntent{{
+		prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+		prop.Intents = []*v1.EffectIntent{{
 			IntentId:          "int-1",
-			Kind:              v2.EffectKind_EFFECT_KIND_INTERACTION,
+			Kind:              v1.EffectKind_EFFECT_KIND_INTERACTION,
 			CapabilityId:      "interaction",
 			CapabilityVersion: "v1",
 			Recipient:         endUser,
 			Resource:          "interaction://user",
 			ParamsJson:        payload,
-			SafetyProjection:  &v2.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{"proceed?"}},
+			SafetyProjection:  &v1.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{"proceed?"}},
 		}}
 		return prop, nil
 	case strings.Contains(lastText, "[interact]") && hasInteraction && !hasResponse && pendingInteractionID != "":
-		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
+		prop.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		return prop, nil
 	default:
 		if w.opts.Redo && strings.Contains(lastText, "hello") {
@@ -187,7 +187,7 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 	}
 }
 
-func (d *simDecider) outputProposal(prop *v2.Proposal, endUser, sessionID, text string) (*v2.Proposal, error) {
+func (d *simDecider) outputProposal(prop *v1.Proposal, endUser, sessionID, text string) (*v1.Proposal, error) {
 	params, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {
 		return nil, err
@@ -196,15 +196,15 @@ func (d *simDecider) outputProposal(prop *v2.Proposal, endUser, sessionID, text 
 	if err != nil {
 		return nil, err
 	}
-	prop.Intents = []*v2.EffectIntent{{
+	prop.Intents = []*v1.EffectIntent{{
 		IntentId:          "out-1",
-		Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+		Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 		CapabilityId:      "output",
 		CapabilityVersion: "v1",
 		Recipient:         endUser,
 		Resource:          sessionID,
 		ParamsJson:        params,
-		SafetyProjection:  &v2.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{text}},
+		SafetyProjection:  &v1.SafetyProjection{Recipient: endUser, PayloadSha256: digest, Texts: []string{text}},
 	}}
 	return prop, nil
 }

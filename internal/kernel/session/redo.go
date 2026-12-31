@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // RedoBlocker 判断指定 Execution 的重答资格，返回不含内容的原因类别。
@@ -35,7 +35,7 @@ func (s *State) RedoBlocker(execID string) string {
 	return ""
 }
 
-func (s *State) checkRedo(m *v2.InputAccepted) error {
+func (s *State) checkRedo(m *v1.InputAccepted) error {
 	if m.GetRedoOf() == "" {
 		return nil
 	}
@@ -45,14 +45,14 @@ func (s *State) checkRedo(m *v2.InputAccepted) error {
 	if m.GetSchedule() != nil || m.GetFromCall() != "" || s.delegatedInput(m.GetInputId()) {
 		return fmt.Errorf("redo: platform_input")
 	}
-	var want []*v2.ContentBlock
+	var want []*v1.ContentBlock
 	for _, e := range s.ContextFacts {
 		if in := e.GetInputAccepted(); in != nil && in.GetExecId() == m.GetRedoOf() && !in.GetSteered() {
 			want = in.GetInput()
 			break
 		}
 	}
-	if want == nil || !slices.EqualFunc(m.GetInput(), want, func(a, b *v2.ContentBlock) bool { return proto.Equal(a, b) }) {
+	if want == nil || !slices.EqualFunc(m.GetInput(), want, func(a, b *v1.ContentBlock) bool { return proto.Equal(a, b) }) {
 		return fmt.Errorf("redo: input_changed")
 	}
 	return nil

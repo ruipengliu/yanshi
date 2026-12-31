@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -123,7 +123,7 @@ func (s *Service) inputAcceptances(ctx context.Context, st *session.State, input
 }
 
 type derivedIndex interface {
-	BackfillPage(context.Context, string, uint64, []*v2.Event) error
+	BackfillPage(context.Context, string, uint64, []*v1.Event) error
 	DeleteSession(context.Context, string) error
 }
 
@@ -222,9 +222,9 @@ type inputEvidenceScan struct {
 	epoch   uint64
 }
 
-func (s *inputEvidenceScan) observe(e *v2.Event) {
+func (s *inputEvidenceScan) observe(e *v1.Event) {
 	switch p := e.GetPayload().(type) {
-	case *v2.Event_ExecutionStarted:
+	case *v1.Event_ExecutionStarted:
 		ep := p.ExecutionStarted.GetExecEpoch()
 		if s.epoch > 0 && ep > s.epoch {
 			s.facts.AttemptsWithoutPriorSuspend++
@@ -233,19 +233,19 @@ func (s *inputEvidenceScan) observe(e *v2.Event) {
 			}
 		}
 		s.epoch = ep
-	case *v2.Event_EffectDispatched:
+	case *v1.Event_EffectDispatched:
 		if s.pending == nil {
 			s.pending = map[string]struct{}{}
 		}
 		s.pending[p.EffectDispatched.GetEffectId()] = struct{}{}
 		s.facts.Calls.WritesWithoutResult = len(s.pending)
-	case *v2.Event_EffectEvidenceRecorded:
+	case *v1.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
 		if _, ok := s.pending[m.GetEffectId()]; ok {
 			switch m.GetOutcomeKnowledge() {
-			case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
 				delete(s.pending, m.GetEffectId())
-			case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 				delete(s.pending, m.GetEffectId())
 				s.facts.Calls.WritesWithError++
 			}

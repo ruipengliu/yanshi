@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -124,7 +124,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		if err != nil || state.Gone {
 			return err
 		}
-		var fresh []*v2.Event
+		var fresh []*v1.Event
 		for _, fact := range page.GetFacts() {
 			if fact.GetSeq() > state.ThroughSeq {
 				fresh = append(fresh, proto.CloneOf(fact))

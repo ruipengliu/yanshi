@@ -18,7 +18,7 @@ func TestDeadlineAuthorizationAndValidation(t *testing.T) {
 		{"demo/", `"` + future + `"`, 201}, {"demo/", `"2020-01-01T00:00:00Z"`, 400},
 		{"demo/", `"bad"`, 400}, {"demo/", `null`, 400}, {"demo/", `"0001-01-01T00:00:00Z"`, 400},
 	} {
-		code, body := e.do(t, "POST", "/v2/sessions", e.token(t, tc.who, time.Hour), `{"target_id":"echo","end_user":"u1","delete_at":`+tc.value+`}`)
+		code, body := e.do(t, "POST", "/v1/sessions", e.token(t, tc.who, time.Hour), `{"target_id":"echo","end_user":"u1","delete_at":`+tc.value+`}`)
 		if code != tc.want {
 			t.Fatalf("%s %s: %d %s", tc.who, tc.value, code, body)
 		}
@@ -28,7 +28,7 @@ func TestDeadlineAuthorizationAndValidation(t *testing.T) {
 func TestErasureProgress(t *testing.T) {
 	e := newAuthzEnv(t)
 	token := e.token(t, "demo/", time.Hour)
-	path := "/v2/sessions/" + e.sid
+	path := "/v1/sessions/" + e.sid
 	for _, tc := range []struct {
 		who, suffix string
 		want        int

@@ -103,12 +103,12 @@ func TestOutboxRetentionConsumerAndLogInvariant(t *testing.T) {
 		t.Fatal(err)
 	}
 	maintainer := w.core.Stores.Outbox
-	if err := maintainer.Maintain(ctx, w.clock, 1); err != nil {
+	if err := maintainer.Maintain(ctx, w.clock.Now, 1); err != nil {
 		t.Fatal(err)
 	}
 	w.clock.Advance(outbox.Retention)
 	for range 3 {
-		if err := maintainer.Maintain(ctx, w.clock, 1); err != nil {
+		if err := maintainer.Maintain(ctx, w.clock.Now, 1); err != nil {
 			t.Fatal(err)
 		}
 	}

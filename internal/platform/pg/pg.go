@@ -124,20 +124,6 @@ func connect(ctx context.Context, cfg *pgxpool.Config) (*pgxpool.Pool, error) {
 	return pool, nil
 }
 
-// OpenShard 允许其他健康分片先启动。每条连接仍须在首次使用前通过写入检查。
-func OpenShard(ctx context.Context, dsn string, direct bool) (*pgxpool.Pool, error) {
-	cfg, err := writerConfig(dsn, direct)
-	if err != nil {
-		return nil, err
-	}
-	cfg.ConnConfig.ConnectTimeout = time.Second
-	if !direct {
-		setDefaultParam(cfg.ConnConfig.RuntimeParams, "statement_timeout", "2000")
-		setDefaultParam(cfg.ConnConfig.RuntimeParams, "lock_timeout", "1000")
-	}
-	return newPool(ctx, cfg)
-}
-
 // IsUniqueViolation 判断错误是否为唯一约束冲突。
 func IsUniqueViolation(err error) bool {
 	var pe *pgconn.PgError

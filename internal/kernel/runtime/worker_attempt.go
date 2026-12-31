@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -31,13 +31,13 @@ func (w *Worker) suspendRunning(ctx context.Context, reason string, until time.T
 		if wait, _ := waitBeforeStart(st, cur, w.now()); wait {
 			return session.Decision{}, nil
 		}
-		m := &v2.ExecutionSuspended{ExecId: cur.ExecID, ExecEpoch: cur.ExecEpoch, Reason: reason}
+		m := &v1.ExecutionSuspended{ExecId: cur.ExecID, ExecEpoch: cur.ExecEpoch, Reason: reason}
 		if !until.IsZero() {
 			m.Until = timestamppb.New(until)
 		}
-		return session.Decision{Events: []*v2.Event{{
+		return session.Decision{Events: []*v1.Event{{
 			Envelope: w.executionEnvelope(cur.ExecID, cur.ExecEpoch, cur.BizVersion),
-			Payload:  &v2.Event_ExecutionSuspended{ExecutionSuspended: m},
+			Payload:  &v1.Event_ExecutionSuspended{ExecutionSuspended: m},
 		}}}, nil
 	})
 }
@@ -90,7 +90,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	}
 	span := w.cfg.Tracer.Start(tracing.ExecAttempt,
 		tracing.Session(w.st.SessionID), tracing.Exec(exec.ExecID), tracing.ExecEpoch(nextEpoch), tracing.Worker(w.cfg.ID))
-	started := &v2.ExecutionStarted{
+	started := &v1.ExecutionStarted{
 		ExecId:       exec.ExecID,
 		ExecEpoch:    nextEpoch,
 		BizVersion:   bizVersion,
@@ -99,11 +99,10 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		StartSeq:     startSeq,
 		CallBudget:   budget,
 		WorkerId:     w.cfg.ID,
-		LiveEndpoint: w.cfg.LiveEndpoint,
 	}
-	events := []*v2.Event{{
+	events := []*v1.Event{{
 		Envelope: w.executionEnvelope(exec.ExecID, nextEpoch, bizVersion),
-		Payload:  &v2.Event_ExecutionStarted{ExecutionStarted: started},
+		Payload:  &v1.Event_ExecutionStarted{ExecutionStarted: started},
 	}}
 	if exhausted {
 		// 栅栏和失败同批提交，避免旧 Worker 继续提案或在两次写入之间再次崩溃。
@@ -142,7 +141,6 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	metrics.ExecutionEpochs.WithLabelValues(kind).Inc()
 	if exhausted {
 		w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", "max_takeovers_exceeded")
-		w.notifyCommitted(events)
 		w.observeAttempt()
 		return nil
 	}
@@ -198,16 +196,16 @@ func (w *Worker) observeAttempt() {
 	}
 }
 
-func (w *Worker) failureEvent(cur *session.Execution, epoch uint64, code string) *v2.Event {
-	return &v2.Event{
+func (w *Worker) failureEvent(cur *session.Execution, epoch uint64, code string) *v1.Event {
+	return &v1.Event{
 		Envelope: w.executionEnvelope(cur.ExecID, epoch, cur.BizVersion),
-		Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId:      cur.ExecID,
 			ExecEpoch:   epoch,
 			ProposalId:  "sys:" + code + ":" + cur.ExecID + ":" + strconv.FormatUint(cur.StateRev, 10),
 			StateRev:    cur.StateRev + 1,
 			ConsumedSeq: cur.ConsumedSeq,
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
 			FailureCode: code,
 		}},
 	}
@@ -252,7 +250,7 @@ func (w *Worker) recordFailure(ctx context.Context, execID string, reason func(*
 		if w.leaseExpired() {
 			return session.Decision{}, nil
 		}
-		return session.Decision{Events: []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}}, nil
+		return session.Decision{Events: []*v1.Event{w.failureEvent(cur, cur.ExecEpoch, code)}}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
 		return w.release(ctx, true)
@@ -262,7 +260,6 @@ func (w *Worker) recordFailure(ctx context.Context, execID string, reason func(*
 	}
 	if len(committed) > 0 {
 		w.cfg.Logger.Warn("execution failed", "code", code)
-		w.notifyCommitted(committed)
 		w.observeAttempt()
 	}
 	return nil
@@ -336,17 +333,17 @@ func (w *Worker) watchSupersede(ctx context.Context, cancel context.CancelCauseF
 		for _, e := range events {
 			after = e.GetSeq()
 			switch p := e.GetPayload().(type) {
-			case *v2.Event_ExecutionInterrupted:
+			case *v1.Event_ExecutionInterrupted:
 				if p.ExecutionInterrupted.GetExecId() == execID {
 					cancel(errSuperseded)
 					return
 				}
-			case *v2.Event_ExecutionStarted:
+			case *v1.Event_ExecutionStarted:
 				if p.ExecutionStarted.GetExecId() == execID {
 					cancel(errSuperseded)
 					return
 				}
-			case *v2.Event_SessionClosed:
+			case *v1.Event_SessionClosed:
 				cancel(errSuperseded)
 				return
 			}

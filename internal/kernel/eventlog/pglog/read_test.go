@@ -9,16 +9,16 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
 
-func messageBatch(n, size int) []*v2.Event {
-	events := make([]*v2.Event, n)
+func messageBatch(n, size int) []*v1.Event {
+	events := make([]*v1.Event, n)
 	for i := range events {
-		events[i] = &v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+		events[i] = &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 			ParamsJson: bytes.Repeat([]byte{byte(i)}, size),
 		}}}
 	}
@@ -52,12 +52,12 @@ func TestReadRetainsEventBytes(t *testing.T) {
 	}
 }
 
-// TestReadRejectsLegacySchemaVersion 验证读到存量 schema_version=1 行时 Fail-closed，避免将 v1 字节误解码为 v2.Event。
+// TestReadRejectsLegacySchemaVersion 验证读到存量 schema_version=1 行时 Fail-closed，避免将 v1 字节误解码为 v1.Event。
 func TestReadRejectsLegacySchemaVersion(t *testing.T) {
 	ctx := t.Context()
 	pool, n := pgtest.Fresh(t)
 	log := pglog.New(pool, n)
-	raw, err := proto.Marshal(&v2.Event{SessionId: "legacy", Seq: 1})
+	raw, err := proto.Marshal(&v1.Event{SessionId: "legacy", Seq: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,42 +8,23 @@ import (
 	"context"
 	"errors"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-// ErrConflict 表示 Append 时日志末尾已不是 expectedSeq。
-var ErrConflict = tracing.NewError("eventlog_conflict", "eventlog: append conflict")
+// ErrConflict 表示 Append 时日志末尾已不是 expectedSeq（可重试的乐观并发冲突，与 effect.ErrConflict 区分）。
+var ErrConflict error = spi.NewError("eventlog_conflict", "eventlog: append conflict", storage.ErrConflict)
 
 // ErrInvalidPage 表示读取不满足归属、序号或数量约束，不能发布其中任何事件。
-var ErrInvalidPage = tracing.NewError("eventlog_invalid_page", "eventlog: inconsistent event page")
+var ErrInvalidPage = storage.ErrInvalidPage
 
 // ErrGone 表示会话已被删除，不能再追加新事件。
-var ErrGone = lifecycle.ErrGone
+var ErrGone = storage.ErrGone
 
-type Log interface {
-	// Append 原子地追加 events 与已由合法投影派生的 envelopes，仅当日志末尾 seq 等于 expectedSeq 时成功。
-	// 批次必须非空。追加时须同时核验会话墓碑和 scope 中的本库用户屏障，事务包装层必须原样转交归属。
-	// 信封必须属于同一 Session、同一批事件。本库事务只能全部提交或全部回滚。
-	// 若提交回包丢失或异库归属复查失败，调用方不能假定未提交，须按幂等标识核对事实。
-	// 实现为每个事件设置 session_id 与 seq（会修改入参），返回新的末尾 seq。
-	// 追加后事件视为不可变，调用方不得再修改。
-	Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
-
-	// Read 按顺序返回 seq > after 的事件，最多 limit 条；limit <= 0 表示不限。
-	// 返回的事件不可修改。
-	Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error)
-
-	// Wait 阻塞直到日志末尾 seq > after，或 ctx 结束；返回当前末尾 seq。
-	Wait(ctx context.Context, sessionID string, after uint64) (uint64, error)
-
-	// Delete 物理删除整个 Session 的日志。只能在 Session 已有删除记录、
-	// 不再有任何写入方之后调用；之后该 Session 视为空日志。
-	Delete(ctx context.Context, sessionID string) error
-}
+type Log = storage.EventLog
 
 // ValidateAppend 防止事务错误地把其他 Session 或批次的信封带入。
 func ValidateAppend(scope lifecycle.Scope, expectedSeq uint64, count int, envelopes []outbox.Envelope) error {
@@ -65,7 +46,7 @@ func ValidateAppend(scope lifecycle.Scope, expectedSeq uint64, count int, envelo
 }
 
 // Contiguous 检查未裁剪的原始页，必须在过滤公开事件或复用缓存之前调用。
-func Contiguous(rows []*v2.Event, sessionID string, after uint64) bool {
+func Contiguous(rows []*v1.Event, sessionID string, after uint64) bool {
 	for _, e := range rows {
 		after++
 		if after == 0 || e.GetSessionId() != sessionID || e.GetSeq() != after {
@@ -76,7 +57,7 @@ func Contiguous(rows []*v2.Event, sessionID string, after uint64) bool {
 }
 
 // ReadPage 在整页通过归属、序号和数量校验后返回原始事件。已知日志头的读者另行判断缺页。
-func ReadPage(ctx context.Context, l Log, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
+func ReadPage(ctx context.Context, l Log, sessionID string, after uint64, limit int) ([]*v1.Event, error) {
 	rows, err := l.Read(ctx, sessionID, after, limit)
 	if err != nil {
 		return nil, err
@@ -88,7 +69,7 @@ func ReadPage(ctx context.Context, l Log, sessionID string, after uint64, limit 
 }
 
 // ReadAll 读取 seq > after 的全部事件。
-func ReadAll(ctx context.Context, l Log, sessionID string, after uint64) ([]*v2.Event, error) {
+func ReadAll(ctx context.Context, l Log, sessionID string, after uint64) ([]*v1.Event, error) {
 	return ReadPage(ctx, l, sessionID, after, 0)
 }
 
@@ -124,7 +105,7 @@ type HeadHinter interface {
 // ProjectionDelta 区分进程内投影的锚点与持久化快照的水位。
 // SnapshotSeq 只用于判断何时写回缓存，不能作为事件重放起点。
 type ProjectionDelta struct {
-	Events      []*v2.Event
+	Events      []*v1.Event
 	SnapshotSeq uint64
 	AnchorOK    bool
 	Deleted     bool
@@ -144,8 +125,8 @@ type Visibility struct {
 }
 
 type Projection struct {
-	Snapshot *v2.SessionSnapshot
-	Events   []*v2.Event
+	Snapshot *v1.SessionSnapshot
+	Events   []*v1.Event
 	Visibility
 }
 
@@ -158,14 +139,5 @@ type ProjectionLoader interface {
 	SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (ProjectionDelta, error)
 }
 
-// WakingLog 在追加的同一事务中把 Session 放入工作队列。外部写入（输入、审批、回答、
-// Node 结果）之后必须有 Worker 推进 Session；追加与入队分两步时，二者之间崩溃会使 Run 停在原地，直到下一次输入。
-//
-// 实现只能把与自己同一存储的日志与队列组合起来（memlog 与 memqueue、pglog 与 pgqueue），
-// 不能退回"先追加、再入队"两步：没有原子实现就不提供 WakingLog。实现必须通过 eventlogtest.RunWaking。
-type WakingLog interface {
-	// AppendAndEnqueue 与 Log.Append 相同，追加成功时在同一事务中以 wake.Class 入队（语义同 workqueue.Queue.Enqueue）：
-	// 二者同时生效或同时不生效。冲突时先返回 ErrConflict 以便重算。容量不足返回 workqueue.ErrFull。
-	// 所有追加必须包含事件。启用准入时，检查与写入之间不允许其他受限请求抢占名额。
-	AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
-}
+// WakingLog 在追加的同一事务中把 Session 放入工作队列。
+type WakingLog = storage.WakingLog

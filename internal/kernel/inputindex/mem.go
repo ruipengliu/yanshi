@@ -6,7 +6,7 @@ import (
 	"sort"
 	"sync"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 type Mem struct {
@@ -47,18 +47,18 @@ func (m *Mem) Lookup(_ context.Context, sid, inputID string, through uint64) ([]
 	return slices.Clone(hits[:n]), nil
 }
 
-func (m *Mem) IndexAppend(ctx context.Context, sid string, expected uint64, events []*v2.Event) error {
+func (m *Mem) IndexAppend(ctx context.Context, sid string, expected uint64, events []*v1.Event) error {
 	return m.write(ctx, sid, expected, events, true)
 }
 
-func (m *Mem) BackfillPage(ctx context.Context, sid string, after uint64, events []*v2.Event) error {
+func (m *Mem) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
 	if err := ValidatePage(sid, after, events); err != nil {
 		return err
 	}
 	return m.write(ctx, sid, after, events, false)
 }
 
-func (m *Mem) write(ctx context.Context, sid string, after uint64, events []*v2.Event, appendOnly bool) error {
+func (m *Mem) write(ctx context.Context, sid string, after uint64, events []*v1.Event, appendOnly bool) error {
 	if len(events) == 0 {
 		return nil
 	}

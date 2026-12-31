@@ -62,7 +62,7 @@ func (log delayedHistoryHead) CheckLiveHead(ctx context.Context, scope lifecycle
 
 func TestHistoryExpiryDuringHeadCheck(t *testing.T) {
 	ctx := t.Context()
-	svc, clk, _ := scheduleService(t, "UTC")
+	svc, clk, _ := scheduleService(t)
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", DeleteAt: clk.Now().Add(time.Second)})
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestHistoryExpiryDuringHeadCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.AuthorizeModelHistory(ctx, st); err != nil {
+	if err := svc.AuthorizeStepHistory(ctx, st); err != nil {
 		t.Fatalf("initial check: %v", err)
 	}
 	var reads int
@@ -79,7 +79,7 @@ func TestHistoryExpiryDuringHeadCheck(t *testing.T) {
 		reads++
 		clk.Advance(time.Second)
 	}}
-	if err := svc.AuthorizeModelHistory(ctx, st); !errors.Is(err, policy.ErrDenied) || reads != 1 {
+	if err := svc.AuthorizeStepHistory(ctx, st); !errors.Is(err, policy.ErrDenied) || reads != 1 {
 		t.Errorf("expired during head check: reads=%d err=%v", reads, err)
 	}
 }

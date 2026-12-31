@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
-func text(s string) []*v2.ContentBlock {
-	return []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: s}}}}
+func text(s string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
 }
 
 // ClockNow 返回当前时间，可选时区。
@@ -23,9 +23,9 @@ func ClockNow(c clock.Clock) Capability {
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"tz":{"type":"string"}}}`),
 			Idempotent:  true,
 			ReadOnly:    true,
-			Risk:        v2.Risk_RISK_LOW,
+			Risk:        v1.Risk_RISK_LOW,
 		},
-		Fn: func(_ context.Context, inv Invocation) ([]*v2.ContentBlock, error) {
+		Fn: func(_ context.Context, inv Invocation) ([]*v1.ContentBlock, error) {
 			var in struct {
 				TZ string `json:"tz"`
 			}
@@ -34,10 +34,7 @@ func ClockNow(c clock.Clock) Capability {
 					return nil, fmt.Errorf("invalid arguments: %w", err)
 				}
 			}
-			if in.TZ == "" && inv.State != nil {
-				in.TZ = inv.State.Created.GetTimeZone()
-			}
-			loc := time.Local
+			loc := time.UTC
 			if in.TZ != "" {
 				l, err := time.LoadLocation(in.TZ)
 				if err != nil {

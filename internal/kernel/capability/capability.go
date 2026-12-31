@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"sort"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
@@ -38,7 +38,7 @@ type Spec struct {
 	// TaintGated 标记低风险写入在不可信或敏感来源下仍须审批。
 	TaintGated bool
 	// Risk 仅显式声明 RISK_LOW 时免审。RISK_HIGH、RISK_UNSPECIFIED 与未知枚举均须 EndUser 审批。
-	Risk v2.Risk
+	Risk v1.Risk
 	// ApprovalParams 是受信能力明确要求核对且可公开的顶层标量字段。
 	ApprovalParams []string
 	// OptionalApprovalParams 缺省时允许省略，命令中出现时必须一并展示和核对。
@@ -63,7 +63,7 @@ type Invocation struct {
 
 // Result 是一次进程内调用的完整结果。
 type Result struct {
-	Content []*v2.ContentBlock
+	Content []*v1.ContentBlock
 }
 
 // ResultInvoker 是可选的 Capability 能力：除内容外还给出只由平台写入 ToolResult 的字段。Worker 优先调用它。
@@ -73,13 +73,13 @@ type ResultInvoker interface {
 
 // ControlledInvoker 由支持受控派发信封的能力提供方实现。
 type ControlledInvoker interface {
-	InvokeControlled(ctx context.Context, dispatch *v2.ControlledDispatch) (Result, error)
+	InvokeControlled(ctx context.Context, dispatch *v1.ControlledDispatch) (Result, error)
 }
 
 type Capability interface {
 	Spec() Spec
 	// Invoke 执行调用；返回的 error 会作为错误结果交给模型。
-	Invoke(ctx context.Context, inv Invocation) ([]*v2.ContentBlock, error)
+	Invoke(ctx context.Context, inv Invocation) ([]*v1.ContentBlock, error)
 }
 
 // Checker 是可选的 Capability 能力：执行之前、没有副作用的检查。Worker 在审批与 Memory 写入闸门之前
@@ -129,7 +129,7 @@ func (r *Registry) Specs(names []string) ([]Spec, error) {
 // Func 用函数实现 Capability。Pre 非空时是执行之前的检查（Checker）。
 type Func struct {
 	S   Spec
-	Fn  func(ctx context.Context, inv Invocation) ([]*v2.ContentBlock, error)
+	Fn  func(ctx context.Context, inv Invocation) ([]*v1.ContentBlock, error)
 	Pre func(ctx context.Context, inv Invocation) error
 }
 
@@ -141,6 +141,6 @@ func (f Func) Check(ctx context.Context, inv Invocation) error {
 	}
 	return f.Pre(ctx, inv)
 }
-func (f Func) Invoke(ctx context.Context, inv Invocation) ([]*v2.ContentBlock, error) {
+func (f Func) Invoke(ctx context.Context, inv Invocation) ([]*v1.ContentBlock, error) {
 	return f.Fn(ctx, inv)
 }

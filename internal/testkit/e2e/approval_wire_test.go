@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -31,7 +31,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
 
@@ -54,17 +53,17 @@ func TestApprovalAcrossConnections(t *testing.T) {
 				})
 				executionMust(t, err)
 				var calls atomic.Int32
-				receiver := capability.Func{S: capability.Spec{Name: "transfer", ApprovalParams: []string{"amount"}, ApprovalRecipient: "bank", Risk: v2.Risk_RISK_HIGH}, Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
+				receiver := capability.Func{S: capability.Spec{Name: "transfer", ApprovalParams: []string{"amount"}, ApprovalRecipient: "bank", Risk: v1.Risk_RISK_HIGH}, Fn: func(context.Context, capability.Invocation) ([]*v1.ContentBlock, error) {
 					calls.Add(1)
-					return model.TextBlocks("ok"), nil
+					return textBlocks("ok"), nil
 				}}
-				mux := v2DecideMux(func(_ context.Context, r *v2.DecideRequest) (*v2.Proposal, error) {
-					p := &v2.Proposal{ProposalId: fmt.Sprintf("p%d", r.StateRev), ExecId: r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}
+				mux := v2DecideMux(func(_ context.Context, r *v1.DecideRequest) (*v1.Proposal, error) {
+					p := &v1.Proposal{ProposalId: fmt.Sprintf("p%d", r.StateRev), ExecId: r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough, Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS, Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}
 					if r.StateRev == 0 {
-						p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
-						p.Intents = []*v2.EffectIntent{makeBoundIntent(t, "transfer", v2.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", r.Capabilities[0].CapabilityVersion, "bank", "account", map[string]string{"amount": "100", "private": "omit-this"})}
+						p.Control.Kind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+						p.Intents = []*v1.EffectIntent{makeBoundIntent(t, "transfer", v1.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", r.Capabilities[0].CapabilityVersion, "bank", "account", map[string]string{"amount": "100", "private": "omit-this"})}
 					} else {
-						p.Intents = []*v2.EffectIntent{makeOutputIntent(t, "done-out", "user", "done")}
+						p.Intents = []*v1.EffectIntent{makeOutputIntent(t, "done-out", "user", "done")}
 					}
 					return p, nil
 				})
@@ -90,7 +89,7 @@ func TestApprovalAcrossConnections(t *testing.T) {
 				defer srv.Close()
 				sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "assistant"})
 				executionMust(t, err)
-				sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("send"))
+				sub, err := core.Service.Submit(ctx, sid, textBlocks("send"))
 				executionMust(t, err)
 				worker := runtime.New(core.WorkerConfig("a", workqueue.Pool{}, nil))
 				for range 12 {
@@ -100,32 +99,32 @@ func TestApprovalAcrossConnections(t *testing.T) {
 						break
 					}
 				}
-				ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v2/connect", nil)
+				ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/connect", nil)
 				executionMust(t, err)
 				defer ws.CloseNow()
-				send := func(m *v2.NodeMessage) {
+				send := func(m *v1.NodeMessage) {
 					data, err := proto.Marshal(m)
 					executionMust(t, err)
 					executionMust(t, ws.Write(ctx, websocket.MessageBinary, data))
 				}
-				read := func() *v2.GatewayMessage {
+				read := func() *v1.GatewayMessage {
 					_, data, err := ws.Read(ctx)
 					executionMust(t, err)
-					m := new(v2.GatewayMessage)
+					m := new(v1.GatewayMessage)
 					executionMust(t, proto.Unmarshal(data, m))
 					return m
 				}
-				send(&v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: &v2.Hello{NodeId: "phone", Token: "test", ClientOnly: true}}})
+				send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{NodeId: "phone", Token: "test", ClientOnly: true}}})
 				if read().GetWelcome() == nil {
 					t.Fatal("missing welcome")
 				}
-				send(&v2.NodeMessage{Msg: &v2.NodeMessage_Subscribe{Subscribe: &v2.Subscribe{SessionId: sid}}})
-				var pending *v2.ApprovalRequested
+				send(&v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: sid}}})
+				var pending *v1.ApprovalRequested
 				for pending == nil {
 					pending = read().GetEvent().GetApprovalRequested()
 				}
 				checkHTTP := func(want bool) {
-					req := httptest.NewRequest("GET", "/v2/sessions/"+sid, nil)
+					req := httptest.NewRequest("GET", "/v1/sessions/"+sid, nil)
 					req.Header.Set("Authorization", "Bearer test")
 					w := httptest.NewRecorder()
 					routes.ServeHTTP(w, req)
@@ -145,7 +144,7 @@ func TestApprovalAcrossConnections(t *testing.T) {
 					strings.Contains(pending.Summary, "omit-this") || calls.Load() != 0 {
 					t.Fatal("invalid pending command")
 				}
-				send(&v2.NodeMessage{Msg: &v2.NodeMessage_Request{Request: &v2.ClientRequest{RequestId: "decision", Op: &v2.ClientRequest_Decide{Decide: &v2.DecideApproval{SessionId: sid, EffectId: pending.EffectId, Approve: approve}}}}})
+				send(&v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{RequestId: "decision", Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, EffectId: pending.EffectId, Approve: approve}}}}})
 				var replied, decided bool
 				for !replied || !decided {
 					m := read()

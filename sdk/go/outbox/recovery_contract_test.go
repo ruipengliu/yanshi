@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 type recoveryVector struct {
@@ -35,9 +35,9 @@ func TestRecoveryContract(t *testing.T) {
 			client := contractClient(t, func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
 				switch r.URL.Path {
-				case "/v2/outbox/partitions":
+				case "/v1/outbox/partitions":
 					_, _ = w.Write(vectors.View)
-				case "/v2/outbox/partitions/p/events":
+				case "/v1/outbox/partitions/p/events":
 					switch q.Get("token") {
 					case "old":
 						if tc.Status != 410 {
@@ -54,7 +54,7 @@ func TestRecoveryContract(t *testing.T) {
 					default:
 						t.Error("unknown cursor")
 					}
-				case "/v2/outbox/partitions/p/recovery":
+				case "/v1/outbox/partitions/p/recovery":
 					i := int(at.Add(1)) - 1
 					if i >= len(vectors.Pages) {
 						t.Error("excess recovery calls")
@@ -171,7 +171,7 @@ func (tx *recoveryTx) SaveSession(id string, p SessionCheckpoint) error {
 	return nil
 }
 
-func (tx *recoveryTx) ApplyFacts(_ string, events []*v2.Event) error {
+func (tx *recoveryTx) ApplyFacts(_ string, events []*v1.Event) error {
 	for _, e := range events {
 		tx.facts = append(tx.facts, e.GetSeq())
 		e.Reset()

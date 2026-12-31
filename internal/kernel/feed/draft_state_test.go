@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -75,7 +75,7 @@ func TestDraftsReplayThenResume(t *testing.T) {
 	ds := newDrafts(st, nil)
 	var got draftFrames
 	ds.emit = got.record
-	before := func(e *v2.Event) {
+	before := func(e *v1.Event) {
 		t.Helper()
 		if err := ds.before(e); err != nil {
 			t.Fatal(err)
@@ -88,8 +88,8 @@ func TestDraftsReplayThenResume(t *testing.T) {
 		}
 	}
 	start := func(seq, epoch uint64) {
-		before(&v2.Event{Seq: seq, Payload: &v2.Event_ExecutionStarted{
-			ExecutionStarted: &v2.ExecutionStarted{ExecId: run, ExecEpoch: epoch},
+		before(&v1.Event{Seq: seq, Payload: &v1.Event_ExecutionStarted{
+			ExecutionStarted: &v1.ExecutionStarted{ExecId: run, ExecEpoch: epoch},
 		}})
 	}
 
@@ -104,12 +104,12 @@ func TestDraftsReplayThenResume(t *testing.T) {
 	d.Text, d.Generation, d.AfterSeq, d.ExecEpoch = "resumed", 2, 11, 4
 	write(d)
 
-	before(&v2.Event{Seq: 12, Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: run}}})
+	before(&v1.Event{Seq: 12, Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: run}}})
 	d.Text, d.Generation = "settled", 3
 	write(d)
 	d.Text, d.AfterSeq = "next", 12
 	write(d)
-	before(&v2.Event{Seq: 13, Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: run}}})
+	before(&v1.Event{Seq: 13, Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: run}}})
 	write(d.Cancel("interrupted"))
 	d.Text, d.Generation, d.AfterSeq = "interrupted", 4, 13
 	write(d)
@@ -140,8 +140,8 @@ func TestDraftCancellationSkipsEndedAndLegacyFrames(t *testing.T) {
 			if err := ds.write(d); err != nil {
 				t.Fatal(err)
 			}
-			if err := ds.before(&v2.Event{Seq: 1, Payload: &v2.Event_ExecutionInterrupted{
-				ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: d.ExecID},
+			if err := ds.before(&v1.Event{Seq: 1, Payload: &v1.Event_ExecutionInterrupted{
+				ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: d.ExecID},
 			}}); err != nil {
 				t.Fatal(err)
 			}

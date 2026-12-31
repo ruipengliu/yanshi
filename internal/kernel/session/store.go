@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -221,7 +221,7 @@ func (s *Store) SnapshotIfDue(ctx context.Context, st *State, baseSeq uint64) er
 	return nil
 }
 
-func usableSnapshot(snap *v2.SessionSnapshot, sid string) bool {
+func usableSnapshot(snap *v1.SessionSnapshot, sid string) bool {
 	return snap.GetSessionId() == sid && snap.GetSeq() > 0 && snap.GetCreated() != nil
 }
 
@@ -249,7 +249,7 @@ func ReadLogProjection(ctx context.Context, log eventlog.Log, snaps Snapshots, s
 
 // 联合查询也必须核对快照身份与版本。投影不兼容时只重试一次无快照查询，
 // 取重试返回的可见性，不能沿用前一次读取的归属证明。
-func (s *Store) readProjection(ctx context.Context, sid string, skipIfDeleted bool) (*State, []*v2.Event, eventlog.Visibility, error) {
+func (s *Store) readProjection(ctx context.Context, sid string, skipIfDeleted bool) (*State, []*v1.Event, eventlog.Visibility, error) {
 	loader, integrated := s.Log.(eventlog.ProjectionLoader)
 	include := s.Snapshots != nil && (!integrated || IntegratedSnapshots(s.Log, s.Snapshots))
 	for {
@@ -304,7 +304,7 @@ func (s *Store) Sync(ctx context.Context, st *State) error {
 
 // SyncEvents 同步投影并返回本次成功重放的事件。事件与投影可能共享数据，调用方只读。
 // 重放失败时不返回部分批次，避免根据未校验完的事件发出提醒。
-func (s *Store) SyncEvents(ctx context.Context, st *State) ([]*v2.Event, error) {
+func (s *Store) SyncEvents(ctx context.Context, st *State) ([]*v1.Event, error) {
 	events, err := eventlog.ReadAll(ctx, s.Log, st.SessionID, st.Seq)
 	if err != nil {
 		return nil, err
@@ -321,7 +321,7 @@ func (s *Store) SyncEvents(ctx context.Context, st *State) ([]*v2.Event, error) 
 	return events, nil
 }
 
-func replay(st *State, events []*v2.Event) error {
+func replay(st *State, events []*v1.Event) error {
 	for _, e := range events {
 		if st.Created == nil && e.GetSessionId() != st.SessionID {
 			return fmt.Errorf("session log identity mismatch")
@@ -365,7 +365,7 @@ func (s *Store) SyncAfterConflict(ctx context.Context, st *State) error {
 // Commit 在 st.Seq 之后原子追加 events 并应用到 st。
 // 事件违反状态机时返回校验错误（ErrInvalid）；日志已前进时返回 eventlog.ErrConflict，st 不变，
 // 调用方应 Sync 后重新决策。
-func (s *Store) Commit(ctx context.Context, st *State, events ...*v2.Event) error {
+func (s *Store) Commit(ctx context.Context, st *State, events ...*v1.Event) error {
 	return s.CommitDecision(ctx, st, Decision{Events: events})
 }
 
@@ -375,7 +375,7 @@ var ErrNoWaking = errors.New("session: store has no waking log")
 // CommitAndWake 与 Commit 相同，并在追加的同一事务中把 Session 以写入后的工作类别入队。
 // 用于需要 Worker 随后推进的外部写入：输入、审批、回答、Node 结果。Worker 自己的提交不用它：Worker 提交
 // RunSuspended 后紧接着 Park，此时入队会使 Park 失效。
-func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v2.Event) error {
+func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v1.Event) error {
 	return s.CommitDecision(ctx, st, Decision{Events: events, Wake: true})
 }
 
@@ -410,10 +410,8 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 		return ErrNoWaking
 	}
 	if e := d.PreserveEventID; e != nil {
-		slot, err := ids.SessionSlotOf(st.SessionID)
-		eventSlot, idErr := ids.SlotOf(e.GetId())
-		if !slices.Contains(d.Events, e) || err != nil || idErr != nil || strings.HasPrefix(e.GetId(), "ses_") || slot != eventSlot {
-			return invalidError{errors.New("preallocated event ID must belong to the batch and carry the Session slot")}
+		if !slices.Contains(d.Events, e) || !strings.HasPrefix(e.GetId(), "evt_v1_") {
+			return invalidError{errors.New("preallocated event ID must belong to the batch and use evt_v1_ prefix")}
 		}
 	}
 	events := d.Events
@@ -491,12 +489,12 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 
 // Decision 是一次决策的结果：要追加的事件，以及是否在同一事务中唤醒 Session（CommitAndWake）。
 type Decision struct {
-	Events []*v2.Event
+	Events []*v1.Event
 	Wake   bool
 	// Admission 是本次唤醒的入队限制，只在开启新交互执行时设置。
 	Admission workqueue.Admission
 	// PreserveEventID 是批次中已用 ids.Generator.ForSession 分配 ID 的事件。
-	PreserveEventID *v2.Event
+	PreserveEventID *v1.Event
 }
 
 // MaxCommitRetries 是乐观并发冲突后重新决策的次数上限。
@@ -518,7 +516,7 @@ func (s *Store) Update(ctx context.Context, st *State, decide func(*State) (Deci
 }
 
 // UpdateEvents 与 Update 相同，并返回本次成功提交的事件列表，避免调用方再读日志发通知。
-func (s *Store) UpdateEvents(ctx context.Context, st *State, decide func(*State) (Decision, error)) ([]*v2.Event, error) {
+func (s *Store) UpdateEvents(ctx context.Context, st *State, decide func(*State) (Decision, error)) ([]*v1.Event, error) {
 	for range MaxCommitRetries {
 		d, err := decide(st)
 		if err != nil {
@@ -544,7 +542,7 @@ const historyPage = 512
 
 // ScanLog 按页读取 Session 的全部日志，逐个交给 fn；fn 返回 false 时停止。用于投影不再保留明细的历史查询
 // （如 Janitor 的设备清除），这些路径罕见或在后台，不在活跃推进的代价之内。
-func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v2.Event) bool) error {
+func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v1.Event) bool) error {
 	for after := uint64(0); ; {
 		page, err := eventlog.ReadPage(ctx, log, sessionID, after, historyPage)
 		if err != nil {

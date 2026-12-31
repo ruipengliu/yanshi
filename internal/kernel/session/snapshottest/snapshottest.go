@@ -7,16 +7,16 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 func Run(t *testing.T, newStore func(t *testing.T) session.Snapshots) {
 	ctx := context.Background()
-	snap := func(id string, seq uint64) *v2.SessionSnapshot {
-		return &v2.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: seq,
-			Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}, DispatchedEffects: []string{"c1"}}
+	snap := func(id string, seq uint64) *v1.SessionSnapshot {
+		return &v1.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: seq,
+			Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}, DispatchedEffects: []string{"c1"}}
 	}
 	t.Run("SameSeq", func(t *testing.T) { checkSameSeq(t, newStore(t)) })
 	t.Run("PutKeepsNewestAndDelete", func(t *testing.T) {
@@ -50,7 +50,7 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Snapshots) {
 func RunDeletionBarrier(t *testing.T, s session.Snapshots, d lifecycle.Deletions, checkEmpty func(*testing.T, string)) {
 	ctx := t.Context()
 	put := func(id string, seq uint64) error {
-		return s.Put(ctx, &v2.SessionSnapshot{SessionId: id, Seq: seq, Version: session.ProjectionVersion})
+		return s.Put(ctx, &v1.SessionSnapshot{SessionId: id, Seq: seq, Version: session.ProjectionVersion})
 	}
 	remove := func(t *testing.T, id string) {
 		t.Helper()

@@ -22,17 +22,13 @@ type Role string
 const (
 	RoleGateway Role = "gateway"
 	RoleWorker  Role = "worker"
-	RoleSandbox Role = "sandbox"
 	RoleJanitor Role = "janitor"
-	RoleAdapter Role = "adapter"
 )
 
 var allRoles = []Role{
 	RoleGateway,
 	RoleWorker,
-	RoleSandbox,
 	RoleJanitor,
-	RoleAdapter,
 }
 
 // AllRoles returns a copy of all supported Yanshi server roles.
@@ -91,10 +87,7 @@ type Capabilities struct {
 	Durable          bool
 	Authenticated    bool
 	EncryptedTransit bool
-	IsolatedSandbox  bool
 	ControlledKeys   bool
-	Moderated        bool
-	SupportsSharding bool
 }
 
 // CapabilityReporter exposes a strategy's semantic capabilities to the kernel

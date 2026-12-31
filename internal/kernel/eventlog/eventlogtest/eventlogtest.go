@@ -9,16 +9,16 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
-func ev(id string) *v2.Event {
-	return &v2.Event{Id: id, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r"}}}
+func ev(id string) *v1.Event {
+	return &v1.Event{Id: id, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}}
 }
 
-func ids(es []*v2.Event) []string {
+func ids(es []*v1.Event) []string {
 	out := make([]string, len(es))
 	for i, e := range es {
 		out[i] = e.GetId()
@@ -171,7 +171,7 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 
 	t.Run("RejectsUnserializableEvents", func(t *testing.T) {
 		l := newLog(t)
-		bad := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r\xff"}}}
+		bad := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r\xff"}}}
 		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), bad); err == nil {
 			t.Fatal("accepted an event with invalid UTF-8")
 		}

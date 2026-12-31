@@ -33,8 +33,8 @@ func ChildSession(nodeID string) string { return capname.DelegationSession(nodeI
 // ChildSessionID 由父 Session 与调用 ID 推导子 Session ID：重复派发（重新投递、Worker 崩溃后接管）命中同一个
 // 子 Session，派发因此幂等。子 Session 自身独立选槽，不继承父 Session 的数据槽。
 func ChildSessionID(parentSession, callID, endUser string) (string, error) {
-	if _, err := ids.SessionSlotOf(parentSession); err != nil {
-		return "", err
+	if !ids.ValidSessionID(parentSession) {
+		return "", fmt.Errorf("delegation: invalid parent session ID")
 	}
 	if endUser == "" {
 		return "", fmt.Errorf("delegation: EndUser is required")
@@ -91,9 +91,9 @@ func ParseArgs(argumentsJSON string) (Args, error) {
 
 // artifactID 匹配带版本的工件 ID。回复中的工件引用按它识别：模型看到的是
 // "[artifact art_…: 名称, 类型, 大小]"，常常只写出 ID 而不带 artifact:// 前缀。
-var artifactID = regexp.MustCompile(`^art_v1_[0-9a-v]{3}_[A-Za-z0-9_-]{1,64}$`)
+var artifactID = regexp.MustCompile(`^art_v1_[A-Za-z0-9_-]{1,64}$`)
 
-var artifactRef = regexp.MustCompile(`art_v1_[0-9a-v]{3}_[A-Za-z0-9_-]{1,64}`)
+var artifactRef = regexp.MustCompile(`art_v1_[A-Za-z0-9_-]{1,64}`)
 
 // CopyID 推导复制进 dstSession 的工件 ID：同一次委托、同一个来源总得到同一个 ID，重复派发与重复回写因此
 // 不产生第二份副本。

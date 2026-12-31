@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 const defaultPageSize = 100
@@ -18,7 +18,7 @@ func exceedsPage(n uint64, limit int) bool {
 }
 
 // 验证整页后才能开启业务事务。独立 Source 也要经过这道检查，不能信任它已做过 HTTP 校验。
-func validatePage(page *v2.ReadOutboxResponse, line string, kinds []string, limit int) error {
+func validatePage(page *v1.ReadOutboxResponse, line string, kinds []string, limit int) error {
 	if exceedsPage(uint64(len(page.GetEvents())), limit) {
 		return errors.New("outbox: oversized envelope page")
 	}
@@ -33,7 +33,7 @@ func validatePage(page *v2.ReadOutboxResponse, line string, kinds []string, limi
 	return nil
 }
 
-func validEnvelope(e *v2.OutboxEnvelope) bool {
+func validEnvelope(e *v1.OutboxEnvelope) bool {
 	if e.GetEnvelopeId() == "" || e.GetBusinessLine() == "" || e.GetSessionId() == "" {
 		return false
 	}
@@ -64,7 +64,7 @@ func validEnvelope(e *v2.OutboxEnvelope) bool {
 	}
 }
 
-func validateAccount(page *v2.RecoverOutboxResponse, after string, limit int) error {
+func validateAccount(page *v1.RecoverOutboxResponse, after string, limit int) error {
 	if page == nil || exceedsPage(uint64(len(page.GetSessionIds())), limit) || page.GetOutOfPartition() || len(page.GetFacts()) != 0 ||
 		page.GetThroughSeq() != 0 || page.GetSnapshotSeq() != 0 || page.GetMore() {
 		return errors.New("outbox: invalid account response")
@@ -83,7 +83,7 @@ func validateAccount(page *v2.RecoverOutboxResponse, after string, limit int) er
 	return nil
 }
 
-func validateFacts(page *v2.RecoverOutboxResponse, sid string, after, pinned uint64, limit int) error {
+func validateFacts(page *v1.RecoverOutboxResponse, sid string, after, pinned uint64, limit int) error {
 	if page.GetNextSession() != "" || len(page.GetSessionIds()) != 0 {
 		return errors.New("outbox: unexpected account data")
 	}

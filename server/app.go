@@ -20,8 +20,6 @@ type extraCommand struct {
 }
 
 // App is the embeddable Yanshi server and operations CLI builder.
-// Open-source cmd/yanshi and private company-cloud binaries both construct an
-// App with their Registry and delegate CLI execution to App.Run or server.Main.
 type App struct {
 	reg    *Registry
 	extra  map[string]extraCommand
@@ -50,8 +48,8 @@ func (a *App) SetOutput(stdout, stderr io.Writer) {
 	}
 }
 
-// RegisterCommand registers an additional CLI subcommand (such as chat, node,
-// keygen, token, conformance, bench, or company-internal ops tools).
+// RegisterCommand registers an additional CLI subcommand (such as keygen,
+// token, conformance, or custom ops tools).
 func (a *App) RegisterCommand(name, summary string, fn func(context.Context, []string) error) {
 	name = strings.TrimSpace(name)
 	if name == "" || fn == nil {
@@ -68,14 +66,13 @@ func (a *App) Usage() string {
 	var b strings.Builder
 	b.WriteString("usage: yanshi <command> [flags]\n\n")
 	b.WriteString("运行与初始化:\n")
-	b.WriteString("  init [flags]               生成 YAML v2 声明式配置脚手架（yanshi.yaml、targets/、businesslines/）\n")
-	b.WriteString("  serve [flags]              启动服务（-config / -profile / -roles；无参默认启用 local Profile）\n")
+	b.WriteString("  init [flags]               生成 YAML v1 最小配置脚手架（yanshi.yaml、targets/、businesslines/）\n")
+	b.WriteString("  serve [flags]              启动 L0 服务（-config / -profile / -roles；无参默认启用 local）\n")
 	b.WriteString("\n数据与运维:\n")
 	b.WriteString("  migrate [flags]            应用存储迁移（使用 -config / -profile 解析目标存储）\n")
-	b.WriteString("  reshard [purge-fenced]     在线 Pre-Copy + 排空迁槽；purge-fenced 清理已封写源槽位\n")
 	b.WriteString("  outbox <subcommand>        出站事件流运维（例如 rotate-epoch）\n")
 	if len(a.order) > 0 {
-		b.WriteString("\n工具与交互:\n")
+		b.WriteString("\n工具:\n")
 		for _, name := range a.order {
 			cmd := a.extra[name]
 			fmt.Fprintf(&b, "  %-26s %s\n", cmd.name+" [flags]", cmd.summary)
@@ -101,8 +98,6 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.Serve(ctx, args[1:])
 	case "migrate":
 		return a.Migrate(ctx, args[1:])
-	case "reshard":
-		return a.Reshard(ctx, args[1:])
 	case "outbox":
 		return a.Outbox(ctx, args[1:])
 	default:

@@ -18,7 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
@@ -27,7 +27,7 @@ import (
 
 type Gateway struct {
 	Hub            *node.Hub
-	CheckExecution func(context.Context, *node.Conn, *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error)
+	CheckExecution func(context.Context, *node.Conn, *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error)
 	// Channel 为 nil 时不支持会话客户端消息（只作 Node）。
 	Channel *channel.Handler
 	Logger  *slog.Logger
@@ -126,9 +126,7 @@ func (g *Gateway) log() *slog.Logger {
 type conn struct {
 	ws *websocket.Conn
 	// text 为 true 时以 protojson 文本帧收发，由第一帧（Hello）的类型决定。
-	text bool
-	// features 在握手期间设置，之后只读。
-	features   *v2.StreamFeatures
+	text       bool
 	writer     frameWriter
 	deliveries deliveries
 }
@@ -136,7 +134,7 @@ type conn struct {
 var pj = protojson.MarshalOptions{}
 var readJSON = protojson.UnmarshalOptions{DiscardUnknown: true}
 
-func (c *conn) encode(m *v2.GatewayMessage) (websocket.MessageType, []byte, error) {
+func (c *conn) encode(m *v1.GatewayMessage) (websocket.MessageType, []byte, error) {
 	typ, marshal := websocket.MessageBinary, proto.Marshal
 	if c.text {
 		typ, marshal = websocket.MessageText, pj.Marshal
@@ -148,7 +146,7 @@ func (c *conn) encode(m *v2.GatewayMessage) (websocket.MessageType, []byte, erro
 	return typ, b, err
 }
 
-func (c *conn) read(ctx context.Context) (*v2.NodeMessage, error) {
+func (c *conn) read(ctx context.Context) (*v1.NodeMessage, error) {
 	typ, b, err := c.ws.Read(ctx)
 	if err != nil {
 		return nil, err
@@ -159,7 +157,7 @@ func (c *conn) read(ctx context.Context) (*v2.NodeMessage, error) {
 	}
 	// 普通消息兼容未知字段。复核必须检查原始帧，不能让宽松解码吞掉未知或重复字段。
 	if typ == websocket.MessageText {
-		if protojson.Unmarshal(b, &v2.NodeMessage{}) != nil {
+		if protojson.Unmarshal(b, &v1.NodeMessage{}) != nil {
 			return m, errInvalidCheck
 		}
 	} else {
@@ -171,15 +169,15 @@ func (c *conn) read(ctx context.Context) (*v2.NodeMessage, error) {
 		if size < 0 || n+size != len(b) {
 			return m, errInvalidCheck
 		}
-		if _, err := v2.DecodeExecutionCheckRequestProto(raw); err != nil {
+		if _, err := v1.DecodeExecutionCheckRequestProto(raw); err != nil {
 			return m, errInvalidCheck
 		}
 	}
 	return m, nil
 }
 
-func decodeNode(typ websocket.MessageType, b []byte) (*v2.NodeMessage, error) {
-	m := &v2.NodeMessage{}
+func decodeNode(typ websocket.MessageType, b []byte) (*v1.NodeMessage, error) {
+	m := &v1.NodeMessage{}
 	if typ == websocket.MessageText {
 		return m, readJSON.Unmarshal(b, m)
 	}
@@ -214,7 +212,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hctx, hcancel := context.WithTimeout(ctx, 10*time.Second)
 	typ, b, err := ws.Read(hctx)
 	hcancel()
-	var first *v2.NodeMessage
+	var first *v1.NodeMessage
 	if err == nil {
 		c.text = typ == websocket.MessageText
 		first, err = decodeNode(typ, b)
@@ -253,7 +251,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		metrics.NodesConnected.Inc()
 		defer metrics.NodesConnected.Dec()
 	}
-	c.features = negotiateStreamFeatures(first.GetHello().GetStreamFeatures())
 	// Welcome 也经唯一写者同步确认。握手失败和正常退出都先停读写，
 	// 再关闭会话客户端，避免 Handle 与 Close 并发启动和等待订阅。
 	var cc *channel.Conn
@@ -267,18 +264,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	c.writer = newFrameWriter()
 	pumps.Go(func() { c.writer.run(ctx, ws.Write) })
-	if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Welcome{Welcome: &v2.Welcome{
-		NodeId: nc.NodeID, Label: nc.Label, StreamFeatures: c.features, DispatchSelection: nc.DispatchSelection,
+	if err := c.send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_Welcome{Welcome: &v1.Welcome{
+		NodeId: nc.NodeID, Label: nc.Label, DispatchSelection: nc.DispatchSelection,
 	}}}); err != nil {
 		return
 	}
 	handshakeDone()
-	var handle func(*v2.NodeMessage) bool
+	var handle func(*v1.NodeMessage) bool
 	var channelDone <-chan struct{}
 	if g.Channel != nil {
 		cc = g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
-			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(), StreamFeatures: c.features},
-			func(m *v2.GatewayMessage) error { return c.send(ctx, m) })
+			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind()},
+			func(m *v1.GatewayMessage) error { return c.send(ctx, m) })
 		handle, channelDone = cc.Handle, cc.Done()
 	}
 
@@ -328,31 +325,31 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 			}
 			live[id] = true
 			var epoch, number uint64
-			ci := item.GetControlledInvoke()
-			if ci != nil {
+			inv := item.GetInvoke()
+			if d := inv.GetDispatch(); d != nil {
 				if nc.DispatchSelection.GetVersion() != 1 {
 					g.log().Warn("controlled delivery skipped: protocol not negotiated")
 					continue
 				}
-				req := ci.Dispatch.Request
+				req := d.Request
 				epoch, number = req.DispatchEpoch, req.DeliveryNo
 			}
 			if !c.deliveries.begin(id, epoch, number) {
 				continue
 			}
-			if ci != nil {
-				err = c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_ControlledInvoke{ControlledInvoke: ci}})
-			} else if fs := item.GetForgetSession(); fs != nil {
-				err = c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_ForgetSession{ForgetSession: fs}})
+			if fs := item.GetForgetSession(); fs != nil {
+				err = c.send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_ForgetSession{ForgetSession: fs}})
+			} else if inv.GetDispatch() != nil {
+				err = c.send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_Invoke{Invoke: inv}})
 			} else {
-				err = g.sendInvoke(ctx, c.send, item.GetInvoke())
+				err = g.sendInvoke(ctx, c.send, inv)
 			}
 			if err != nil {
 				return err
 			}
 		}
 		for _, id := range c.deliveries.withdrawn(live) {
-			if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Cancel{Cancel: &v2.Cancel{CallId: id}}}); err != nil {
+			if err := c.send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_Cancel{Cancel: &v1.Cancel{CallId: id}}}); err != nil {
 				return err
 			}
 		}
@@ -362,13 +359,13 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 	}
 }
 
-func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v2.GatewayMessage) error, inv *v2.Invoke) error {
+func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v1.GatewayMessage) error, inv *v1.DispatchInvoke) error {
 	var span *tracing.Span
 	if inv.GetExecId() != "" {
 		span = g.Hub.Tracer.Start(tracing.NodeDeliver, tracing.Session(inv.GetSessionId()), tracing.Exec(inv.GetExecId()),
 			tracing.Call(inv.GetCallId()))
 	}
-	err := send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Invoke{Invoke: inv}})
+	err := send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_Invoke{Invoke: inv}})
 	switch {
 	case err == nil:
 		span.End(tracing.OK)
@@ -384,8 +381,8 @@ func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v2
 
 var errInvalidCheck = errors.New("invalid execution check")
 
-func (g *Gateway) executionChecked(ctx context.Context, nc *node.Conn, req *v2.ExecutionCheckRequest, invalid bool) *v2.GatewayMessage {
-	resp := &v2.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: "check_unavailable"}
+func (g *Gateway) executionChecked(ctx context.Context, nc *node.Conn, req *v1.ExecutionCheckRequest, invalid bool) *v1.GatewayMessage {
+	resp := &v1.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: "check_unavailable"}
 	if invalid {
 		resp.RejectionCode = "invalid_request"
 	} else if !nc.ClientOnly && g.CheckExecution != nil {
@@ -393,10 +390,10 @@ func (g *Gateway) executionChecked(ctx context.Context, nc *node.Conn, req *v2.E
 			resp = checked
 		}
 	}
-	return &v2.GatewayMessage{Msg: &v2.GatewayMessage_ExecutionChecked{ExecutionChecked: resp}}
+	return &v1.GatewayMessage{Msg: &v1.GatewayMessage_ExecutionChecked{ExecutionChecked: resp}}
 }
 
-func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle func(*v2.NodeMessage) bool) error {
+func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle func(*v1.NodeMessage) bool) error {
 	for {
 		m, err := c.read(ctx)
 		if req := m.GetExecutionCheck(); req != nil && (err == nil || errors.Is(err, errInvalidCheck)) {
@@ -407,9 +404,6 @@ func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle fu
 		}
 		if err != nil {
 			return err
-		}
-		if _, isAck := m.GetMsg().(*v2.NodeMessage_PlaybackAck); isAck && c.features == nil {
-			continue
 		}
 		if handle != nil && handle(m) {
 			continue
@@ -435,7 +429,7 @@ func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle fu
 			// 未确认的结果会在重连后因重新投递而再次返回。
 			return err
 		}
-		if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_ResultAck{ResultAck: &v2.ResultAck{CallId: res.GetCallId()}}}); err != nil {
+		if err := c.send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_ResultAck{ResultAck: &v1.ResultAck{CallId: res.GetCallId()}}}); err != nil {
 			return err
 		}
 	}

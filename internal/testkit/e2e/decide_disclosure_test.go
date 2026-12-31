@@ -6,30 +6,32 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
+
+type extPolicyFunc func(context.Context, spipolicy.Request, spipolicy.Decision) (spipolicy.Decision, error)
+
+func (f extPolicyFunc) Evaluate(ctx context.Context, req spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+	return f(ctx, req, base)
+}
 
 func TestDecideDisclosureParity(t *testing.T) {
 	for _, tc := range []struct {
@@ -43,13 +45,10 @@ func TestDecideDisclosureParity(t *testing.T) {
 		{"evidence_blocked", http.StatusOK},
 		{"base_unavailable", http.StatusServiceUnavailable},
 		{"evidence_unavailable", http.StatusServiceUnavailable},
-		{"source_unavailable", http.StatusServiceUnavailable},
 		{"snapshot", http.StatusOK},
 		{"snapshot_blocked", http.StatusGone},
-		{"snapshot_revoked", http.StatusGone},
 		{"snapshot_foreign", http.StatusGone},
-		{"snapshot_hook_denied", http.StatusForbidden},
-		{"snapshot_revoked_during_evidence", http.StatusForbidden},
+		{"snapshot_policy_denied", http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -57,14 +56,14 @@ func TestDecideDisclosureParity(t *testing.T) {
 			reg, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "companion", Version: "1",
 				Decider: target.DeciderEndpoint{URL: "http://decider.test"}})
 			executionMust(t, err)
-			var sent *v2.DecideRequest
-			decider := v2DecideMux(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+			var sent *v1.DecideRequest
+			decider := v2DecideMux(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 				sent = req
-				return &v2.Proposal{
+				return &v1.Proposal{
 					ExecId: req.ExecId, ExecEpoch: req.ExecEpoch, ProposalId: "done",
 					ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough,
-					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+					Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+					Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				}, nil
 			})
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -72,50 +71,36 @@ func TestDecideDisclosureParity(t *testing.T) {
 				decider.ServeHTTP(rec, r)
 				return rec.Result(), nil
 			})}
-			var denied, hookError, snapshot, sourceErrorID, revokeOnEvidence string
-			outage := shard.Unavailable(7)
-			var revokedID string
-			hook := riskHookFunc(func(_ context.Context, req policy.DisclosureRequest, d policy.DisclosureDecision) (policy.DisclosureDecision, error) {
-				if req.Exit != policy.ExitExternalLoop {
+			var denied, policyErr, snapshot string
+			extPol := extPolicyFunc(func(_ context.Context, req spipolicy.Request, d spipolicy.Decision) (spipolicy.Decision, error) {
+				if req.Stage == spipolicy.StageRelay {
+					return spipolicy.Decision{Allow: req.Tenant.BusinessLine == "biz" && req.Destination == "biz/companion"}, nil
+				}
+				if req.ExitKind != policy.ExitExternalLoop.String() {
 					return d, nil
 				}
-				if req.Destination != "biz/companion" || req.BusinessLine != "biz" {
-					t.Errorf("unexpected destination %q for %q", req.Destination, req.BusinessLine)
-				}
-				if revokeOnEvidence != "" && slices.Contains(req.ArtifactRefs, revokeOnEvidence) {
-					revokedID, _ = artifact.ParseURI(snapshot)
-				}
-				if slices.Contains(req.ArtifactRefs, denied) {
-					d.Decision = policy.Deny
-				}
 				if tc.name == "base_unavailable" {
-					return d, outage
+					return spipolicy.Decision{}, spipolicy.ErrUnavailable
 				}
-				if slices.Contains(req.ArtifactRefs, hookError) {
+				if tc.name == "snapshot_policy_denied" && snapshot != "" {
+					d.Allow = false
+					return d, nil
+				}
+				if denied != "" && req.Resource == denied {
+					d.Allow = false
+					return d, nil
+				}
+				if policyErr != "" && req.Resource == policyErr {
 					if tc.name == "evidence_unavailable" {
-						return d, outage
+						return spipolicy.Decision{}, spipolicy.ErrUnavailable
 					}
-					return d, errors.New("evidence check unavailable")
+					return spipolicy.Decision{}, errors.New("evidence check unavailable")
 				}
 				return d, nil
 			})
 			k := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: reg,
 				Blobs: artifact.NewMemBlobs(), HTTPClient: client, Security: wiring.SecurityOptions{
-					DisclosureHooks: []policy.RiskHook{hook},
-					Revocations: summaryRevocation(func(_ context.Context, _, _ string, sources []summary.SourceVersion) (bool, string, error) {
-						for _, src := range sources {
-							if src.Kind == "artifact" && src.ID == revokedID {
-								return true, "erasure", nil
-							}
-							if src.Kind == "artifact" && src.ID == sourceErrorID {
-								return false, "", outage
-							}
-						}
-						return false, "", nil
-					}),
-					AcceptRelay: func(_ context.Context, bl, dest string) (bool, error) {
-						return bl == "biz" && dest == "biz/companion", nil
-					},
+					ExternalPolicy: extPol,
 				}})
 			handler := gateway.New(k, gateway.Options{}).Handler()
 			gen := ids.Sequential("disclosure")
@@ -124,32 +109,28 @@ func TestDecideDisclosureParity(t *testing.T) {
 			seedExecution(ctx, t, k.Store, sid)
 			st, err := k.Service.Load(ctx, sid)
 			executionMust(t, err)
-			taint := policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_MODEL_RELAY, Labels: []string{policy.UntrustedExternal}}
-			var events []*v2.Event
+			taint := policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY, Labels: []string{policy.UntrustedExternal}}
+			var events []*v1.Event
 			switch tc.name {
 			case "restricted_destination":
 				taint.RestrictDestinations, taint.Destinations = true, []string{"biz/other"}
 			case "restricted_label":
 				taint.Labels = []string{policy.ThirdParty}
 			case "blocked_history":
-				// 已消费的附件仍受历史披露约束。
 				meta, err := k.Artifacts.PutImmutable(ctx, sid, "history", "text/plain", []byte("history"))
 				executionMust(t, err)
-				executionMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
-					ExecId: "exec", InputId: "history", Steered: true, Input: []*v2.ContentBlock{meta.Block()},
+				executionMust(t, k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+					ExecId: "exec", InputId: "history", Steered: true, Input: []*v1.ContentBlock{meta.Block()},
 				}}}))
 				executionMust(t, k.Artifacts.BlockSession(ctx, sid))
 			case "base_unavailable", "evidence_unavailable":
-				hookError = appendDecideEvidence(t, k, sid, &events, "hook")
-			case "source_unavailable":
-				sourceErrorID, _ = artifact.ParseURI(appendDecideEvidence(t, k, sid, &events, "source-error"))
+				policyErr = appendDecideEvidence(t, k, sid, &events, "hook")
 			case "evidence_blocked":
 				appendDecideEvidence(t, k, sid, &events, "blocked")
 				executionMust(t, k.Artifacts.BlockSession(ctx, sid))
 			case "evidence":
 				denied = appendDecideEvidence(t, k, sid, &events, "denied")
-				hookError = appendDecideEvidence(t, k, sid, &events, "hook-error")
-				revokedID, _ = artifact.ParseURI(appendDecideEvidence(t, k, sid, &events, "revoked"))
+				policyErr = appendDecideEvidence(t, k, sid, &events, "hook-error")
 				missingID, _ := artifact.ParseURI(appendDecideEvidence(t, k, sid, &events, "missing"))
 				executionMust(t, k.Artifacts.Blobs.Delete(ctx, missingID))
 				appendDecideEvidence(t, k, sid, &events, "allowed")
@@ -165,30 +146,17 @@ func TestDecideDisclosureParity(t *testing.T) {
 				if _, err := k.Artifacts.Stat(ctx, owner, id); !errors.Is(err, artifact.ErrNotFound) {
 					t.Fatalf("reserved snapshot visible as attachment: %v", err)
 				}
-				switch tc.name {
-				case "snapshot_blocked":
+				if tc.name == "snapshot_blocked" {
 					executionMust(t, k.Artifacts.BlockSession(ctx, sid))
-				case "snapshot_revoked":
-					_, err = k.Stores.Revocations.Revoke(ctx, revocation.Record{
-						Key:       revocation.Key{BusinessLine: "biz", EndUser: "user", Kind: "artifact", ID: id},
-						SessionID: sid, MinValidEpoch: 1, RevokedAt: clk.Now(), UpdatedAt: clk.Now(),
-					})
-					executionMust(t, err)
-				case "snapshot_hook_denied":
-					denied = snapshot
-				case "snapshot_revoked_during_evidence":
-					revokeOnEvidence = appendDecideEvidence(t, k, sid, &events, "trigger")
 				}
 			}
-			// 直接重放已接受事实，跨会话用例也能验证读取时的独立防线。
-			events = append(events, &v2.Event{Envelope: session.TaintEnvelope(st, taint), Payload: &v2.Event_InputAccepted{
-				InputAccepted: &v2.InputAccepted{ExecId: "exec", InputId: "steer", Input: model.TextBlocks("input"), Steered: true},
-			}}, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			events = append(events, &v1.Event{Envelope: session.TaintEnvelope(st, taint), Payload: &v1.Event_InputAccepted{
+				InputAccepted: &v1.InputAccepted{ExecId: "exec", InputId: "steer", Input: textBlocks("input"), Steered: true},
+			}}, &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: "exec", ExecEpoch: 1, StateRev: 1, ProposalId: "checkpoint", ConsumedSeq: st.Seq, ExactSnapshotArtifactRef: snapshot,
 			}}})
 			executionMust(t, k.Store.CommitAndWake(ctx, st, events...))
 			cfg := k.WorkerConfig("worker", workqueue.Pool{}, nil)
-			// 未装配目标目录时，显式策略或会话约束都应触发披露检查。
 			switch tc.name {
 			case "base_unavailable":
 				cfg.Targets = nil
@@ -196,20 +164,17 @@ func TestDecideDisclosureParity(t *testing.T) {
 				cfg.Targets, cfg.Policy = nil, nil
 			}
 			worker := runtime.New(cfg)
-			_, err = worker.Step(ctx) // 先接管，再比较同一代次和事实水位下的两份视图。
+			_, err = worker.Step(ctx)
 			executionMust(t, err)
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/sessions/"+sid+"/executions/exec/decide", nil))
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/"+sid+"/executions/exec/decide", nil))
 			if rec.Code != tc.want {
 				t.Fatalf("HTTP = %d, want %d: %s", rec.Code, tc.want, rec.Body)
 			}
-			if revokeOnEvidence != "" {
-				revokedID = "" // 在 Worker 的同一裁决点重复注入撤回。
-			}
 			_, err = worker.Step(ctx)
 			if tc.want == http.StatusServiceUnavailable {
-				if sent != nil || !errors.Is(err, outage) || !errors.Is(err, shard.ErrUnavailable) {
-					t.Fatalf("disclosed=%t, worker error=%v, want original shard error", sent != nil, err)
+				if sent != nil || !errors.Is(err, policy.ErrCheckUnavailable) {
+					t.Fatalf("disclosed=%t, worker error=%v, want policy.ErrCheckUnavailable", sent != nil, err)
 				}
 				return
 			}
@@ -228,13 +193,13 @@ func TestDecideDisclosureParity(t *testing.T) {
 				}
 				return
 			}
-			var pulled v2.DecideRequest
+			var pulled v1.DecideRequest
 			executionMust(t, protojson.Unmarshal(rec.Body.Bytes(), &pulled))
 			if !proto.Equal(&pulled, sent) || pulled.ExactSnapshotArtifactRef != snapshot {
 				t.Fatalf("decision views differ: HTTP=%v worker=%v", &pulled, sent)
 			}
 			if tc.name == "evidence" || tc.name == "evidence_blocked" {
-				wantItems := 5
+				wantItems := 4
 				if tc.name == "evidence_blocked" {
 					wantItems = 1
 				}
@@ -252,23 +217,23 @@ func TestDecideDisclosureParity(t *testing.T) {
 	}
 }
 
-func appendDecideEvidence(t *testing.T, k *wiring.Kernel, sid string, events *[]*v2.Event, id string) string {
+func appendDecideEvidence(t *testing.T, k *wiring.Kernel, sid string, events *[]*v1.Event, id string) string {
 	t.Helper()
-	ref, digest, media, err := k.Service.StoreEffectResultArtifact(t.Context(), sid, id, 1, &v2.EffectResultBody{Content: model.TextBlocks(id)})
+	ref, digest, media, err := k.Service.StoreEffectResultArtifact(t.Context(), sid, id, 1, &v1.EffectResultBody{Content: textBlocks(id)})
 	executionMust(t, err)
 	*events = append(*events,
-		&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{EffectId: id, AdapterId: "local", CapabilityVersion: "1"}}},
-		&v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: id, AdapterId: "local", CapabilityVersion: "1"}}},
+		&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 			EffectId: id, FactId: "fact-" + id, EvidenceRef: ref, EvidenceSha256: digest, EvidenceMediaType: media,
-			OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}}},
 	)
 	return ref
 }
 
 func TestDecideDisclosureInterruptions(t *testing.T) {
-	st := &session.State{SessionID: "s", Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user"},
-		Target: &v2.TargetRef{TargetId: "companion", Version: "1"}}
+	st := &session.State{SessionID: "s", Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user"},
+		Target: &v1.TargetRef{TargetId: "companion", Version: "1"}}
 	for _, tc := range []struct {
 		name     string
 		evidence bool
@@ -285,19 +250,22 @@ func TestDecideDisclosureInterruptions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			view := &v2.EffectResultView{EvidenceRef: artifact.URI("proof"), InlineBody: &v2.EffectResultBody{}}
-			req := &v2.DecideRequest{SessionId: st.SessionID, EffectResults: []*v2.EffectResultView{view}}
-			hook := riskHookFunc(func(_ context.Context, r policy.DisclosureRequest, d policy.DisclosureDecision) (policy.DisclosureDecision, error) {
-				if tc.evidence != slices.Contains(r.ArtifactRefs, view.EvidenceRef) {
+			view := &v1.EffectResultView{EvidenceRef: artifact.URI("proof"), InlineBody: &v1.EffectResultBody{}}
+			req := &v1.DecideRequest{SessionId: st.SessionID, EffectResults: []*v1.EffectResultView{view}}
+			ext := extPolicyFunc(func(_ context.Context, r spipolicy.Request, d spipolicy.Decision) (spipolicy.Decision, error) {
+				if r.Stage == spipolicy.StageRelay {
+					return spipolicy.Decision{Allow: true}, nil
+				}
+				if tc.evidence != (r.Resource == view.EvidenceRef) {
 					return d, nil
 				}
 				if tc.hookErr == nil {
 					cancel()
 				}
-				return d, tc.hookErr
+				return spipolicy.Decision{}, tc.hookErr
 			})
-			e := &policy.Evaluator{Hooks: []policy.RiskHook{hook}}
-			if err := runtime.AuthorizeDecideRequest(ctx, st, req, e, nil); !errors.Is(err, tc.want) || view.InlineBody == nil || view.InlineOmitted {
+			e := &policy.Evaluator{External: ext}
+			if err := runtime.AuthorizeDecideRequest(ctx, st, req, e); !errors.Is(err, tc.want) || view.InlineBody == nil || view.InlineOmitted {
 				t.Fatalf("err=%v, want %v without omission, view=%v", err, tc.want, view)
 			}
 		})

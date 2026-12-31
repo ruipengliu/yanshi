@@ -1,4 +1,4 @@
-// Package policy 裁决内核数据流的披露边界。
+// Package policy 裁决内核数据流的披露与策略边界。
 package policy
 
 import (
@@ -7,12 +7,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 )
 
 const (
-	NoThirdPartyA2A    = "disclosure:no_third_party_a2a"
 	UntrustedExternal  = "taint:untrusted_external"
 	ThirdParty         = "origin:third_party"
 	businessLinePrefix = "origin:bl:"
@@ -30,10 +27,10 @@ func NormalizeLabels(labels []string) ([]string, error) {
 }
 
 func validLabel(label string) bool {
-	if label == UntrustedExternal || label == ThirdParty || label == NoThirdPartyA2A {
+	if label == UntrustedExternal || label == ThirdParty {
 		return true
 	}
-	for _, prefix := range []string{"sensitivity:", "consent:", businessLinePrefix} {
+	for _, prefix := range []string{"sensitivity:", businessLinePrefix} {
 		part, ok := strings.CutPrefix(label, prefix)
 		if !ok {
 			continue
@@ -43,23 +40,9 @@ func validLabel(label string) bool {
 		}) {
 			return false
 		}
-		if prefix == "consent:" {
-			return consent.Valid(consent.Kind(part))
-		}
 		return !strings.ContainsAny(part, ":*/\\")
 	}
 	return false
-}
-
-func ConsentKinds(labels []string) []consent.Kind {
-	var out []consent.Kind
-	for _, label := range labels {
-		if kind, ok := strings.CutPrefix(label, "consent:"); ok && consent.Valid(consent.Kind(kind)) {
-			out = append(out, consent.Kind(kind))
-		}
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
 }
 
 func OriginBusinessLines(labels []string) []string {
@@ -78,7 +61,7 @@ func HasSensitiveLabel(labels []string) bool { return sensitive(labels) }
 
 func sensitive(labels []string) bool {
 	return slices.ContainsFunc(labels, func(label string) bool {
-		return strings.HasPrefix(label, "sensitivity:") || strings.HasPrefix(label, "consent:") ||
+		return strings.HasPrefix(label, "sensitivity:") ||
 			strings.HasPrefix(label, businessLinePrefix) || label == ThirdParty
 	})
 }

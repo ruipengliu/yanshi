@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
@@ -41,9 +40,6 @@ func xid(n uint64) string { return strconv.FormatUint(n, 10) }
 
 func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error) {
 	r, err := req.Normalize()
-	if req.Shard != s.Shard {
-		err = outbox.ErrShard
-	}
 	if err != nil {
 		return outbox.Page{}, err
 	}
@@ -107,15 +103,12 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 		return outbox.Page{}, err
 	}
 	page.Next = state.Encode(r, next)
-	metrics.OutboxConsumerLag.WithLabelValues(strconv.Itoa(s.Shard), r.BusinessLine).Set(float64(xmin - next.XID))
+	metrics.OutboxConsumerLag.WithLabelValues("0", r.BusinessLine).Set(float64(xmin - next.XID))
 	return page, nil
 }
 
 func (s Store) Head(ctx context.Context, req outbox.Request) (string, error) {
 	r, err := req.Normalize()
-	if req.Shard != s.Shard {
-		err = outbox.ErrShard
-	}
 	if err != nil {
 		return "", err
 	}
@@ -146,13 +139,13 @@ func (s Store) Subscribe(bl string) (<-chan struct{}, func()) {
 
 // Maintain 先持久化清理目标，再单批事务删除有限行，最后在无剩余行时推进地板。
 // 目标以下的事务早已结束，不会有迟到插入；中断可重做，多 Janitor 可并发执行。
-func (s Store) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
-	_, err := s.MaintainBatch(ctx, clk, batch)
+func (s Store) Maintain(ctx context.Context, nowFn func() time.Time, batch int) error {
+	_, err := s.MaintainBatch(ctx, nowFn, batch)
 	return err
 }
 
 // MaintainBatch 执行一轮清理并返回本批实际删除的行数，供调用方在积压时有界循环追平。
-func (s Store) MaintainBatch(ctx context.Context, clk clock.Clock, batch int) (int, error) {
+func (s Store) MaintainBatch(ctx context.Context, nowFn func() time.Time, batch int) (int, error) {
 	if batch <= 0 {
 		return 0, outbox.ErrInvalid
 	}
@@ -170,7 +163,12 @@ func (s Store) MaintainBatch(ctx context.Context, clk clock.Clock, batch int) (i
 		return 0, err
 	}
 	// 在取得水位后取时钟；等待连接或元数据锁的时间不能算进可发布保留期。
-	now := clk.Now()
+	var now time.Time
+	if nowFn != nil {
+		now = nowFn()
+	} else {
+		now = time.Now()
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO outbox_checkpoints (safe_xmin,observed_at)
 		VALUES ($1::xid8,$2) ON CONFLICT (safe_xmin) DO NOTHING`, observed, now); err != nil {
 		return 0, err
@@ -288,13 +286,4 @@ func (s Store) Stats(ctx context.Context) (outbox.Stats, error) {
 		pg_total_relation_size('outbox')`).Scan(&st.WatermarkLag, &age, &st.Rows, &st.Bytes)
 	st.OldestTransaction = time.Duration(age * float64(time.Second))
 	return st, err
-}
-
-// ShardStats 返回本分片 ID 对应的出站流统计，供 Janitor 按真实分片标签上报指标。
-func (s Store) ShardStats(ctx context.Context) (map[int]outbox.Stats, error) {
-	st, err := s.Stats(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return map[int]outbox.Stats{s.Shard: st}, nil
 }

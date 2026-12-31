@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -14,12 +14,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type testTargets struct{ target.Registry }
 
-func (t testTargets) SelectTarget(bl, id, version string) (*v2.TargetRef, error) {
+func (t testTargets) SelectTarget(bl, id, version string) (*v1.TargetRef, error) {
 	if version == "" {
 		v, err := t.DefaultVersion(bl, id)
 		if err != nil {
@@ -31,7 +30,7 @@ func (t testTargets) SelectTarget(bl, id, version string) (*v2.TargetRef, error)
 	if err != nil {
 		return nil, err
 	}
-	return &v2.TargetRef{TargetId: entry.ID, Version: entry.Version}, nil
+	return &v1.TargetRef{TargetId: entry.ID, Version: entry.Version}, nil
 }
 
 func (t testTargets) AllowsTarget(bl, id string) bool { return t.Allows(bl, id) }
@@ -75,13 +74,13 @@ func TestIndexTouchedAtMostEveryMinute(t *testing.T) {
 		t.Helper()
 		st, _ := svc.Load(ctx, sid)
 		a := st.Active()
-		if err := store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: a.ExecID, By: "test"}}}); err != nil {
+		if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: a.ExecID, By: "test"}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	submit := func() {
 		t.Helper()
-		if _, err := svc.Submit(ctx, sid, model.TextBlocks("hi")); err != nil {
+		if _, err := svc.Submit(ctx, sid, testTextBlocks("hi")); err != nil {
 			t.Fatal(err)
 		}
 		finish()

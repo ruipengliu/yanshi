@@ -47,7 +47,7 @@ def endpoint() -> Iterator[tuple[str, dict[str, Any]]]:
             else:
                 status = 200
                 state["filters"].append(parse_qs(url.query).get("kinds"))
-                if url.path == "/v2/outbox/partitions":
+                if url.path == "/v1/outbox/partitions":
                     data = json.dumps(case["discovery"]).encode()
                 else:
                     state["paths"].append((url.path, parse_qs(url.query).get("token")))
@@ -108,7 +108,7 @@ def test_poll_contract(endpoint, asynchronous: bool, case: dict[str, Any]) -> No
         assert not calls
     else:
         assert run(consumer.poll_once(handle)) == case["delivered"]
-    assert state["paths"] == [("/v2/outbox/partitions/p/events", ["old"])] * case["reads"]
+    assert state["paths"] == [("/v1/outbox/partitions/p/events", ["old"])] * case["reads"]
     if not case.get("kinds"):
         assert state["filters"] and all(kinds == VECTORS["defaultKinds"] for kinds in state["filters"])
     assert store.cursors == {"p": case["cursor"]}

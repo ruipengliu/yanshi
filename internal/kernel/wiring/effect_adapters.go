@@ -3,7 +3,7 @@ package wiring
 import (
 	"context"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -14,7 +14,7 @@ import (
 // 两次读取之间可能发生撤权或关闭，不能把预检结果缓存到实际发送阶段。
 type adapterRoute struct {
 	client effect.AdapterClient
-	first  func(context.Context, *session.State, effect.Effect) ([]*v2.Event, error)
+	first  func(context.Context, *session.State, effect.Effect) ([]*v1.Event, error)
 	reload func(context.Context, effect.Effect) (*session.State, capability.Tool, error)
 	send   func(context.Context, *session.State, capability.Tool, effect.Effect) (*effect.Evidence, error)
 }
@@ -32,7 +32,7 @@ func (c compositeAdapter) route(id string) adapterRoute {
 	}
 	r := adapterRoute{client: client}
 	switch id {
-	case effect.NodeAdapterID, effect.SandboxAdapterID:
+	case effect.NodeAdapterID:
 		r.first, r.reload, r.send = k.dispatchReceiverEffect, k.retryReceiver, k.resendReceiver
 	case effect.CapabilityAdapterID:
 		r.first, r.reload, r.send = k.dispatchCatalogCapabilityEffect, k.retryTool, k.resendTool
@@ -50,7 +50,7 @@ func (k *Kernel) resendTool(ctx context.Context, st *session.State, tool capabil
 	return k.invokeCatalog(ctx, st, tool, e.ExecID, e)
 }
 
-func (c compositeAdapter) first(ctx context.Context, st *session.State, row effect.Effect) (bool, []*v2.Event, error) {
+func (c compositeAdapter) first(ctx context.Context, st *session.State, row effect.Effect) (bool, []*v1.Event, error) {
 	r := c.route(row.AdapterID)
 	if r.first != nil {
 		events, err := r.first(ctx, st, row)

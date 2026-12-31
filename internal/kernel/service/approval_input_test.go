@@ -6,15 +6,15 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 func TestApprovalInputFromEffect(t *testing.T) {
-	st := &session.State{Created: &v2.SessionCreated{BusinessLine: "biz"}}
-	projection := &v2.SafetyProjection{Texts: []string{"send"}}
+	st := &session.State{Created: &v1.SessionCreated{BusinessLine: "biz"}}
+	projection := &v1.SafetyProjection{Texts: []string{"send"}}
 	raw, err := proto.Marshal(projection)
 	if err != nil {
 		t.Fatal(err)

@@ -27,7 +27,7 @@ func TestCLIHelpExitsZeroOnStdout(t *testing.T) {
 				t.Fatalf("expected empty stderr, got %q", stderr.String())
 			}
 			got := stdout.String()
-			for _, want := range []string{"serve", "outbox", "migrate", "reshard", "chat", "conformance"} {
+			for _, want := range []string{"init", "serve", "outbox", "migrate", "keygen", "token", "conformance"} {
 				if !strings.Contains(got, want) {
 					t.Fatalf("help output missing %q: %s", want, got)
 				}

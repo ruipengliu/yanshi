@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 三种 SDK 共用真实响应格式和相同的消费、丢回包及错误分类断言。
@@ -48,12 +48,12 @@ func TestOutboxContract(t *testing.T) {
 				if len(tc.Kinds) == 0 && !slices.Equal(r.URL.Query()["kinds"], vectors.DefaultKinds) {
 					t.Error("unexpected default outbox filter")
 				}
-				if r.URL.Path == "/v2/outbox/partitions" {
+				if r.URL.Path == "/v1/outbox/partitions" {
 					_, _ = w.Write(tc.Discovery)
 					return
 				}
 				reads.Add(1)
-				if r.URL.Path != "/v2/outbox/partitions/p/events" || r.URL.Query().Get("token") != "old" {
+				if r.URL.Path != "/v1/outbox/partitions/p/events" || r.URL.Query().Get("token") != "old" {
 					t.Error("unexpected partition or cursor")
 				}
 				_, _ = w.Write(tc.Page)
@@ -156,7 +156,7 @@ type pollTx struct {
 
 var errHandler = errors.New("handler aborted")
 
-func (tx *pollTx) ApplyEnvelope(e *v2.OutboxEnvelope) error {
+func (tx *pollTx) ApplyEnvelope(e *v1.OutboxEnvelope) error {
 	tx.store.calls++
 	if tx.store.fail {
 		tx.store.fail = false

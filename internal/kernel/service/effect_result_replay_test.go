@@ -3,9 +3,8 @@ package service_test
 import (
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func TestEffectResultReplay(t *testing.T) {
@@ -19,7 +18,7 @@ func TestEffectResultReplay(t *testing.T) {
 		err         error
 	}
 	write := func(value string) result {
-		ref, digest, _, err := s.StoreEffectResultArtifact(t.Context(), sid, "effect", 1, &v2.EffectResultBody{Content: model.TextBlocks(value)})
+		ref, digest, _, err := s.StoreEffectResultArtifact(t.Context(), sid, "effect", 1, &v1.EffectResultBody{Content: testTextBlocks(value)})
 		return result{ref, digest, err}
 	}
 	const n = 12

@@ -6,23 +6,23 @@ import (
 	"fmt"
 	"log/slog"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
+func textBlocks(s string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+}
+
 // Dispatcher 派发与撤回路由调用（runtime.Dispatcher、service.Canceler）。
 type Dispatcher interface {
-	Dispatch(ctx context.Context, endUser, nodeID string, inv *v2.Invoke, class workqueue.Class) error
+	Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke, class workqueue.Class) error
 	Cancel(ctx context.Context, endUser, nodeID, callID string) error
 }
 
@@ -32,7 +32,7 @@ type Router struct {
 	Delegator *Delegator
 }
 
-func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v2.Invoke, class workqueue.Class) error {
+func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke, class workqueue.Class) error {
 	if IsNode(nodeID) {
 		return r.Delegator.Dispatch(ctx, nodeID, inv)
 	}
@@ -48,7 +48,7 @@ func (r *Router) Cancel(ctx context.Context, endUser, nodeID, callID string) err
 
 // Delegator 派生子 Session、撤回委托，并把子 Execution 的终态写回父效果。
 type Delegator struct {
-	DeliveredText func(*v2.OutputDelivered) string
+	DeliveredText func(*v1.OutputDelivered) string
 	Policy        *policy.Evaluator
 	Service       *service.Service
 	Tracer        *tracing.Tracer
@@ -67,7 +67,7 @@ func (d *Delegator) log() *slog.Logger {
 }
 
 // Dispatch 派生子 Session 并提交任务；重复调用幂等（子 Session ID 与输入 ID 都由调用推导）。
-func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke) error {
+func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.DispatchInvoke) error {
 	child := ChildSession(nodeID)
 	svc := d.Service
 	if gone, err := lifecycle.Deleted(ctx, svc.Deletions, child); err != nil || gone {
@@ -93,7 +93,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 	if nodeID != NodeID(expected) {
 		return fmt.Errorf("%w: delegation target does not match parent", service.ErrInvalid)
 	}
-	args, err := ParseArgs(inv.GetArgumentsJson())
+	args, err := ParseArgs(string(inv.GetParamsJson()))
 	if err != nil {
 		return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), err.Error(), true)
 	}
@@ -103,7 +103,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 		}
 		return err
 	}
-	ancestors := append([]*v2.TargetRef{parent.Target}, parent.Created.GetParent().GetAncestors()...)
+	ancestors := append([]*v1.TargetRef{parent.Target}, parent.Created.GetParent().GetAncestors()...)
 	if d.BeforeCreate != nil {
 		d.BeforeCreate(ctx, child)
 	}
@@ -122,20 +122,14 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 			return d.result(ctx, parent.SessionID, inv.GetExecId(), inv.GetCallId(), policy.ErrDenied.Error(), true)
 		}
 		req.Labels, req.Destinations, req.RestrictDestinations = decision.Labels, decision.Destinations, decision.RestrictDestinations
-		req.ConsentOrigins = decision.ConsentOrigins
 	}
-	taint := policy.Merge(req.TaintContext, policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_MODEL_RELAY})
-	if evaluator != nil && evaluator.Revocations != nil {
-		for _, id := range args.Artifacts {
-			taint.Sources = append(taint.Sources, policy.SourceRef{Kind: "artifact", ID: id, VersionRef: artifact.URI(id)})
-		}
-	}
+	taint := policy.Merge(req.TaintContext, policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY})
 	if svc.CapabilityScope != nil {
 		current, err := svc.CurrentCapabilityScope(ctx, parent)
 		if err != nil {
 			return err
 		}
-		var ref *v2.TargetRef
+		var ref *v1.TargetRef
 		if existing, loadErr := svc.Load(ctx, child); loadErr == nil && existing.Target != nil {
 			ref = existing.Target
 		} else if loadErr != nil && !errors.Is(loadErr, service.ErrNotFound) {
@@ -149,8 +143,8 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 				return d.result(ctx, parent.SessionID, inv.GetExecId(), inv.GetCallId(), "the delegated target is unavailable", true)
 			}
 		}
-		planned := &session.State{SessionID: child, Target: ref, Created: &v2.SessionCreated{
-			BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), Parent: &v2.ParentRef{Ancestors: ancestors},
+		planned := &session.State{SessionID: child, Target: ref, Created: &v1.SessionCreated{
+			BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), Parent: &v1.ParentRef{Ancestors: ancestors},
 		}}
 		childScope, err := svc.CapabilityScope(ctx, planned)
 		if err != nil {
@@ -163,9 +157,8 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 	_, err = svc.Create(ctx, service.CreateRequest{
 		DeleteAt:  taint.ExpiresAt,
 		Envelope:  envelope,
-		TimeZone:  parent.Created.GetTimeZone(),
 		SessionID: child, BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), TargetID: inv.GetCapability(),
-		Parent: &v2.ParentRef{SessionId: inv.GetSessionId(), ExecId: inv.GetExecId(), EffectId: inv.GetCallId(), Ancestors: ancestors},
+		Parent: &v1.ParentRef{SessionId: inv.GetSessionId(), ExecId: inv.GetExecId(), EffectId: inv.GetCallId(), Ancestors: ancestors},
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrNotFound) {
@@ -214,7 +207,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 	case err == nil:
 		return nil
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrConflict), errors.Is(err, service.ErrInvalid),
-		errors.Is(err, usage.ErrExceeded), errors.Is(err, moderation.ErrRejected):
+		errors.Is(err, policy.ErrDenied):
 		return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
 	default:
 		return err
@@ -225,10 +218,8 @@ func delegationFailureText(err error) string {
 	switch {
 	case errors.Is(err, artifact.ErrNotFound):
 		return "cannot delegate: artifact not found"
-	case errors.Is(err, usage.ErrExceeded):
-		return "cannot delegate: quota exceeded"
-	case errors.Is(err, moderation.ErrRejected):
-		return "cannot delegate: content rejected"
+	case errors.Is(err, policy.ErrDenied):
+		return "cannot delegate: policy denied"
 	case errors.Is(err, service.ErrNotFound):
 		return "the delegated session was deleted"
 	case errors.Is(err, service.ErrConflict):
@@ -285,8 +276,8 @@ func (d *Delegator) checkArtifacts(ctx context.Context, parentSession string, re
 	return "", nil
 }
 
-func (d *Delegator) handOver(ctx context.Context, parentSession, child, effectID string, args Args) ([]*v2.ContentBlock, []*v2.ArtifactCopied, error) {
-	input := model.TextBlocks(args.Input())
+func (d *Delegator) handOver(ctx context.Context, parentSession, child, effectID string, args Args) ([]*v1.ContentBlock, []*v1.ArtifactCopied, error) {
+	input := textBlocks(args.Input())
 	if len(args.Artifacts) == 0 {
 		return input, nil, nil
 	}
@@ -297,7 +288,7 @@ func (d *Delegator) handOver(ctx context.Context, parentSession, child, effectID
 	if st.DelegatedExecID != "" {
 		return input, nil, nil
 	}
-	var copies []*v2.ArtifactCopied
+	var copies []*v1.ArtifactCopied
 	for _, src := range args.Artifacts {
 		m, c, err := d.copy(ctx, parentSession, src, child, effectID)
 		if err != nil {
@@ -309,7 +300,7 @@ func (d *Delegator) handOver(ctx context.Context, parentSession, child, effectID
 	return input, copies, nil
 }
 
-func (d *Delegator) copy(ctx context.Context, srcSession, srcID, dstSession, effectID string) (*artifact.Meta, *v2.ArtifactCopied, error) {
+func (d *Delegator) copy(ctx context.Context, srcSession, srcID, dstSession, effectID string) (*artifact.Meta, *v1.ArtifactCopied, error) {
 	dst, err := CopyID(dstSession, effectID, srcID)
 	if err != nil {
 		return nil, nil, err
@@ -318,7 +309,7 @@ func (d *Delegator) copy(ctx context.Context, srcSession, srcID, dstSession, eff
 	if err != nil {
 		return nil, nil, fmt.Errorf("artifact %s: %w", srcID, err)
 	}
-	return m, &v2.ArtifactCopied{EffectId: effectID, SourceSessionId: srcSession, SourceArtifactId: srcID, ArtifactId: m.ID}, nil
+	return m, &v1.ArtifactCopied{EffectId: effectID, SourceSessionId: srcSession, SourceArtifactId: srcID, ArtifactId: m.ID}, nil
 }
 
 // Cancel 中断子 Session 中由这次委托开始的执行（父执行被中断或委托超时）。
@@ -345,12 +336,9 @@ func (d *Delegator) disclosureEvaluator(st *session.State) *policy.Evaluator {
 	if !st.HasDisclosureConstraints() {
 		return nil
 	}
-	e := &policy.Evaluator{Clock: d.Service.Store.Clock, Consents: d.Service.Consents}
+	e := &policy.Evaluator{Clock: d.Service.Store.Clock}
 	if d.Artifacts != nil {
 		e.ArtifactBlocked = d.Artifacts.Stat
-	}
-	if d.Service.Revocations != nil {
-		e.Revocations = revocation.Checker{Store: d.Service.Revocations, Deletions: d.Service.Deletions}
 	}
 	return e
 }

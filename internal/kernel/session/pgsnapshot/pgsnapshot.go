@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
@@ -21,7 +21,7 @@ type Store struct{ Pool *pgxpool.Pool }
 
 var _ session.Snapshots = Store{}
 
-func (s Store) Get(ctx context.Context, id string) (*v2.SessionSnapshot, error) {
+func (s Store) Get(ctx context.Context, id string) (*v1.SessionSnapshot, error) {
 	tx, joined, err := pg.Tx(ctx, s.Pool)
 	if err != nil {
 		return nil, err
@@ -68,7 +68,7 @@ func (s Store) write(ctx context.Context, id string, fn func(pgx.Tx) error) erro
 	})
 }
 
-func (s Store) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
+func (s Store) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
 	b, err := snapshotcodec.Encode(snap)
 	if err != nil {
 		return err

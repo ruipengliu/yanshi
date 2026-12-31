@@ -6,17 +6,17 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-func buildFuzzEvents(data []byte) []*v2.Event {
+func buildFuzzEvents(data []byte) []*v1.Event {
 	const maxEvents = 32
 	if len(data) == 0 {
 		return nil
 	}
 	sid := "ses_v1_000_000_fz"
-	var out []*v2.Event
+	var out []*v1.Event
 	seq := uint64(0)
 	for i := 0; i < len(data) && len(out) < maxEvents; i++ {
 		b := data[i]
@@ -28,7 +28,7 @@ func buildFuzzEvents(data []byte) []*v2.Event {
 		id := fmt.Sprintf("ev-%d", i)
 		execID := fmt.Sprintf("ex-%d", (b>>4)&0x3)
 		effID := fmt.Sprintf("ef-%d", (b>>2)&0x3)
-		ev := &v2.Event{
+		ev := &v1.Event{
 			Id:        id,
 			SessionId: sid,
 			Seq:       evSeq,
@@ -36,54 +36,54 @@ func buildFuzzEvents(data []byte) []*v2.Event {
 		}
 		switch b & 0x0f {
 		case 0:
-			ev.Payload = &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-				BusinessLine: "bl", EndUser: "u1", Target: &v2.TargetRef{TargetId: "t1", Version: "v1"},
+			ev.Payload = &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+				BusinessLine: "bl", EndUser: "u1", Target: &v1.TargetRef{TargetId: "t1", Version: "v1"},
 			}}
 		case 1:
-			ev.Payload = &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
+			ev.Payload = &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
 				ExecId: execID, InputId: id, Steered: b&0x40 != 0,
 			}}
 		case 2:
-			ev.Payload = &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+			ev.Payload = &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 				ExecId: execID, BizVersion: "v1", ExecEpoch: 1,
 			}}
 		case 3:
-			ev.Payload = &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			ev.Payload = &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: execID, ExecEpoch: 1, ProposalId: id, StateRev: 1, ConsumedSeq: seq,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
+				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
 				EffectIds:   []string{effID},
 			}}
 		case 4:
-			ev.Payload = &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			ev.Payload = &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: execID, ExecEpoch: 1, ProposalId: id, StateRev: 1, ConsumedSeq: seq,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 			}}
 		case 5:
-			ev.Payload = &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+			ev.Payload = &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 				EffectId: effID,
 			}}
 		case 6:
-			ev.Payload = &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+			ev.Payload = &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 				ExecId: execID, ProposalId: id, EffectId: effID, ParamsJson: []byte(`{}`),
 			}}
 		case 7:
-			ev.Payload = &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+			ev.Payload = &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 				ExecId: execID, Reason: "policy",
 			}}
 		case 8:
-			ev.Payload = &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}
+			ev.Payload = &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}
 		case 9:
-			ev.Payload = &v2.Event_CallStarted{CallStarted: &v2.CallStarted{CallId: "c1"}}
+			ev.Payload = &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: "i1", ExecId: execID}}
 		case 10:
-			ev.Payload = &v2.Event_CallTranscript{CallTranscript: &v2.CallTranscript{CallId: "c1", Role: "user", Text: "hi"}}
+			ev.Payload = &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{InteractionId: "i1", ResponseId: "r1"}}
 		case 11:
-			ev.Payload = &v2.Event_CallEnded{CallEnded: &v2.CallEnded{CallId: "c1"}}
+			ev.Payload = &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effID}}
 		case 12:
-			ev.Payload = &v2.Event_ScheduleCreated{ScheduleCreated: &v2.ScheduleCreated{ScheduleId: "s1"}}
+			ev.Payload = &v1.Event_ScheduleCreated{ScheduleCreated: &v1.ScheduleCreated{ScheduleId: "s1"}}
 		case 13:
-			ev.Payload = &v2.Event_ScheduleCancelled{ScheduleCancelled: &v2.ScheduleCancelled{ScheduleId: "s1"}}
+			ev.Payload = &v1.Event_ScheduleCancelled{ScheduleCancelled: &v1.ScheduleCancelled{ScheduleId: "s1"}}
 		case 14:
-			ev.Payload = &v2.Event_ExecutionSuspended{ExecutionSuspended: &v2.ExecutionSuspended{ExecId: execID, ExecEpoch: 1}}
+			ev.Payload = &v1.Event_ExecutionSuspended{ExecutionSuspended: &v1.ExecutionSuspended{ExecId: execID, ExecEpoch: 1}}
 		case 15:
 			ev = nil
 		}
@@ -104,7 +104,7 @@ func FuzzStateApply(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		evs := buildFuzzEvents(data)
 		s1 := &session.State{}
-		var accepted []*v2.Event
+		var accepted []*v1.Event
 		for _, ev := range evs {
 			if ev == nil {
 				continue

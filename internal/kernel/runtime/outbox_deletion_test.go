@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -28,7 +28,7 @@ func TestExecutionFailureAfterDeletionDropsWorker(t *testing.T) {
 
 	const sid = "ses_v1_000_000_s1"
 	st := &session.State{SessionID: sid}
-	if err := store.Commit(ctx, st, sessionCreated(), &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec1"}}}); err != nil {
+	if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec1"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := q.Enqueue(ctx, sid, workqueue.Class{}); err != nil {
@@ -36,7 +36,7 @@ func TestExecutionFailureAfterDeletionDropsWorker(t *testing.T) {
 	}
 	var marked bool
 	execSvc := fakeExecService{
-		build: func(ctx context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
+		build: func(ctx context.Context, st *session.State, execID string) (*v1.DecideRequest, error) {
 			if !marked {
 				marked = true
 				if _, err := deletions.Mark(ctx, &lifecycle.Tombstone{
@@ -45,7 +45,7 @@ func TestExecutionFailureAfterDeletionDropsWorker(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			return &v2.DecideRequest{SessionId: sid, ExecId: execID}, session.ErrGone
+			return &v1.DecideRequest{SessionId: sid, ExecId: execID}, session.ErrGone
 		},
 	}
 	w := New(Config{

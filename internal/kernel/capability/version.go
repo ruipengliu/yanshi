@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 )
 
 // ToolVersion 返回目录能力在 v2 执行契约中对应的权威版本描述（按声明与目标确定性计算指纹）。
-func ToolVersion(tool Tool) *v2.CapabilityVersion {
+func ToolVersion(tool Tool) *v1.CapabilityVersion {
 	targetID := tool.NodeID
 	if capname.IsSandboxNode(targetID) {
 		targetID = capname.SandboxLabel
@@ -28,7 +28,7 @@ func ToolVersion(tool Tool) *v2.CapabilityVersion {
 		fields = append(fields, "taint_gated", true)
 	}
 	data, _ := json.Marshal(fields)
-	return &v2.CapabilityVersion{
+	return &v1.CapabilityVersion{
 		CapabilityId:      spec.Name,
 		CapabilityVersion: fmt.Sprintf("cap:%x", sha256.Sum256(data)),
 	}

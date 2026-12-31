@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
@@ -35,7 +35,7 @@ func TestSDKResumesUnconfirmedInput(t *testing.T) {
 	}
 	interrupted := errors.New("stop after observing input")
 	var seq uint64
-	consume := kernel.StreamHandler{Event: func(e *v2.Event) error {
+	consume := kernel.StreamHandler{Event: func(e *v1.Event) error {
 		if in := e.GetInputAccepted(); in != nil {
 			if in.GetInputId() != input.InputID || in.GetExecId() != result.ExecID {
 				t.Fatal("received input from a different request")

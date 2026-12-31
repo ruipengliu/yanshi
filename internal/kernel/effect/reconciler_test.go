@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -93,9 +93,9 @@ func TestReconcilerNeverBlindlyRetries(t *testing.T) {
 
 func TestReconcilerRetriesOnlyAfterEmptyPollWithinWindow(t *testing.T) {
 	r, e, c, a := reconcilerFixture(t)
-	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 2
-	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	first := start(t, r, e)
 	must(t, r.Step(t.Context(), 1))
 	must(t, r.Step(t.Context(), 1))
@@ -128,8 +128,8 @@ func reconcileEvidence(e effect.Effect, outcome effect.OutcomeKnowledge) *effect
 func TestReconcilerCancellationProof(t *testing.T) {
 	for _, trusted := range []bool{false, true} {
 		r, e, _, a := reconcilerFixture(t)
-		e.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
-		e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		e.CancelMode = v1.CancelMode_CANCEL_MODE_REQUEST
+		e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		e.IdempotencyWindowSeconds = 60
 		a.cancel = func(e effect.Effect) *effect.Evidence {
 			ev := reconcileEvidence(e, effect.FailedConfirmed)
@@ -158,9 +158,9 @@ func TestReconcilerCancellationProof(t *testing.T) {
 
 func TestReconcilerOnlyPollsAfterClose(t *testing.T) {
 	r, e, _, a := reconcilerFixture(t)
-	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 20
-	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) { return effect.SessionStatus{}, nil }
 	calls := 0
 	r.OnOutcome = func(_ context.Context, e effect.Effect, closed bool) {
@@ -179,7 +179,7 @@ func TestReconcilerOnlyPollsAfterClose(t *testing.T) {
 
 func TestReconcilerRoutesEvidence(t *testing.T) {
 	r, e, c, a := reconcilerFixture(t)
-	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	e.ReconcileUntil = c.Now().Add(time.Minute)
 	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) { return effect.SessionStatus{}, nil }
 	var returned *effect.Evidence
@@ -222,7 +222,7 @@ func TestReconcilerRoutesEvidence(t *testing.T) {
 
 func TestReconcilerPersistsEvidenceAtDispatchDeadline(t *testing.T) {
 	r, e, c, a := reconcilerFixture(t)
-	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 1
 	const remaining = 20 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -279,7 +279,7 @@ func TestReconcilerKeepsScheduleOnTransientRetryError(t *testing.T) {
 	for _, stage := range []string{"authorize", "refresh_open", "mark", "mark_with_recheck_error", "check_open_before_send"} {
 		t.Run(stage, func(t *testing.T) {
 			r, e, c, a := reconcilerFixture(t)
-			e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+			e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 			e.IdempotencyWindowSeconds = 120
 			e.ReconcileUntil = c.Now().Add(2 * time.Minute)
 			started := start(t, r, e)
@@ -328,7 +328,7 @@ func TestReconcilerKeepsScheduleOnTransientRetryError(t *testing.T) {
 
 func TestReconcilerStopsRetryOnInvalidProof(t *testing.T) {
 	r, e, _, a := reconcilerFixture(t)
-	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 30
 	r.AuthorizeDispatch = func(context.Context, effect.Effect) (effect.VerifiedApproval, error) {
 		return effect.VerifiedApproval{}, auth.ErrInvalidKernelToken
@@ -347,8 +347,8 @@ func TestReconcilerStopsRetryOnInvalidProof(t *testing.T) {
 
 func TestReconcilerUsesRefreshedClosedStateForPoll(t *testing.T) {
 	r, e, _, a := reconcilerFixture(t)
-	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
-	e.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
+	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.CancelMode = v1.CancelMode_CANCEL_MODE_REQUEST
 	e.AcceptsLateEvidence = false
 	open := true
 	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) {
@@ -369,9 +369,9 @@ func TestReconcilerUsesRefreshedClosedStateForPoll(t *testing.T) {
 
 func TestReconcilerClosesWhileAuthorizingAfterEmptyPoll(t *testing.T) {
 	r, e, _, a := reconcilerFixture(t)
-	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 30
-	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	e.AcceptsLateEvidence = false
 	open := true
 	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) {
@@ -398,7 +398,7 @@ func TestReconcilerBudgetFollowsEffectDeadline(t *testing.T) {
 		if traced {
 			r.Tracer, _ = tracing.NewRecorder()
 		}
-		e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		e.IdempotencyWindowSeconds = 1
 		var budget time.Duration
 		a.dispatch = func(ctx context.Context, _ effect.Effect) (*effect.Evidence, error) {
@@ -427,7 +427,7 @@ func TestReconcileSlowBatch(t *testing.T) {
 			}
 			gen := ids.Sequential("batch")
 			e.ReconcileUntil = c.Now().Add(time.Hour)
-			e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+			e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 			for range 16 {
 				key, err := effect.NewKey(gen, e.SessionID)
 				must(t, err)
@@ -472,7 +472,7 @@ func TestRetryHandoffDeadline(t *testing.T) {
 	now := time.Unix(100, 0)
 	sent := effect.Effect{DispatchStage: effect.DispatchStarted, ReconcileClaim: 4, LastRetryClaim: 4, DeliveryNo: 2,
 		ReconcileLeaseUntil: now.Add(time.Minute), ReconcileUntil: now.Add(2 * time.Minute),
-		IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 30, DispatchedAt: now,
+		IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 30, DispatchedAt: now,
 		CancelDisposition: effect.CancelNone, OutcomeKnowledge: effect.Pending}
 	must(t, sent.CheckRetryHandoff(now.Add(30*time.Second-time.Nanosecond)))
 	if err := sent.CheckRetryHandoff(now.Add(30 * time.Second)); !errors.Is(err, effect.ErrTransition) {

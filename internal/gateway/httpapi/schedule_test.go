@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestScheduleHTTP(t *testing.T) {
@@ -11,28 +12,17 @@ func TestScheduleHTTP(t *testing.T) {
 	var created struct {
 		SessionID string `json:"session_id"`
 	}
-	if code := post(t, srv.URL+"/v2/sessions", map[string]string{"business_line": "demo", "end_user": "u", "target_id": "echo", "time_zone": "Asia/Shanghai"}, &created); code != http.StatusCreated {
+	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"business_line": "demo", "end_user": "u", "target_id": "echo"}, &created); code != http.StatusCreated {
 		t.Fatalf("create session: %d", code)
 	}
-	base := srv.URL + "/v2/sessions/" + created.SessionID
-	resp, err := http.Get(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if state["time_zone"] != "Asia/Shanghai" {
-		t.Fatalf("zone: %v", state)
-	}
+	base := srv.URL + "/v1/sessions/" + created.SessionID
+	dueAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
 	var item map[string]any
-	body := map[string]string{"schedule_id": "one", "input": "提醒", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"}
+	body := map[string]string{"schedule_id": "one", "input": "提醒", "due_at": dueAt}
 	if code := post(t, base+"/schedules", body, &item); code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, item)
 	}
-	if item["next_due"] == nil || item["next_due_local"] == "" || item["time_zone"] != "Asia/Shanghai" {
+	if item["next_due"] == nil || item["due_at"] != dueAt {
 		t.Fatalf("schedule: %v", item)
 	}
 	if code := post(t, base+"/schedules", body, nil); code != http.StatusCreated {
@@ -42,7 +32,7 @@ func TestScheduleHTTP(t *testing.T) {
 	if code := post(t, base+"/schedules", body, nil); code != http.StatusConflict {
 		t.Fatalf("conflict: %d", code)
 	}
-	resp, err = http.Get(base + "/schedules")
+	resp, err := http.Get(base + "/schedules")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +59,5 @@ func TestScheduleHTTP(t *testing.T) {
 	}
 	if code := post(t, base+"/inputs", map[string]any{"text": "伪造", "schedule": map[string]string{"schedule_id": "one"}}, nil); code != http.StatusBadRequest {
 		t.Fatalf("client schedule mark: %d", code)
-	}
-	if code := post(t, srv.URL+"/v2/sessions", map[string]string{"business_line": "demo", "end_user": "u", "target_id": "echo", "time_zone": "bad/zone"}, nil); code != http.StatusBadRequest {
-		t.Fatalf("invalid zone: %d", code)
 	}
 }

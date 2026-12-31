@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -21,7 +21,7 @@ type failingIndex struct {
 	fail error
 }
 
-func (i *failingIndex) IndexAppend(ctx context.Context, sid string, after uint64, events []*v2.Event) error {
+func (i *failingIndex) IndexAppend(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
 	if err := i.Store.IndexAppend(ctx, sid, after, events); err != nil {
 		return err
 	}
@@ -38,7 +38,7 @@ func TestAppendRollsBackAfterIndexFailure(t *testing.T) {
 	queue := pgqueue.New(pool, clock.Real{}, pgqueue.Sessions).WithNotifier(n)
 	wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "biz", Priority: workqueue.Interactive}}
 	env := []outbox.Envelope{{EnvelopeID: outbox.ID(id, 1, outbox.ExecutionCompleted), BusinessLine: "biz", SessionID: id, Seq: 1, Kind: outbox.ExecutionCompleted}}
-	event := &v2.Event{Id: "event"}
+	event := &v1.Event{Id: "event"}
 	appendOnce := func() error {
 		_, err := log.Waking(queue).AppendAndEnqueue(ctx, lifecycle.SessionOnly(id), 0, wake, env, event)
 		return err

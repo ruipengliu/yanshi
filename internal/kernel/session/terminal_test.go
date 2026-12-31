@@ -4,14 +4,14 @@ import (
 	"fmt"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"google.golang.org/protobuf/proto"
 )
 
 func terminalState(t testing.TB, n int) *session.State {
 	t.Helper()
-	s := &session.State{SessionID: "s", Seq: 1, Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user"}}
+	s := &session.State{SessionID: "s", Seq: 1, Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user"}}
 	for i := 0; i <= n; i++ {
 		events := sampleContractEvents()
 		id := fmt.Sprintf("exec-%04d", i)
@@ -24,7 +24,7 @@ func terminalState(t testing.TB, n int) *session.State {
 		}
 		p := events[1].GetProposalAccepted()
 		p.ExecId = id
-		p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+		p.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 		p.ExactSnapshot = make([]byte, 8192)
 		if err := applyNext(s, events[1]); err != nil {
 			t.Fatal(err)
@@ -41,7 +41,7 @@ func TestTerminalPayload(t *testing.T) {
 	p := events[1].GetProposalAccepted()
 	p.ExecId = "exec-0100"
 	p.EffectIds = []string{"effect"}
-	p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+	p.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 	for _, e := range events[1:3] {
 		if err := applyNext(s, e); err != nil {
 			t.Fatal(err)
@@ -82,7 +82,7 @@ func BenchmarkTerminalProjection(b *testing.B) {
 		b.Run(fmt.Sprintf("restore/%d", n), func(b *testing.B) {
 			b.ReportMetric(float64(len(raw)), "snapshot-B")
 			for range b.N {
-				var snap v2.SessionSnapshot
+				var snap v1.SessionSnapshot
 				if err := proto.Unmarshal(raw, &snap); err != nil {
 					b.Fatal(err)
 				}
@@ -95,7 +95,7 @@ func BenchmarkTerminalProjection(b *testing.B) {
 			e := sampleContractEvents()[1]
 			p := e.GetProposalAccepted()
 			p.ExecId = fmt.Sprintf("exec-%04d", n)
-			p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+			p.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 			p.ExactSnapshot = make([]byte, 8192)
 			for range b.N {
 				if err := applyNext(s.Clone(), e); err != nil {

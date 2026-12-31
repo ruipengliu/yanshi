@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/extensions/httpadapter"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
@@ -74,7 +74,7 @@ func TestReceiptWriterProcess(t *testing.T) {
 
 func TestReceiptCrashBeforeCommit(t *testing.T) {
 	pool, notifier := pgtest.Fresh(t)
-	g := newGoldenPathWithStores(t, v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, func(clk clock.Clock) wiring.Stores {
+	g := newGoldenPathWithStores(t, v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, func(clk clock.Clock) wiring.Stores {
 		return pgwiring.Postgres(pool, notifier, clk)
 	})
 	p := g.approveTransfer(time.Minute)
@@ -84,7 +84,7 @@ func TestReceiptCrashBeforeCommit(t *testing.T) {
 	sent := g.row(p)
 	var polls atomic.Int32
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var lookup v2.ReconcileRequest
+		var lookup v1.ReconcileRequest
 		body, err := io.ReadAll(io.LimitReader(req.Body, 4096))
 		if err != nil || req.Method != "POST" || req.URL.Path != httpadapter.HTTPPrefix+"reconcile" || proto.Unmarshal(body, &lookup) != nil ||
 			lookup.EffectId != sent.EffectID || lookup.DispatchEpoch != uint64(sent.DispatchEpoch) || lookup.CapabilityId != sent.CapabilityID || lookup.CapabilityVersion != sent.CapabilityVersion {
@@ -94,8 +94,8 @@ func TestReceiptCrashBeforeCommit(t *testing.T) {
 		}
 		polls.Add(1)
 		ev := g.receiver.receipt(lookup.EffectId)
-		reply, err := proto.Marshal(&v2.ReconcileResponse{Evidence: &v2.AdapterEvidence{
-			ReceiverReceiptId: ev.ReceiverReceiptID, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		reply, err := proto.Marshal(&v1.ReconcileResponse{Evidence: &v1.AdapterEvidence{
+			ReceiverReceiptId: ev.ReceiverReceiptID, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}})
 		if err != nil || ev.Outcome != effect.Succeeded {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -150,7 +150,7 @@ func TestReceiptCrashBeforeCommit(t *testing.T) {
 	g.clk.Advance(pending.ReconcileLeaseUntil.Sub(g.clk.Now()))
 	goldenMust(t, r.Step(g.ctx, 1))
 	g.assertOutcome(p, effect.Succeeded, effect.CancelNone, 1)
-	g.assertEvidenceWithCancel(p, "settled", outbox.EffectReconciled, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v2.CancelDisposition_CANCEL_DISPOSITION_NONE)
+	g.assertEvidenceWithCancel(p, "settled", outbox.EffectReconciled, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v1.CancelDisposition_CANCEL_DISPOSITION_NONE)
 	g.consumeWake()
 	goldenMust(t, r.Step(g.ctx, 1))
 	goldenMust(t, g.svc.RecordEffectEvidence(g.ctx, g.receiver.receipt(sent.EffectID)))
@@ -192,7 +192,7 @@ func TestReceiptDeadlineCommit(t *testing.T) {
 				}
 				stores = func(clk clock.Clock) wiring.Stores { return pgwiring.Postgres(pool, n, clk) }
 			}
-			g := newGoldenPathWithStores(t, v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, stores)
+			g := newGoldenPathWithStores(t, v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE, v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, stores)
 			p := g.approveTransfer(time.Minute)
 			g.loseFirstReply(p, false)
 			g.consumeWake()
@@ -243,7 +243,7 @@ func TestReceiptDeadlineCommit(t *testing.T) {
 				goldenMust(t, earlier.Rollback(g.ctx))
 			}
 			g.assertOutcome(p, effect.Unknown, effect.CancelNone, 1)
-			g.assertEvidenceWithCancel(p, "reconcile:unknown", outbox.EffectUnknown, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN, v2.CancelDisposition_CANCEL_DISPOSITION_NONE)
+			g.assertEvidenceWithCancel(p, "reconcile:unknown", outbox.EffectUnknown, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN, v1.CancelDisposition_CANCEL_DISPOSITION_NONE)
 			g.consumeWake()
 			goldenMust(t, r.Step(g.ctx, 1))
 			g.assertQueueEmpty()

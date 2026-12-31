@@ -15,7 +15,7 @@ import (
 	"os"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/testkit/e2e/workflow20"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
@@ -42,7 +42,7 @@ func main() {
 	flow := workflow20.New(workflow20.Config{
 		Recipient: "customer", ScheduleID: "claim-deadline", SourceRef: cfg.SourceRef,
 		SummaryRef: cfg.SummaryRef, ResumeAt: cfg.ResumeAt,
-		ReadArtifact: func(ctx context.Context, req *v2.DecideRequest, ref string) ([]byte, error) {
+		ReadArtifact: func(ctx context.Context, req *v1.DecideRequest, ref string) ([]byte, error) {
 			request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://l0.invalid/artifact?ref="+url.QueryEscape(ref), nil)
 			if err != nil {
 				return nil, err

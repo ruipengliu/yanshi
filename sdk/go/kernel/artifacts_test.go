@@ -17,7 +17,7 @@ import (
 
 func TestArtifactUploadChecksReceipt(t *testing.T) {
 	const payload = "private-marker"
-	const endpoint = "/v2/sessions/s/artifacts"
+	const endpoint = "/v1/sessions/s/artifacts"
 	type receipt map[string]any
 	for _, tc := range []struct {
 		name   string
@@ -75,7 +75,7 @@ func TestArtifactDownloadChecksOwnerAndContents(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v2/artifacts/art_a" || r.Header.Get("X-Yanshi-Session") != "s" {
+				if r.URL.Path != "/v1/artifacts/art_a" || r.Header.Get("X-Yanshi-Session") != "s" {
 					t.Error("missing session binding")
 				}
 				w.Header().Set("X-Yanshi-Session", tc.owner)

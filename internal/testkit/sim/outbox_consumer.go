@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
 // consumer 的游标和接收表模拟一次业务库事务，effects 模拟按 envelope_id 去重的处理。
@@ -39,24 +38,6 @@ func (w *World) consumeOutbox(ctx context.Context, faults bool) (int, error) {
 		c.received = map[string]outbox.Envelope{}
 		c.effects = map[string]int{}
 		c.publishedAt = map[string]time.Time{}
-	}
-	if w.opts.CompareShards {
-		// C5a 检查事务写出的全部信封；不伪造多分片流的消费游标。
-		rows, err := w.stores.Outbox.List(ctx, "bl")
-		if err != nil {
-			return 0, err
-		}
-		var unseen []outbox.Envelope
-		for _, e := range rows {
-			if old, ok := c.received[e.EnvelopeID]; ok {
-				if old != e {
-					return 0, fmt.Errorf("invariant: retained envelope %s changed", e.EnvelopeID)
-				}
-			} else {
-				unseen = append(unseen, e)
-			}
-		}
-		return 0, w.receiveOutbox(outbox.Page{Events: unseen})
 	}
 	c.steps++
 	req := outbox.Request{BusinessLine: "bl", After: c.cursor, Kinds: simOutboxKinds, Limit: 3}
@@ -159,7 +140,7 @@ type simOutbox struct {
 	w *World
 }
 
-func (s simOutbox) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
+func (s simOutbox) Maintain(ctx context.Context, now func() time.Time, batch int) error {
 	if err := s.w.drainOutbox(ctx); err != nil {
 		return err
 	}
@@ -167,7 +148,7 @@ func (s simOutbox) Maintain(ctx context.Context, clk clock.Clock, batch int) err
 	if err != nil {
 		return err
 	}
-	if err := s.Store.Maintain(ctx, clk, batch); err != nil {
+	if err := s.Store.Maintain(ctx, now, batch); err != nil {
 		return err
 	}
 	after, err := s.List(ctx, "bl")
@@ -186,7 +167,7 @@ func (s simOutbox) Maintain(ctx context.Context, clk clock.Clock, batch int) err
 		if remaining[e.EnvelopeID] {
 			continue
 		}
-		if clk.Now().Sub(s.w.outboxConsumer.publishedAt[e.EnvelopeID]) < outbox.Retention {
+		if now().Sub(s.w.outboxConsumer.publishedAt[e.EnvelopeID]) < outbox.Retention {
 			return fmt.Errorf("invariant: envelope %s pruned before publication retention", e.EnvelopeID)
 		}
 		s.w.prunedEnvelopes[e.EnvelopeID] = true

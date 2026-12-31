@@ -1,8 +1,6 @@
 package session
 
 import (
-	"cmp"
-	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,8 +11,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // ProjectionVersion 是投影语义的当前写入版本。改动 Apply 或 State 的字段时必须递增。
@@ -29,15 +28,10 @@ const (
 var ErrSnapshotCorrupt = snapshotcodec.ErrCorrupt
 
 // Snapshots 存放每个 Session 最新的投影快照缓存（不是事实源）。
-type Snapshots interface {
-	Get(ctx context.Context, sessionID string) (*v2.SessionSnapshot, error)
-	// 序号只前进。同序号只允许用有效的当前投影修复损坏或过时的缓存。
-	Put(ctx context.Context, snap *v2.SessionSnapshot) error
-	Delete(ctx context.Context, sessionID string) error
-}
+type Snapshots = storage.SnapshotStore
 
 // CanRepairSnapshot 仅用于同序号冲突。旧进程不能覆盖新版本，兼容旧版（N-1）可原地升级到新版，重放结果也必须能再次恢复。
-func CanRepairSnapshot(data []byte, next *v2.SessionSnapshot) bool {
+func CanRepairSnapshot(data []byte, next *v1.SessionSnapshot) bool {
 	if next.GetVersion() != ProjectionVersion || next.GetCreated().GetBusinessLine() == "" || next.GetCreated().GetEndUser() == "" {
 		return false
 	}
@@ -71,11 +65,11 @@ func fromTS(t *timestamppb.Timestamp) time.Time {
 }
 
 // Snapshot 返回纯 v2 投影快照。非提交边界返回 nil。
-func (s *State) Snapshot() *v2.SessionSnapshot {
+func (s *State) Snapshot() *v1.SessionSnapshot {
 	if s.pendingSchedule != nil {
 		return nil
 	}
-	snap := &v2.SessionSnapshot{
+	snap := &v1.SessionSnapshot{
 		Version:             ProjectionVersion,
 		SessionId:           s.SessionID,
 		Seq:                 s.Seq,
@@ -87,18 +81,9 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 		History:             s.ContextFacts,
 		DelegatedExecId:     s.DelegatedExecID,
 	}
-	for key := range s.streamToolRequests {
-		snap.StreamToolRequests = append(snap.StreamToolRequests, &v2.StreamToolRequestKey{
-			StreamId: key.streamID, Generation: key.generation, ProviderToolCallId: key.providerToolCallID,
-		})
-	}
-	slices.SortFunc(snap.StreamToolRequests, func(a, b *v2.StreamToolRequestKey) int {
-		return cmp.Or(strings.Compare(a.GetStreamId(), b.GetStreamId()), cmp.Compare(a.GetGeneration(), b.GetGeneration()),
-			strings.Compare(a.GetProviderToolCallId(), b.GetProviderToolCallId()))
-	})
-	snap.Executions = make([]*v2.ExecutionSnapshot, 0, s.Executions.Len())
+	snap.Executions = make([]*v1.ExecutionSnapshot, 0, s.Executions.Len())
 	for _, exec := range s.Executions.All {
-		snap.Executions = append(snap.Executions, &v2.ExecutionSnapshot{
+		snap.Executions = append(snap.Executions, &v1.ExecutionSnapshot{
 			ExecId:           exec.ExecID,
 			RootExecId:       exec.RootExecID,
 			ParentExecId:     exec.ParentExecID,
@@ -119,14 +104,12 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 			FailureCode:      exec.FailureCode,
 			CallBudget:       proto.CloneOf(exec.CallBudget),
 			RequestedAt:      ts(exec.RequestedAt),
-			LiveEndpoint:     exec.LiveEndpoint,
 			SuspendReason:    exec.SuspendReason,
 			SuspendedUntil:   ts(exec.SuspendedUntil),
 			Resume:           exec.Resume,
-			FirstResultSeq:   exec.FirstResultSeq,
 		})
 	}
-	snap.EffectStates = make([]*v2.EffectStateSnapshot, 0, s.EffectStates.Len())
+	snap.EffectStates = make([]*v1.EffectStateSnapshot, 0, s.EffectStates.Len())
 	for id, track := range s.EffectStates.All {
 		if track.Dispatched {
 			snap.DispatchedEffects = append(snap.DispatchedEffects, id)
@@ -137,7 +120,7 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 			}
 			snap.EffectDisclosures[id] = slices.Clone(track.disclosure)
 		}
-		snap.EffectStates = append(snap.EffectStates, &v2.EffectStateSnapshot{
+		snap.EffectStates = append(snap.EffectStates, &v1.EffectStateSnapshot{
 			EffectId:          id,
 			DisclosureSeq:     track.disclosureSeq,
 			OutcomeKnowledge:  track.OutcomeKnowledge,
@@ -152,34 +135,28 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 	}
 	slices.Sort(snap.SupersededExecs)
 	for _, item := range s.Schedules {
-		snap.Schedules = append(snap.Schedules, &v2.ScheduleSnapshot{
-			Created: item.Created, Envelope: item.Envelope, Last: ts(item.Last), NextDue: ts(item.NextDue),
+		snap.Schedules = append(snap.Schedules, &v1.ScheduleSnapshot{
+			Created: item.Created, Envelope: item.Envelope, NextDue: ts(item.NextDue),
 		})
 	}
-	slices.SortFunc(snap.Schedules, func(a, b *v2.ScheduleSnapshot) int {
+	slices.SortFunc(snap.Schedules, func(a, b *v1.ScheduleSnapshot) int {
 		return strings.Compare(a.GetCreated().GetScheduleId(), b.GetCreated().GetScheduleId())
 	})
 	if len(s.Inputs) > 0 {
-		snap.Inputs = make([]*v2.InputSnapshot, 0, len(s.Inputs))
+		snap.Inputs = make([]*v1.InputSnapshot, 0, len(s.Inputs))
 	}
 	for _, in := range s.Inputs {
-		snap.Inputs = append(snap.Inputs, &v2.InputSnapshot{Id: in.ID, ExecId: in.ExecID, Steered: in.Steered})
-	}
-	if c := s.ActiveCall; c != nil {
-		snap.ActiveCall = &v2.ActiveCallSnapshot{
-			CallId: c.ID, DeviceId: c.DeviceID, StartedAt: ts(c.StartedAt), StreamId: c.streamID,
-			PendingToolRequests: s.PendingCallToolRequests(""),
-		}
+		snap.Inputs = append(snap.Inputs, &v1.InputSnapshot{Id: in.ID, ExecId: in.ExecID, Steered: in.Steered})
 	}
 	return snap
 }
 
 // FromSnapshot 由纯 v2 快照恢复投影；版本超出兼容窗口时返回错误，调用方退回完整回放。
-func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
+func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 	return fromSnapshotInRange(snap, MinCompatibleProjectionVersion, ProjectionVersion)
 }
 
-func fromSnapshotInRange(snap *v2.SessionSnapshot, minVersion, maxVersion uint32) (*State, error) {
+func fromSnapshotInRange(snap *v1.SessionSnapshot, minVersion, maxVersion uint32) (*State, error) {
 	if v := snap.GetVersion(); v < minVersion || v > maxVersion {
 		return nil, fmt.Errorf("snapshot version %d, compatible range [%d,%d]", v, minVersion, maxVersion)
 	}
@@ -197,12 +174,6 @@ func fromSnapshotInRange(snap *v2.SessionSnapshot, minVersion, maxVersion uint32
 		ContextFacts:        snap.GetHistory(),
 		DelegatedExecID:     snap.GetDelegatedExecId(),
 		cachedTaint:         new(atomic.Pointer[taintCache]),
-	}
-	if len(snap.GetStreamToolRequests()) != 0 {
-		s.streamToolRequests = make(map[streamToolRequestKey]struct{}, len(snap.GetStreamToolRequests()))
-		for _, key := range snap.GetStreamToolRequests() {
-			s.streamToolRequests[streamToolRequestKey{key.GetStreamId(), key.GetGeneration(), key.GetProviderToolCallId()}] = struct{}{}
-		}
 	}
 	effects, err := restoreEffects(snap)
 	if err != nil {
@@ -241,14 +212,9 @@ func fromSnapshotInRange(snap *v2.SessionSnapshot, minVersion, maxVersion uint32
 			FailureCode:      exec.GetFailureCode(),
 			CallBudget:       proto.CloneOf(exec.GetCallBudget()),
 			RequestedAt:      fromTS(exec.GetRequestedAt()),
-			LiveEndpoint:     exec.GetLiveEndpoint(),
 			SuspendReason:    exec.GetSuspendReason(),
 			SuspendedUntil:   fromTS(exec.GetSuspendedUntil()),
 			Resume:           exec.GetResume(),
-			FirstResultSeq:   exec.GetFirstResultSeq(),
-		}
-		if record.FirstResultSeq > s.Seq || (record.FirstResultSeq != 0 && record.Status != ExecutionDone && record.Status != ExecutionFailed) {
-			return nil, errors.New("snapshot has invalid first result sequence")
 		}
 		if record.ExecID == "" || s.Executions.load(record.ExecID, record) {
 			return nil, errors.New("snapshot has missing or duplicate execution id")
@@ -298,7 +264,7 @@ func fromSnapshotInRange(snap *v2.SessionSnapshot, minVersion, maxVersion uint32
 	}
 	for _, item := range snap.GetSchedules() {
 		s.Schedules[item.GetCreated().GetScheduleId()] = &Schedule{
-			Created: item.GetCreated(), Envelope: item.GetEnvelope(), Last: fromTS(item.GetLast()), NextDue: fromTS(item.GetNextDue()),
+			Created: item.GetCreated(), Envelope: item.GetEnvelope(), NextDue: fromTS(item.GetNextDue()),
 		}
 	}
 	if n := len(snap.GetInputs()); n > 0 {
@@ -307,22 +273,11 @@ func fromSnapshotInRange(snap *v2.SessionSnapshot, minVersion, maxVersion uint32
 	for _, in := range snap.GetInputs() {
 		s.Inputs = append(s.Inputs, InputRef{ID: in.GetId(), ExecID: in.GetExecId(), Steered: in.GetSteered()})
 	}
-	if c := snap.GetActiveCall(); c != nil {
-		s.ActiveCall = &ActiveCall{ID: c.GetCallId(), DeviceID: c.GetDeviceId(), StartedAt: fromTS(c.GetStartedAt()), streamID: c.GetStreamId()}
-		if len(c.GetPendingToolRequests()) != 0 {
-			s.pendingCallTools = make(map[string]*v2.Event, len(c.GetPendingToolRequests()))
-			for _, e := range c.GetPendingToolRequests() {
-				if e.GetId() != "" {
-					s.pendingCallTools[e.GetId()] = e
-				}
-			}
-		}
-	}
 	return s, nil
 }
 
 // 恢复时用一张临时表核对派发、披露与执行归属，验证后再按快照顺序装入只读索引。
-func restoreEffects(snap *v2.SessionSnapshot) (map[string]*EffectTrack, error) {
+func restoreEffects(snap *v1.SessionSnapshot) (map[string]*EffectTrack, error) {
 	effects := make(map[string]*EffectTrack, len(snap.GetEffectStates()))
 	for _, track := range snap.GetEffectStates() {
 		id := track.GetEffectId()

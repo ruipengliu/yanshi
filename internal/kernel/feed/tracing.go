@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -46,7 +46,7 @@ func (s *streamTrace) finish(err error) {
 	}
 }
 
-func (s *streamTrace) event(e *v2.Event) {
+func (s *streamTrace) event(e *v1.Event) {
 	if e.GetSeq() <= s.seen {
 		return
 	}
@@ -55,26 +55,26 @@ func (s *streamTrace) event(e *v2.Event) {
 		return // 增量已先到达，其日志位置涵盖此事件。
 	}
 	switch p := e.GetPayload().(type) {
-	case *v2.Event_ExecutionStarted:
+	case *v1.Event_ExecutionStarted:
 		exec, epoch := p.ExecutionStarted.GetExecId(), p.ExecutionStarted.GetExecEpoch()
 		if s.span == nil || exec != s.exec || epoch != s.epoch {
 			s.start(exec, epoch, s.seen)
 		}
-	case *v2.Event_ExecutionSuspended:
+	case *v1.Event_ExecutionSuspended:
 		if p.ExecutionSuspended.GetExecId() == s.exec {
 			s.end(tracing.Done)
 		}
-	case *v2.Event_ProposalAccepted:
+	case *v1.Event_ProposalAccepted:
 		m := p.ProposalAccepted
-		if m.GetExecId() == s.exec && (m.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE ||
-			m.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
+		if m.GetExecId() == s.exec && (m.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE ||
+			m.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
 			s.end(tracing.Done)
 		}
-	case *v2.Event_ExecutionInterrupted:
+	case *v1.Event_ExecutionInterrupted:
 		if p.ExecutionInterrupted.GetExecId() == s.exec {
 			s.end(tracing.Done)
 		}
-	case *v2.Event_SessionClosed:
+	case *v1.Event_SessionClosed:
 		s.end(tracing.Done)
 	}
 }

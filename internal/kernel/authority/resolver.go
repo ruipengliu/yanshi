@@ -6,16 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
@@ -26,7 +24,7 @@ import (
 )
 
 type TargetLookup interface {
-	Resolve(businessLine string, ref *v2.TargetRef) (*target.Target, error)
+	Resolve(businessLine string, ref *v1.TargetRef) (*target.Target, error)
 }
 
 // Resolver 只依赖目录与当前授权查询，不持有整个服务或装配对象。
@@ -38,14 +36,14 @@ type Resolver struct {
 	TargetRegistry target.Registry
 	Effects        effect.Effects
 	CurrentScope   func(context.Context, *session.State) (policy.CapabilityScope, error)
-	AcceptRelay    policy.RelayPolicy
+	Policy         *policy.Evaluator
 }
 
 const defaultCapabilityIdempotencyWindowSeconds uint32 = 300
 
 // ResolveEffect 为纯 L0 内核提供全量效果策略路由器：覆盖 OUTPUT、CAPABILITY（本地/MCP/沙箱/Node/远端适配器）、
 // INTERACTION、SCHEDULE、CHILD_EXECUTION 与 CANCEL 全部 6 类意图，并遵循 Fail-closed 安全门控。
-func (r *Resolver) ResolveEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
+func (r *Resolver) ResolveEffect(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 	if st == nil || st.Created == nil || intent == nil {
 		return service.EffectPolicy{}, service.ErrInvalid
 	}
@@ -53,7 +51,7 @@ func (r *Resolver) ResolveEffect(ctx context.Context, st *session.State, intent 
 		return service.EffectPolicy{}, service.ErrExecutionConfiguration
 	}
 	now := r.Clock.Now()
-	if intent.Kind == v2.EffectKind_EFFECT_KIND_CAPABILITY {
+	if intent.Kind == v1.EffectKind_EFFECT_KIND_CAPABILITY {
 		if intent.CapabilityId == "" || intent.CapabilityVersion == "" || intent.Recipient == "" || intent.Resource == "" {
 			return service.EffectPolicy{}, service.ErrInvalid
 		}
@@ -68,10 +66,10 @@ func (r *Resolver) ResolveEffect(ctx context.Context, st *session.State, intent 
 	return r.applyAcceptRelay(ctx, st, intent, rules)
 }
 
-func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, error) {
+func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, intent *v1.EffectIntent, now time.Time) (service.EffectPolicy, error) {
 	bl := st.Created.GetBusinessLine()
 	switch intent.GetKind() {
-	case v2.EffectKind_EFFECT_KIND_OUTPUT:
+	case v1.EffectKind_EFFECT_KIND_OUTPUT:
 		if intent.GetRecipient() == "" || intent.GetResource() == "" ||
 			intent.GetSafetyProjection() == nil || len(intent.GetSafetyProjection().GetTexts()) == 0 ||
 			(intent.GetCapabilityId() != "" && intent.GetCapabilityId() != "output") ||
@@ -86,14 +84,14 @@ func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, 
 			AllowWithoutApproval:    true,
 			AllowUntrusted:          true,
 			ReconcileUntil:          now.Add(time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{
+			Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId:         "output",
 				CapabilityVersion:    "v1",
 				CanonicalizerVersion: "jcs",
 			},
 		}, nil
 
-	case v2.EffectKind_EFFECT_KIND_INTERACTION:
+	case v1.EffectKind_EFFECT_KIND_INTERACTION:
 		if intent.GetRecipient() == "" || intent.GetResource() == "" {
 			return service.EffectPolicy{}, service.ErrInvalid
 		}
@@ -105,25 +103,25 @@ func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, 
 			AllowWithoutApproval:    true,
 			AllowUntrusted:          true,
 			ReconcileUntil:          now.Add(24 * time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{
+			Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId:         cmp.Or(intent.GetCapabilityId(), "interaction"),
 				CapabilityVersion:    cmp.Or(intent.GetCapabilityVersion(), "v1"),
 				CanonicalizerVersion: "jcs",
 			},
 		}, nil
 
-	case v2.EffectKind_EFFECT_KIND_SCHEDULE:
+	case v1.EffectKind_EFFECT_KIND_SCHEDULE:
 		if intent.GetRecipient() == "" || intent.GetResource() == "" {
 			return service.EffectPolicy{}, service.ErrInvalid
 		}
 		return service.EffectPolicy{
-			ExitKind:                policy.ExitMemoryScheduleWrite,
+			ExitKind:                policy.ExitScheduleWrite,
 			LocalDestination:        true,
 			DestinationBusinessLine: bl,
 			AdapterID:               effect.ScheduleAdapterID,
 			AllowWithoutApproval:    true,
 			ReconcileUntil:          now.Add(time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{
+			Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId:         cmp.Or(intent.GetCapabilityId(), "schedule"),
 				CapabilityVersion:    cmp.Or(intent.GetCapabilityVersion(), "v1"),
 				CanonicalizerVersion: "jcs",
@@ -131,7 +129,7 @@ func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, 
 			},
 		}, nil
 
-	case v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION:
+	case v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION:
 		if intent.GetRecipient() == "" || intent.GetResource() == "" {
 			return service.EffectPolicy{}, service.ErrInvalid
 		}
@@ -146,7 +144,7 @@ func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, 
 			AllowWithoutApproval:    true,
 			AllowUntrusted:          true,
 			ReconcileUntil:          now.Add(time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{
+			Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId:         cmp.Or(intent.GetCapabilityId(), "child_execution"),
 				CapabilityVersion:    cmp.Or(intent.GetCapabilityVersion(), "v1"),
 				CanonicalizerVersion: "jcs",
@@ -154,7 +152,7 @@ func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, 
 			},
 		}, nil
 
-	case v2.EffectKind_EFFECT_KIND_CANCEL:
+	case v1.EffectKind_EFFECT_KIND_CANCEL:
 		if intent.GetRecipient() == "" || intent.GetResource() == "" {
 			return service.EffectPolicy{}, service.ErrInvalid
 		}
@@ -186,7 +184,7 @@ func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, 
 			AllowWithoutApproval:    true,
 			AllowUntrusted:          true,
 			ReconcileUntil:          now.Add(time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{
+			Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId:         cmp.Or(intent.GetCapabilityId(), "cancel"),
 				CapabilityVersion:    cmp.Or(intent.GetCapabilityVersion(), "v1"),
 				CanonicalizerVersion: "jcs",
@@ -194,7 +192,7 @@ func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, 
 			},
 		}, nil
 
-	case v2.EffectKind_EFFECT_KIND_CAPABILITY:
+	case v1.EffectKind_EFFECT_KIND_CAPABILITY:
 		return r.resolveCatalogToolEffect(ctx, st, intent, now)
 
 	default:
@@ -248,8 +246,8 @@ func (r *Resolver) CheckChildDelegationLimits(ctx context.Context, st *session.S
 	if r.Effects != nil {
 		for effID, track := range st.EffectStates.All {
 			if effID == excludeEffectID ||
-				track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
-				track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+				track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
+				track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 				continue
 			}
 			row, getErr := r.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effID})
@@ -272,11 +270,11 @@ func (r *Resolver) CheckChildDelegationLimits(ctx context.Context, st *session.S
 
 // SupportsCatalogRetry 只有声明幂等的本地工具可按目录重投。
 func SupportsCatalogRetry(tool capability.Tool) bool {
-	return tool.Local != nil && tool.NodeID == "" && tool.Spec.Idempotent && !capname.IsMCP(tool.Spec.Name)
+	return tool.Local != nil && tool.NodeID == "" && tool.Spec.Idempotent
 }
 
 // CapabilityScope 合并目标的工具与适配器版本，供服务计算祖先授权交集。
-func (r *Resolver) CapabilityScope(ctx context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
+func (r *Resolver) CapabilityScope(ctx context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
 	tools, err := runtime.AvailableCapabilityScope(ctx, r.Catalog, r.TargetRegistry, st)
 	if err != nil || r.AdapterCatalog == nil || st == nil {
 		return tools, err
@@ -290,12 +288,12 @@ func (r *Resolver) CapabilityScope(ctx context.Context, st *session.State) ([]*v
 	for _, v := range adapters {
 		shadowed[v.CapabilityId] = true
 	}
-	tools = slices.DeleteFunc(tools, func(v *v2.CapabilityVersion) bool { return shadowed[v.CapabilityId] })
+	tools = slices.DeleteFunc(tools, func(v *v1.CapabilityVersion) bool { return shadowed[v.CapabilityId] })
 	return append(tools, adapters...), nil
 }
 
 // ExecutionCapabilities 按目标全部登记先屏蔽同名工具，再按授权过滤适配器。
-func (r *Resolver) ExecutionCapabilities(ctx context.Context, st *session.State, t *target.Target) ([]*v2.CapabilitySummary, error) {
+func (r *Resolver) ExecutionCapabilities(ctx context.Context, st *session.State, t *target.Target) ([]*v1.CapabilitySummary, error) {
 	if st == nil || t == nil {
 		return nil, service.ErrInvalid
 	}
@@ -321,7 +319,7 @@ func (r *Resolver) ExecutionCapabilities(ctx context.Context, st *session.State,
 	if err != nil {
 		return nil, err
 	}
-	caps = slices.DeleteFunc(caps, func(c *v2.CapabilitySummary) bool { return registered[c.CapabilityId] })
+	caps = slices.DeleteFunc(caps, func(c *v1.CapabilitySummary) bool { return registered[c.CapabilityId] })
 	type version struct{ id, version string }
 	seen := make(map[version]bool)
 	for _, reg := range regs {
@@ -331,7 +329,7 @@ func (r *Resolver) ExecutionCapabilities(ctx context.Context, st *session.State,
 			continue
 		}
 		seen[key] = true
-		caps = append(caps, &v2.CapabilitySummary{
+		caps = append(caps, &v1.CapabilitySummary{
 			CapabilityId: spec.CapabilityId, CapabilityVersion: spec.CapabilityVersion, RequiresPrepare: spec.RequiresPrepare,
 			AllowedDataLabels: slices.Clone(spec.AllowedDataLabels), Description: reg.Description, ParamsSchemaJson: slices.Clone(reg.ParamsSchemaJSON),
 		})
@@ -367,7 +365,7 @@ func (r *Resolver) TightenEffectPolicy(base, override service.EffectPolicy) (ser
 	if s := override.Capability; s != nil {
 		old := base.Capability
 		if old == nil || s.IdempotencyWindowSeconds > old.IdempotencyWindowSeconds ||
-			s.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY && s.IdempotencyWindowSeconds == 0 ||
+			s.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY && s.IdempotencyWindowSeconds == 0 ||
 			!subsetOf(s.AllowedDataLabels, old.AllowedDataLabels) {
 			return invalid, service.ErrInvalid
 		}
@@ -391,16 +389,6 @@ func (r *Resolver) TightenEffectPolicy(base, override service.EffectPolicy) (ser
 		}
 		base.RequiredParams = append(base.RequiredParams, name)
 	}
-	base.BudgetCharges = maps.Clone(base.BudgetCharges)
-	if len(override.BudgetCharges) > 0 && base.BudgetCharges == nil {
-		base.BudgetCharges = make(map[string]int64, len(override.BudgetCharges))
-	}
-	for dim, n := range override.BudgetCharges {
-		if dim == "" || n <= 0 {
-			return invalid, service.ErrInvalid
-		}
-		base.BudgetCharges[dim] = max(base.BudgetCharges[dim], n)
-	}
 	return base, nil
 }
 
@@ -421,7 +409,7 @@ func (r *Resolver) WrapEffectPolicyResolver(override service.EffectPolicyResolve
 	if r.AdapterCatalog == nil && !hasAdapters {
 		return override
 	}
-	return func(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
+	return func(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 		base, err := r.ResolveEffect(ctx, st, intent)
 		if err != nil {
 			return service.EffectPolicy{}, err

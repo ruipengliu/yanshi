@@ -3,7 +3,7 @@ package runtime
 import (
 	"context"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -12,12 +12,12 @@ import (
 )
 
 // ToolVersion 返回目录能力在 v2 执行契约中对应的权威版本描述（按声明与目标确定性计算指纹）。
-func ToolVersion(tool capability.Tool) *v2.CapabilityVersion {
+func ToolVersion(tool capability.Tool) *v1.CapabilityVersion {
 	return capability.ToolVersion(tool)
 }
 
 // AvailableCapabilityScope 返回目标在当前会话目录中可见的能力版本清单。
-func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, targets target.Registry, st *session.State) ([]*v2.CapabilityVersion, error) {
+func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, targets target.Registry, st *session.State) ([]*v1.CapabilityVersion, error) {
 	if catalog == nil || targets == nil || st == nil || st.Target == nil {
 		return nil, nil
 	}
@@ -32,7 +32,7 @@ func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]*v2.CapabilityVersion, 0, len(tools))
+	out := make([]*v1.CapabilityVersion, 0, len(tools))
 	for _, tool := range tools {
 		out = append(out, ToolVersion(tool))
 	}
@@ -70,14 +70,14 @@ func DispatchableExecutionTools(ctx context.Context, catalog *capability.Catalog
 
 // ExecutionCapabilities 返回经实时范围与污点收窄后的能力摘要。
 func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, st *session.State, tgt *target.Target,
-	current func(context.Context, *session.State) (policy.CapabilityScope, error)) ([]*v2.CapabilitySummary, error) {
+	current func(context.Context, *session.State) (policy.CapabilityScope, error)) ([]*v1.CapabilitySummary, error) {
 	tools, err := DispatchableExecutionTools(ctx, catalog, st, tgt, current)
 	if err != nil {
 		return nil, err
 	}
-	summaries := make([]*v2.CapabilitySummary, 0, len(tools))
+	summaries := make([]*v1.CapabilitySummary, 0, len(tools))
 	for _, tool := range tools {
-		summaries = append(summaries, &v2.CapabilitySummary{
+		summaries = append(summaries, &v1.CapabilitySummary{
 			CapabilityId:      tool.Spec.Name,
 			CapabilityVersion: ToolVersion(tool).GetCapabilityVersion(),
 			Description:       tool.Spec.Description,
@@ -87,11 +87,11 @@ func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, st 
 	return summaries, nil
 }
 
-func filterToolsByScope(tools []capability.Tool, scope []*v2.CapabilityVersion) []capability.Tool {
+func filterToolsByScope(tools []capability.Tool, scope []*v1.CapabilityVersion) []capability.Tool {
 	var out []capability.Tool
 	for _, tool := range tools {
 		v := ToolVersion(tool)
-		if len(policy.IntersectCapabilityScope([]*v2.CapabilityVersion{v}, scope)) > 0 {
+		if len(policy.IntersectCapabilityScope([]*v1.CapabilityVersion{v}, scope)) > 0 {
 			out = append(out, tool)
 		}
 	}

@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
@@ -19,7 +19,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
 	accepted.GetProposalAccepted().BizStateVersion = "state-v1"
 	accepted.GetProposalAccepted().EffectIds = []string{"effect"}
-	mustApply := func(st *session.State, event *v2.Event) {
+	mustApply := func(st *session.State, event *v1.Event) {
 		t.Helper()
 		if err := applyNext(st, event); err != nil {
 			t.Fatal(err)
@@ -51,8 +51,8 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	mustApply(clone, next)
 	dispatch := sampleContractEvents()[2]
 	mustApply(clone, dispatch)
-	mustApply(clone, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
-	mustApply(clone, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}})
+	mustApply(clone, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
+	mustApply(clone, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}})
 	restored, err := session.FromSnapshot(clone.Snapshot())
 	if err != nil || !session.Equal(clone, restored) {
 		t.Fatalf("snapshot mismatch: %v", err)
@@ -63,7 +63,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	}
 	evidence := sampleContractEvents()[4]
 	unknown := proto.CloneOf(evidence)
-	unknown.GetEffectEvidenceRecorded().OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
+	unknown.GetEffectEvidenceRecorded().OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
 	unknown.GetEffectEvidenceRecorded().FactId = "unknown"
 	mustApply(restored, unknown)
 	if restored.Executions.Get("exec").ExactSnapshotRef == "" {
@@ -73,7 +73,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	if restored.Executions.Get("exec").ExactSnapshotRef != "" || !restored.EffectStates.Get("effect").Dispatched || clone.Executions.Get("exec").ExactSnapshotRef == "" {
 		t.Fatal("late settlement damaged effect index or prior snapshot")
 	}
-	if restored.EffectStates.Get("effect").OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+	if restored.EffectStates.Get("effect").OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 		t.Fatal("late evidence did not update effect state")
 	}
 }
@@ -82,7 +82,7 @@ func TestUnsentEffectsRejectEvidence(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
 	start, accept := sampleContractEvents()[0], sampleContractEvents()[1]
 	accept.GetProposalAccepted().EffectIds = []string{"effect"}
-	for _, event := range []*v2.Event{start, accept, sampleContractEvents()[3]} {
+	for _, event := range []*v1.Event{start, accept, sampleContractEvents()[3]} {
 		if err := applyNext(st, event); err != nil {
 			t.Fatal(err)
 		}
@@ -95,10 +95,10 @@ func TestUnsentEffectsRejectEvidence(t *testing.T) {
 		}
 	}
 	check()
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}}); err != nil {
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}}); err != nil {
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}}); err != nil {
 		t.Fatal(err)
 	}
 	check()
@@ -107,13 +107,13 @@ func TestUnsentEffectsRejectEvidence(t *testing.T) {
 func TestExecutionControlRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		kind   v2.ExecutionControlKind
+		kind   v1.ExecutionControlKind
 		status session.ExecutionStatus
 	}{
-		{"effects", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, session.ExecutionWaiting},
-		{"timer", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, session.ExecutionWaiting},
-		{"done", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, session.ExecutionDone},
-		{"fail", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, session.ExecutionFailed},
+		{"effects", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, session.ExecutionWaiting},
+		{"timer", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, session.ExecutionWaiting},
+		{"done", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, session.ExecutionDone},
+		{"fail", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, session.ExecutionFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, st, _, _ := scheduleProjection(t)
@@ -129,7 +129,7 @@ func TestExecutionControlRecovery(t *testing.T) {
 			case "fail":
 				p.FailureCode = "failed_test"
 			}
-			for _, e := range []*v2.Event{start, accepted} {
+			for _, e := range []*v1.Event{start, accepted} {
 				if err := applyNext(st, e); err != nil {
 					t.Fatal(err)
 				}
@@ -162,7 +162,7 @@ func TestExecutionControlRecovery(t *testing.T) {
 				}
 			}
 			if tc.name == "effects" {
-				for _, e := range []*v2.Event{sampleContractEvents()[2], sampleContractEvents()[4]} {
+				for _, e := range []*v1.Event{sampleContractEvents()[2], sampleContractEvents()[4]} {
 					if err := applyNext(restored, e); err != nil {
 						t.Fatal(err)
 					}
@@ -172,11 +172,11 @@ func TestExecutionControlRecovery(t *testing.T) {
 				}
 			}
 			if exec.Active {
-				if err := applyNext(restored, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}}); err != nil {
+				if err := applyNext(restored, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := applyNext(restored, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}}); err != nil {
+			if err := applyNext(restored, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}}); err != nil {
 				t.Fatal(err)
 			}
 			closed := restored.Executions.Get("exec")
@@ -192,13 +192,13 @@ func TestExecutionControlRecovery(t *testing.T) {
 }
 
 func TestExecutionRejectsInvalidControl(t *testing.T) {
-	for name, control := range map[string]*v2.ProposalAccepted{
+	for name, control := range map[string]*v1.ProposalAccepted{
 		"unknown":      {ControlKind: 99},
-		"empty":        {ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
-		"duplicate":    {ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"effect"}, WaitEffectIds: []string{"effect", "effect"}},
-		"missing":      {ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"unknown"}},
-		"no timestamp": {ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER},
-		"zero time":    {ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, ResumeAt: timestamppb.New(time.Time{})},
+		"empty":        {ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
+		"duplicate":    {ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"effect"}, WaitEffectIds: []string{"effect", "effect"}},
+		"missing":      {ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"unknown"}},
+		"no timestamp": {ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER},
+		"zero time":    {ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, ResumeAt: timestamppb.New(time.Time{})},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, st, _, _ := scheduleProjection(t)
@@ -208,7 +208,7 @@ func TestExecutionRejectsInvalidControl(t *testing.T) {
 			p := sampleContractEvents()[1].GetProposalAccepted()
 			p.ControlKind, p.EffectIds, p.WaitEffectIds, p.ResumeAt = control.ControlKind, control.EffectIds, control.WaitEffectIds, control.ResumeAt
 			before := st.Snapshot()
-			if err := applyNext(st, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: p}}); err == nil || !proto.Equal(before, st.Snapshot()) {
+			if err := applyNext(st, &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: p}}); err == nil || !proto.Equal(before, st.Snapshot()) {
 				t.Fatalf("invalid control changed projection: %v", err)
 			}
 		})
@@ -218,8 +218,8 @@ func TestExecutionRejectsInvalidControl(t *testing.T) {
 func TestExecutionStartSeqAndSnapshot(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
 	for range 3 {
-		if err := applyNext(st, &v2.Event{Payload: &v2.Event_SummaryCheckpointInvalidated{
-			SummaryCheckpointInvalidated: &v2.SummaryCheckpointInvalidated{SummaryId: "sum-old", Reason: "test"},
+		if err := applyNext(st, &v1.Event{Payload: &v1.Event_TargetSwitched{
+			TargetSwitched: &v1.TargetSwitched{From: &v1.TargetRef{TargetId: "t", Version: "v1"}, To: &v1.TargetRef{TargetId: "t", Version: "v1"}},
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -279,13 +279,13 @@ func TestExecutionStartSeqAndSnapshot(t *testing.T) {
 
 func TestExecutionInterruptAndSnapshot(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_InputAccepted{
-		InputAccepted: &v2.InputAccepted{ExecId: "r-int"},
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_InputAccepted{
+		InputAccepted: &v1.InputAccepted{ExecId: "r-int"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: "r-int", BizVersion: "v1", ExecEpoch: 1, StartSeq: st.Seq},
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: "r-int", BizVersion: "v1", ExecEpoch: 1, StartSeq: st.Seq},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestExecutionInterruptAndSnapshot(t *testing.T) {
 	accepted.GetProposalAccepted().ExecId = "r-int"
 	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
 	accepted.GetProposalAccepted().EffectIds = []string{"eff-pending"}
-	accepted.GetProposalAccepted().ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+	accepted.GetProposalAccepted().ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 	accepted.GetProposalAccepted().WaitEffectIds = []string{"eff-pending"}
 	if err := applyNext(st, accepted); err != nil {
 		t.Fatal(err)
@@ -304,8 +304,8 @@ func TestExecutionInterruptAndSnapshot(t *testing.T) {
 		t.Fatalf("unexpected pending effects: %+v", exec)
 	}
 
-	if err := applyNext(st, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{
-		ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "r-int", By: "user"},
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{
+		ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "r-int", By: "user"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestTerminalExecutionPayload(t *testing.T) {
 	for _, status := range []session.ExecutionStatus{session.ExecutionDone, session.ExecutionFailed, session.ExecutionInterrupted} {
 		t.Run(string(status), func(t *testing.T) {
 			_, st, _, _ := scheduleProjection(t)
-			apply := func(e *v2.Event) {
+			apply := func(e *v1.Event) {
 				t.Helper()
 				if err := applyNext(st, e); err != nil {
 					t.Fatal(err)
@@ -342,21 +342,21 @@ func TestTerminalExecutionPayload(t *testing.T) {
 				p.ExecId, p.ConsumedSeq, p.ExactSnapshot = id, st.Seq, make([]byte, session.MaxExactSnapshotBytes)
 				switch status {
 				case session.ExecutionDone:
-					p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+					p.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 					apply(accepted)
 				case session.ExecutionFailed:
-					p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
+					p.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
 					p.FailureCode = "failed"
 					apply(accepted)
 				case session.ExecutionInterrupted:
 					apply(accepted)
-					apply(&v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: id, By: "user"}}})
+					apply(&v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: id, By: "user"}}})
 				}
 				if len(p.ExactSnapshot) != session.MaxExactSnapshotBytes {
 					t.Fatal("event mutated")
 				}
 			}
-			apply(&v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}})
+			apply(&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}})
 			snap := st.Snapshot()
 			if len(snap.Executions) != 32 || proto.Size(snap) > session.MaxExactSnapshotBytes {
 				t.Fatalf("execution count=%d bytes=%d", len(snap.Executions), proto.Size(snap))
@@ -378,11 +378,11 @@ func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 	ctx := t.Context()
 	store, st, _, _ := scheduleProjection(t)
 	start, p := sampleContractEvents()[0], sampleContractEvents()[1]
-	start.GetExecutionStarted().CallBudget = &v2.ExecutionCallBudget{Version: 1, Limit: proto.Int64(1)}
+	start.GetExecutionStarted().CallBudget = &v1.ExecutionCallBudget{Version: 1, Limit: proto.Int64(1)}
 	p.GetProposalAccepted().EffectIds = []string{"effect"}
 	if err := store.Commit(ctx, st, start, p, sampleContractEvents()[2],
-		&v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}},
-		&v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}}); err != nil {
+		&v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}},
+		&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}}); err != nil {
 		t.Fatal(err)
 	}
 	prefix := st.Snapshot()

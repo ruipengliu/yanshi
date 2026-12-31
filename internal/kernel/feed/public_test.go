@@ -8,39 +8,21 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestPublicStripsPrivateFields(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		event *v2.Event
-		want  *v2.Event
+		event *v1.Event
+		want  *v1.Event
 	}{
 		{
 			name: "envelope only",
-			event: &v2.Event{Id: "e1", SessionId: "s", Seq: 1, Envelope: &v2.EventEnvelope{ExecId: "private"}, Payload: &v2.Event_SessionClosed{
-				SessionClosed: &v2.SessionClosed{By: "u"},
+			event: &v1.Event{Id: "e1", SessionId: "s", Seq: 1, Envelope: &v1.EventEnvelope{ExecId: "private"}, Payload: &v1.Event_SessionClosed{
+				SessionClosed: &v1.SessionClosed{By: "u"},
 			}},
-			want: &v2.Event{Id: "e1", SessionId: "s", Seq: 1, Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "u"}}},
-		},
-		{
-			name: "live endpoint",
-			event: &v2.Event{Payload: &v2.Event_ExecutionStarted{
-				ExecutionStarted: &v2.ExecutionStarted{ExecId: "r", ExecEpoch: 2, LiveEndpoint: "http://internal"},
-			}},
-			want: &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "r", ExecEpoch: 2}}},
-		},
-		{
-			name: "stream evidence references",
-			event: &v2.Event{Seq: 2, Envelope: &v2.EventEnvelope{ArtifactRefs: []string{"private"}},
-				Payload: &v2.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: &v2.StreamEvidenceRecorded{
-					StreamId: "stream", EvidenceVersion: 1, SentThrough: proto.Uint64(0),
-					ConfirmedSegments: []*v2.ConfirmedStreamSegment{{EndSample: 12, ContentRef: "private"}},
-				}}},
-			want: &v2.Event{Seq: 2, Payload: &v2.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: &v2.StreamEvidenceRecorded{
-				StreamId: "stream", EvidenceVersion: 1, SentThrough: proto.Uint64(0), ConfirmedSegments: []*v2.ConfirmedStreamSegment{{EndSample: 12}},
-			}}},
+			want: &v1.Event{Id: "e1", SessionId: "s", Seq: 1, Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "u"}}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,13 +40,10 @@ func TestPublicRejectsUnlistedPayloads(t *testing.T) {
 		"session_created": true, "target_switched": true, "input_accepted": true,
 		"execution_started": true, "execution_suspended": true, "execution_interrupted": true,
 		"approval_requested": true, "approval_decided": true, "session_closed": true,
-		"content_moderated": true, "call_started": true, "call_transcript": true,
-		"call_ended": true, "decision_made": true, "schedule_created": true,
-		"schedule_cancelled": true, "schedule_fired": true, "schedule_skipped": true,
-		"artifact_copied": true, "stream_evidence_recorded": true,
-		"output_delivered": true, "output_blocked": true,
+		"schedule_created": true, "schedule_cancelled": true, "schedule_fired": true,
+		"artifact_copied": true, "output_delivered": true, "output_blocked": true,
 	}
-	fields := (&v2.Event{}).ProtoReflect().Descriptor().Oneofs().ByName("payload").Fields()
+	fields := (&v1.Event{}).ProtoReflect().Descriptor().Oneofs().ByName("payload").Fields()
 	for i := range fields.Len() {
 		f := fields.Get(i)
 		if allowed[f.Name()] {
@@ -75,11 +54,11 @@ func TestPublicRejectsUnlistedPayloads(t *testing.T) {
 			t.Errorf("field %s (%d) was exposed: %T", f.Name(), f.Number(), got.GetPayload())
 		}
 	}
-	for _, e := range []*v2.Event{
+	for _, e := range []*v1.Event{
 		nil,
 		{Payload: nil},
-		{Payload: (*v2.Event_ExecutionStarted)(nil)},
-		{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		{Payload: (*v1.Event_ExecutionStarted)(nil)},
+		{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
 		}}},
 	} {
@@ -89,23 +68,10 @@ func TestPublicRejectsUnlistedPayloads(t *testing.T) {
 	}
 }
 
-func TestPublicStreamEvidenceStripsUnknownNestedFields(t *testing.T) {
-	segment := &v2.ConfirmedStreamSegment{EndSample: 10}
-	unknown := protowire.AppendString(protowire.AppendTag(nil, 100, protowire.BytesType), "private")
-	segment.ProtoReflect().SetUnknown(unknown)
-	m := &v2.StreamEvidenceRecorded{ConfirmedSegments: []*v2.ConfirmedStreamSegment{segment}}
-	m.ProtoReflect().SetUnknown(unknown)
-	e := &v2.Event{Payload: &v2.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: m}}
-	got := Public(e).GetStreamEvidenceRecorded()
-	if len(got.ProtoReflect().GetUnknown()) != 0 || len(got.GetConfirmedSegments()[0].ProtoReflect().GetUnknown()) != 0 {
-		t.Fatal("unknown nested fields were exposed")
-	}
-}
-
 func TestPublicUnknownWirePayload(t *testing.T) {
 	raw := protowire.AppendTag(nil, 50000, protowire.BytesType)
 	raw = protowire.AppendString(raw, "private future payload")
-	e := &v2.Event{}
+	e := &v1.Event{}
 	if err := proto.Unmarshal(raw, e); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +80,7 @@ func TestPublicUnknownWirePayload(t *testing.T) {
 	}
 
 	// 二进制订阅可能转发保存在公开事件旁的未知字段。
-	e.Payload = &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "u"}}
+	e.Payload = &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "u"}}
 	got := Public(e)
 	if got == nil || got.GetSessionClosed().GetBy() != "u" || len(got.ProtoReflect().GetUnknown()) != 0 ||
 		len(e.ProtoReflect().GetUnknown()) != len(raw) {
@@ -123,18 +89,18 @@ func TestPublicUnknownWirePayload(t *testing.T) {
 }
 
 func TestProjectAudience(t *testing.T) {
-	private := &v2.Event{
-		Envelope: &v2.EventEnvelope{ExecId: "x"},
-		Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+	private := &v1.Event{
+		Envelope: &v1.EventEnvelope{ExecId: "x"},
+		Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "x", ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
 		}},
 	}
-	for _, e := range []*v2.Event{private, {}} {
+	for _, e := range []*v1.Event{private, {}} {
 		if got, ok := Project(e, AudienceInternal); !ok || got != e {
 			t.Fatalf("internal event = %v, ok = %v", got, ok)
 		}
 	}
-	visible := &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "u"}}}
+	visible := &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "u"}}}
 	for _, aud := range []Audience{"", "unknown"} {
 		if got, ok := Project(visible, aud); ok || got != nil {
 			t.Fatalf("audience %q received %v, ok = %v", aud, got, ok)
@@ -145,9 +111,9 @@ func TestProjectAudience(t *testing.T) {
 	}
 }
 
-func eventWithPayloadNumber(t *testing.T, n protoreflect.FieldNumber) *v2.Event {
+func eventWithPayloadNumber(t *testing.T, n protoreflect.FieldNumber) *v1.Event {
 	t.Helper()
-	e := &v2.Event{}
+	e := &v1.Event{}
 	msg := e.ProtoReflect()
 	field := msg.Descriptor().Fields().ByNumber(n)
 	if field == nil || field.ContainingOneof() == nil || field.ContainingOneof().Name() != "payload" {
@@ -163,23 +129,23 @@ func TestInteractionAudienceV1(t *testing.T) {
 	unknown = protowire.AppendVarint(unknown, 123)
 	at.ProtoReflect().SetUnknown(unknown)
 	for _, tc := range []struct {
-		source, want *v2.Event
+		source, want *v1.Event
 	}{
 		{
-			source: &v2.Event{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
+			source: &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 				InteractionId: "interaction", ExecId: "exec", Kind: "custom", Version: 1,
 				ResponderScope: []string{"device"}, Deadline: at, PayloadRef: "artifact://controlled",
 			}}},
-			want: &v2.Event{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
+			want: &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 				InteractionId: "interaction", Version: 1, Deadline: &timestamppb.Timestamp{Seconds: 11},
 			}}},
 		},
 		{
-			source: &v2.Event{Payload: &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{
+			source: &v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
 				InteractionId: "interaction", Version: 1, Responder: "device", ResponseId: "receipt",
 				ResponseSha256: "digest", ResponseRef: "artifact://answer",
 			}}},
-			want: &v2.Event{Payload: &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{
+			want: &v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
 				InteractionId: "interaction", Version: 1,
 			}}},
 		},
@@ -187,7 +153,7 @@ func TestInteractionAudienceV1(t *testing.T) {
 		tc.source.Id, tc.source.SessionId, tc.source.Seq, tc.source.Time = "e", "session", 17, at
 		tc.want.Id, tc.want.SessionId, tc.want.Seq = "e", "session", 17
 		tc.want.Time = &timestamppb.Timestamp{Seconds: 11}
-		tc.source.Envelope = &v2.EventEnvelope{ArtifactRefs: []string{"artifact://internal"}}
+		tc.source.Envelope = &v1.EventEnvelope{ArtifactRefs: []string{"artifact://internal"}}
 		tc.source.ProtoReflect().SetUnknown(unknown)
 		before := proto.CloneOf(tc.source)
 
@@ -202,10 +168,10 @@ func TestInteractionAudienceV1(t *testing.T) {
 		}
 	}
 
-	for _, e := range []*v2.Event{
-		{Payload: (*v2.Event_InteractionOpened)(nil)},
-		{Payload: &v2.Event_InteractionResponded{}},
-		{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{InteractionId: "i"}}},
+	for _, e := range []*v1.Event{
+		{Payload: (*v1.Event_InteractionOpened)(nil)},
+		{Payload: &v1.Event_InteractionResponded{}},
+		{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: "i"}}},
 	} {
 		if got, ok := Project(e, AudienceEndUserInteractionsV1); got != nil || ok {
 			t.Fatalf("无有效交互版本的事件被放行: %v", got)
@@ -215,11 +181,11 @@ func TestInteractionAudienceV1(t *testing.T) {
 
 func TestPublicProjectsOutputEvents(t *testing.T) {
 	unknown := protowire.AppendString(protowire.AppendTag(nil, 100, protowire.BytesType), "private")
-	env := &v2.EventEnvelope{ExecId: "exec-private", Subject: "internal-sub"}
+	env := &v1.EventEnvelope{ExecId: "exec-private", Subject: "internal-sub"}
 
-	delivered := &v2.Event{
+	delivered := &v1.Event{
 		Id: "e1", SessionId: "ses", Seq: 5, Envelope: env,
-		Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+		Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 			ExecId: "run_1", ProposalId: "prop_1", EffectId: "eff_1", ParamsJson: []byte(`{"text":"hello"}`),
 		}},
 	}
@@ -227,9 +193,9 @@ func TestPublicProjectsOutputEvents(t *testing.T) {
 	delivered.ProtoReflect().SetUnknown(unknown)
 
 	pubDelivered := Public(delivered)
-	wantDelivered := &v2.Event{
+	wantDelivered := &v1.Event{
 		Id: "e1", SessionId: "ses", Seq: 5,
-		Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+		Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 			ExecId: "run_1", ProposalId: "prop_1", EffectId: "eff_1", ParamsJson: []byte(`{"text":"hello"}`),
 		}},
 	}
@@ -237,18 +203,18 @@ func TestPublicProjectsOutputEvents(t *testing.T) {
 		t.Fatalf("unexpected public OutputDelivered: got=%v want=%v", pubDelivered, wantDelivered)
 	}
 
-	blocked := &v2.Event{
+	blocked := &v1.Event{
 		Id: "e2", SessionId: "ses", Seq: 6, Envelope: env,
-		Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+		Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 			ExecId: "run_1", ExecEpoch: 1, ProposalId: "prop_1", EffectId: "eff_1",
 			Reason: "moderation_blocked", Labels: []string{"unsafe"},
 		}},
 	}
 	blocked.GetOutputBlocked().ProtoReflect().SetUnknown(unknown)
 	pubBlocked := Public(blocked)
-	wantBlocked := &v2.Event{
+	wantBlocked := &v1.Event{
 		Id: "e2", SessionId: "ses", Seq: 6,
-		Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+		Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 			ExecId: "run_1", ExecEpoch: 1, ProposalId: "prop_1", EffectId: "eff_1",
 			Reason: "moderation_blocked", Labels: []string{"unsafe"},
 		}},
@@ -259,24 +225,24 @@ func TestPublicProjectsOutputEvents(t *testing.T) {
 }
 
 func TestPublicTerminalProposal(t *testing.T) {
-	for _, kind := range []v2.ExecutionControlKind{
-		v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
-		v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-		v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
-		v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
+	for _, kind := range []v1.ExecutionControlKind{
+		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
+		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
+		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
 	} {
-		m := &v2.ProposalAccepted{ExecId: "run", ControlKind: kind, EffectIds: []string{"secret"}, FailureCode: "private", ExactSnapshot: []byte("secret")}
+		m := &v1.ProposalAccepted{ExecId: "run", ControlKind: kind, EffectIds: []string{"secret"}, FailureCode: "private", ExactSnapshot: []byte("secret")}
 		m.ProtoReflect().SetUnknown(protowire.AppendString(protowire.AppendTag(nil, 101, protowire.BytesType), "secret"))
-		event := &v2.Event{Seq: 7, SessionId: "session", Envelope: &v2.EventEnvelope{Subject: "private"}, Payload: &v2.Event_ProposalAccepted{ProposalAccepted: m}}
+		event := &v1.Event{Seq: 7, SessionId: "session", Envelope: &v1.EventEnvelope{Subject: "private"}, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: m}}
 		for _, aud := range []Audience{AudienceEndUser, AudienceEndUserInteractionsV1} {
 			got, ok := Project(event, aud)
-			if kind != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE && kind != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
+			if kind != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE && kind != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
 				if ok || got != nil {
 					t.Errorf("nonterminal proposal exposed for %s", aud)
 				}
 				continue
 			}
-			want := &v2.Event{Seq: 7, SessionId: "session", Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{ExecId: "run", ControlKind: kind}}}
+			want := &v1.Event{Seq: 7, SessionId: "session", Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: "run", ControlKind: kind}}}
 			if !ok || !proto.Equal(got, want) || len(m.GetExactSnapshot()) == 0 {
 				t.Errorf("unexpected terminal projection for %s", aud)
 			}

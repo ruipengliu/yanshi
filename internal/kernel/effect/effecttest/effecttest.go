@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -155,7 +155,7 @@ func receiptIdentity(t *testing.T, s Stores, c *clock.Fake) {
 	must(t, err)
 	ev := evidence(row, "success", effect.Succeeded)
 	ev.EvidenceRef, ev.EvidenceSHA256, ev.EvidenceMediaType = "proof", digest, "text/plain"
-	ev.Labels = []string{"sensitivity:private", "consent:read"}
+	ev.Labels = []string{"sensitivity:private", "origin:bl:acme"}
 	original, inserted, err := s.Effects.RecordEvidence(ctx, ev)
 	must(t, err)
 	if !inserted || ev.Labels[0] != "sensitivity:private" {
@@ -167,7 +167,7 @@ func receiptIdentity(t *testing.T, s Stores, c *clock.Fake) {
 		"digest":     func(v *effect.Evidence) { v.EvidenceSHA256 = strings.Repeat("b", 64) },
 		"media_type": func(v *effect.Evidence) { v.EvidenceMediaType = "text/html" },
 		"untrusted":  func(v *effect.Evidence) { v.Untrusted = true },
-		"labels":     func(v *effect.Evidence) { v.Labels = []string{"consent:read"} },
+		"labels":     func(v *effect.Evidence) { v.Labels = []string{"origin:bl:acme"} },
 	} {
 		v := ev
 		change(&v)
@@ -177,7 +177,7 @@ func receiptIdentity(t *testing.T, s Stores, c *clock.Fake) {
 	}
 	// 接收时会话已关闭、标签顺序或重复次数变化都不改变证据本身。
 	ev.AfterClose = true
-	ev.Labels = []string{"consent:read", "sensitivity:private", "consent:read"}
+	ev.Labels = []string{"origin:bl:acme", "sensitivity:private", "origin:bl:acme"}
 	c.Advance(time.Second)
 	current, inserted, err := s.Effects.RecordEvidence(ctx, ev)
 	must(t, err)
@@ -248,7 +248,7 @@ func lateEvidence(t *testing.T, s Stores, c *clock.Fake) {
 func claim(t *testing.T, s Stores, c *clock.Fake) {
 	ctx := t.Context()
 	in := newEffect(t, c, "claim")
-	in.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	in.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	in.IdempotencyWindowSeconds = 30
 	_, err := s.Effects.Create(ctx, in)
 	must(t, err)
@@ -418,7 +418,7 @@ func approvedExecution(t *testing.T, s Stores, c *clock.Fake) {
 	i := newIssuer(t, c)
 	e := newEffect(t, c, "approved")
 	e.DispatchStage = effect.AwaitingApproval
-	e.IdempotencyMode, e.IdempotencyWindowSeconds = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, 60
+	e.IdempotencyMode, e.IdempotencyWindowSeconds = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, 60
 	raw := []byte(`{"value":1}`)
 	sha, err := jcs.ParamsSHA256(raw)
 	must(t, err)
@@ -426,7 +426,7 @@ func approvedExecution(t *testing.T, s Stores, c *clock.Fake) {
 		ApprovalTarget: effect.ApprovalTarget{Key: e.Key, Audience: e.AdapterID, Domain: "bl",
 			CapabilityID: e.CapabilityID, CapabilityVersion: e.CapabilityVersion, Recipient: e.Recipient,
 			Resource: e.Resource, Approver: "approver", RevocationEpoch: 1},
-		ParamsJSON: raw, Projection: &v2.SafetyProjection{Recipient: e.Recipient, PayloadSha256: sha},
+		ParamsJSON: raw, Projection: &v1.SafetyProjection{Recipient: e.Recipient, PayloadSha256: sha},
 	}
 	b, err := i.Bind(ctx, i.input)
 	must(t, err)

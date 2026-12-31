@@ -15,7 +15,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -29,15 +29,15 @@ func TestHTTPExecutionChecker(t *testing.T) {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	req := &v2.ExecutionCheckRequest{RequestId: "id", SessionId: "s", EffectId: "e", ExecutionProof: "proof", DeliveryNo: 1, DispatchEpoch: 1}
-	want := &v2.ExecutionCheckResponse{RequestId: "id", RejectionCode: "denied"}
+	req := &v1.ExecutionCheckRequest{RequestId: "id", SessionId: "s", EffectId: "e", ExecutionProof: "proof", DeliveryNo: 1, DispatchEpoch: 1}
+	want := &v1.ExecutionCheckResponse{RequestId: "id", RejectionCode: "denied"}
 	raw, err := proto.Marshal(want)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ url, path, token string }{
-		{"http://127.0.0.1:8080", "/v2/internal/effects/check-execution", "secret"},
-		{"https://gateway/", "/v2/internal/effects/check-execution", ""},
+		{"http://127.0.0.1:8080", "/v1/internal/effects/check-execution", "secret"},
+		{"https://gateway/", "/v1/internal/effects/check-execution", ""},
 		{"https://gateway/a%2Fb", "/a%2Fb", "token"},
 	} {
 		client := &http.Client{Transport: checkTransport(func(r *http.Request) (*http.Response, error) {
@@ -52,7 +52,7 @@ func TestHTTPExecutionChecker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := v2.DecodeExecutionCheckRequestProto(b)
+			got, err := v1.DecodeExecutionCheckRequestProto(b)
 			if err != nil || !proto.Equal(got, req) {
 				t.Fatalf("request %v %v", got, err)
 			}
@@ -104,7 +104,7 @@ func TestProofDeduperWindow(t *testing.T) {
 	now := time.Now()
 	var d adapter.ProofDeduper = adapter.NewMemDeduper(func() time.Time { return now }, 0)
 	claim := func(id string) error {
-		_, err := d.Claim(context.Background(), "effect", id, v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE)
+		_, err := d.Claim(context.Background(), "effect", id, v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE)
 		return err
 	}
 	if err := claim("first"); err != nil {

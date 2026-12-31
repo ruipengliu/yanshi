@@ -2,8 +2,8 @@
 // pending interactions, and 3-state effect ledger projection.
 
 import { textOf, type Client } from "./client.js";
-import { ExecutionControlKind, OutcomeKnowledge, type Event } from "./gen/yanshi/v2/event_pb.js";
-import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v2/node_pb.js";
+import { ExecutionControlKind, OutcomeKnowledge, type Event } from "./gen/yanshi/v1/event_pb.js";
+import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
 
 /** Extracts delivered UTF-8 text from an `outputDelivered` event payload. */
 export function replyText(e: Event): string | undefined {

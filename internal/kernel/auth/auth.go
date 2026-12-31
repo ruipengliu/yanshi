@@ -30,7 +30,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -133,14 +132,10 @@ type BusinessLine struct {
 	Retention lifecycle.Retention `yaml:"retention"`
 	// ManagedCallLimit 为每棵执行树的调用上限，显式零和未设置含义不同。
 	ManagedCallLimit *int64 `yaml:"managed_call_limit,omitempty"`
-	// Quota 是该业务线的配额。
-	Quota usage.Limits `yaml:"quota,omitempty"`
 	// SessionCreationServiceOnly 为 true 时，禁止用户令牌通过 HTTP 或双工通道自建 Session，仅服务令牌可创建。
 	SessionCreationServiceOnly bool `yaml:"session_creation_service_only,omitempty"`
 	// ClientRoutes 限制端侧用户令牌可访问的路由能力组；未配置时兼容旧行为，配置后采用默认拒绝（Fail-closed）白名单。
 	ClientRoutes ClientRouteSettings `yaml:"client_routes,omitempty"`
-	// Consents 声明该业务线允许登记与校验的领域中立单独同意类别（consent.Kind）。
-	Consents []string `yaml:"consents,omitempty"`
 }
 
 // LoadDir 读取 dir 下所有 *.yaml 业务线配置。
@@ -208,9 +203,6 @@ func parseBusinessLine(label string, b []byte) (BusinessLine, error) {
 	}
 	if bl.ManagedCallLimit != nil && *bl.ManagedCallLimit < 0 {
 		return BusinessLine{}, fmt.Errorf("%s: managed_call_limit must be nonnegative", label)
-	}
-	if err := bl.Quota.Prepare(); err != nil {
-		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
 	}
 	if err := bl.Retention.Validate(); err != nil {
 		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
@@ -433,7 +425,15 @@ func BearerToken(r *http.Request) string {
 func Middleware(v Verifier, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := BearerToken(r)
-		if _, insecure := v.(Insecure); !insecure && token == "" {
+		cur := v
+		for {
+			u, wrapped := cur.(VerifierUnwrapper)
+			if !wrapped || u == nil {
+				break
+			}
+			cur = u.UnwrapVerifier()
+		}
+		if _, insecure := cur.(Insecure); !insecure && token == "" {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, `{"error":"missing bearer token"}`, http.StatusUnauthorized)
 			return

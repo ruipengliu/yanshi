@@ -6,13 +6,12 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func TestRedoWithFaults(t *testing.T) {
@@ -45,7 +44,7 @@ func TestRedoRandomStreamIsIndependent(t *testing.T) {
 }
 
 func TestRedoSeed24DoesWork(t *testing.T) {
-	w := run(t, 24, Options{Redo: true, Tiers: true, MaintainDues: true, Schedules: true,
+	w := run(t, 24, Options{Redo: true, MaintainDues: true, Schedules: true,
 		LongRuns: true, Workers: 3, Sessions: 2, Ticks: 600, Faults: true})
 	if w.Stats.Executions == 0 {
 		t.Fatal("seed 24: simulation did nothing")
@@ -57,7 +56,7 @@ type redoLostWaking struct {
 	lost bool
 }
 
-func (w *redoLostWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *redoLostWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	n, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 	if err == nil && !w.lost {
 		w.lost = true
@@ -73,7 +72,7 @@ func TestRunCoverageSurvivesLostResponseAndDeletion(t *testing.T) {
 	}
 	w.store.Waking = &redoLostWaking{WakingLog: w.stores.Waking}
 	sid := w.sessions[0]
-	input := model.TextBlocks("lost response")
+	input := textBlocks("lost response")
 	_, err = w.svc.SubmitWithID(t.Context(), sid, "lost", input)
 	var sf *storeFault
 	if !errors.As(err, &sf) || !sf.written {
@@ -108,8 +107,8 @@ func TestRunCoverageIncludesSchedules(t *testing.T) {
 	}
 	sid := w.sessions[0]
 	_, err = w.svc.CreateSchedule(t.Context(), sid, service.CreateScheduleRequest{
-		ScheduleID: "due", Input: model.TextBlocks("reminder"),
-		At: w.clock.Now().Add(time.Second).Format("2006-01-02T15:04:05"), TimeZone: "UTC", By: "service",
+		ScheduleID: "due", Input: textBlocks("reminder"),
+		DueAt: w.clock.Now().Add(time.Second), By: "service",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +122,7 @@ func TestRunCoverageIncludesSchedules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if countPayload[*v2.Event_InputAccepted](events) > 0 {
+		if countPayload[*v1.Event_InputAccepted](events) > 0 {
 			break
 		}
 	}

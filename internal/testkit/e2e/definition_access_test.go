@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
@@ -20,7 +20,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func targetAccessOptions(t *testing.T, defs ...*target.Target) wiring.Options {
@@ -101,7 +100,7 @@ func testTargetEntrances(t *testing.T, core *wiring.Kernel, line, own, foreign s
 		t.Fatal(err)
 	}
 	for _, name := range []string{own, "shared", foreign} {
-		inv := &v2.Invoke{SessionId: parent, ExecId: "exec_parent", CallId: "call_" + name, Capability: name, ArgumentsJson: `{"task":"你好"}`}
+		inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec_parent", CallId: "call_" + name, Capability: name, ParamsJson: []byte(`{"task":"你好"}`)}
 		child, err := delegation.ChildSessionID(parent, inv.CallId, "u")
 		if err != nil {
 			t.Fatal(err)
@@ -149,7 +148,7 @@ func TestWorkerContinuesSessionAfterTargetRemoved(t *testing.T) {
 	if _, err := core.Service.Create(ctx, req); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("new session after removal: %v", err)
 	}
-	sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("继续"))
+	sub, err := core.Service.Submit(ctx, sid, textBlocks("继续"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,21 +186,21 @@ func TestDelegationReplayAfterTargetRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv := &v2.Invoke{SessionId: parent, ExecId: "exec_parent", CallId: "call_child", Capability: "a-private", ArgumentsJson: `{"task":"继续"}`}
+	inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec_parent", CallId: "call_child", Capability: "a-private", ParamsJson: []byte(`{"task":"继续"}`)}
 	child, err := delegation.ChildSessionID(parent, inv.CallId, "u")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = core.Service.Create(ctx, service.CreateRequest{
 		SessionID: child, BusinessLine: "a", EndUser: "u", TargetID: "a-private",
-		Parent: &v2.ParentRef{SessionId: parent, ExecId: inv.ExecId, EffectId: inv.CallId, Ancestors: []*v2.TargetRef{{TargetId: "shared", Version: "1"}}},
+		Parent: &v1.ParentRef{SessionId: parent, ExecId: inv.ExecId, EffectId: inv.CallId, Ancestors: []*v1.TargetRef{{TargetId: "shared", Version: "1"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	onlyShared, err := target.NewRegistry(
 		&target.Target{BusinessLine: "a", ID: "shared", Version: "1", Decider: ep, Capabilities: []string{"agent:*"}},
-		&target.Target{BusinessLine: "a", ID: "a-private", Version: "1", Retired: true, Decider: ep, AllowedModels: []string{"echo/any"}},
+		&target.Target{BusinessLine: "a", ID: "a-private", Version: "1", Retired: true, Decider: ep},
 	)
 	if err != nil {
 		t.Fatal(err)

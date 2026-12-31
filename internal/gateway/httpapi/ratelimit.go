@@ -13,7 +13,7 @@ import (
 const (
 	defaultMaxRateBuckets = 65_536
 	rateLimitShards       = 32
-	streamPattern         = "GET /v2/sessions/{id}/stream"
+	streamPattern         = "GET /v1/sessions/{id}/stream"
 )
 
 // RateLimitConfig 配置按业务线和用户的令牌桶速率与并发流上限（0 表示不限）。
@@ -254,7 +254,7 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 	if s.RateLimiter == nil {
 		return next
 	}
-	// GET /v2/sessions/{id}/events 立即返回 JSON 快照，仅持久 SSE 流占用并发流槽位。
+	// GET /v1/sessions/{id}/events 立即返回 JSON 快照，仅持久 SSE 流占用并发流槽位。
 	isStream := pattern == streamPattern
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := auth.FromContext(r.Context())

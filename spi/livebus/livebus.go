@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/spi"
 )
 
@@ -54,11 +54,11 @@ func (d Delta) StreamKey() string {
 }
 
 // Cancellation builds the wire StreamCancelled message when CancelID is set.
-func (d Delta) Cancellation() *v2.StreamCancelled {
+func (d Delta) Cancellation() *v1.StreamCancelled {
 	if d.CancelID == "" {
 		return nil
 	}
-	return &v2.StreamCancelled{
+	return &v1.StreamCancelled{
 		StreamId:   d.StreamKey(),
 		Generation: d.Generation,
 		CancelId:   d.CancelID,
@@ -114,8 +114,8 @@ func (d Delta) Cancel(reason string) Delta {
 }
 
 // Proto converts Delta into its public wire representation.
-func (d Delta) Proto() *v2.LiveDelta {
-	return &v2.LiveDelta{
+func (d Delta) Proto() *v1.LiveDelta {
+	return &v1.LiveDelta{
 		SessionId:  d.SessionID,
 		ExecId:     d.ExecID,
 		ExecEpoch:  d.ExecEpoch,
@@ -161,7 +161,7 @@ type LocalBus interface {
 // EventLogReader is the minimal log read/wait contract needed by cross-process
 // livebus relays that follow execution endpoints independently.
 type EventLogReader interface {
-	Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error)
+	Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error)
 	Wait(ctx context.Context, sessionID string, after uint64) (uint64, error)
 }
 

@@ -15,7 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 var (
@@ -32,7 +32,7 @@ var (
 // across effects or non-idempotent operations. Production implementations must persist records
 // across restarts and replicas.
 type ReceiptDeduper interface {
-	Claim(ctx context.Context, effectID, jti string, mode v2.IdempotencyMode) (replay bool, err error)
+	Claim(ctx context.Context, effectID, jti string, mode v1.IdempotencyMode) (replay bool, err error)
 }
 
 // ProofDeduper records proof identifiers for controlled dispatches.
@@ -63,12 +63,12 @@ func NewMemDeduper(now func() time.Time, window time.Duration) *MemDeduper {
 
 type proofClaim struct {
 	effectID string
-	mode     v2.IdempotencyMode
+	mode     v1.IdempotencyMode
 }
 
 // Claim records (effectID, jti). Returning replay=true permits keyed retries of the same effect;
 // callers must still deduplicate side effects by effect_id.
-func (d *MemDeduper) Claim(ctx context.Context, effectID, jti string, mode v2.IdempotencyMode) (bool, error) {
+func (d *MemDeduper) Claim(ctx context.Context, effectID, jti string, mode v1.IdempotencyMode) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -88,7 +88,7 @@ func (d *MemDeduper) Claim(ctx context.Context, effectID, jti string, mode v2.Id
 		prior, ok = d.previous[jti]
 	}
 	if ok {
-		const keyed = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		const keyed = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		if prior.effectID != effectID || prior.mode != keyed || mode != keyed {
 			return false, ErrReplayConflict
 		}
@@ -116,8 +116,8 @@ type CommandInput struct {
 	RevocationEpoch   uint64
 	RequiresPrepare   bool
 	ParamsJSON        []byte
-	Projection        *v2.SafetyProjection
-	Prepared          *v2.PrepareResponse
+	Projection        *v1.SafetyProjection
+	Prepared          *v1.PrepareResponse
 }
 
 // DigestBinding holds the canonical SHA-256 digests bound inside an approval proof JWT.
@@ -174,7 +174,7 @@ func ComputeDigestBinding(in CommandInput) (DigestBinding, error) {
 	}, nil
 }
 
-func hashSafetyProjection(recipient, payloadSHA string, p *v2.SafetyProjection) (string, error) {
+func hashSafetyProjection(recipient, payloadSHA string, p *v1.SafetyProjection) (string, error) {
 	if p == nil || len(p.ProtoReflect().GetUnknown()) != 0 || recipient == "" ||
 		p.GetRecipient() != recipient || !utf8.ValidString(recipient) ||
 		!validDigest(payloadSHA) || p.GetPayloadSha256() != payloadSHA {
@@ -254,7 +254,7 @@ type ProofGuard struct {
 
 // Authorize validates req and approvalProof against spec and cmd, claiming the proof jti in Deduper.
 // When replay is true, the caller must reuse the idempotency record for req.EffectId.
-func (g ProofGuard) Authorize(ctx context.Context, req *v2.DispatchRequest, approvalProof string, spec *v2.AdapterCapabilitySpec, cmd CommandInput) (bool, error) {
+func (g ProofGuard) Authorize(ctx context.Context, req *v1.DispatchRequest, approvalProof string, spec *v1.AdapterCapabilitySpec, cmd CommandInput) (bool, error) {
 	if req == nil || spec == nil || g.Verifier == nil || g.Deduper == nil ||
 		approvalProof == "" || len(req.ProtoReflect().GetUnknown()) != 0 ||
 		!validIdempotencyMode(spec.GetIdempotencyMode()) ||
@@ -322,8 +322,8 @@ func (b ApprovalProofBinding) valid() bool {
 		validDigest(b.ParamsSHA256) && validDigest(b.ProjectionSHA256)
 }
 
-func validIdempotencyMode(mode v2.IdempotencyMode) bool {
-	return mode > v2.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED && mode <= v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+func validIdempotencyMode(mode v1.IdempotencyMode) bool {
+	return mode > v1.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED && mode <= v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 }
 
 func validText(values ...string) bool {

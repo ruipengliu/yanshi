@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 )
 
@@ -16,9 +16,9 @@ func TestReconcilerRecoversReceiptBeforeRedelivery(t *testing.T) {
 		t.Run(string(outcome), func(t *testing.T) {
 			ctx := t.Context()
 			r, e, c, a := reconcilerFixture(t)
-			e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+			e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 			e.IdempotencyWindowSeconds = 60
-			e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+			e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 			e.ReconcileUntil = c.Now().Add(time.Minute)
 			r.AuthorizeDispatch = func(context.Context, effect.Effect) (effect.VerifiedApproval, error) {
 				t.Fatal("the receipt lookup must not require another dispatch permit")
@@ -67,7 +67,7 @@ func (x pauseBeforeFinish) FinishReconcile(ctx context.Context, key effect.Key, 
 func TestReconcilerDeadlineWhileRescheduling(t *testing.T) {
 	ctx := t.Context()
 	r, e, c, _ := reconcilerFixture(t)
-	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	start(t, r, e)
 	ledger := r.Effects
 	r.Effects = pauseBeforeFinish{ledger, func() { c.Advance(e.ReconcileUntil.Sub(c.Now())) }}
@@ -102,9 +102,9 @@ func (x failedPoll) Reconcile(context.Context, effect.Effect) (*effect.Evidence,
 func TestReconcilerFailedPollIsNotAnEmptyAnswer(t *testing.T) {
 	ctx := t.Context()
 	r, e, c, a := reconcilerFixture(t)
-	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 4
-	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	first := start(t, r, e)
 	lost := errors.New("receiver unreachable")
 	r.Adapter = failedPoll{a, lost}
@@ -134,9 +134,9 @@ func TestReconcilerRechecksAfterEmptyReply(t *testing.T) {
 			ctx := t.Context()
 			r, e, c, a := reconcilerFixture(t)
 			e.ReconcileUntil = c.Now().Add(2 * time.Minute)
-			e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+			e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 			e.IdempotencyWindowSeconds = 60
-			e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+			e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 			open, revoked := true, false
 			r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) {
 				return effect.SessionStatus{Open: open}, nil

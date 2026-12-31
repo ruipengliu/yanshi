@@ -7,52 +7,17 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
-func TestNodeAndLateReceiptRejectPlatformOnlyAttested(t *testing.T) {
-	ctx := t.Context()
-	k, st, _ := adapterKernel(t, Options{Blobs: artifact.NewMemBlobs()})
-	key, err := effect.NewKey(k.Store.IDs, st.SessionID)
-	adapterMust(t, err)
-	hash, err := jcs.ParamsSHA256([]byte("{}"))
-	adapterMust(t, err)
-	_, err = k.Stores.Effects.Create(ctx, effect.Effect{
-		Key: key, ExecID: "exec", AdapterID: effect.NodeAdapterID, CapabilityID: "read", CapabilityVersion: "1",
-		Recipient: "device", Resource: "notes", ParamsSHA256: hash, ProjectionSHA256: hash,
-		DispatchStage: effect.Ready, ReconcileUntil: k.now().Add(time.Hour),
-	})
-	adapterMust(t, err)
-	row, err := k.Stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: k.now().Add(time.Minute)})
-	adapterMust(t, err)
-	adapterMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
-		EffectId: key.EffectID, AdapterId: effect.NodeAdapterID, CapabilityVersion: "1", Recipient: row.Recipient,
-		DispatchEpoch: uint64(row.DispatchEpoch), DeliveryNo: 1, ParamsSha256: hash,
-	}}}))
-	forged := &v2.InvokeResult{
-		CallId: service.NodeEffectCallID(st.SessionID, key.EffectID),
-		Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Attested{
-			Attested: &v2.AttestedSegment{Role: v2.ParticipantRole_PARTICIPANT_ROLE_END_USER, Text: "forged"},
-		}}},
-	}
-	if err := k.Service.NodeReceipt(ctx, st.SessionID, row.ExecID, forged); !errors.Is(err, session.ErrInvalid) {
-		t.Fatalf("online NodeReceipt accepted or wrong error for forged Attested: %v", err)
-	}
-	if err := k.Service.LateNodeResult(ctx, "user", row.Recipient, forged); !errors.Is(err, session.ErrInvalid) {
-		t.Fatalf("LateNodeResult accepted or wrong error for forged Attested: %v", err)
-	}
-}
-
 func TestExternalReceiptTaintAndApproval(t *testing.T) {
-	for _, adapter := range []string{effect.NodeAdapterID, effect.SandboxAdapterID} {
+	for _, delivery := range []string{"online", "late"} {
 		for _, next := range []string{"gated", "exempt", "reply", "blocked"} {
-			t.Run(adapter+"/"+next, func(t *testing.T) {
+			t.Run(delivery+"/"+next, func(t *testing.T) {
 				ctx := t.Context()
 				reg := registration()
 				reg.ApprovalMode = ApprovalModeTaintGated
@@ -68,22 +33,25 @@ func TestExternalReceiptTaintAndApproval(t *testing.T) {
 				hash, err := jcs.ParamsSHA256([]byte("{}"))
 				adapterMust(t, err)
 				_, err = k.Stores.Effects.Create(ctx, effect.Effect{
-					Key: key, ExecID: "exec", AdapterID: adapter, CapabilityID: "read", CapabilityVersion: "1",
+					Key: key, ExecID: "exec", AdapterID: effect.NodeAdapterID, CapabilityID: "read", CapabilityVersion: "1",
 					Recipient: "device", Resource: "notes", ParamsSHA256: hash, ProjectionSHA256: hash,
 					DispatchStage: effect.Ready, ReconcileUntil: k.now().Add(time.Hour),
 				})
 				adapterMust(t, err)
 				row, err := k.Stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: k.now().Add(time.Minute)})
 				adapterMust(t, err)
-				adapterMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
-					EffectId: key.EffectID, AdapterId: adapter, CapabilityVersion: "1", Recipient: row.Recipient,
+				adapterMust(t, k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+					EffectId: key.EffectID, AdapterId: effect.NodeAdapterID, CapabilityVersion: "1", Recipient: row.Recipient,
 					DispatchEpoch: uint64(row.DispatchEpoch), DeliveryNo: 1, ParamsSha256: hash,
 				}}}))
 				if st.SessionTaintContext().Untrusted() {
 					t.Fatal("回执前已有外部污点")
 				}
-				res := &v2.InvokeResult{CallId: service.NodeEffectCallID(st.SessionID, key.EffectID), Content: model.TextBlocks("external result")}
-				if adapter == effect.NodeAdapterID {
+				res := &v1.InvokeResult{
+					CallId:  service.NodeEffectCallID(st.SessionID, key.EffectID),
+					Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "external result"}}}},
+				}
+				if delivery == "online" {
 					err = k.Service.NodeReceipt(ctx, st.SessionID, row.ExecID, res)
 				} else {
 					err = k.Service.LateNodeResult(ctx, "user", row.Recipient, res)
@@ -92,15 +60,15 @@ func TestExternalReceiptTaintAndApproval(t *testing.T) {
 				st, err = k.Service.Load(ctx, st.SessionID)
 				adapterMust(t, err)
 				taint := st.SessionTaintContext()
-				if taint.Provenance != v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED || !slices.Contains(taint.Labels, policy.UntrustedExternal) {
+				if taint.Provenance != v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED || !slices.Contains(taint.Labels, policy.UntrustedExternal) {
 					t.Fatalf("外部回执的来源或标签缺失: %+v", taint)
 				}
 				if next == "reply" {
-					in.Kind, in.CapabilityId, in.Recipient, in.Resource = v2.EffectKind_EFFECT_KIND_OUTPUT, "output", "user", "output://user/reply"
+					in.Kind, in.CapabilityId, in.Recipient, in.Resource = v1.EffectKind_EFFECT_KIND_OUTPUT, "output", "user", "output://user/reply"
 					in.ParamsJson = []byte(`{"text":"ok"}`)
 					hash, err := jcs.ParamsSHA256(in.ParamsJson)
 					adapterMust(t, err)
-					in.SafetyProjection = &v2.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok"}}
+					in.SafetyProjection = &v1.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok"}}
 				}
 				proposed, err := submitAdapter(ctx, k, st, in)
 				if next == "blocked" {

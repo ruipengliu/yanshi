@@ -12,35 +12,35 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
 func compliantDeciderServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 		params, _ := json.Marshal(map[string]string{"text": "ok"})
 		hash, err := jcs.ParamsSHA256(params)
 		if err != nil {
 			return nil, err
 		}
-		return &v2.Proposal{
+		return &v1.Proposal{
 			ProposalId:       "prop-" + req.GetExecId(),
 			ExecId:           req.GetExecId(),
 			ExecEpoch:        req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
-			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
-			Intents: []*v2.EffectIntent{{
+			Barrier:          v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			Intents: []*v1.EffectIntent{{
 				IntentId:          "out-1",
-				Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+				Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 				CapabilityId:      "output",
 				CapabilityVersion: "v1",
 				Recipient:         "conf-user",
 				Resource:          "output://conf-user",
 				ParamsJson:        params,
-				SafetyProjection:  &v2.SafetyProjection{Recipient: "conf-user", PayloadSha256: hash, Texts: []string{"ok"}},
+				SafetyProjection:  &v1.SafetyProjection{Recipient: "conf-user", PayloadSha256: hash, Texts: []string{"ok"}},
 			}},
 		}, nil
 	}), "", nil)
@@ -66,13 +66,13 @@ func TestConformancePassesCompliantDecider(t *testing.T) {
 }
 
 func TestConformanceCatchesBadDeciderEpoch(t *testing.T) {
-	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-		return &v2.Proposal{
+	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+		return &v1.Proposal{
 			ProposalId: "bad",
 			ExecId:     req.GetExecId(),
 			ExecEpoch:  req.GetExecEpoch() + 99,
-			Barrier:    v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control:    &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			Barrier:    v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control:    &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}), "", nil)
 	srv := httptest.NewServer(mux)
@@ -122,7 +122,7 @@ func replayWithHandler(t *testing.T, decide http.Handler) error {
 	mux.Handle("/negotiate", orchestrator.NegotiateHandler(orchestrator.TierL0Mediated))
 	mux.Handle("/decide", decide)
 	h := harness{deciderURL: "http://decider.test", httpClient: &http.Client{Transport: handlerTransport{mux}}}
-	return h.checkDecideReplay(t.Context(), &v2.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "1"})
+	return h.checkDecideReplay(t.Context(), &v1.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "1"})
 }
 
 func TestDecideReplayComparesDoneProposals(t *testing.T) {
@@ -136,18 +136,18 @@ func TestDecideReplayComparesDoneProposals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			handler := orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+			handler := orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 				calls++
 				id, params := "p1", `{"a":1,"b":2}`
 				if calls == 2 {
 					id, params = tc.secondID, tc.secondParams
 				}
-				return &v2.Proposal{
+				return &v1.Proposal{
 					ProposalId: id, ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
-					Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
-					Intents: []*v2.EffectIntent{{
-						IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: []byte(params),
+					Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+					Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+					Intents: []*v1.EffectIntent{{
+						IntentId: "out", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: []byte(params),
 					}},
 				}, nil
 			}), nil)
@@ -182,14 +182,14 @@ func TestConformanceCatchesBadMandatoryNegotiate(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /negotiate", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"protocolMajor":2,"guaranteeTier":"TIER_L0_MEDIATED"}`)
+		_, _ = io.WriteString(w, `{"protocolMajor":1,"guaranteeTier":"TIER_L0_MEDIATED"}`)
 	})
-	mux.Handle("/decide", orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-		return &v2.Proposal{
+	mux.Handle("/decide", orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+		return &v1.Proposal{
 			ProposalId: "p-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
-			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}), nil))
 	srv := httptest.NewServer(mux)
@@ -211,13 +211,13 @@ func TestConformanceCatchesBadMandatoryNegotiate(t *testing.T) {
 
 func TestConformanceVerifiesStatefulExactSnapshot(t *testing.T) {
 	var sawStep2 bool
-	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 		if string(req.GetExactSnapshot()) == `{"step":1,"cursor":"alpha"}` && req.GetBizStateVersion() == "conf-snap-v1" {
-			return &v2.Proposal{
+			return &v1.Proposal{
 				ProposalId: "p-snap-2", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
-				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+				Barrier:          v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 				NewExactSnapshot: []byte(`{"step":2,"cursor":"beta"}`),
 				BizStateVersion:  "conf-snap-v2",
 			}, nil
@@ -225,11 +225,11 @@ func TestConformanceVerifiesStatefulExactSnapshot(t *testing.T) {
 		if string(req.GetExactSnapshot()) == `{"step":2,"cursor":"beta"}` && req.GetBizStateVersion() == "conf-snap-v2" {
 			sawStep2 = true
 		}
-		return &v2.Proposal{
+		return &v1.Proposal{
 			ProposalId: "p-done-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
-			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}), "", nil)
 	srv := httptest.NewServer(mux)

@@ -30,10 +30,10 @@ func TestJSONSpan(t *testing.T) {
 	tracer := New(slog.New(slog.NewJSONHandler(&out, nil)))
 	parent := tracer.Start(ExecAttempt, Session("s"), ExecEpoch(2), Worker("w"))
 	parent.Set(Exec("r"))
-	span := parent.Child(ModelCall)
+	span := parent.Child(LoopStep)
 	span.FirstToken()
 	span.FirstDelta()
-	span.Set(Call("c"), Count(Retries, 1), LinkRun("r2"), Kind(MCP), Count(Turn, 2), Count(Deltas, 3))
+	span.Set(Call("c"), Count(Retries, 1), LinkRun("r2"), Kind(Node), Count(Turn, 2), Count(Deltas, 3))
 	span.Set(Kind(ToolKind(255)), Count(CountName(255), 42))
 	span.End(OK)
 	span.End(Error)
@@ -52,9 +52,9 @@ func TestJSONSpan(t *testing.T) {
 	}
 	want := map[string]any{
 		"msg": "span", "level": "INFO", FieldTraceID: TraceID("r"), FieldParentSpanID: attempt[FieldSpanID],
-		FieldName: "model.call", FieldOutcome: "ok", FieldSession: "s", FieldExec: "r", FieldExecEpoch: float64(2),
+		FieldName: "loop.step", FieldOutcome: "ok", FieldSession: "s", FieldExec: "r", FieldExecEpoch: float64(2),
 		FieldCall: "c", FieldWorker: "w", FieldRetries: float64(1), FieldLinkTraceID: TraceID("r2"),
-		FieldKind: "mcp", FieldTurn: float64(2), FieldDeltas: float64(3),
+		FieldKind: "node", FieldTurn: float64(2), FieldDeltas: float64(3),
 	}
 	spanID := regexp.MustCompile(`^[0-9a-f]{16}$`)
 	for _, id := range []any{child[FieldSpanID], attempt[FieldSpanID]} {
@@ -93,8 +93,8 @@ func TestJSONSpan(t *testing.T) {
 func TestDisabledTracer(t *testing.T) {
 	ctx := context.Background()
 	for _, tr := range []*Tracer{nil, {}, New(nil)} {
-		span := tr.Start(ModelCall, Exec("r"))
-		if tr.Enabled() || span != nil || span.Child(ModelAdmission) != nil || span.Context(ctx) != ctx {
+		span := tr.Start(LoopStep, Exec("r"))
+		if tr.Enabled() || span != nil || span.Child(ProposalCommit) != nil || span.Context(ctx) != ctx {
 			t.Fatal("disabled tracing returned an active span or changed the context")
 		}
 		span.Set(Count(Retries, 1))
@@ -102,8 +102,8 @@ func TestDisabledTracer(t *testing.T) {
 		span.FirstDelta()
 		span.ExtendStart(time.Time{})
 		span.End(OK)
-		if tr.StartAt(SandboxExec, time.Time{}, Kind(Sandbox)) != nil {
-			t.Fatal("disabled tracing opened a sandbox span")
+		if tr.StartAt(EffectDispatch, time.Time{}, Kind(Node)) != nil {
+			t.Fatal("disabled tracing opened an effect span")
 		}
 		tr.Record(ExecEnd, time.Time{}, time.Time{}, Done, Exec("r"))
 	}
@@ -119,15 +119,15 @@ func BenchmarkDisabledTracer(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				span := tc.tracer.Start(ExecAttempt, Session("s"), Exec("r"), ExecEpoch(1), Worker("w"))
-				child := span.Child(ModelCall)
+				child := span.Child(LoopStep)
 				_ = child.Context(ctx)
 				child.FirstToken()
 				child.End(OK)
 				tool := span.Child(ToolCall)
-				tool.Set(Call("c"), Kind(MCP), Count(Turn, 2))
+				tool.Set(Call("c"), Kind(Node), Count(Turn, 2))
 				tool.FirstDelta()
 				tool.End(Dispatched)
-				tc.tracer.StartAt(SandboxExec, time.Time{}, Kind(Sandbox)).End(Done)
+				tc.tracer.StartAt(EffectDispatch, time.Time{}, Kind(Node)).End(Done)
 				span.End(Done)
 			}
 		})

@@ -1,0 +1,239 @@
+package transition
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+)
+
+// ValidateExecutionForProposal 纯校验会话与执行状态是否满足提交提案的前置条件：
+// 会话未关闭、执行活跃、exec_epoch 与 expected_state_rev 匹配、来源执行未失效、
+// consumed_seq 在 [exec.ConsumedSeq, st.Seq] 范围内，且处于等待态时已满足恢复条件。
+func ValidateExecutionForProposal(st *session.State, p *v1.Proposal, now time.Time) (*session.Execution, error) {
+	if st == nil || p == nil {
+		return nil, ErrConflict
+	}
+	exec := st.Executions.Get(p.GetExecId())
+	if st.Closed != nil || exec == nil || !exec.Active || exec.ExecEpoch != p.GetExecEpoch() ||
+		!ExecutionSourceRunOpen(st, exec) ||
+		exec.StateRev != p.GetExpectedStateRev() || exec.StateRev == math.MaxUint64 ||
+		p.GetConsumedSeq() < exec.ConsumedSeq || p.GetConsumedSeq() > st.Seq {
+		return nil, ErrConflict
+	}
+	if exec.Status == session.ExecutionWaiting {
+		if ready, _ := exec.ReadyToResume(st, now); !ready {
+			return nil, ErrConflict
+		}
+	}
+	return exec, nil
+}
+
+// ExecutionSourceRunOpen 报告发起本次执行的来源链是否仍有效（未被重答撤销）。
+func ExecutionSourceRunOpen(st *session.State, exec *session.Execution) bool {
+	if st == nil || exec == nil {
+		return false
+	}
+	if st.SupersededExecs[exec.ExecID] {
+		return false
+	}
+	if exec.ParentExecID != "" && st.SupersededExecs[exec.ParentExecID] {
+		return false
+	}
+	return true
+}
+
+// ProposalDigest 计算规范化后的提案摘要（对各 intent.params_json 先做 RFC 8785 JCS 规范化），
+// 并拒绝重复的 intent_id。
+func ProposalDigest(p *v1.Proposal) (string, error) {
+	normalized := proto.CloneOf(p)
+	seen := make(map[string]bool, len(normalized.GetIntents()))
+	for _, intent := range normalized.GetIntents() {
+		id := intent.GetIntentId()
+		if seen[id] {
+			return "", fmt.Errorf("%w: duplicate intent_id", ErrInvalid)
+		}
+		seen[id] = true
+		if len(intent.GetParamsJson()) > 0 {
+			canonical, err := jcs.Canonicalize(intent.GetParamsJson())
+			if err != nil {
+				return "", err
+			}
+			intent.ParamsJson = canonical
+		}
+	}
+	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(normalized)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// BarrierNeed 描述当前提案在 CommitBarrier 下对未消费事实的敏感程度。
+type BarrierNeed struct {
+	AllFacts     bool
+	ControlFacts bool
+}
+
+// NeedsBarrierFacts 返回提案在给定状态上是否需要读取 (consumed_seq, st.Seq] 区间事件。
+func NeedsBarrierFacts(st *session.State, p *v1.Proposal) BarrierNeed {
+	if st == nil || p == nil || p.GetConsumedSeq() == st.Seq {
+		return BarrierNeed{}
+	}
+	barrier := p.GetBarrier()
+	allFacts := barrier == v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS ||
+		p.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE
+	controlFacts := barrier == v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS || len(p.GetIntents()) != 0
+	return BarrierNeed{AllFacts: allFacts, ControlFacts: controlFacts}
+}
+
+// EvaluateBarrier 基于已读取并投影过的未消费事实切片纯评估提交屏障。
+// 通过时返回 nil；触发冲突时返回携带过滤后事实与 SupersededFactRange 的 CONFLICT 响应。
+func EvaluateBarrier(st *session.State, exec *session.Execution, p *v1.Proposal, unconsumed []*v1.Event) *v1.SubmitProposalResponse {
+	need := NeedsBarrierFacts(st, p)
+	if !need.AllFacts && !need.ControlFacts {
+		return nil
+	}
+	if !need.AllFacts && !slices.ContainsFunc(unconsumed, IsControlFact) {
+		return nil
+	}
+	visible, hidden := FilterSupersededFacts(st, unconsumed)
+	return &v1.SubmitProposalResponse{
+		Status:          v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT,
+		RejectionCode:   "unconsumed_facts",
+		FactsThrough:    st.Seq,
+		StateRev:        exec.StateRev,
+		NewFacts:        visible,
+		SupersededFacts: hidden,
+	}
+}
+
+// IsControlFact 判定一条事实是否属于控制面事件（会阻断 NO_UNCONSUMED_CONTROL_FACTS 屏障）。
+func IsControlFact(e *v1.Event) bool {
+	switch e.GetPayload().(type) {
+	case *v1.Event_InputAccepted, *v1.Event_ExecutionInterrupted, *v1.Event_SessionClosed,
+		*v1.Event_EffectCancelRequested, *v1.Event_InteractionResponded, *v1.Event_ApprovalDecided,
+		*v1.Event_TargetSwitched, *v1.Event_ScheduleCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// CloneFact 深拷贝执行可见事实并剥离 ProposalAccepted 的精确恢复快照，避免大快照在热路径反复复制。
+func CloneFact(e *v1.Event) *v1.Event {
+	p := e.GetProposalAccepted()
+	if p == nil {
+		return proto.CloneOf(e)
+	}
+	fact := &v1.Event{
+		Id: e.Id, SessionId: e.SessionId, Seq: e.Seq,
+		Time: proto.CloneOf(e.Time), Envelope: proto.CloneOf(e.Envelope),
+	}
+	fact.ProtoReflect().SetUnknown(slices.Clone(e.ProtoReflect().GetUnknown()))
+	out := &v1.ProposalAccepted{
+		ExecId: p.ExecId, ProposalId: p.ProposalId, ExecEpoch: p.ExecEpoch, StateRev: p.StateRev, ConsumedSeq: p.ConsumedSeq,
+		EffectIds: slices.Clone(p.EffectIds), ProposalSha256: p.ProposalSha256, ControlKind: p.ControlKind,
+		WaitEffectIds: slices.Clone(p.WaitEffectIds), ResumeAt: proto.CloneOf(p.ResumeAt), FailureCode: p.FailureCode,
+	}
+	out.ProtoReflect().SetUnknown(slices.Clone(p.ProtoReflect().GetUnknown()))
+	fact.Payload = &v1.Event_ProposalAccepted{ProposalAccepted: out}
+	return fact
+}
+
+// ProjectFact 返回供外部决策器消费的事实投影（剥离内核私有披露约束）。
+func ProjectFact(e *v1.Event) *v1.Event {
+	fact := CloneFact(e)
+	if envelope := fact.GetEnvelope(); envelope != nil {
+		envelope.Mandatory = slices.DeleteFunc(envelope.Mandatory, func(c *v1.MandatoryConstraint) bool {
+			return c.GetKind() == session.EffectDisclosuresConstraint || c.GetKind() == session.InheritedDisclosureConstraint
+		})
+	}
+	return fact
+}
+
+// FilterSupersededFacts 从已复制的事实切片中隐藏被重答覆盖的旧执行事件，并合并为连续区间。
+func FilterSupersededFacts(st *session.State, facts []*v1.Event) ([]*v1.Event, []*v1.SupersededFactRange) {
+	if len(st.SupersededExecs) == 0 {
+		return facts, nil
+	}
+	var hidden []*v1.SupersededFactRange
+	visible := slices.DeleteFunc(facts, func(e *v1.Event) bool {
+		if !st.EventSuperseded(e) {
+			return false
+		}
+		if n := len(hidden); n != 0 && hidden[n-1].ThroughSeq == e.Seq-1 {
+			hidden[n-1].ThroughSeq = e.Seq
+		} else {
+			hidden = append(hidden, &v1.SupersededFactRange{FromSeq: e.Seq, ThroughSeq: e.Seq})
+		}
+		return true
+	})
+	return visible, hidden
+}
+
+// ApplyProposalControl 校验提案控制指令并将结果写入 ProposalAccepted。
+func ApplyProposalControl(accepted *v1.ProposalAccepted, control *v1.WaitOrDone, mapping map[string]string, existing session.EffectIndex) error {
+	switch control.GetKind() {
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+		ids := control.GetEffectIds()
+		explicit := len(ids) != 0
+		if !explicit {
+			ids = accepted.GetEffectIds()
+		}
+		if len(ids) == 0 {
+			return fmt.Errorf("%w: wait requires effects", ErrInvalid)
+		}
+		newEffects := make(map[string]bool, len(accepted.GetEffectIds()))
+		for _, eff := range accepted.GetEffectIds() {
+			newEffects[eff] = true
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if mapped, ok := mapping[id]; ok && explicit {
+				id = mapped
+			}
+			if _, ok := existing.Lookup(id); id == "" || (!ok && !newEffects[id]) {
+				return fmt.Errorf("%w: invalid wait effect %q", ErrInvalid, id)
+			}
+			if !seen[id] {
+				seen[id] = true
+				accepted.WaitEffectIds = append(accepted.WaitEffectIds, id)
+			}
+		}
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
+		at := control.GetResumeAt()
+		if at.CheckValid() != nil || at.AsTime().IsZero() {
+			return fmt.Errorf("%w: wait requires valid resume_at", ErrInvalid)
+		}
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
+		accepted.ResumeAt = at
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
+		accepted.FailureCode = control.GetFailureCode()
+	default:
+		return fmt.Errorf("%w: unknown proposal control", ErrInvalid)
+	}
+	return nil
+}
+
+// ProposalShouldWake 判定已接受的提案提交后是否需要立刻唤醒工作队列推进。
+func ProposalShouldWake(effectCount int, controlKind v1.ExecutionControlKind) bool {
+	return effectCount > 0 ||
+		controlKind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE ||
+		controlKind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
+}

@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -35,23 +35,23 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedExecID s
 		if reason := st.RedoBlocker(expectedExecID); reason != "" {
 			return session.Decision{}, &ReasonError{Err: fmt.Errorf("%w: redo: %s", ErrConflict, reason), Reason: reason}
 		}
-		var original []*v2.ContentBlock
+		var original []*v1.ContentBlock
 		for _, e := range st.ContextFacts {
 			if in := e.GetInputAccepted(); in != nil && in.GetExecId() == expectedExecID && !in.GetSteered() {
 				original = in.GetInput()
 				break
 			}
 		}
-		input := make([]*v2.ContentBlock, len(original))
+		input := make([]*v1.ContentBlock, len(original))
 		for i, b := range original {
 			if b != nil {
-				input[i] = proto.Clone(b).(*v2.ContentBlock)
+				input[i] = proto.Clone(b).(*v1.ContentBlock)
 			}
 		}
 		if err := s.moderateInput(ctx, st, input); err != nil {
 			return session.Decision{}, err
 		}
-		req := &v2.InputAccepted{InputId: inputID, Input: input, RedoOf: expectedExecID}
+		req := &v1.InputAccepted{InputId: inputID, Input: input, RedoOf: expectedExecID}
 		decision, err := s.newExecutionInput(ctx, st, req, true)
 		if err != nil {
 			return session.Decision{}, err

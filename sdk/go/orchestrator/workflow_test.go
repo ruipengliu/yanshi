@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -44,13 +44,13 @@ func TestParallelBranchTimerAndRestore(t *testing.T) {
 		Step("timer", func(step *orchestrator.StepContext) error { return step.WaitTimer(at) }).
 		Step("done", func(step *orchestrator.StepContext) error { return step.Done() })
 	run := orchestrator.Runner{Workflow: workflow}
-	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: workflow.BizVersion}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: workflow.BizVersion}
 	p := decide(t, run, req)
 	retry := decide(t, run, proto.CloneOf(req))
 	enc := proto.MarshalOptions{Deterministic: true}
 	before, _ := enc.Marshal(p)
 	after, _ := enc.Marshal(retry)
-	if !bytes.Equal(before, after) || p.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS ||
+	if !bytes.Equal(before, after) || p.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS ||
 		len(p.GetIntents()) != 2 || string(p.GetIntents()[0].GetParamsJson()) != `{"name":"a"}` {
 		t.Fatalf("parallel proposal = %v", p)
 	}
@@ -59,11 +59,11 @@ func TestParallelBranchTimerAndRestore(t *testing.T) {
 	branch := decide(t, run, req)
 	advance(req, branch)
 	timer := decide(t, run, req)
-	if timer.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER || !timer.GetControl().GetResumeAt().AsTime().Equal(at) {
+	if timer.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER || !timer.GetControl().GetResumeAt().AsTime().Equal(at) {
 		t.Fatalf("timer proposal = %v", timer)
 	}
 	advance(req, timer)
-	if done := decide(t, run, req); done.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
+	if done := decide(t, run, req); done.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
 		t.Fatalf("terminal proposal = %v", done)
 	}
 	req.BizStateVersion = "unknown"
@@ -72,19 +72,19 @@ func TestParallelBranchTimerAndRestore(t *testing.T) {
 	}
 }
 
-func advance(req *v2.DecideRequest, p *v2.Proposal, effects ...string) {
+func advance(req *v1.DecideRequest, p *v1.Proposal, effects ...string) {
 	req.StateRev++
 	req.ExactSnapshot, req.ExactSnapshotArtifactRef = p.GetNewExactSnapshot(), p.GetNewExactSnapshotArtifactRef()
 	req.BizStateVersion = p.GetBizStateVersion()
 	req.ConsumedSeq = p.GetConsumedSeq()
 	req.FactsThrough = req.GetConsumedSeq() + 1
-	req.NewFacts = []*v2.Event{{SessionId: req.GetSessionId(), Seq: req.GetFactsThrough(),
-		Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+	req.NewFacts = []*v1.Event{{SessionId: req.GetSessionId(), Seq: req.GetFactsThrough(),
+		Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: req.GetExecId(), StateRev: req.GetStateRev(), ProposalId: p.GetProposalId(), EffectIds: effects,
 		}}}}
 }
 
-func decide(t *testing.T, run orchestrator.Runner, req *v2.DecideRequest) *v2.Proposal {
+func decide(t *testing.T, run orchestrator.Runner, req *v1.DecideRequest) *v1.Proposal {
 	t.Helper()
 	p, err := run.HandleDecide(t.Context(), req)
 	if err != nil {
@@ -121,7 +121,7 @@ func TestSnapshotSpill(t *testing.T) {
 			return s.Fail("business_error")
 		})
 	run := orchestrator.Runner{Workflow: workflow}
-	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "business"}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "business"}
 	if _, err := run.HandleDecide(t.Context(), req); err == nil {
 		t.Fatal("oversize snapshot accepted without artifact access")
 	}
@@ -156,7 +156,7 @@ func TestHTTPRejectsUnknownFieldsAndMandatory(t *testing.T) {
 			t.Fatalf("HTTP %d, want %d", w.Code, test.code)
 		}
 		if test.code == http.StatusOK {
-			if _, err := v2.DecodeProposalJSON(w.Body.Bytes(), nil); err != nil {
+			if _, err := v1.DecodeProposalJSON(w.Body.Bytes(), nil); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -169,15 +169,15 @@ func TestNegotiateHandler(t *testing.T) {
 		name, body, rejection string
 		status                int
 	}{
-		{"accepted", `{"protocolMajor":2,"protocolMinor":3,"guaranteeTier":"TIER_L0_MEDIATED","supportedMandatoryKinds":["constraint"],"requiredSemantics":["durable_control"]}`, "", 200},
-		{"version", `{"protocolMajor":1}`, "unsupported_protocol", 422},
-		{"tier", `{"protocolMajor":2,"guaranteeTier":"TIER_STEP_CHECKPOINT"}`, "unsupported_guarantee_tier", 422},
-		{"unknown mandatory", `{"protocolMajor":2,"supportedMandatoryKinds":["constraint","unknown"]}`, "unsupported_mandatory_kinds", 422},
-		{"missing mandatory", `{"protocolMajor":2}`, "unsupported_mandatory_kinds", 422},
-		{"duplicate mandatory", `{"protocolMajor":2,"supportedMandatoryKinds":["constraint","constraint"]}`, "unsupported_mandatory_kinds", 422},
-		{"unknown semantics", `{"protocolMajor":2,"requiredSemantics":["unknown"]}`, "unsupported_required_semantics", 422},
-		{"unknown field", `{"protocolMajor":2,"unknown":true}`, "", 400},
-		{"ambiguous major", `{"protocolMajor":2,"protocol_major":1}`, "", 400},
+		{"accepted", `{"protocolMajor":1,"protocolMinor":3,"guaranteeTier":"TIER_L0_MEDIATED","supportedMandatoryKinds":["constraint"],"requiredSemantics":["durable_control"]}`, "", 200},
+		{"version", `{"protocolMajor":2}`, "unsupported_protocol", 422},
+		{"tier", `{"protocolMajor":1,"guaranteeTier":"TIER_STEP_CHECKPOINT"}`, "unsupported_guarantee_tier", 422},
+		{"unknown mandatory", `{"protocolMajor":1,"supportedMandatoryKinds":["constraint","unknown"]}`, "unsupported_mandatory_kinds", 422},
+		{"missing mandatory", `{"protocolMajor":1}`, "unsupported_mandatory_kinds", 422},
+		{"duplicate mandatory", `{"protocolMajor":1,"supportedMandatoryKinds":["constraint","constraint"]}`, "unsupported_mandatory_kinds", 422},
+		{"unknown semantics", `{"protocolMajor":1,"requiredSemantics":["unknown"]}`, "unsupported_required_semantics", 422},
+		{"unknown field", `{"protocolMajor":1,"unknown":true}`, "", 400},
+		{"ambiguous major", `{"protocolMajor":1,"protocol_major":2}`, "", 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -188,9 +188,9 @@ func TestNegotiateHandler(t *testing.T) {
 			if tc.status == 400 {
 				return
 			}
-			var out v2.NegotiateResponse
+			var out v1.NegotiateResponse
 			if err := protojson.Unmarshal(w.Body.Bytes(), &out); err != nil || out.GetRejectionCode() != tc.rejection ||
-				out.GetProtocolMajor() != 2 || out.GetProtocolMinor() != 0 || out.GetGuaranteeTier() != orchestrator.TierL0Mediated {
+				out.GetProtocolMajor() != 1 || out.GetProtocolMinor() != 0 || out.GetGuaranteeTier() != orchestrator.TierL0Mediated {
 				t.Fatalf("negotiation = %v, %v", &out, err)
 			}
 			if tc.status == 200 && (!slices.Equal(out.GetSupportedMandatoryKinds(), []string{"constraint"}) ||
@@ -210,8 +210,8 @@ func TestServerMux(t *testing.T) {
 	}{
 		{"GET", "/readyz", "", "", 200},
 		{"GET", "/negotiate", "", "", 405},
-		{"POST", "/negotiate", "", `{"protocolMajor":2}`, 401},
-		{"POST", "/negotiate", "secret", `{"protocolMajor":2,"guaranteeTier":"TIER_L0_MEDIATED"}`, 200},
+		{"POST", "/negotiate", "", `{"protocolMajor":1}`, 401},
+		{"POST", "/negotiate", "secret", `{"protocolMajor":1,"guaranteeTier":"TIER_L0_MEDIATED"}`, 200},
 		{"POST", "/decide", "SECRET", "", 401},
 		{"POST", "/decide", "secret", `{"sessionId":"s","execId":"e","execEpoch":"1","bizVersion":"business"}`, 200},
 		{"POST", "/decide", "secret", `{"sessionId":"s","execId":"e","execEpoch":"1","bizVersion":"business","unknown":true}`, 400},

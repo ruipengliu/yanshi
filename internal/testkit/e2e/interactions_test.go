@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
@@ -31,16 +31,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 var errInteractionReplyLost = errors.New("transaction committed but reply was lost")
 
 type lostInputReply struct{ eventlog.WakingLog }
 
-func (w lostInputReply) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w lostInputReply) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	n, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 	if err == nil {
 		err = errInteractionReplyLost
@@ -49,14 +47,13 @@ func (w lostInputReply) AppendAndEnqueue(ctx context.Context, scope lifecycle.Sc
 }
 
 func TestPersistentInteractionAcceptance(t *testing.T) {
-	for _, mode := range []string{"memory", "postgres", "sharded_postgres"} {
+	for _, mode := range []string{"memory", "postgres"} {
 		t.Run(mode, func(t *testing.T) {
 			clk := clock.NewFake(time.Unix(1700000000, 0))
 			gen := ids.Sequential("persistent-interactions")
 			sid, err := gen.Session("user")
 			executionMust(t, err)
 			var stores wiring.Stores
-			var locator shard.Locator
 			awaitXmin := func() {}
 			switch mode {
 			case "memory":
@@ -65,34 +62,13 @@ func TestPersistentInteractionAcceptance(t *testing.T) {
 				pool, notifier := pgtest.Fresh(t)
 				stores = pgwiring.Postgres(pool, notifier, clk)
 				awaitXmin = func() { pgtest.AwaitXminHorizon(t, pool) }
-			case "sharded_postgres":
-				locator = splitLocator(t)
-				sid = keysIn(t, locator, 1, "user")
-				parts := map[int]wiring.Stores{}
-				var waits []func()
-				for shardID := range 2 {
-					pool, notifier := pgtest.FreshAt(t, pgtest.Database(t))
-					parts[shardID] = pgwiring.PostgresShard(pool, notifier, clk, locator, shardID)
-					waits = append(waits, func() { pgtest.AwaitXminHorizon(t, pool) })
-				}
-				awaitXmin = func() {
-					for _, w := range waits {
-						w()
-					}
-				}
-				stores, err = wiring.Sharded(t.Context(), locator, parts, wiring.ShardOptions{})
-				executionMust(t, err)
 			}
 			t.Run("input", func(t *testing.T) {
 				checkPersistentInput(t, stores, sid, clk, gen)
 			})
 			t.Run("interaction", func(t *testing.T) {
-				// 改用新 Session，同时让双库装配的另一片也参与写入。
 				sid, err := gen.Session("another-user")
 				executionMust(t, err)
-				if mode == "sharded_postgres" {
-					sid = keysIn(t, locator, 0, "user")
-				}
 				checkPersistentResponse(t, stores, sid, clk, gen, awaitXmin)
 			})
 			t.Run("expiredFirstResponse", func(t *testing.T) {
@@ -119,9 +95,6 @@ func TestPersistentInteractionAcceptance(t *testing.T) {
 				t.Run("longKeysColdBackfill", func(t *testing.T) {
 					legacy, err := gen.Session("long-keys-user")
 					executionMust(t, err)
-					if mode == "sharded_postgres" {
-						legacy = keysIn(t, locator, 1, "long-keys-user")
-					}
 					checkLongKeysColdBackfill(t, stores, legacy, clk, gen)
 				})
 			}
@@ -132,16 +105,16 @@ func TestPersistentInteractionAcceptance(t *testing.T) {
 func checkPersistentInput(t *testing.T, stores wiring.Stores, sid string, clk clock.Clock, gen ids.Generator) {
 	t.Helper()
 	ctx := t.Context()
-	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "a", Version: "1", AllowedModels: []string{"echo/any"}})
+	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "a", Version: "1"})
 	executionMust(t, err)
 	opts := wiring.Options{Clock: clk, Targets: targets, Blobs: artifact.NewMemBlobs(), IDs: func(string) ids.Generator { return gen }}
 	core := wiring.New(stores, opts)
 	st := &session.State{SessionID: sid}
-	executionMust(t, core.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-		BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "a", Version: "1"},
+	executionMust(t, core.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+		BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "a", Version: "1"},
 	}}}))
 	submit := core.Service.SubmitWithID
-	text := model.TextBlocks("提交")
+	text := textBlocks("提交")
 	core.Store.Waking = lostInputReply{stores.Waking}
 	if res, err := submit(ctx, sid, "first", text); res != nil || !errors.Is(err, errInteractionReplyLost) {
 		t.Fatalf("lost input reply: %+v, %v", res, err)
@@ -153,9 +126,9 @@ func checkPersistentInput(t *testing.T, stores wiring.Stores, sid string, clk cl
 	}
 	st, err = core.Service.Load(ctx, sid)
 	executionMust(t, err)
-	events := []*v2.Event{{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: first.ExecID, ExecEpoch: 1, BizVersion: "v1"}}}}
+	events := []*v1.Event{{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: first.ExecID, ExecEpoch: 1, BizVersion: "v1"}}}}
 	for i := range session.MaxRecentInputs + 1 {
-		events = append(events, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
+		events = append(events, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
 			ExecId: first.ExecID, InputId: fmt.Sprintf("steer-%d", i), Steered: true, Input: text,
 		}}})
 	}
@@ -209,17 +182,17 @@ func checkConcurrentRedo(t *testing.T, core *wiring.Kernel, sid string) {
 	st, err := s.Load(ctx, sid)
 	executionMust(t, err)
 	executionMust(t, s.InterruptExecution(ctx, sid, st.Active().ExecID, "user"))
-	sub, err := s.SubmitWithID(ctx, sid, "redo-source", model.TextBlocks("重答原输入"))
+	sub, err := s.SubmitWithID(ctx, sid, "redo-source", textBlocks("重答原输入"))
 	executionMust(t, err)
 	st, err = s.Load(ctx, sid)
 	executionMust(t, err)
 	r := sub.ExecID
 	interactionID := "int-card-1"
 	executionMust(t, core.Store.Commit(ctx, st,
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: r, ExecEpoch: 1, BizVersion: "v1"}}},
-		&v2.Event{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{InteractionId: interactionID, ExecId: r, Kind: "confirm", Version: 1}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
-			ExecId: r, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq + 2, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: r, ExecEpoch: 1, BizVersion: "v1"}}},
+		&v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: interactionID, ExecId: r, Kind: "confirm", Version: 1}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExecId: r, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq + 2, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 		}}},
 	))
 	executionMust(t, core.Stores.Interactions.DeleteSession(ctx, sid))
@@ -249,7 +222,7 @@ type ambiguousInteractionBackfill struct {
 	after  func()
 }
 
-func (x ambiguousInteractionBackfill) BackfillPage(ctx context.Context, sid string, seq uint64, events []*v2.Event) error {
+func (x ambiguousInteractionBackfill) BackfillPage(ctx context.Context, sid string, seq uint64, events []*v1.Event) error {
 	x.before()
 	err := x.Store.BackfillPage(ctx, sid, seq, events)
 	x.after()
@@ -261,14 +234,14 @@ func proposeInteraction(t *testing.T, stores wiring.Stores, sid, sourceRun strin
 	ctx := t.Context()
 	core, proposal, _ := newExecutionCore(t, stores, clk, gen)
 	s := core.Service
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{AdapterID: "device", ReconcileUntil: clk.Now().Add(time.Hour), AllowWithoutApproval: true,
-			LocalDestination: true, Capability: &v2.AdapterCapabilitySpec{
+			LocalDestination: true, Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId: "confirm", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
 			}}, nil
 	}
 	st := &session.State{SessionID: sid}
-	events := []*v2.Event{{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "a", Version: "1"}}}}}
+	events := []*v1.Event{{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "a", Version: "1"}}}}}
 	legacyNUL := strings.ContainsRune(sourceRun, 0)
 	if legacyNUL {
 		// 模拟 0044 之前的 Run 日志，旧文本输入索引保持冷态。
@@ -279,33 +252,33 @@ func proposeInteraction(t *testing.T, stores wiring.Stores, sid, sourceRun strin
 	if sourceRun != "" {
 		if !legacyNUL {
 			events = append(events,
-				&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
-					ExecId: sourceRun, Input: model.TextBlocks("原输入"),
+				&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+					ExecId: sourceRun, Input: textBlocks("原输入"),
 				}}},
-				&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+				&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 					ExecId: sourceRun, ExecEpoch: 1, BizVersion: "v1",
 				}}},
-				&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+				&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: sourceRun, ExecEpoch: 1, ProposalId: "p-src", StateRev: 1, ConsumedSeq: st.Seq + uint64(len(events)+2),
-					ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 				}}},
 			)
 		}
-		events = append(events, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+		events = append(events, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: proposal.GetExecId(), ExecEpoch: 1, ParentExecId: sourceRun, BizVersion: "v1",
 		}}})
 	} else {
-		events = append(events, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+		events = append(events, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: proposal.GetExecId(), ExecEpoch: 1, BizVersion: "v1",
 		}}})
 	}
 	executionMust(t, core.Store.Commit(ctx, st, events...))
 	proposal.ConsumedSeq = st.Seq
 	intent := proposal.Intents[0]
-	intent.Kind = v2.EffectKind_EFFECT_KIND_INTERACTION
+	intent.Kind = v1.EffectKind_EFFECT_KIND_INTERACTION
 	intent.CapabilityId, intent.CapabilityVersion = "", ""
 	intent.Recipient, intent.SafetyProjection.Recipient = "user", "user"
-	proposal.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+	proposal.Control.Kind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 	result, err := s.SubmitProposal(ctx, sid, proposal, nil)
 	executionMust(t, err)
 	return core, result.GetEffectIdsByIntent()[intent.GetIntentId()]
@@ -411,14 +384,14 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	executionMust(t, s.CancelEffect(ctx, sid, id))
 	executionMust(t, s.RespondInteraction(ctx, sid, a.response))
 	executionMust(t, core.Store.Sync(ctx, st))
-	var closeEvs []*v2.Event
+	var closeEvs []*v1.Event
 	for _, ex := range st.Executions.All {
 		if ex != nil && ex.Active {
-			closeEvs = append(closeEvs, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: ex.ExecID, By: "user"}}})
+			closeEvs = append(closeEvs, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: ex.ExecID, By: "user"}}})
 		}
 	}
-	closeEvs = append(closeEvs, &v2.Event{Payload: &v2.Event_SessionClosed{
-		SessionClosed: &v2.SessionClosed{By: "user"},
+	closeEvs = append(closeEvs, &v1.Event{Payload: &v1.Event_SessionClosed{
+		SessionClosed: &v1.SessionClosed{By: "user"},
 	}})
 	executionMust(t, core.Store.Commit(ctx, st, closeEvs...))
 	executionMust(t, s.RespondInteraction(ctx, sid, a.response))
@@ -446,13 +419,13 @@ func checkNULBackfillAndUnknownQuestion(t *testing.T, stores wiring.Stores, sid 
 	st, err := core.Service.Load(ctx, sid)
 	executionMust(t, err)
 	// 旧执行即使从未打开交互，也必须允许索引越过这个绑定事件。
-	executionMust(t, core.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+	executionMust(t, core.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 		ExecId: "legacy\x00exec", ExecEpoch: 1, BizVersion: "v1",
 	}}}))
 	executionMust(t, stores.Interactions.DeleteSession(ctx, sid))
 	api := (&httpapi.Server{Service: core.Service}).Handler()
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost,
-		"/v2/sessions/"+sid+"/interactions/missing%00question/responses", strings.NewReader(`{"version":1,"response_id":"r1","response":{"text":"确认"}}`))
+		"/v1/sessions/"+sid+"/interactions/missing%00question/responses", strings.NewReader(`{"version":1,"response_id":"r1","response":{"text":"确认"}}`))
 	response := httptest.NewRecorder()
 	api.ServeHTTP(response, request)
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"not_found"`) {
@@ -498,28 +471,28 @@ func checkLongKeysColdBackfill(t *testing.T, stores wiring.Stores, sid string, c
 		return hex.EncodeToString(raw[:])
 	}
 	execID, idleExecID, interactionID := longID(), longID(), longID()
-	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "a", Version: "1", AllowedModels: []string{"echo/any"}})
+	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "a", Version: "1"})
 	executionMust(t, err)
 	core := wiring.New(stores, wiring.Options{Clock: clk, Targets: targets, Blobs: artifact.NewMemBlobs(), IDs: func(string) ids.Generator { return gen }})
 	st := &session.State{SessionID: sid}
-	executionMust(t, core.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-		BusinessLine: "biz", EndUser: "long-keys-user", Target: &v2.TargetRef{TargetId: "a", Version: "1"},
+	executionMust(t, core.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+		BusinessLine: "biz", EndUser: "long-keys-user", Target: &v1.TargetRef{TargetId: "a", Version: "1"},
 	}}}))
 	// 模拟历史数据，使后续追加保留冷水位。
 	executionMust(t, stores.Interactions.DeleteSession(ctx, sid))
 	executionMust(t, core.Store.Commit(ctx, st,
-		&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: execID, Input: model.TextBlocks("原输入")}}},
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: execID, Input: textBlocks("原输入")}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: idleExecID, ExecEpoch: 1, BizVersion: "v1",
 		}}},
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: execID, ExecEpoch: 1, BizVersion: "v1",
 		}}},
-		&v2.Event{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
+		&v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 			InteractionId: interactionID, ExecId: execID, Kind: "confirm", Version: 1,
 		}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
-			ExecId: execID, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq + 4, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExecId: execID, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq + 4, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 		}}},
 	))
 	watermark, err := stores.Interactions.Watermark(ctx, sid)
@@ -548,7 +521,7 @@ type countedInteractionWake struct {
 	calls *int
 }
 
-func (w countedInteractionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w countedInteractionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	*w.calls++
 	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
@@ -566,8 +539,8 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 	opened, err := s.Load(ctx, sid)
 	executionMust(t, err)
 	// 合法 Redo 现在会阻止首次响应，旧写者仍可能在之后接受它。
-	executionMust(t, core.Store.CommitAndWake(ctx, opened, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
-		ExecId: "redone", InputId: "redo", RedoOf: sourceExec, Input: model.TextBlocks("原输入"),
+	executionMust(t, core.Store.CommitAndWake(ctx, opened, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+		ExecId: "redone", InputId: "redo", RedoOf: sourceExec, Input: textBlocks("原输入"),
 	}}}))
 	redoSeq := opened.Seq
 	input := service.InteractionResponse{EffectID: id, Version: version, ResponseID: "answer-legacy",
@@ -601,14 +574,14 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 			return errors.New("legacy response did not create a receipt")
 		}
 		return st.Store.CommitAndWake(ctx, projection,
-			&v2.Event{Payload: &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{
+			&v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
 				InteractionId: id, Version: input.Version, ResponseId: input.ResponseID,
 				Responder: input.Responder, ResponseSha256: input.ResponseSHA256,
 			}}},
-			&v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+			&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 				EffectId: id, FactId: input.ResponseID, ReceiverReceiptId: input.ResponseID, DispatchEpoch: uint64(row.DispatchEpoch),
-				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
+				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 			}}},
 		)
 	}))

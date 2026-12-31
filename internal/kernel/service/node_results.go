@@ -3,25 +3,21 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 // NodeResult 写入设备返回的纯 v2 效果结果（网关）。
-func (s *Service) NodeResult(ctx context.Context, sessionID, execID, callID string, content []*v2.ContentBlock, isErr bool) error {
-	return s.NodeReceipt(ctx, sessionID, execID, &v2.InvokeResult{CallId: callID, Content: content, IsError: isErr})
+func (s *Service) NodeResult(ctx context.Context, sessionID, execID, callID string, content []*v1.ContentBlock, isErr bool) error {
+	return s.NodeReceipt(ctx, sessionID, execID, &v1.InvokeResult{CallId: callID, Content: content, IsError: isErr})
 }
 
 // NodeReceipt 校验设备回传的效果归属，保留可选结果字段的存在性，在线与补传走同一证据路径。
-func (s *Service) NodeReceipt(ctx context.Context, sessionID, _ string, res *v2.InvokeResult) error {
-	if err := rejectPlatformOnly(res.GetContent()); err != nil {
-		return fmt.Errorf("%w: %w", session.ErrInvalid, err)
-	}
+func (s *Service) NodeReceipt(ctx context.Context, sessionID, _ string, res *v1.InvokeResult) error {
 	sid, effID, ok := ParseNodeEffectCallID(res.GetCallId())
 	if !ok || sid != sessionID || s.Effects == nil {
 		return session.ErrInvalid
@@ -44,7 +40,7 @@ func (s *Service) NodeReceipt(ctx context.Context, sessionID, _ string, res *v2.
 
 // DelegationResult 将子 Session 执行终态作为 ChildExecutionAdapterID 效果证据写入父 Session。
 // copies 是交还给父 Session 的工件副本，与结果在同一事务决策中写入；labels 由受信委托路径传递给父 Session。
-func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID string, content []*v2.ContentBlock, isErr bool, copies []*v2.ArtifactCopied, labels ...string) error {
+func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, labels ...string) error {
 	st, err := s.Store.Load(ctx, sessionID)
 	if err != nil {
 		return err
@@ -73,16 +69,16 @@ func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID s
 	if row.OutcomeKnowledge == outcome {
 		return nil
 	}
-	ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, sessionID, row.EffectID, row.DeliveryNo, &v2.EffectResultBody{
+	ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, sessionID, row.EffectID, row.DeliveryNo, &v1.EffectResultBody{
 		Content: content,
 		IsError: isErr,
 	})
 	if artErr != nil {
 		return artErr
 	}
-	var preEvents []*v2.Event
+	var preEvents []*v1.Event
 	for _, c := range copies {
-		preEvents = append(preEvents, &v2.Event{Payload: &v2.Event_ArtifactCopied{ArtifactCopied: c}})
+		preEvents = append(preEvents, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: c}})
 	}
 	return s.recordEffectEvidenceWithEvents(ctx, effect.Evidence{
 		Key:               row.Key,

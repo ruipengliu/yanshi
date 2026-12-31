@@ -61,7 +61,7 @@ func (c *TokenCodec) Handle(line string, route int) string {
 }
 
 func tokenAAD(kid, handle string, r Request) []byte {
-	aad, _ := json.Marshal([]string{"outbox-token-v2", kid, r.BusinessLine, r.filter(), handle})
+	aad, _ := json.Marshal([]string{"outbox-token-v1", kid, r.BusinessLine, requestFilter(r), handle})
 	return aad
 }
 

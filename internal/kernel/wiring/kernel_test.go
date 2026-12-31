@@ -12,14 +12,11 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/grant"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -33,7 +30,7 @@ import (
 func TestExecutionLoopRejectsMissingVersion(t *testing.T) {
 	reg, err := target.NewRegistry(&target.Target{
 		BusinessLine: "bl", ID: "assistant", Version: "v2", Default: true,
-		Decider: target.DeciderEndpoint{URL: "https://v2.invalid"},
+		Decider: target.DeciderEndpoint{URL: "https://v1.invalid"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +70,7 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 	profile.Mandatory = []string{"custom.x"}
 	reg, err := target.NewRegistry(&target.Target{
 		BusinessLine: "bl", ID: "assistant", Version: "v2", Default: true,
-		Decider:                target.DeciderEndpoint{URL: "https://v2.invalid"},
+		Decider:                target.DeciderEndpoint{URL: "https://v1.invalid"},
 		RequiredMandatoryKinds: profile.Mandatory,
 	})
 	if err != nil {
@@ -93,7 +90,7 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 		_, _ = w.Write([]byte(`{"proposal":{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"EXECUTION_CONTROL_KIND_CONTINUE"},"mandatory":[{"kind":"custom.x","version":1}]}}`))
 	})
 	opts.HTTPClient = &http.Client{Transport: deciderTransport{mux}}
-	opts.ExecutionMandatory = func(c *v2.MandatoryConstraint) bool {
+	opts.ExecutionMandatory = func(c *v1.MandatoryConstraint) bool {
 		return c.GetKind() == "custom.x" && c.GetVersion() == 1 && len(c.GetValue()) == 0
 	}
 	k = wiring.New(wiring.Memory(clock.Real{}), opts)
@@ -111,18 +108,18 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started := &v2.ExecutionStarted{ExecId: "e", ExecEpoch: 1, BizVersion: "v2"}
-	if err := k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: started}}); err != nil {
+	started := &v1.ExecutionStarted{ExecId: "e", ExecEpoch: 1, BizVersion: "v2"}
+	if err := k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: started}}); err != nil {
 		t.Fatal(err)
 	}
-	p, err := loop.Decide(ctx, &v2.DecideRequest{SessionId: sid, ExecId: "e", ExecEpoch: 1, BizVersion: "v2"})
+	p, err := loop.Decide(ctx, &v1.DecideRequest{SessionId: sid, ExecId: "e", ExecEpoch: 1, BizVersion: "v2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := st.Seq
 	result, write, err := cfg.ExecutionService.SubmitProposalWithState(ctx, st, p)
 	events := write.Events()
-	if err != nil || result.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED || len(events) == 0 || st.Seq != before+uint64(len(events)) || events[len(events)-1].GetSeq() != st.Seq {
+	if err != nil || result.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED || len(events) == 0 || st.Seq != before+uint64(len(events)) || events[len(events)-1].GetSeq() != st.Seq {
 		t.Fatalf("submit: result=%v, events=%d, seq=%d, error=%v", result.GetStatus(), len(events), st.Seq, err)
 	}
 	committed := st.Seq
@@ -133,19 +130,17 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 	}
 }
 
-// TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance 验证纯 L0 wiring.Kernel 在零 L2/L3 依赖下，
-// 能完整驱动远端 v2 Decider（含 NDJSON DraftDelta 流式推送）、OutputDelivered 写前校验、
-// 声明式 Consent 以及 EndUser 注销级联清除 Grant。
-func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
+// TestPureKernelEndToEndRemoteDeciderStreaming 验证纯 L0 wiring.Kernel 能完整驱动远端 v1 Decider
+// （含 NDJSON DraftDelta 流式推送）、OutputDelivered 写前校验以及 EndUser 注销级联。
+func TestPureKernelEndToEndRemoteDeciderStreaming(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
 
-	// 启动一个独立的远端业务 v2 Decider（支持 /negotiate 与 NDJSON 流式 /decide）。
 	profile := decider.StandardProfile(decider.TierL0Mediated)
 	mux := http.NewServeMux()
 	mux.Handle("/negotiate", profile.HTTPHandler())
 	mux.HandleFunc("/decide", func(w http.ResponseWriter, r *http.Request) {
-		var req v2.DecideRequest
+		var req v1.DecideRequest
 		dec := protojson.UnmarshalOptions{}
 		buf := make([]byte, 0, 4096)
 		tmp := make([]byte, 1024)
@@ -160,34 +155,34 @@ func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		params := []byte(`{"text":"Order #42 is shipped.","speech_text":"Order forty two is shipped."}`)
+		params := []byte(`{"text":"Order #42 is shipped."}`)
 		sha, err := jcs.ParamsSHA256(params)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		prop := &v2.Proposal{
+		prop := &v1.Proposal{
 			ProposalId:       "prop_1",
 			ExecId:           req.GetExecId(),
 			ExecEpoch:        req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
-			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Intents: []*v2.EffectIntent{{
+			Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Intents: []*v1.EffectIntent{{
 				IntentId:          "out_1",
-				Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+				Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 				CapabilityId:      "output",
 				CapabilityVersion: "v1",
 				Recipient:         "end_user",
 				Resource:          "output://end_user/out_1",
 				ParamsJson:        params,
-				SafetyProjection: &v2.SafetyProjection{
+				SafetyProjection: &v1.SafetyProjection{
 					Recipient:     "end_user",
 					PayloadSha256: sha,
-					Texts:         []string{"Order #42 is shipped.", "Order forty two is shipped."},
+					Texts:         []string{"Order #42 is shipped."},
 				},
 			}},
-			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}
 		propJSON, err := protojson.Marshal(prop)
 		if err != nil {
@@ -211,7 +206,6 @@ func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
 			URL:       deciderSrv.URL,
 			Streaming: true,
 		},
-		AllowedModels: []string{"mock/m1"},
 	})
 	if err != nil {
 		t.Fatalf("NewRegistry: %v", err)
@@ -227,22 +221,12 @@ func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
 		Blobs:      artifact.NewMemBlobs(),
 		Security: wiring.SecurityOptions{
 			NodeAuth: node.InsecureDevAuth{},
-			ConsentEnabled: func(bl string, kind consent.Kind) bool {
-				return bl == "commerce" && kind == "order_updates"
-			},
-			IdentityDomain: func(bl string) (string, bool) {
-				if bl == "commerce" || bl == "logistics" {
-					return "corp_id", true
-				}
-				return "", false
-			},
 		},
 		Observability: wiring.ObservabilityOptions{
 			Live: bus,
 		},
 	})
 
-	// 1. 创建 Session 并订阅 live.Bus 以观测远端 Decider 的 NDJSON DraftDelta 推流。
 	sid, err := k.Service.Create(ctx, service.CreateRequest{
 		BusinessLine: "commerce",
 		EndUser:      "u1",
@@ -254,14 +238,13 @@ func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
 	sub, unsub := bus.Subscribe(sid)
 	defer unsub()
 
-	subRes, err := k.Service.Submit(ctx, sid, []*v2.ContentBlock{{
-		Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "Where is order 42?"}},
+	subRes, err := k.Service.Submit(ctx, sid, []*v1.ContentBlock{{
+		Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "Where is order 42?"}},
 	}})
 	if err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
 
-	// 2. 用纯 L0 Worker 步进推进执行直到完成。
 	cfg := k.WorkerConfig("w1", workqueue.Pool{MinPriority: workqueue.Interactive}, nil)
 	queue := &countedSessionQueue{Queue: cfg.Queue}
 	cfg.Queue = queue
@@ -291,7 +274,6 @@ func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
 		t.Fatalf("expected ExecutionDone, got %+v", exec)
 	}
 
-	// 3. 核对 live.Bus 收到了 Worker 分配 generation 的 NDJSON DraftDelta。
 	var streamed strings.Builder
 	var sawEnd bool
 	for {
@@ -313,73 +295,10 @@ doneDrain:
 		t.Fatalf("unexpected live stream: text=%q sawEnd=%v", streamed.String(), sawEnd)
 	}
 
-	// 4. 核对声明式 Consent（非业务硬编码常量）。
-	if _, err := k.Service.PutConsent(ctx, "commerce", "u1", "order_updates"); err != nil {
-		t.Fatalf("PutConsent custom kind failed: %v", err)
-	}
-	if _, err := k.Service.PutConsent(ctx, "commerce", "u1", "undeclared_kind"); err == nil {
-		t.Fatal("expected undeclared consent kind to be rejected")
-	}
-
-	// 5. 核对 EndUser 注销级联清除 Grant（HTTP /v2/targets、/v2/grants 与 Speech.Speak 在 gateway/assembly_test.go 验证）。
-	if _, err := k.Grants.Create(ctx, "u1", "commerce", "logistics", []grant.Scope{"orders.read"}, time.Time{}); err != nil {
-		t.Fatalf("Grants.Create: %v", err)
-	}
 	if _, err := k.Service.DeleteEndUser(ctx, "commerce", "u1"); err != nil {
 		t.Fatalf("DeleteEndUser: %v", err)
 	}
-	remaining, err := k.Grants.List(ctx, "commerce", "u1")
-	if err != nil || len(remaining) != 0 {
-		t.Fatalf("expected grants deleted on EndUser erasure, got %+v err=%v", remaining, err)
-	}
-}
-
-func TestConsentEnabledNilFailsClosed(t *testing.T) {
-	ctx := t.Context()
-	clk := clock.NewFake(time.Unix(1700000000, 0))
-	k := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk})
-	if _, err := k.Service.PutConsent(ctx, "biz", "u1", "health"); err == nil {
-		t.Fatal("expected PutConsent to fail closed when ConsentEnabled is nil")
-	}
-	at, err := k.Service.GetAuthoritativeConsent(ctx, "biz", "u1", "health")
-	if err != nil || !at.IsZero() {
-		t.Fatalf("expected zero consent when ConsentEnabled is nil, got %v, %v", at, err)
-	}
-}
-
-func TestMemoryGrantSourceRevocationEnforcement(t *testing.T) {
-	ctx := t.Context()
-	clk := clock.NewFake(time.Unix(1700000000, 0))
-	k := wiring.New(wiring.Memory(clk), wiring.Options{
-		Clock: clk,
-		Security: wiring.SecurityOptions{
-			IdentityDomain: func(bl string) (string, bool) {
-				return "shared-domain", bl == "owner" || bl == "reader"
-			},
-		},
-	})
-	req := policy.DisclosureRequest{
-		Exit: policy.ExitReplyArtifact, Local: true,
-		BusinessLine: "reader", EndUser: "u1", Destination: "u1",
-		TaintContext: policy.TaintContext{
-			Labels:  []string{"origin:bl:owner"},
-			Sources: []policy.SourceRef{{BusinessLine: "owner", Kind: "memory", ID: "m1", VersionRef: "reader"}},
-		},
-	}
-	if _, err := k.Service.Policy.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrWithdrawn) {
-		t.Fatalf("expected ErrWithdrawn without grant, got %v", err)
-	}
-	g, err := k.Grants.Create(ctx, "u1", "owner", "reader", []grant.Scope{"memory"}, time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d, err := k.Service.Policy.AuthorizeDisclosure(ctx, req); err != nil || d.Decision != policy.Allow {
-		t.Fatalf("expected Allow with active grant, got %+v, %v", d, err)
-	}
-	if err := k.Grants.Revoke(ctx, "owner", "u1", g.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := k.Service.Policy.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrWithdrawn) {
-		t.Fatalf("expected ErrWithdrawn after grant revoke, got %v", err)
+	if _, err := k.Service.Load(ctx, sid); !errors.Is(err, service.ErrNotFound) {
+		t.Fatalf("expected session hidden after DeleteEndUser, got %v", err)
 	}
 }

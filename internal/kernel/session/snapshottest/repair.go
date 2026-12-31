@@ -5,7 +5,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -24,8 +24,8 @@ func RunHeadRepair(t *testing.T, log eventlog.Log, snaps session.Snapshots, corr
 				t.Fatal(err)
 			}
 			st := &session.State{SessionID: sid}
-			created := &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "echo"}}
-			if err := store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: created}}); err != nil {
+			created := &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "echo"}}
+			if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: created}}); err != nil {
 				t.Fatal(err)
 			}
 			bad := st.Snapshot()
@@ -63,9 +63,9 @@ func checkSameSeq(t *testing.T, s session.Snapshots) {
 	for _, name := range []string{"Valid", "Future", "InvalidRepair"} {
 		t.Run(name, func(t *testing.T) {
 			id := "ses_v1_000_000_" + name
-			snap := &v2.SessionSnapshot{SessionId: id, Seq: 6, Version: session.ProjectionVersion, Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+			snap := &v1.SessionSnapshot{SessionId: id, Seq: 6, Version: session.ProjectionVersion, Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
 			next := proto.CloneOf(snap)
-			next.Closed = &v2.SessionClosed{}
+			next.Closed = &v1.SessionClosed{}
 			switch name {
 			case "Future":
 				snap.Version++
@@ -73,7 +73,7 @@ func checkSameSeq(t *testing.T, s session.Snapshots) {
 				snap.Version--
 				next.DispatchedEffects = []string{"unknown"}
 			}
-			for _, v := range []*v2.SessionSnapshot{snap, next} {
+			for _, v := range []*v1.SessionSnapshot{snap, next} {
 				if err := s.Put(ctx, v); err != nil {
 					t.Fatal(err)
 				}

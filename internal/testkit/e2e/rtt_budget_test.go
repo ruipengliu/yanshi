@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
@@ -25,7 +25,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
@@ -111,7 +110,7 @@ func newTracedRTTCore(t *testing.T, decide orchestrator.DecideFunc) (*wiring.Ker
 		BusinessLine: "biz",
 		ID:           "companion",
 		Version:      "1",
-		Decider:      target.DeciderEndpoint{URL: "http://v2.decider.test", GuaranteeTier: decider.TierL0Mediated},
+		Decider:      target.DeciderEndpoint{URL: "http://v1.decider.test", GuaranteeTier: decider.TierL0Mediated},
 	})
 	executionMust(t, err)
 	stores := pgwiring.Postgres(tracedPool, notifier, clk)
@@ -124,7 +123,7 @@ func newTracedRTTCore(t *testing.T, decide orchestrator.DecideFunc) (*wiring.Ker
 	})
 	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 	executionMust(t, err)
-	sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("hello"))
+	sub, err := core.Service.Submit(ctx, sid, textBlocks("hello"))
 	executionMust(t, err)
 	// 等待 WarmTopic/WarmChannel(TopicEvents) 的 LISTEN 生效，确保后续 NoteCommitted 可消除异步 NOTIFY 竞态。
 	evCh := notifier.Channel(pg.TopicEvents, sid)
@@ -148,15 +147,15 @@ func formatOps(ops []string) string {
 
 func TestWorkerTurnPostgresRTTBudget(t *testing.T) {
 	t.Run("pure_proposal", func(t *testing.T) {
-		core, tracer, sid, execID := newTracedRTTCore(t, func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-			return &v2.Proposal{
+		core, tracer, sid, execID := newTracedRTTCore(t, func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+			return &v1.Proposal{
 				ProposalId:       "prop-" + req.GetExecId(),
 				ExecId:           req.GetExecId(),
 				ExecEpoch:        req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq:      req.GetFactsThrough(),
-				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+				Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		})
 		w := runtime.New(core.WorkerConfig("w1", workqueue.Pool{}, nil))
@@ -184,16 +183,16 @@ func TestWorkerTurnPostgresRTTBudget(t *testing.T) {
 	})
 
 	t.Run("output_proposal", func(t *testing.T) {
-		core, tracer, sid, execID := newTracedRTTCore(t, func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-			return &v2.Proposal{
+		core, tracer, sid, execID := newTracedRTTCore(t, func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+			return &v1.Proposal{
 				ProposalId:       "prop-" + req.GetExecId(),
 				ExecId:           req.GetExecId(),
 				ExecEpoch:        req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq:      req.GetFactsThrough(),
-				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
-				Intents:          []*v2.EffectIntent{makeOutputIntent(t, "reply-1", "user", "hello from yanshi")},
+				Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+				Intents:          []*v1.EffectIntent{makeOutputIntent(t, "reply-1", "user", "hello from yanshi")},
 			}, nil
 		})
 		w := runtime.New(core.WorkerConfig("w1", workqueue.Pool{}, nil))
@@ -221,7 +220,7 @@ func TestWorkerTurnPostgresRTTBudget(t *testing.T) {
 	})
 
 	t.Run("submit_and_deliver_breakdown", func(t *testing.T) {
-		core, tracer, sid, execID := newTracedRTTCore(t, func(_ context.Context, _ *v2.DecideRequest) (*v2.Proposal, error) {
+		core, tracer, sid, execID := newTracedRTTCore(t, func(_ context.Context, _ *v1.DecideRequest) (*v1.Proposal, error) {
 			return nil, fmt.Errorf("unused")
 		})
 		// 仅执行 Step #1 完成 Claim + Load + ExecutionStarted。
@@ -234,15 +233,15 @@ func TestWorkerTurnPostgresRTTBudget(t *testing.T) {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
 		exec := st.Executions.Get(execID)
-		proposal := &v2.Proposal{
+		proposal := &v1.Proposal{
 			ProposalId:       "prop-" + execID,
 			ExecId:           execID,
 			ExecEpoch:        exec.ExecEpoch,
 			ExpectedStateRev: exec.StateRev,
 			ConsumedSeq:      st.Seq,
-			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
-			Intents:          []*v2.EffectIntent{makeOutputIntent(t, "reply-1", "user", "hello breakdown")},
+			Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			Intents:          []*v1.EffectIntent{makeOutputIntent(t, "reply-1", "user", "hello breakdown")},
 		}
 		tracer.reset()
 		_, write, err := core.Service.SubmitProposalWithState(t.Context(), st, proposal, nil)

@@ -51,12 +51,10 @@ func newApp() *server.App {
 	reg := server.NewRegistry()
 	builtins.RegisterAll(reg)
 	app := server.NewApp(reg)
-	app.RegisterCommand("chat", "命令行对话客户端（v2 协议）", func(_ context.Context, args []string) error { return chat(args) })
-	app.RegisterCommand("node", "模拟电脑上的 HostApp，把共享目录作为 Node 接入", func(_ context.Context, args []string) error { return nodeCmd(args) })
 	app.RegisterCommand("keygen", "生成开发用的业务线密钥对（auth=jwt）", func(_ context.Context, args []string) error { return keygen(args) })
 	app.RegisterCommand("token", "用业务线私钥签发令牌", func(_ context.Context, args []string) error { return tokenCmd(args) })
-	app.RegisterCommand("conformance", "运行 v2 Decider 协议一致性套件", func(_ context.Context, args []string) error { return conformanceCmd(args) })
-	app.RegisterCommand("bench", "启动回环压测决策器或按执行终态统计压测结果", func(_ context.Context, args []string) error { return benchCmd(args) })
+	app.RegisterCommand("conformance", "运行 v1 Decider 协议一致性套件", func(_ context.Context, args []string) error { return conformanceCmd(args) })
+	app.RegisterCommand("inspect", "输出严格零 PII 的会话因果与副作用证据树", inspectCmd)
 	return app
 }
 

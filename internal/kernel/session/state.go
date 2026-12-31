@@ -10,49 +10,46 @@ import (
 	"slices"
 	"sync/atomic"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // State 是 Session 在某个 seq 处的纯 v2 投影。
 type State struct {
 	SessionID           string
 	Seq                 uint64
-	Created             *v2.SessionCreated
-	CreatedEnvelope     *v2.EventEnvelope
-	compactedDisclosure *v2.EventEnvelope
+	Created             *v1.SessionCreated
+	CreatedEnvelope     *v1.EventEnvelope
+	compactedDisclosure *v1.EventEnvelope
 	// Target 是当前生效的执行目标（创建时取自 SessionCreated.target，切换时由 TargetSwitched 更新）。
-	Target *v2.TargetRef
+	Target *v1.TargetRef
 	// SupersededExecs 记录已被重答替代的历史 Execution ID；写时复制，副本间只读共享。
 	SupersededExecs map[string]bool
 	// ContextFacts 只保留构成授权、重答与调度依赖的事实。
 	// 完整对话和已交付的回复由服务按固定水位从日志读取。
-	ContextFacts       []*v2.Event
-	streamToolRequests map[streamToolRequestKey]struct{}
-	pendingCallTools   map[string]*v2.Event
-	// Closed 非 nil 表示 Session 已关闭；此后仅允许追加 ScheduleSkipped 与符合条件的迟到 EffectEvidenceRecorded。
-	Closed *v2.SessionClosed
+	ContextFacts []*v1.Event
+	// Closed 非 nil 表示 Session 已关闭；此后仅允许追加符合条件的迟到 EffectEvidenceRecorded。
+	Closed *v1.SessionClosed
 	// Inputs 是最近 MaxRecentInputs 条带 ID 的输入摘要。
-	Inputs     []InputRef
-	ActiveCall *ActiveCall
+	Inputs []InputRef
 	// DelegatedExecID 是委托派生的子 Session 中主委托 Execution ID。
 	DelegatedExecID string
 	Schedules       map[string]*Schedule
 	Executions      ExecutionIndex
 	EffectStates    EffectIndex
 	// pendingSchedule 仅在同批 ScheduleFired 与紧随其后的 InputAccepted 之间存在。
-	pendingSchedule *v2.Event
+	pendingSchedule *v1.Event
 	// ownedMaps 仅记录运行期独占写权限，不属于快照。nil 与零均视作共享。
 	ownedMaps *atomic.Uint32
 	// cachedTaint 与 schedulesRev 仅用于运行期增量污点缓存，不属于快照。
 	cachedTaint  *atomic.Pointer[taintCache]
 	schedulesRev uint64
 	// tailEvents 仅用于运行期缓存末尾连续事件（最多 maxTailEvents 条），避免 BuildDecideRequest/checkCommitBarrier 回查日志。
-	tailEvents []*v2.Event
+	tailEvents []*v1.Event
 }
 
 const maxTailEvents = 512
 
-func (s *State) recordTailEvent(e *v2.Event) {
+func (s *State) recordTailEvent(e *v1.Event) {
 	if s == nil || e == nil || e.GetSeq() == 0 {
 		return
 	}
@@ -67,7 +64,7 @@ func (s *State) recordTailEvent(e *v2.Event) {
 }
 
 // CachedEventsRange 在本地尾部缓存完整覆盖 (after, through] 时返回对应切片（只读）。
-func (s *State) CachedEventsRange(after, through uint64) ([]*v2.Event, bool) {
+func (s *State) CachedEventsRange(after, through uint64) ([]*v1.Event, bool) {
 	if s == nil || through > s.Seq || after > through {
 		return nil, false
 	}
@@ -92,7 +89,7 @@ func (s *State) CachedEventsRange(after, through uint64) ([]*v2.Event, bool) {
 }
 
 // Reduce 从空状态依次应用 events。
-func Reduce(events []*v2.Event) (*State, error) {
+func Reduce(events []*v1.Event) (*State, error) {
 	s := &State{cachedTaint: new(atomic.Pointer[taintCache])}
 	for _, e := range events {
 		if err := s.Apply(e); err != nil {
@@ -140,7 +137,6 @@ const (
 	executionsMap uint32 = 1 << iota
 	effectStatesMap
 	schedulesMap
-	streamToolsMap
 )
 
 // Clone 返回可独立 Apply 的副本。调用方只读访问投影表及其条目，包括披露字节。
@@ -178,10 +174,6 @@ func (s *State) fork() *State {
 	cp.ContextFacts = slices.Clip(s.ContextFacts)
 	cp.Inputs = slices.Clone(s.Inputs)
 	cp.tailEvents = slices.Clip(s.tailEvents)
-	if s.ActiveCall != nil {
-		c := *s.ActiveCall
-		cp.ActiveCall = &c
-	}
 	return &cp
 }
 
@@ -205,14 +197,11 @@ func (s *State) ensureWritable(mask uint32) {
 	if need&schedulesMap != 0 {
 		s.Schedules = maps.Clone(s.Schedules)
 	}
-	if need&streamToolsMap != 0 {
-		s.streamToolRequests = maps.Clone(s.streamToolRequests)
-	}
 	s.ownedMaps.Store(owned | mask)
 }
 
 // Check 校验 events 能否依次应用到 s 之后，不修改 s。
-func (s *State) Check(events ...*v2.Event) error {
+func (s *State) Check(events ...*v1.Event) error {
 	// 只预演前缀。最后一条提案经过同样的检查，无需再物化一份投影。
 	if len(events) > 0 && s.pendingSchedule == nil {
 		if last := events[len(events)-1]; last.GetProposalAccepted() != nil {
@@ -240,7 +229,7 @@ func (s *State) Check(events ...*v2.Event) error {
 }
 
 // 预演时可以按事件读取应用前的状态。回调不得修改投影，也不能在整批提交前产生外部副作用。
-func (s *State) preview(events []*v2.Event, before func(*State, *v2.Event)) (*State, error) {
+func (s *State) preview(events []*v1.Event, before func(*State, *v1.Event)) (*State, error) {
 	if s.pendingSchedule != nil {
 		return nil, fmt.Errorf("cannot append after an unpaired ScheduleFired")
 	}
@@ -262,19 +251,19 @@ func (s *State) preview(events []*v2.Event, before func(*State, *v2.Event)) (*St
 	return cp, nil
 }
 
-func withSeq(e *v2.Event, seq uint64) *v2.Event {
-	return &v2.Event{
+func withSeq(e *v1.Event, seq uint64) *v1.Event {
+	return &v1.Event{
 		Id: e.GetId(), SessionId: e.GetSessionId(), Seq: seq, Time: e.GetTime(),
 		Envelope: e.GetEnvelope(), Payload: e.GetPayload(),
 	}
 }
 
 // Apply 把一个事件应用到状态上；事件违反状态机时返回错误且状态不变。
-func (s *State) Apply(e *v2.Event) error {
+func (s *State) Apply(e *v1.Event) error {
 	return eventError(e, s.apply(e))
 }
 
-func eventError(e *v2.Event, err error) error {
+func eventError(e *v1.Event, err error) error {
 	if err != nil {
 		return fmt.Errorf("session %s seq %d: %w", e.GetSessionId(), e.GetSeq(), err)
 	}

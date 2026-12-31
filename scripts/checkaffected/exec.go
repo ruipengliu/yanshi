@@ -57,13 +57,8 @@ func executePlan(root string, p plan, dryRun bool) error {
 			return err
 		}
 	}
-	if p.needObservability {
-		if err := run(nil, "make", "check-observability"); err != nil {
-			return err
-		}
-	}
 
-	if p.needPG || p.needS3 || p.needDocker {
+	if p.needPG {
 		wasRunning := false
 		if !dryRun {
 			out, err := exec.Command("docker", "compose", "ps", "--status", "running", "-q").Output()
@@ -85,17 +80,10 @@ func executePlan(root string, p plan, dryRun bool) error {
 		if err := run(nil, "docker", "compose", "up", "-d", "--wait"); err != nil {
 			return err
 		}
-		if p.needDocker {
-			if err := run(nil, "sh", "-c", "docker image inspect python:3.12-slim >/dev/null 2>&1 || docker pull -q python:3.12-slim"); err != nil {
-				return err
-			}
-		}
 	}
 
 	testEnv := []string{
 		"YANSHI_TEST_PG=" + boolValue(p.needPG, defaultPGDSN),
-		"YANSHI_TEST_S3=" + boolValue(p.needS3, defaultS3Addr),
-		"YANSHI_TEST_DOCKER=" + boolValue(p.needDocker, "1"),
 		"YANSHI_TEST_NODE=" + boolValue(p.needNode, "1"),
 	}
 	overlapSim := p.needSim && !p.simPGOnly && len(p.racePkgs) >= 4 && !dryRun
@@ -129,11 +117,9 @@ func executePlan(root string, p plan, dryRun bool) error {
 	if p.e2eWebOnly && !p.e2eFull {
 		webEnv := []string{
 			"YANSHI_TEST_PG=",
-			"YANSHI_TEST_S3=",
-			"YANSHI_TEST_DOCKER=",
 			"YANSHI_TEST_NODE=1",
 		}
-		if err := run(webEnv, "go", "test", "-race", "./internal/testkit/e2e", "-run", "^Test(WebSDK|Console)"); err != nil {
+		if err := run(webEnv, "go", "test", "-race", "./internal/testkit/e2e", "-run", "^TestWebSDK$"); err != nil {
 			return err
 		}
 	}

@@ -6,14 +6,13 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -46,7 +45,7 @@ func TestBackgroundResultTracing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			created, err := core.Service.Submit(ctx, sid, model.TextBlocks("private"))
+			created, err := core.Service.Submit(ctx, sid, testTextBlocks("private"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,17 +78,17 @@ func TestBackgroundResultTracing(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := core.Store.Commit(ctx, st,
-				&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+				&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 					ExecId: execID, ExecEpoch: 1, BizVersion: "v1",
 				}}},
-				&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+				&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 					EffectId: effID, AdapterId: tc.adapter, CapabilityVersion: "1",
 					DeliveryNo: 1, DispatchEpoch: uint64(row.DispatchEpoch + 1), ParamsSha256: hash, Recipient: "device",
 				}}},
 			); err != nil {
 				t.Fatal(err)
 			}
-			content := model.TextBlocks("private result")
+			content := testTextBlocks("private result")
 			if tc.adapter == effect.ChildExecutionAdapterID {
 				err = core.Service.DelegationResult(ctx, sid, execID, effID, content, false, nil)
 			} else {

@@ -5,85 +5,30 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"os"
+	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/server"
 	"github.com/ruipengliu/yanshi/server/builtins"
-	"github.com/ruipengliu/yanshi/spi"
-	spimodel "github.com/ruipengliu/yanshi/spi/model"
-	spispeech "github.com/ruipengliu/yanshi/spi/speech"
-	"github.com/ruipengliu/yanshi/spi/storagetest"
 )
 
-type stubSpeechProvider struct {
-	text string
-	pcm  []byte
-	rate int
-}
-
-func (s stubSpeechProvider) Transcribe(context.Context, []byte, string, string) (string, time.Duration, error) {
-	return s.text, 2 * time.Second, nil
-}
-
-func (s stubSpeechProvider) Synthesize(context.Context, string, string, string) ([]byte, int, error) {
-	return s.pcm, s.rate, nil
-}
-
-type externalMeterModel struct {
-	mu          sync.Mutex
-	records     []spimodel.UsageRecord
-	quotaDenied atomic.Bool
-}
-
-func newDefaultWave3Registry() *server.Registry {
+func newDefaultServerRegistry() *server.Registry {
 	reg := server.NewRegistry()
 	builtins.RegisterAll(reg)
 	return reg
 }
 
-func (m *externalMeterModel) Generate(_ context.Context, req *spimodel.Request, _ func(spimodel.Delta)) (*spimodel.Response, error) {
-	return &spimodel.Response{
-		Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "ok"}}}},
-		Model:   req.Model,
-		Usage:   &v2.Usage{InputTokens: 120, CachedInputTokens: 20, OutputTokens: 35},
-	}, nil
-}
-
-func (m *externalMeterModel) ReportUsage(_ context.Context, rec spimodel.UsageRecord) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.records = append(m.records, rec)
-	return nil
-}
-
-func (m *externalMeterModel) CheckQuota(_ context.Context, _ spi.TenantContext) error {
-	if m.quotaDenied.Load() {
-		return spimodel.ErrQuotaExceeded
-	}
-	return nil
-}
-
-func (m *externalMeterModel) Records() []spimodel.UsageRecord {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]spimodel.UsageRecord(nil), m.records...)
-}
-
-func startWave3Server(t *testing.T, reg *server.Registry, yamlCfg string) (baseURL string, cancel func()) {
+func startTestServer(t *testing.T, reg *server.Registry, yamlCfg string) (baseURL string, cancel func()) {
 	t.Helper()
 	cfg, err := server.LoadConfigBytes([]byte(yamlCfg), "", nil, reg)
 	if err != nil {
 		t.Fatalf("LoadConfigBytes: %v", err)
 	}
+	cfg.Strategies.Blob.Config = server.RawYAMLFromValue(map[string]string{"dir": t.TempDir()})
 	app := server.NewApp(reg)
 	app.SetOutput(io.Discard, io.Discard)
 	ctx, stop := context.WithCancel(t.Context())
@@ -113,7 +58,7 @@ func startWave3Server(t *testing.T, reg *server.Registry, yamlCfg string) (baseU
 	return "", nil
 }
 
-func doWave3JSON(t *testing.T, method, url, body string) (*http.Response, string) {
+func doTestJSON(t *testing.T, method, url, body string) (*http.Response, string) {
 	t.Helper()
 	var r io.Reader
 	if body != "" {
@@ -136,12 +81,12 @@ func doWave3JSON(t *testing.T, method, url, body string) (*http.Response, string
 	return resp, string(b)
 }
 
-func createWave3Session(t *testing.T, baseURL string) string {
+func createTestSession(t *testing.T, baseURL string) string {
 	t.Helper()
-	resp, body := doWave3JSON(t, http.MethodPost, baseURL+"/v2/sessions",
+	resp, body := doTestJSON(t, http.MethodPost, baseURL+"/v1/sessions",
 		`{"business_line":"dev","end_user":"u1","target_id":"assistant","target_version":"1"}`)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /v2/sessions: status=%d body=%s", resp.StatusCode, body)
+		t.Fatalf("POST /v1/sessions: status=%d body=%s", resp.StatusCode, body)
 	}
 	var out struct {
 		SessionID string `json:"session_id"`
@@ -157,52 +102,7 @@ func createWave3Session(t *testing.T, baseURL string) string {
 	return out.CamelID
 }
 
-func TestWave3SpeechDisabledByDefaultAndOptInSPI(t *testing.T) {
-	// 1. Default local profile leaves strategies.speech unset -> 501 Not Implemented.
-	regDefault := newDefaultWave3Registry()
-	addr1 := allocLoopbackAddr(t)
-	base1, stop1 := startWave3Server(t, regDefault, `
-version: 2
-profile: local
-runtime:
-  addr: "`+addr1+`"
-`)
-	sid1 := createWave3Session(t, base1)
-	if resp, body := doWave3JSON(t, http.MethodPost, base1+"/v2/sessions/"+sid1+"/transcriptions", "fake-wav"); resp.StatusCode != http.StatusNotImplemented {
-		stop1()
-		t.Fatalf("expected 501 for /transcriptions when speech unset, got %d body=%s", resp.StatusCode, body)
-	}
-	if resp, body := doWave3JSON(t, http.MethodPost, base1+"/v2/sessions/"+sid1+"/executions/exec-1/speech", ""); resp.StatusCode != http.StatusNotImplemented {
-		stop1()
-		t.Fatalf("expected 501 for /speech when speech unset, got %d body=%s", resp.StatusCode, body)
-	}
-	stop1()
-
-	// 2. Opt-in custom spi/speech provider -> 200 OK with transcribed text.
-	regOptIn := newDefaultWave3Registry()
-	regOptIn.MustRegisterSpeech("company-speech", server.StrategyMeta{}, func(context.Context, spi.RawConfig, spispeech.BuildOptions) (spispeech.Provider, error) {
-		return stubSpeechProvider{text: "hello from custom spi speech", pcm: []byte{0, 1, 2, 3}, rate: 16000}, nil
-	})
-	addr2 := allocLoopbackAddr(t)
-	base2, stop2 := startWave3Server(t, regOptIn, `
-version: 2
-profile: local
-runtime:
-  addr: "`+addr2+`"
-strategies:
-  speech:
-    provider: company-speech
-`)
-	defer stop2()
-	sid2 := createWave3Session(t, base2)
-	resp, body := doWave3JSON(t, http.MethodPost, base2+"/v2/sessions/"+sid2+"/transcriptions", "fake-wav")
-	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "hello from custom spi speech") {
-		t.Fatalf("expected 200 from custom spi/speech provider, got %d body=%s", resp.StatusCode, body)
-	}
-}
-
-func TestWave3SchedulesOptOutAndCatalogExclusion(t *testing.T) {
-	// Kernel wiring excludes the built-in "schedule" local tool when DisableSchedules is true.
+func TestSchedulesOptOutAndCatalogExclusion(t *testing.T) {
 	stores := wiring.Memory(clock.Real{})
 	kEnabled := wiring.New(stores, wiring.Options{Clock: clock.Real{}})
 	kDisabled := wiring.New(stores, wiring.Options{
@@ -223,11 +123,10 @@ func TestWave3SchedulesOptOutAndCatalogExclusion(t *testing.T) {
 		t.Fatal("expected built-in schedule tool to be omitted when DisableSchedules=true")
 	}
 
-	// HTTP gateway returns 501 Not Implemented on /schedules endpoints when runtime.features.schedules=false.
-	reg := newDefaultWave3Registry()
+	reg := newDefaultServerRegistry()
 	addr := allocLoopbackAddr(t)
-	base, stop := startWave3Server(t, reg, `
-version: 2
+	base, stop := startTestServer(t, reg, `
+version: 1
 profile: local
 runtime:
   addr: "`+addr+`"
@@ -235,125 +134,41 @@ runtime:
     schedules: false
 `)
 	defer stop()
-	sid := createWave3Session(t, base)
+	sid := createTestSession(t, base)
 	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodPost, "/v2/sessions/" + sid + "/schedules", `{"input":"ping","at":"2030-01-01T00:00:00Z","time_zone":"UTC"}`},
-		{http.MethodGet, "/v2/sessions/" + sid + "/schedules", ""},
-		{http.MethodDelete, "/v2/sessions/" + sid + "/schedules/sched-1", ""},
+		{http.MethodPost, "/v1/sessions/" + sid + "/schedules", `{"input":"ping","due_at":"2030-01-01T00:00:00Z"}`},
+		{http.MethodGet, "/v1/sessions/" + sid + "/schedules", ""},
+		{http.MethodDelete, "/v1/sessions/" + sid + "/schedules/sched-1", ""},
 	} {
-		if resp, body := doWave3JSON(t, tc.method, base+tc.path, tc.body); resp.StatusCode != http.StatusNotImplemented {
+		if resp, body := doTestJSON(t, tc.method, base+tc.path, tc.body); resp.StatusCode != http.StatusNotImplemented {
 			t.Fatalf("expected 501 for disabled schedule route %s %s, got %d body=%s", tc.method, tc.path, resp.StatusCode, body)
 		}
 	}
 }
 
-func TestWave3ExternalUsageReporterAndQuotaCheckerWithoutLocalUsageStore(t *testing.T) {
-	devTarget, closeDecider, err := server.StartDevDecider()
-	if err != nil {
-		t.Fatalf("StartDevDecider: %v", err)
-	}
-	defer closeDecider()
-	targetsDir := t.TempDir()
-	targetYAML := "business_line: dev\nid: assistant\nversion: \"1\"\ndefault: true\ndecider:\n  url: " + devTarget.Decider.URL + "\n"
-	if err := os.WriteFile(targetsDir+"/assistant.yaml", []byte(targetYAML), 0o600); err != nil {
-		t.Fatalf("write target yaml: %v", err)
-	}
+func TestUnifiedHTTPPolicyFailClosed(t *testing.T) {
+	policySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"allow":false,"reason":"blocked_by_policy"}`))
+	}))
+	defer policySrv.Close()
 
-	reg := newDefaultWave3Registry()
-	fakeDB := &storagetest.FakeProvider{}
-	reg.MustRegisterStorage("core-only-db", server.StrategyMeta{
-		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: true}, nil
-		},
-	}, fakeDB)
-
-	extModel := &externalMeterModel{}
-	reg.MustRegisterModel("corp-meter-gw", server.StrategyMeta{}, func(context.Context, spi.RawConfig, spimodel.BuildOptions) (spimodel.Result, error) {
-		return spimodel.Result{
-			Provider:      extModel,
-			UsageReporter: extModel,
-			Quotas:        extModel,
-		}, nil
-	})
-	// Speech provider wired so we can exercise Gateway metering end-to-end without needing a remote LLM decider.
-	reg.MustRegisterSpeech("corp-speech", server.StrategyMeta{}, func(context.Context, spi.RawConfig, spispeech.BuildOptions) (spispeech.Provider, error) {
-		return stubSpeechProvider{text: "metered voice", pcm: []byte{0, 1}, rate: 16000}, nil
-	})
-
+	reg := newDefaultServerRegistry()
 	addr := allocLoopbackAddr(t)
-	base, stop := startWave3Server(t, reg, `
-version: 2
+	base, stop := startTestServer(t, reg, `
+version: 1
 profile: local
 runtime:
   addr: "`+addr+`"
-sources:
-  targets:
-    provider: file
-    config:
-      dir: "`+targetsDir+`"
-      extensions: [".yaml"]
 strategies:
-  storage:
-    provider: core-only-db
-  model:
-    provider: corp-meter-gw
-  speech:
-    provider: corp-speech
-  notify:
-    pusher:
-      provider: none
+  policy:
+    provider: http
+    config:
+      url: "`+policySrv.URL+`"
 `)
 	defer stop()
-
-	// Verify local /v2/usage store is NOT backed by silent memory fallback (returns 501).
-	if resp, body := doWave3JSON(t, http.MethodGet, base+"/v2/usage", ""); resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("expected 501 on /v2/usage without local Usage store, got %d body=%s", resp.StatusCode, body)
-	}
-
-	sid := createWave3Session(t, base)
-
-	// 1. QuotaChecker rejects with spimodel.ErrQuotaExceeded -> mapped to HTTP 429 Too Many Requests!
-	extModel.quotaDenied.Store(true)
-	if resp, body := doWave3JSON(t, http.MethodPost, base+"/v2/sessions/"+sid+"/inputs", `{"text":"blocked by external quota","input_id":"in-q1"}`); resp.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 from external QuotaChecker, got %d body=%s", resp.StatusCode, body)
-	}
-
-	// 2. QuotaChecker allows -> speech call emits raw UsageRecord to UsageReporter even with Usage store == nil and no PriceList!
-	extModel.quotaDenied.Store(false)
-	if resp, body := doWave3JSON(t, http.MethodPost, base+"/v2/sessions/"+sid+"/transcriptions", "fake-audio-bytes"); resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 for speech transcription when quota allowed, got %d body=%s", resp.StatusCode, body)
-	}
-	recs := extModel.Records()
-	if len(recs) == 0 {
-		t.Fatal("expected external UsageReporter to receive raw UsageRecord without local Usage store or PriceList")
-	}
-	if recs[0].Kind != string(usage.Speech) || recs[0].Tenant.BusinessLine != "dev" || recs[0].Tenant.EndUser != "u1" || recs[0].InputTokens != 2 {
-		t.Fatalf("unexpected UsageRecord: %+v", recs[0])
-	}
-}
-
-func TestWave3ConsoleOmittedWhenExtensionNotRegistered(t *testing.T) {
-	reg := server.NewRegistry()
-	def := newDefaultWave3Registry()
-	cfg := &server.Config{Version: server.SchemaVersion}
-	trueVal := true
-	cfg.Runtime.Debug.Console = &trueVal
-
-	// Default registry has dev-console registered -> /console present when debug.console=true.
-	extsWithConsole, err := def.HTTPExtensions(cfg)
-	if err != nil {
-		t.Fatalf("def.HTTPExtensions: %v", err)
-	}
-	if extsWithConsole["/console"] == nil {
-		t.Fatal("expected /console extension when dev-console is registered and debug.console=true")
-	}
-
-	// Clean registry without dev-console -> /console absent even when debug.console=true.
-	extsLean, err := reg.HTTPExtensions(cfg)
-	if err != nil {
-		t.Fatalf("reg.HTTPExtensions: %v", err)
-	}
-	if extsLean["/console"] != nil {
-		t.Fatal("expected /console extension to be omitted when dev-console is not registered")
+	sid := createTestSession(t, base)
+	if resp, body := doTestJSON(t, http.MethodPost, base+"/v1/sessions/"+sid+"/inputs", `{"text":"hello","input_id":"in-1"}`); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when external policy denies input, got %d body=%s", resp.StatusCode, body)
 	}
 }

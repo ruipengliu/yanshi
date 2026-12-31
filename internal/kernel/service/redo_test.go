@@ -9,14 +9,13 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type hookedWaking struct {
@@ -26,7 +25,7 @@ type hookedWaking struct {
 	calls  int
 }
 
-func (w *hookedWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *hookedWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if hook := w.before; hook != nil {
 		w.before = nil
 		hook()
@@ -44,8 +43,8 @@ func (w *hookedWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Sco
 
 func redoFixture(t *testing.T) (*service.Service, string, string) {
 	t.Helper()
-	s, _, sid := scheduleService(t, "UTC")
-	res, err := s.SubmitWithID(t.Context(), sid, "first", model.TextBlocks("活动建议"))
+	s, _, sid := scheduleService(t)
+	res, err := s.SubmitWithID(t.Context(), sid, "first", testTextBlocks("活动建议"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,10 +53,10 @@ func redoFixture(t *testing.T) (*service.Service, string, string) {
 		t.Fatal(err)
 	}
 	if err := s.Store.Commit(t.Context(), st,
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: res.ExecID, ExecEpoch: 1, BizVersion: "v1"}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: res.ExecID, ExecEpoch: 1, BizVersion: "v1"}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: res.ExecID, ProposalId: "p1", ExecEpoch: 1, StateRev: 1, ConsumedSeq: st.Seq + 1,
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 		}}},
 	); err != nil {
 		t.Fatal(err)
@@ -83,7 +82,7 @@ func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 	if !st.SupersededExecs[original] || st.Active() == nil || st.Active().ExecID != retry.ExecID {
 		t.Fatal("redo did not supersede the original execution")
 	}
-	var origIn, redoIn *v2.InputAccepted
+	var origIn, redoIn *v1.InputAccepted
 	for _, e := range st.ContextFacts {
 		if in := e.GetInputAccepted(); in != nil && !in.GetSteered() {
 			if in.GetExecId() == original {
@@ -94,7 +93,7 @@ func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 			}
 		}
 	}
-	if redoIn.GetRedoOf() != original || !proto.Equal(&v2.InputAccepted{Input: redoIn.GetInput()}, &v2.InputAccepted{Input: origIn.GetInput()}) {
+	if redoIn.GetRedoOf() != original || !proto.Equal(&v1.InputAccepted{Input: redoIn.GetInput()}, &v1.InputAccepted{Input: origIn.GetInput()}) {
 		t.Fatalf("redo input mismatch: orig=%v redo=%v", origIn, redoIn)
 	}
 	if err := s.Close(t.Context(), sid, "user", "done"); err != nil {
@@ -112,7 +111,7 @@ type redoBackfillFailure struct {
 	calls int
 }
 
-func (i *redoBackfillFailure) BackfillPage(context.Context, string, uint64, []*v2.Event) error {
+func (i *redoBackfillFailure) BackfillPage(context.Context, string, uint64, []*v1.Event) error {
 	i.calls++
 	return i.err
 }
@@ -137,8 +136,8 @@ func TestRedoReceiptPrecedesInteractionBackfill(t *testing.T) {
 			}
 			if mode == "historicalConflict" {
 				// 旧写者曾在滑窗外再次接受同一输入键。
-				err := s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
-					ExecId: first.ExecID, InputId: id, Steered: true, Input: model.TextBlocks("另一条历史接受记录"),
+				err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+					ExecId: first.ExecID, InputId: id, Steered: true, Input: testTextBlocks("另一条历史接受记录"),
 				}}})
 				if err != nil {
 					t.Fatal(err)
@@ -226,7 +225,7 @@ func TestInputRacingRedoBecomesSteer(t *testing.T) {
 		}
 	}
 	s.Store.Waking = w
-	res, err := s.SubmitWithID(t.Context(), sid, "normal", model.TextBlocks("补充说明"))
+	res, err := s.SubmitWithID(t.Context(), sid, "normal", testTextBlocks("补充说明"))
 	if err != nil || !res.Steered || res.ExecID != winner.ExecID {
 		t.Fatalf("input race: %+v %v", res, err)
 	}

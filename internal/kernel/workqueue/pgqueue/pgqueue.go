@@ -17,16 +17,13 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
-// 队列表：Sessions 是 Worker 的工作队列，Sandboxes 是沙箱控制器的队列。
+// 队列表：Sessions 是 Worker 的工作队列，Janitor 是 Session 清理队列。
 const (
-	Sessions  = "work_items"
-	Sandboxes = "sandbox_items"
-	// Janitor 是 Session 清理（关闭与删除）的队列，键为 Session ID。
-	Janitor = "janitor_items"
+	Sessions = "work_items"
+	Janitor  = "janitor_items"
 )
 
 type Queue struct {
@@ -58,7 +55,7 @@ func (q *Queue) Ready() <-chan struct{} {
 
 // New 返回基于 table 的队列；只有 Sessions 将远期停放移到到期表。
 func New(pool *pgxpool.Pool, c clock.Clock, table string) *Queue {
-	if table != Sessions && table != Sandboxes && table != Janitor {
+	if table != Sessions && table != Janitor {
 		panic("pgqueue: unknown table " + table)
 	}
 	q := &Queue{pool: pool, clock: c, table: table, horizon: workqueue.DefaultHorizon}
@@ -85,34 +82,26 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 	if !joined {
 		defer func() { _ = tx.Rollback(txCtx) }()
 	}
-	// 通知、到期表撤回与入队在单条 CTE 内原子完成；槽位被围栏冻结时拒绝写入并返回 ErrSlotFenced。
 	var dueCTE, upsert string
 	if q.table == Sessions {
 		dueCTE = `cleared_due AS (
-			DELETE FROM work_dues WHERE session_id = $1 AND NOT (SELECT fenced FROM fence) RETURNING ord, due_at
+			DELETE FROM work_dues WHERE session_id = $1 RETURNING ord, due_at
 		),`
-		upsert = q.UpsertWithDuesSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea FROM fence WHERE NOT fence.fenced", "cleared_due")
+		upsert = q.UpsertWithDuesSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea", "cleared_due")
 	} else {
-		upsert = q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea FROM fence WHERE NOT fence.fenced")
+		upsert = q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea")
 	}
-	var fenced, claimable bool
+	var claimable bool
 	err = tx.QueryRow(txCtx, `
-		WITH fence AS (
-			SELECT ($7::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $7 AND state = 'fenced')) AS fenced
-		),
-		`+dueCTE+`
+		WITH `+dueCTE+`
 		up AS (`+upsert+`)
-		SELECT (SELECT fenced FROM fence),
-		       coalesce((SELECT claimable FROM up), false),
+		SELECT coalesce((SELECT claimable FROM up), false),
 		       (SELECT pg_notify($2, $3) FROM up WHERE up.claimable)`,
 		sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
-		class.BusinessLine, int16(class.Priority), q.clock.Now(), pg.SessionSlotArg(sessionID),
-	).Scan(&fenced, &claimable, nil)
-	if err == nil && fenced {
-		return shard.ErrSlotFenced
-	}
+		class.BusinessLine, int16(class.Priority), q.clock.Now(),
+	).Scan(&claimable, nil)
 	if err != nil {
-		return pg.SlotError(err)
+		return err
 	}
 	if joined {
 		if claimable {
@@ -123,7 +112,7 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 		return nil
 	}
 	if err := tx.Commit(txCtx); err != nil {
-		return pg.SlotError(err)
+		return err
 	}
 	if claimable {
 		q.notifier.SignalLocal(pg.TopicWork, q.table)
@@ -219,7 +208,6 @@ func (q *Queue) buildPlan(minimum workqueue.Priority) queuePlan {
 			SELECT * FROM available
 			WHERE (coalesce(array_length($2::text[], 1), 0) = 0 OR business_line = ANY ($2))
 			  AND ($3::text = '' OR session_id = $3)
-			  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 		)`)
 	return queuePlan{
 		claim: candidates + q.q(takeLeaseSQL),
@@ -254,11 +242,6 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, fmt.Errorf("pgqueue: claim requires a standalone transaction: %w", err)
 	}
-	if p.SessionID != "" {
-		if err := pg.CheckSlotFence(ctx, q.pool, p.SessionID); err != nil {
-			return nil, err
-		}
-	}
 	now := q.clock.Now()
 	l := &workqueue.Lease{Holder: holder}
 	var prio int16
@@ -270,7 +253,7 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 		return nil, workqueue.ErrEmpty
 	}
 	if err != nil {
-		return nil, pg.SlotError(err)
+		return nil, err
 	}
 	return l, nil
 }
@@ -404,15 +387,12 @@ func (q *Queue) Depths(ctx context.Context) ([]workqueue.Depth, error) {
 		SELECT business_line, priority, count(*), min(since) FROM (
 			SELECT business_line, priority, ready_at AS since FROM work_items
 				WHERE NOT leased AND parked_until IS NULL
-				  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 			UNION ALL
 			SELECT business_line, priority, ready_at AS since FROM work_items
 				WHERE NOT leased AND parked_until IS NOT NULL AND parked_until <= $1
-				  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 			UNION ALL
 			SELECT business_line, priority, lease_expires AS since FROM work_items
 				WHERE leased AND lease_expires <= $1
-				  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 		) AS claimable
 		GROUP BY business_line, priority`), now)
 	if err != nil {

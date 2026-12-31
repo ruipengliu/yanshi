@@ -14,23 +14,17 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
-	"github.com/ruipengliu/yanshi/internal/gateway/speech"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/faults"
-	"github.com/ruipengliu/yanshi/internal/kernel/grant"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
-	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -38,16 +32,18 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
 
+func testTextBlocks(s string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+}
+
 type authzEnv struct {
 	srv       *httptest.Server
 	api       *httpapi.Server
 	sid, art  string
 	deletion  string
-	grant     string
 	execID    string
 	keys      map[string]*auth.SigningKey
 	ownedNode string
-	fault     string
 }
 
 func newAuthzEnv(t *testing.T) *authzEnv {
@@ -77,19 +73,13 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	}
 	targets, err := target.NewRegistry(
 		&target.Target{BusinessLine: "demo", ID: "echo", Version: "1", Default: true, Decider: target.DeciderEndpoint{URL: "http://decider.test"}},
+		&target.Target{BusinessLine: "demo", ID: "echo", Version: "2", Decider: target.DeciderEndpoint{URL: "http://decider.test"}},
 		&target.Target{BusinessLine: "other", ID: "echo", Version: "1", Default: true, Decider: target.DeciderEndpoint{URL: "http://decider.test"}},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clk := clock.Real{}
-	uses := usage.NewMem()
-	limits := usage.Limits{Monthly: 10, EndUserDaily: 1, Tiers: map[string]usage.TierLimits{"pro": {EndUserDaily: 3}}}
-	if err := limits.Prepare(); err != nil {
-		t.Fatal(err)
-	}
-	quotas := &usage.Quotas{Store: uses, Limits: map[string]usage.Limits{"demo": limits}}
-	injector := &faults.Injector{}
 	stores := wiring.Memory(clk)
 	k := wiring.New(stores, wiring.Options{
 		Clock:   clk,
@@ -98,15 +88,9 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		Security: wiring.SecurityOptions{
 			Auth:             verifier,
 			SessionKeySecret: []byte("yanshi-test-session-key-secret-v1"),
-			IdentityDomain:   func(string) (string, bool) { return "demo-domain", true },
-			ConsentEnabled:   func(bl string, kind consent.Kind) bool { return bl == "demo" || kind != consent.Kind("health") },
-		},
-		Limits: wiring.LimitOptions{
-			Quotas: quotas,
 		},
 		Observability: wiring.ObservabilityOptions{
-			Live:     live.NewMemBus(),
-			Injector: injector,
+			Live: live.NewMemBus(),
 		},
 	})
 	svc := k.Service
@@ -119,7 +103,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := svc.Submit(ctx, e.sid, []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "hi"}}}})
+	res, err := svc.Submit(ctx, e.sid, testTextBlocks("hi"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,19 +120,19 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		t.Fatal(err)
 	}
 	err = k.Store.Commit(ctx, st,
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: e.execID, BizVersion: "1", ExecEpoch: 1, WorkerId: "w1", LiveEndpoint: "http://10.0.0.1:7070"}}},
-		&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{EffectId: effOut.EffectID, AdapterId: effect.OutputAdapterID, CapabilityVersion: "1"}}},
-		&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: e.execID, ProposalId: "prop_1", EffectId: effOut.EffectID, ParamsJson: params, SpeechText: "hello"}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: e.execID, BizVersion: "1", ExecEpoch: 1, WorkerId: "w1"}}},
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: effOut.EffectID, AdapterId: effect.OutputAdapterID, CapabilityVersion: "1"}}},
+		&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: e.execID, ProposalId: "prop_1", EffectId: effOut.EffectID, ParamsJson: params}}},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := k.Stores.Effects.Create(ctx, effect.Effect{
 		Key: effCancel, ExecID: e.execID, AdapterID: effect.CapabilityAdapterID, CapabilityID: "cap", CapabilityVersion: "1",
-		IdempotencyMode:          v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
+		IdempotencyMode:          v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
 		IdempotencyWindowSeconds: 60,
-		ReconcileMode:            v2.ReconcileMode_RECONCILE_MODE_NONE,
-		CancelMode:               v2.CancelMode_CANCEL_MODE_REQUEST,
+		ReconcileMode:            v1.ReconcileMode_RECONCILE_MODE_NONE,
+		CancelMode:               v1.CancelMode_CANCEL_MODE_REQUEST,
 		DispatchStage:            effect.Planned, OutcomeKnowledge: effect.Pending, CancelDisposition: effect.CancelNone,
 		ParamsSHA256: digest, ProjectionSHA256: digest, Recipient: "u1", Resource: "cap://u1/1",
 		ReconcileUntil: clk.Now().Add(time.Hour),
@@ -157,8 +141,9 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	}
 	if _, err := svc.CreateSchedule(ctx, e.sid, service.CreateScheduleRequest{
 		ScheduleID: "schedule-delete",
-		Input:      []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "提醒"}}}},
-		TimeZone:   "UTC", RRule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", By: "service",
+		Input:      testTextBlocks("提醒"),
+		DueAt:      clk.Now().Add(time.Hour).UTC(),
+		By:         "service",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -174,15 +159,6 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	if e.deletion, err = svc.DeleteEndUser(ctx, "demo", "ghost"); err != nil {
 		t.Fatal(err)
 	}
-	g, err := k.Grants.Create(ctx, "u1", "demo", "other", []grant.Scope{"profile"}, time.Time{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.grant = g.ID
-	_ = uses.Record(ctx, &usage.Entry{ID: "use1", BusinessLine: "demo", EndUser: "u1", Kind: usage.Model, Model: "p/u1-model", Cost: 5, At: time.Now()})
-	svc.Quotas.Tiers = svc.Tiers
-	rule, _ := injector.Add(faults.Rule{Kind: faults.ModelDelay, SessionID: e.sid})
-	e.fault = rule.ID
 	tokens, err := outbox.NewTokenCodec(outbox.TokenConfig{
 		ActiveKID: "test", Keys: map[string][]byte{"test": bytes.Repeat([]byte{1}, 32)},
 		PartitionKey: bytes.Repeat([]byte{2}, 32),
@@ -197,31 +173,11 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		Auth:         verifier,
 		Service:      svc,
 		Targets:      targets,
-		Grants:       k.Grants,
 		Live:         live.NewMemBus(),
 		Nodes:        k.Stores.Dir,
 		Artifacts:    k.Artifacts,
-		Usage:        uses,
-		Faults:       injector,
-		Speech: &speech.Service{
-			Sessions: svc,
-			Gateway: &modelgw.Gateway{
-				Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
-				Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions,
-			},
-		},
 	}
 	return e
-}
-
-type fakeSpeech struct{}
-
-func (fakeSpeech) Recognize(context.Context, []byte) (string, time.Duration, error) {
-	return "你好", time.Second, nil
-}
-
-func (fakeSpeech) Synthesize(context.Context, string) ([]byte, int, error) {
-	return make([]byte, 320), 16000, nil
 }
 
 func (e *authzEnv) token(t *testing.T, principal string, ttl time.Duration) string {
@@ -272,7 +228,7 @@ func TestKeyedCreateHTTP(t *testing.T) {
 	otherLine := e.token(t, "other/u1", time.Minute)
 	create := func(token, body string, want int) string {
 		t.Helper()
-		code, raw := e.do(t, http.MethodPost, "/v2/sessions", token, body)
+		code, raw := e.do(t, http.MethodPost, "/v1/sessions", token, body)
 		if code != want {
 			t.Fatalf("create = %d %s; want %d", code, raw, want)
 		}
@@ -301,15 +257,15 @@ func TestKeyedCreateHTTP(t *testing.T) {
 	create(user, `{"target_id":"echo","end_user":"u2","idempotency_key":"intent"}`, http.StatusForbidden)
 	create(svc, `{"target_id":"echo","business_line":"other","end_user":"u1","idempotency_key":"intent"}`, http.StatusForbidden)
 	create(svc, request, http.StatusBadRequest)
-	create(user, `{"target_id":"echo","idempotency_key":"intent","time_zone":"UTC"}`, http.StatusConflict)
+	create(user, `{"target_id":"echo","target_version":"2","idempotency_key":"intent"}`, http.StatusConflict)
 	create(user, `{"target_id":"echo","idempotency_key":"invalid key"}`, http.StatusBadRequest)
 	create(user, `{"target_id":"echo","idempotency_key":""}`, http.StatusBadRequest)
 	create(user, `{"target_id":"echo","idempotency_key":null}`, http.StatusBadRequest)
-	if code, body := e.do(t, http.MethodDelete, "/v2/sessions/"+id, user, nil); code != http.StatusAccepted {
+	if code, body := e.do(t, http.MethodDelete, "/v1/sessions/"+id, user, nil); code != http.StatusAccepted {
 		t.Fatalf("delete = %d %s", code, body)
 	}
 	create(user, request, http.StatusNotFound)
-	if code, body := e.do(t, http.MethodDelete, "/v2/end_users/u2", svc, nil); code != http.StatusAccepted {
+	if code, body := e.do(t, http.MethodDelete, "/v1/end_users/u2", svc, nil); code != http.StatusAccepted {
 		t.Fatalf("delete EndUser = %d %s", code, body)
 	}
 	create(svc, `{"target_id":"echo","end_user":"u2","idempotency_key":"intent"}`, http.StatusNotFound)
@@ -326,53 +282,38 @@ type routeCase struct {
 }
 
 func (e *authzEnv) cases() map[string]routeCase {
-	s, a := "/v2/sessions/"+e.sid, "/v2/artifacts/"+e.art
-	base := "/v2/outbox/partitions/" + e.api.OutboxTokens.Handle("demo", 0)
+	s, a := "/v1/sessions/"+e.sid, "/v1/artifacts/"+e.art
+	base := "/v1/outbox/partitions/" + e.api.OutboxTokens.Handle("demo", 0)
+	dueAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	return map[string]routeCase{
-		"GET /v2/outbox/partitions":                                      {http.MethodGet, "/v2/outbox/partitions", nil, http.StatusOK},
-		"GET /v2/outbox/partitions/{handle}/events":                      {http.MethodGet, base + "/events", nil, http.StatusOK},
-		"GET /v2/outbox/partitions/{handle}/recovery":                    {http.MethodGet, base + "/recovery?end_user=u1", nil, http.StatusBadRequest},
-		"GET /v2/targets":                                                {http.MethodGet, "/v2/targets", nil, http.StatusOK},
-		"GET /v2/grants":                                                 {http.MethodGet, "/v2/grants?end_user=u1", nil, http.StatusOK},
-		"POST /v2/grants":                                                {http.MethodPost, "/v2/grants", map[string]any{"business_line": "demo", "end_user": "u1", "to_line": "other", "scopes": []string{"profile"}}, http.StatusCreated},
-		"DELETE /v2/grants/{id}":                                         {http.MethodDelete, "/v2/grants/" + e.grant + "?end_user=u1", nil, http.StatusNoContent},
-		"POST /v2/sessions":                                              {http.MethodPost, "/v2/sessions", map[string]string{"target_id": "echo", "end_user": "u1", "time_zone": "Asia/Shanghai"}, http.StatusCreated},
-		"GET /v2/sessions":                                               {http.MethodGet, "/v2/sessions?end_user=u1", nil, http.StatusOK},
-		"GET /v2/sessions/{id}":                                          {http.MethodGet, s, nil, http.StatusOK},
-		"POST /v2/sessions/{id}/inputs":                                  {http.MethodPost, s + "/inputs", map[string]string{"text": "more"}, http.StatusAccepted},
-		"GET /v2/sessions/{id}/inputs":                                   {http.MethodGet, s + "/inputs?input_id=missing", nil, http.StatusOK},
-		"POST /v2/sessions/{id}/executions/{exec_id}/interrupt":          {http.MethodPost, s + "/executions/" + e.execID + "/interrupt", nil, http.StatusNoContent},
-		"POST /v2/sessions/{id}/transcriptions":                          {http.MethodPost, s + "/transcriptions", "RIFF", http.StatusOK},
-		"POST /v2/sessions/{id}/executions/{exec_id}/speech":             {http.MethodPost, s + "/executions/" + e.execID + "/speech", nil, http.StatusOK},
-		"GET /v2/sessions/{id}/events":                                   {http.MethodGet, s + "/events", nil, http.StatusOK},
-		"GET /v2/sessions/{id}/stream":                                   {http.MethodGet, s + "/stream", nil, http.StatusOK},
-		"POST /v2/sessions/{id}/approvals/{effect_id}":                   {http.MethodPost, s + "/approvals/missing_eff", map[string]bool{"approve": true}, http.StatusConflict},
-		"POST /v2/sessions/{id}/effects/{effect_id}/cancel":              {http.MethodPost, s + "/effects/missing_eff/cancel", nil, http.StatusNotFound},
-		"POST /v2/sessions/{id}/interactions/{interaction_id}/responses": {http.MethodPost, s + "/interactions/int1/responses", map[string]any{"version": 1, "response_id": "resp-1", "response": map[string]any{"ok": true}}, http.StatusNotFound},
-		"POST /v2/sessions/{id}/schedules":                               {http.MethodPost, s + "/schedules", map[string]string{"input": "提醒", "time_zone": "UTC", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"}, http.StatusCreated},
-		"GET /v2/sessions/{id}/schedules":                                {http.MethodGet, s + "/schedules", nil, http.StatusOK},
-		"DELETE /v2/sessions/{id}/schedules/{schedule_id}":               {http.MethodDelete, s + "/schedules/schedule-delete", nil, http.StatusNoContent},
-		"GET /v2/nodes":                                                  {http.MethodGet, "/v2/nodes?end_user=u1", nil, http.StatusOK},
-		"POST /v2/sessions/{id}/artifacts":                               {http.MethodPost, s + "/artifacts?name=b.txt", "data", http.StatusCreated},
-		"GET /v2/sessions/{id}/artifacts":                                {http.MethodGet, s + "/artifacts", nil, http.StatusOK},
-		"GET /v2/artifacts/{id}":                                         {http.MethodGet, a, nil, http.StatusOK},
-		"GET /v2/artifacts/{id}/meta":                                    {http.MethodGet, a + "/meta", nil, http.StatusOK},
-		"POST /v2/sessions/{id}/close":                                   {http.MethodPost, s + "/close", nil, http.StatusNoContent},
-		"DELETE /v2/sessions/{id}":                                       {http.MethodDelete, s, nil, http.StatusAccepted},
-		"DELETE /v2/end_users/{id}":                                      {http.MethodDelete, "/v2/end_users/u1", nil, http.StatusAccepted},
-		"PUT /v2/end_users/{id}/tier":                                    {http.MethodPut, "/v2/end_users/u1/tier", map[string]string{"tier": "pro"}, http.StatusOK},
-		"DELETE /v2/end_users/{id}/tier":                                 {http.MethodDelete, "/v2/end_users/u1/tier", nil, http.StatusOK},
-		"PUT /v2/end_users/{id}/consents/{kind}":                         {http.MethodPut, "/v2/end_users/u1/consents/health", nil, http.StatusOK},
-		"DELETE /v2/end_users/{id}/consents/{kind}":                      {http.MethodDelete, "/v2/end_users/u1/consents/health", nil, http.StatusOK},
-		"POST /v2/revocations":                                           {http.MethodPost, "/v2/revocations", map[string]any{"end_user": "u1", "kind": "ext.source", "id": "m1", "min_valid_epoch": 2, "reason": "muted"}, http.StatusOK},
-		"GET /v2/sessions/{id}/deletion":                                 {http.MethodGet, "/v2/sessions/ses_v1_000_000_deleted-session/deletion", nil, http.StatusOK},
-		"GET /v2/deletions/{id}":                                         {http.MethodGet, "/v2/deletions/" + e.deletion, nil, http.StatusOK},
-		"GET /v2/quota":                                                  {http.MethodGet, "/v2/quota?end_user=u1", nil, http.StatusOK},
-		"GET /v2/usage":                                                  {http.MethodGet, "/v2/usage?end_user=u1&group_by=model", nil, http.StatusOK},
-		"GET /v2/debug/faults":                                           {http.MethodGet, "/v2/debug/faults", nil, http.StatusOK},
-		"POST /v2/debug/faults":                                          {http.MethodPost, "/v2/debug/faults", map[string]any{"kind": "model_error", "session_id": e.sid, "count": 1}, http.StatusCreated},
-		"DELETE /v2/debug/faults":                                        {http.MethodDelete, "/v2/debug/faults?id=" + e.fault, nil, http.StatusNoContent},
-		"GET /v2/debug/stats":                                            {http.MethodGet, "/v2/debug/stats", nil, http.StatusOK},
+		"GET /v1/outbox/partitions":                                      {http.MethodGet, "/v1/outbox/partitions", nil, http.StatusOK},
+		"GET /v1/outbox/partitions/{handle}/events":                      {http.MethodGet, base + "/events", nil, http.StatusOK},
+		"GET /v1/outbox/partitions/{handle}/recovery":                    {http.MethodGet, base + "/recovery?end_user=u1", nil, http.StatusBadRequest},
+		"GET /v1/targets":                                                {http.MethodGet, "/v1/targets", nil, http.StatusOK},
+		"POST /v1/sessions":                                              {http.MethodPost, "/v1/sessions", map[string]string{"target_id": "echo", "end_user": "u1"}, http.StatusCreated},
+		"GET /v1/sessions":                                               {http.MethodGet, "/v1/sessions?end_user=u1", nil, http.StatusOK},
+		"GET /v1/sessions/{id}":                                          {http.MethodGet, s, nil, http.StatusOK},
+		"POST /v1/sessions/{id}/inputs":                                  {http.MethodPost, s + "/inputs", map[string]string{"text": "more"}, http.StatusAccepted},
+		"GET /v1/sessions/{id}/inputs":                                   {http.MethodGet, s + "/inputs?input_id=missing", nil, http.StatusOK},
+		"POST /v1/sessions/{id}/executions/{exec_id}/interrupt":          {http.MethodPost, s + "/executions/" + e.execID + "/interrupt", nil, http.StatusNoContent},
+		"GET /v1/sessions/{id}/events":                                   {http.MethodGet, s + "/events", nil, http.StatusOK},
+		"GET /v1/sessions/{id}/stream":                                   {http.MethodGet, s + "/stream", nil, http.StatusOK},
+		"POST /v1/sessions/{id}/approvals/{effect_id}":                   {http.MethodPost, s + "/approvals/missing_eff", map[string]bool{"approve": true}, http.StatusConflict},
+		"POST /v1/sessions/{id}/effects/{effect_id}/cancel":              {http.MethodPost, s + "/effects/missing_eff/cancel", nil, http.StatusNotFound},
+		"POST /v1/sessions/{id}/interactions/{interaction_id}/responses": {http.MethodPost, s + "/interactions/int1/responses", map[string]any{"version": 1, "response_id": "resp-1", "response": map[string]any{"ok": true}}, http.StatusNotFound},
+		"POST /v1/sessions/{id}/schedules":                               {http.MethodPost, s + "/schedules", map[string]string{"input": "提醒", "due_at": dueAt}, http.StatusCreated},
+		"GET /v1/sessions/{id}/schedules":                                {http.MethodGet, s + "/schedules", nil, http.StatusOK},
+		"DELETE /v1/sessions/{id}/schedules/{schedule_id}":               {http.MethodDelete, s + "/schedules/schedule-delete", nil, http.StatusNoContent},
+		"GET /v1/nodes":                                                  {http.MethodGet, "/v1/nodes?end_user=u1", nil, http.StatusOK},
+		"POST /v1/sessions/{id}/artifacts":                               {http.MethodPost, s + "/artifacts?name=b.txt", "data", http.StatusCreated},
+		"GET /v1/sessions/{id}/artifacts":                                {http.MethodGet, s + "/artifacts", nil, http.StatusOK},
+		"GET /v1/artifacts/{id}":                                         {http.MethodGet, a, nil, http.StatusOK},
+		"GET /v1/artifacts/{id}/meta":                                    {http.MethodGet, a + "/meta", nil, http.StatusOK},
+		"POST /v1/sessions/{id}/close":                                   {http.MethodPost, s + "/close", nil, http.StatusNoContent},
+		"DELETE /v1/sessions/{id}":                                       {http.MethodDelete, s, nil, http.StatusAccepted},
+		"DELETE /v1/end_users/{id}":                                      {http.MethodDelete, "/v1/end_users/u1", nil, http.StatusAccepted},
+		"GET /v1/sessions/{id}/deletion":                                 {http.MethodGet, "/v1/sessions/ses_v1_000_000_deleted-session/deletion", nil, http.StatusOK},
+		"GET /v1/deletions/{id}":                                         {http.MethodGet, "/v1/deletions/" + e.deletion, nil, http.StatusOK},
 	}
 }
 
@@ -408,21 +349,21 @@ func TestAuthorizationMatrix(t *testing.T) {
 					if code != http.StatusUnauthorized {
 						t.Fatalf("anonymous got %d, want 401", code)
 					}
-				case strings.HasPrefix(route, "GET /v2/outbox/"):
+				case strings.HasPrefix(route, "GET /v1/outbox/"):
 					want := http.StatusForbidden
 					if principal == "demo/" {
 						want = c.ok
 					}
 					if principal == "other/" {
 						want = http.StatusNotFound
-						if route == "GET /v2/outbox/partitions" {
+						if route == "GET /v1/outbox/partitions" {
 							want = http.StatusOK
 						}
 					}
 					if code != want {
 						t.Fatalf("got %d (%s), want %d", code, body, want)
 					}
-				case route == "GET /v2/targets":
+				case route == "GET /v1/targets":
 					want := http.StatusForbidden
 					if principal == "demo/" || principal == "other/" {
 						want = http.StatusOK
@@ -430,47 +371,19 @@ func TestAuthorizationMatrix(t *testing.T) {
 					if code != want {
 						t.Fatalf("got %d (%s), want %d", code, body, want)
 					}
-				case route == "POST /v2/sessions":
+				case route == "POST /v1/sessions":
 					want := map[string]int{"demo/u1": c.ok, "demo/": c.ok, "demo/u2": 403, "other/u1": c.ok, "other/": c.ok}[principal]
 					if code != want {
 						t.Fatalf("got %d (%s), want %d", code, body, want)
 					}
-				case route == "GET /v2/sessions":
+				case route == "GET /v1/sessions":
 					if code != http.StatusOK && code != http.StatusForbidden {
 						t.Fatalf("got %d (%s)", code, body)
 					}
 					if sees := strings.Contains(body, e.sid); sees != allowed {
 						t.Fatalf("sees owner's session = %v, want %v (%s)", sees, allowed, body)
 					}
-				case strings.Contains(route, "/v2/grants"):
-					want := map[string]map[string]int{
-						"GET /v2/grants":         {"demo/u1": 200, "demo/": 200, "demo/u2": 403, "other/u1": 200, "other/": 200},
-						"POST /v2/grants":        {"demo/u1": 201, "demo/": 201, "demo/u2": 403, "other/u1": 403, "other/": 403},
-						"DELETE /v2/grants/{id}": {"demo/u1": 204, "demo/": 204, "demo/u2": 403, "other/u1": 204, "other/": 204},
-					}[route][principal]
-					if code != want {
-						t.Fatalf("got %d (%s), want %d", code, body, want)
-					}
-				case route == "PUT /v2/end_users/{id}/tier" || route == "DELETE /v2/end_users/{id}/tier":
-					want := map[string]int{"demo/u1": 403, "demo/u2": 403, "other/u1": 403, "demo/": 200, "other/": 400}[principal]
-					if code != want {
-						t.Fatalf("got %d (%s), want %d", code, body, want)
-					}
-				case route == "PUT /v2/end_users/{id}/consents/{kind}" || route == "DELETE /v2/end_users/{id}/consents/{kind}":
-					other := 400
-					if c.method == "DELETE" {
-						other = 200
-					}
-					want := map[string]int{"demo/u1": 403, "demo/u2": 403, "other/u1": 403, "demo/": 200, "other/": other}[principal]
-					if code != want {
-						t.Fatalf("got %d (%s), want %d", code, body, want)
-					}
-				case route == "POST /v2/revocations":
-					want := map[string]int{"demo/u1": 403, "demo/u2": 403, "other/u1": 403, "demo/": 200, "other/": 200}[principal]
-					if code != want {
-						t.Fatalf("got %d (%s), want %d", code, body, want)
-					}
-				case route == "DELETE /v2/end_users/{id}":
+				case route == "DELETE /v1/end_users/{id}":
 					want := map[string]int{"demo/u1": 403, "demo/u2": 403, "other/u1": 403, "demo/": 202, "other/": 202}[principal]
 					if code != want {
 						t.Fatalf("got %d (%s), want %d", code, body, want)
@@ -479,36 +392,12 @@ func TestAuthorizationMatrix(t *testing.T) {
 					if deleted := err != nil; deleted != (principal == "demo/") {
 						t.Fatalf("owner's session deleted = %v", deleted)
 					}
-				case route == "GET /v2/deletions/{id}" || route == "GET /v2/sessions/{id}/deletion":
+				case route == "GET /v1/deletions/{id}" || route == "GET /v1/sessions/{id}/deletion":
 					want := map[string]int{"demo/u1": 403, "demo/u2": 403, "other/u1": 403, "demo/": 200, "other/": 404}[principal]
 					if code != want {
 						t.Fatalf("got %d (%s), want %d", code, body, want)
 					}
-				case route == "GET /v2/quota" || route == "GET /v2/usage":
-					if code != http.StatusOK && code != http.StatusForbidden {
-						t.Fatalf("got %d (%s)", code, body)
-					}
-					mark := map[string]string{"GET /v2/quota": `"end_user":"u1"`, "GET /v2/usage": "u1-model"}[route]
-					if sees := code == http.StatusOK && strings.Contains(body, mark) && strings.Contains(body, "demo"); sees != allowed {
-						t.Fatalf("sees owner's usage = %v, want %v (%s)", sees, allowed, body)
-					}
-				case route == "GET /v2/debug/faults" || route == "DELETE /v2/debug/faults":
-					if code != c.ok {
-						t.Fatalf("got %d (%s), want %d", code, body, c.ok)
-					}
-					rules, _ := e.api.Faults.Snapshot()
-					if route == "GET /v2/debug/faults" {
-						if sees := strings.Contains(body, e.fault); sees != allowed {
-							t.Fatalf("sees owner's fault rule = %v, want %v (%s)", sees, allowed, body)
-						}
-					} else if deleted := len(rules) == 0; deleted != allowed {
-						t.Fatalf("owner's fault rule deleted = %v, want %v", deleted, allowed)
-					}
-				case route == "GET /v2/debug/stats":
-					if code != http.StatusOK {
-						t.Fatalf("got %d (%s)", code, body)
-					}
-				case route == "GET /v2/nodes":
+				case route == "GET /v1/nodes":
 					if code != http.StatusOK && code != http.StatusForbidden {
 						t.Fatalf("got %d (%s)", code, body)
 					}
@@ -531,7 +420,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 
 func TestCreateTakesIdentityFromToken(t *testing.T) {
 	e := newAuthzEnv(t)
-	code, body := e.do(t, "POST", "/v2/sessions", e.token(t, "demo/u2", time.Hour), map[string]string{"target_id": "echo"})
+	code, body := e.do(t, "POST", "/v1/sessions", e.token(t, "demo/u2", time.Hour), map[string]string{"target_id": "echo"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -543,10 +432,10 @@ func TestCreateTakesIdentityFromToken(t *testing.T) {
 	if st.Created.GetBusinessLine() != "demo" || st.Created.GetEndUser() != "u2" {
 		t.Fatalf("created for %v", st.Created)
 	}
-	if code, _ := e.do(t, "POST", "/v2/sessions", e.token(t, "demo/", time.Hour), map[string]string{"target_id": "echo"}); code != http.StatusBadRequest {
+	if code, _ := e.do(t, "POST", "/v1/sessions", e.token(t, "demo/", time.Hour), map[string]string{"target_id": "echo"}); code != http.StatusBadRequest {
 		t.Fatalf("service token without end_user: %d, want 400", code)
 	}
-	if code, _ := e.do(t, "GET", "/v2/sessions/"+e.sid, "not-a-token", nil); code != http.StatusUnauthorized {
+	if code, _ := e.do(t, "GET", "/v1/sessions/"+e.sid, "not-a-token", nil); code != http.StatusUnauthorized {
 		t.Fatalf("bad token: %d, want 401", code)
 	}
 	if code, _ := e.do(t, "GET", "/healthz", "", nil); code != http.StatusOK {
@@ -554,12 +443,12 @@ func TestCreateTakesIdentityFromToken(t *testing.T) {
 	}
 }
 
-func TestEventsHideInternalEndpoint(t *testing.T) {
+func TestEventsHideInternalEvents(t *testing.T) {
 	e := newAuthzEnv(t)
 	tok := e.token(t, "demo/u1", time.Hour)
-	_, body := e.do(t, "GET", "/v2/sessions/"+e.sid+"/events", tok, nil)
-	if strings.Contains(body, "10.0.0.1") {
-		t.Fatalf("events leak live endpoint: %s", body)
+	code, body := e.do(t, "GET", "/v1/sessions/"+e.sid+"/events", tok, nil)
+	if code != http.StatusOK || strings.Contains(body, "effectDispatched") {
+		t.Fatalf("events leak internal effectDispatched: %d %s", code, body)
 	}
 }
 
@@ -567,7 +456,7 @@ func TestStreamEndsWhenTokenExpires(t *testing.T) {
 	e := newAuthzEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/v2/sessions/"+e.sid+"/stream", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", e.srv.URL+"/v1/sessions/"+e.sid+"/stream", nil)
 	req.Header.Set("Authorization", "Bearer "+e.token(t, "demo/u1", 2*time.Second))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -610,16 +499,16 @@ func TestClientDirectSecurityHardeningRedo(t *testing.T) {
 	e.srv = httptest.NewServer(e.api.Handler())
 	userTok := e.token(t, "demo/u1", time.Hour)
 	svcTok := e.token(t, "demo/", time.Hour)
-	if code, body := e.do(t, http.MethodPost, "/v2/sessions", userTok, map[string]any{"target_id": "echo"}); code != http.StatusForbidden {
+	if code, body := e.do(t, http.MethodPost, "/v1/sessions", userTok, map[string]any{"target_id": "echo"}); code != http.StatusForbidden {
 		t.Fatalf("user create blocked = %d %s", code, body)
 	}
-	if code, body := e.do(t, http.MethodPost, "/v2/sessions/"+e.sid+"/executions/"+e.execID+"/interrupt", svcTok, nil); code != http.StatusNoContent {
+	if code, body := e.do(t, http.MethodPost, "/v1/sessions/"+e.sid+"/executions/"+e.execID+"/interrupt", svcTok, nil); code != http.StatusNoContent {
 		t.Fatalf("interrupt = %d %s", code, body)
 	}
-	if code, body := e.do(t, http.MethodPost, "/v2/sessions/"+e.sid+"/inputs", userTok, map[string]any{"text": "ok"}); code != http.StatusAccepted {
+	if code, body := e.do(t, http.MethodPost, "/v1/sessions/"+e.sid+"/inputs", userTok, map[string]any{"text": "ok"}); code != http.StatusAccepted {
 		t.Fatalf("normal input = %d %s", code, body)
 	}
-	if code, body := e.do(t, http.MethodPost, "/v2/sessions/"+e.sid+"/inputs", userTok, map[string]any{"redo": true, "expected_exec_id": e.execID}); code != http.StatusForbidden {
+	if code, body := e.do(t, http.MethodPost, "/v1/sessions/"+e.sid+"/inputs", userTok, map[string]any{"redo": true, "expected_exec_id": e.execID}); code != http.StatusForbidden {
 		t.Fatalf("redo without sessions.redo = %d %s", code, body)
 	}
 }
@@ -677,27 +566,27 @@ func TestHiddenFromListSessions(t *testing.T) {
 			userTok, _ := k.Sign("yanshi", "u1", time.Hour, time.Now())
 			svcTok, _ := k.Sign("yanshi", "", time.Hour, time.Now())
 
-			if code, body := doReq(http.MethodPost, "/v2/sessions", userTok, map[string]any{"target_id": "echo", "hidden_from_list": true}); code != http.StatusForbidden {
+			if code, body := doReq(http.MethodPost, "/v1/sessions", userTok, map[string]any{"target_id": "echo", "hidden_from_list": true}); code != http.StatusForbidden {
 				t.Fatalf("user hidden create = %d %s", code, body)
 			}
 			var vis, hid struct {
 				SessionID string `json:"session_id"`
 			}
-			_, vb := doReq(http.MethodPost, "/v2/sessions", svcTok, map[string]any{"end_user": "u1", "target_id": "echo"})
+			_, vb := doReq(http.MethodPost, "/v1/sessions", svcTok, map[string]any{"end_user": "u1", "target_id": "echo"})
 			_ = json.Unmarshal([]byte(vb), &vis)
-			_, hb := doReq(http.MethodPost, "/v2/sessions", svcTok, map[string]any{"end_user": "u1", "target_id": "echo", "hidden_from_list": true})
+			_, hb := doReq(http.MethodPost, "/v1/sessions", svcTok, map[string]any{"end_user": "u1", "target_id": "echo", "hidden_from_list": true})
 			_ = json.Unmarshal([]byte(hb), &hid)
 			for _, tc := range []struct{ who, tok, path string }{
-				{"user default", userTok, "/v2/sessions"},
-				{"user stable", userTok, "/v2/sessions?order=session_id"},
-				{"service default", svcTok, "/v2/sessions?end_user=u1"},
+				{"user default", userTok, "/v1/sessions"},
+				{"user stable", userTok, "/v1/sessions?order=session_id"},
+				{"service default", svcTok, "/v1/sessions?end_user=u1"},
 			} {
 				c, b := doReq(http.MethodGet, tc.path, tc.tok, nil)
 				if c != http.StatusOK || !strings.Contains(b, vis.SessionID) || strings.Contains(b, hid.SessionID) {
 					t.Fatalf("%s list mismatch (%d): %s", tc.who, c, b)
 				}
 			}
-			if c, b := doReq(http.MethodGet, "/v2/sessions?end_user=u1&order=session_id", svcTok, nil); c != http.StatusOK || !strings.Contains(b, hid.SessionID) {
+			if c, b := doReq(http.MethodGet, "/v1/sessions?end_user=u1&order=session_id", svcTok, nil); c != http.StatusOK || !strings.Contains(b, hid.SessionID) {
 				t.Fatalf("service stable list missing hidden session (%d): %s", c, b)
 			}
 		})
@@ -720,7 +609,7 @@ func TestAdmissionHTTP(t *testing.T) {
 	}
 	submit := func(sid, principal string, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v2/sessions/"+sid+"/inputs", strings.NewReader(`{"text":"hi","input_id":"retry"}`))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+sid+"/inputs", strings.NewReader(`{"text":"hi","input_id":"retry"}`))
 		req.Header.Set("Authorization", "Bearer "+e.token(t, principal, time.Hour))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -756,12 +645,12 @@ func TestKeyedCreateMasksBarrierFailure(t *testing.T) {
 	original := svc.Deletions
 	svc.Deletions = unavailableCreateBarrier{original}
 	const request = `{"target_id":"echo","idempotency_key":"new-key"}`
-	code, body := env.do(t, http.MethodPost, "/v2/sessions", token, request)
+	code, body := env.do(t, http.MethodPost, "/v1/sessions", token, request)
 	if code != http.StatusNotFound || strings.Contains(body, "private-") {
 		t.Errorf("compensation returned status=%d, private cause leaked=%t", code, strings.Contains(body, "private-"))
 	}
 	svc.Deletions = original
-	again, replay := env.do(t, http.MethodPost, "/v2/sessions", token, request)
+	again, replay := env.do(t, http.MethodPost, "/v1/sessions", token, request)
 	if again != http.StatusNotFound || replay != body {
 		t.Errorf("retry after withdrawal returned status=%d, same public error=%t", again, replay == body)
 	}

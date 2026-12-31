@@ -13,10 +13,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -40,15 +39,14 @@ const (
 
 func TestGoldenPath1(t *testing.T) {
 	t.Parallel()
-	t.Run("a2a_recipient", testA2AGolden)
-	keyed := v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
-	none := v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE
-	poll := v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
-	noPoll := v2.ReconcileMode_RECONCILE_MODE_NONE
+	keyed := v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	none := v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE
+	poll := v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	noPoll := v1.ReconcileMode_RECONCILE_MODE_NONE
 	for _, tc := range []struct {
 		name string
-		idem v2.IdempotencyMode
-		poll v2.ReconcileMode
+		idem v1.IdempotencyMode
+		poll v1.ReconcileMode
 	}{
 		{"KEYED_RETRY", keyed, poll},
 		{"POLL_BY_EFFECT_ID", none, poll},
@@ -99,7 +97,7 @@ func TestGoldenPath1(t *testing.T) {
 					if len(polls)+len(cancels) != 0 {
 						t.Fatalf("unsupported receiver was queried or cancelled: polls=%v cancels=%v", polls, cancels)
 					}
-					g.assertEvidence(p, "reconcile-unknown", outbox.EffectUnknown, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN)
+					g.assertEvidence(p, "reconcile-unknown", outbox.EffectUnknown, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN)
 					g.consumeWake()
 					goldenMust(t, g.svc.RecordEffectEvidence(g.ctx, g.receiver.receipt(p.command.EffectID)))
 				}
@@ -109,7 +107,7 @@ func TestGoldenPath1(t *testing.T) {
 				deliveries = 2
 			}
 			g.assertOutcome(p, effect.Succeeded, effect.CancelRequested, deliveries)
-			g.assertEvidence(p, "settled", outbox.EffectReconciled, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED)
+			g.assertEvidence(p, "settled", outbox.EffectReconciled, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED)
 			g.consumeWake()
 		})
 	}
@@ -132,7 +130,7 @@ func TestGoldenPath1(t *testing.T) {
 		if !wasClosed || !slices.Equal(polls, []string{p.command.EffectID}) || len(cancels) != 0 {
 			t.Fatalf("closed reconciliation: closed=%v polls=%v cancels=%v", wasClosed, polls, cancels)
 		}
-		if seq := g.assertEvidence(p, "settled", outbox.EffectReconciledAfterClose, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED); seq != closed.Seq+1 {
+		if seq := g.assertEvidence(p, "settled", outbox.EffectReconciledAfterClose, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED); seq != closed.Seq+1 {
 			t.Fatalf("late evidence seq=%d, close seq=%d", seq, closed.Seq)
 		}
 		g.assertQueueEmpty()
@@ -190,20 +188,20 @@ func TestGoldenPath1(t *testing.T) {
 		p := g.approveTransfer(time.Minute)
 		for _, tc := range []struct {
 			name   string
-			change func(*effect.ApprovalInput, *v2.AdapterCapabilitySpec)
+			change func(*effect.ApprovalInput, *v1.AdapterCapabilitySpec)
 		}{
-			{"receiver", func(c *effect.ApprovalInput, _ *v2.AdapterCapabilitySpec) {
+			{"receiver", func(c *effect.ApprovalInput, _ *v1.AdapterCapabilitySpec) {
 				c.Recipient = "other-receiver"
 				c.Projection = proto.CloneOf(c.Projection)
 				c.Projection.Recipient = c.Recipient
 			}},
-			{"capability_version", func(c *effect.ApprovalInput, s *v2.AdapterCapabilitySpec) {
+			{"capability_version", func(c *effect.ApprovalInput, s *v1.AdapterCapabilitySpec) {
 				c.CapabilityVersion, s.CapabilityVersion = "v2", "v2"
 			}},
-			{"resource", func(c *effect.ApprovalInput, _ *v2.AdapterCapabilitySpec) {
+			{"resource", func(c *effect.ApprovalInput, _ *v1.AdapterCapabilitySpec) {
 				c.Resource = "https://other.example/transfers"
 			}},
-			{"audience", func(c *effect.ApprovalInput, _ *v2.AdapterCapabilitySpec) { c.Audience = "other-adapter" }},
+			{"audience", func(c *effect.ApprovalInput, _ *v1.AdapterCapabilitySpec) { c.Audience = "other-adapter" }},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cmd, spec := p.command, g.specFor("transfer")
@@ -301,30 +299,30 @@ type goldenPath struct {
 	core     *wiring.Kernel
 	svc      *service.Service
 	sid      string
-	spec     *v2.AdapterCapabilitySpec
+	spec     *v1.AdapterCapabilitySpec
 	verifier *auth.KernelVerifier
 	receiver *goldenReceiver
 }
 
-func newGoldenPath(t *testing.T, idem v2.IdempotencyMode, poll v2.ReconcileMode) *goldenPath {
+func newGoldenPath(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode) *goldenPath {
 	t.Helper()
 	return newGoldenPathWithStores(t, idem, poll, wiring.Memory)
 }
 
-func newGoldenPathWithStores(t *testing.T, idem v2.IdempotencyMode, poll v2.ReconcileMode, stores func(clock.Clock) wiring.Stores) *goldenPath {
+func newGoldenPathWithStores(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode, stores func(clock.Clock) wiring.Stores) *goldenPath {
 	t.Helper()
 	g := &goldenPath{t: t, clk: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
 	var cancel context.CancelFunc
 	g.ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	g.deadline = g.clk.Now().Add(2 * time.Minute)
-	g.spec = &v2.AdapterCapabilitySpec{CapabilityVersion: "v1", CanonicalizerVersion: "jcs", IdempotencyMode: idem, ReconcileMode: poll,
-		CancelMode: v2.CancelMode_CANCEL_MODE_NONE}
-	if idem == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
+	g.spec = &v1.AdapterCapabilitySpec{CapabilityVersion: "v1", CanonicalizerVersion: "jcs", IdempotencyMode: idem, ReconcileMode: poll,
+		CancelMode: v1.CancelMode_CANCEL_MODE_NONE}
+	if idem == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
 		g.spec.IdempotencyWindowSeconds = 60
 	}
-	if poll == v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID {
-		g.spec.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
+	if poll == v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID {
+		g.spec.CancelMode = v1.CancelMode_CANCEL_MODE_REQUEST
 	}
 	keys, err := auth.NewKernelKeyring(g.clk, effect.MaxApprovalTTL)
 	goldenMust(t, err)
@@ -336,11 +334,11 @@ func newGoldenPathWithStores(t *testing.T, idem v2.IdempotencyMode, poll v2.Reco
 		guard:   adaptercore.ProofGuard{Now: g.clk.Now, Verifier: e2eProofVerifier{g.verifier}, Deduper: &adaptercore.MemDeduper{}},
 		settled: make(map[string]effect.Evidence),
 	}
-	targets, err := target.NewRegistry(&target.Target{BusinessLine: goldenLine, ID: "payments", Version: "1", AllowedModels: []string{"script/any"}})
+	targets, err := target.NewRegistry(&target.Target{BusinessLine: goldenLine, ID: "payments", Version: "1"})
 	goldenMust(t, err)
 	g.stores = stores(g.clk)
-	g.core = wiring.New(g.stores, wiring.Options{Clock: g.clk, Targets: targets, Blobs: artifact.NewMemBlobs(), Security: wiring.SecurityOptions{KernelKeys: keys, ConsentEnabled: func(string, consent.Kind) bool { return true }},
-		ResolveEffect: func(_ context.Context, _ *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
+	g.core = wiring.New(g.stores, wiring.Options{Clock: g.clk, Targets: targets, Blobs: artifact.NewMemBlobs(), Security: wiring.SecurityOptions{KernelKeys: keys},
+		ResolveEffect: func(_ context.Context, _ *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 			return service.EffectPolicy{AdapterID: goldenAdapter, Capability: g.specFor(intent.CapabilityId), ReconcileUntil: g.deadline,
 				RequiredParams: []string{"recipient", "amount"}}, nil
 		},
@@ -348,15 +346,15 @@ func newGoldenPathWithStores(t *testing.T, idem v2.IdempotencyMode, poll v2.Reco
 	g.svc = g.core.Service
 	g.sid, err = g.svc.Create(g.ctx, service.CreateRequest{BusinessLine: goldenLine, EndUser: goldenUser, TargetID: "payments"})
 	goldenMust(t, err)
-	goldenMust(t, g.core.Store.Commit(g.ctx, g.state(), &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: goldenExec, BizVersion: "1", ExecEpoch: 1},
+	goldenMust(t, g.core.Store.Commit(g.ctx, g.state(), &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: goldenExec, BizVersion: "1", ExecEpoch: 1},
 	}}))
 	return g
 }
 
 type goldenPayment struct {
-	proposal *v2.Proposal
-	accepted *v2.SubmitProposalResponse
+	proposal *v1.Proposal
+	accepted *v1.SubmitProposalResponse
 	command  effect.ApprovalInput
 	proof    effect.ApprovalProof
 }
@@ -372,24 +370,24 @@ func (g *goldenPath) approve(id, capability, compensationOf string, ttl time.Dur
 	req, err := g.svc.BuildDecideRequest(g.ctx, g.state(), goldenExec)
 	goldenMust(g.t, err)
 	_, err = g.verifier.VerifyStepToken(req.StepToken, goldenLine, auth.StepTokenBinding{
-		Audience: "model-gateway", SessionID: g.sid, BusinessLine: goldenLine, EndUser: goldenUser,
+		Audience: service.ExecutionStepAudience, SessionID: g.sid, BusinessLine: goldenLine, EndUser: goldenUser,
 		ExecID: req.ExecId, ExecEpoch: req.ExecEpoch,
 	})
 	goldenMust(g.t, err)
 	params, projection := g.payment("alice", "100")
-	intent := &v2.EffectIntent{IntentId: id, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
+	intent := &v1.EffectIntent{IntentId: id, Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId: capability, CapabilityVersion: g.spec.CapabilityVersion, Recipient: "alice",
 		Resource: "https://payments.example/" + capability, ParamsJson: params, SafetyProjection: projection,
 		CompensationOf: compensationOf}
-	proposal := &v2.Proposal{
+	proposal := &v1.Proposal{
 		ProposalId: id + "-device-a", ExecId: req.ExecId, ExecEpoch: req.ExecEpoch, ExpectedStateRev: req.StateRev,
-		ConsumedSeq: req.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent},
+		ConsumedSeq: req.FactsThrough, Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Intents: []*v1.EffectIntent{intent},
 	}
 	reply, err := g.svc.SubmitProposal(g.ctx, g.sid, proposal, nil)
 	goldenMust(g.t, err)
 	effectID := reply.EffectIdsByIntent[id]
-	if reply.Status != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED || effectID == "" {
+	if reply.Status != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED || effectID == "" {
 		g.t.Fatalf("proposal did not create an effect: %v", reply)
 	}
 	command := effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{Key: effect.Key{SessionID: g.sid, EffectID: effectID},
@@ -412,15 +410,15 @@ func (g *goldenPath) approve(id, capability, compensationOf string, ttl time.Dur
 	return goldenPayment{proposal: proposal, accepted: reply, command: command, proof: proof}
 }
 
-func (g *goldenPath) payment(recipient, amount string) ([]byte, *v2.SafetyProjection) {
+func (g *goldenPath) payment(recipient, amount string) ([]byte, *v1.SafetyProjection) {
 	g.t.Helper()
 	params := []byte(fmt.Sprintf(`{"recipient":%q,"amount":%q}`, recipient, amount))
 	hash, err := jcs.ParamsSHA256(params)
 	goldenMust(g.t, err)
-	return params, &v2.SafetyProjection{Recipient: recipient, PayloadSha256: hash, Texts: []string{fmt.Sprintf("%s USD %s", recipient, amount)}}
+	return params, &v1.SafetyProjection{Recipient: recipient, PayloadSha256: hash, Texts: []string{fmt.Sprintf("%s USD %s", recipient, amount)}}
 }
 
-func (g *goldenPath) specFor(capability string) *v2.AdapterCapabilitySpec {
+func (g *goldenPath) specFor(capability string) *v1.AdapterCapabilitySpec {
 	spec := proto.CloneOf(g.spec)
 	spec.CapabilityId = capability
 	return spec
@@ -552,12 +550,12 @@ func (g *goldenPath) assertOutcome(p goldenPayment, outcome effect.OutcomeKnowle
 	}
 }
 
-func (g *goldenPath) assertEvidence(p goldenPayment, receipt string, kind outbox.Kind, outcome v2.OutcomeKnowledge) uint64 {
+func (g *goldenPath) assertEvidence(p goldenPayment, receipt string, kind outbox.Kind, outcome v1.OutcomeKnowledge) uint64 {
 	g.t.Helper()
-	return g.assertEvidenceWithCancel(p, receipt, kind, outcome, v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED)
+	return g.assertEvidenceWithCancel(p, receipt, kind, outcome, v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED)
 }
 
-func (g *goldenPath) assertEvidenceWithCancel(p goldenPayment, receipt string, kind outbox.Kind, outcome v2.OutcomeKnowledge, want v2.CancelDisposition) uint64 {
+func (g *goldenPath) assertEvidenceWithCancel(p goldenPayment, receipt string, kind outbox.Kind, outcome v1.OutcomeKnowledge, want v1.CancelDisposition) uint64 {
 	g.t.Helper()
 	events, err := eventlog.ReadAll(g.ctx, g.stores.Log, g.sid, 0)
 	goldenMust(g.t, err)
@@ -609,7 +607,7 @@ func (g *goldenPath) assertQueueEmpty() {
 func (g *goldenPath) deleteAndRejectLate(p goldenPayment) {
 	g.t.Helper()
 	goldenMust(g.t, g.svc.Delete(g.ctx, g.sid, "end_user", ""))
-	j := g.core.Janitor("janitor", nil, nil, 0)
+	j := g.core.Janitor("janitor", nil)
 	did, err := j.Step(g.ctx)
 	goldenMust(g.t, err)
 	tomb, err := g.stores.Deletions.Get(g.ctx, g.sid)
@@ -650,15 +648,15 @@ func (g *goldenPath) deleteAndRejectLate(p goldenPayment) {
 	goldenError(g.t, err, session.ErrGone)
 	check(deleted)
 	// 删除通知按 Outbox 的独立保留期清除，随后连通知也不应被迟到回执重建。
-	goldenMust(g.t, g.stores.Outbox.Maintain(g.ctx, g.clk, 10))
+	goldenMust(g.t, g.stores.Outbox.Maintain(g.ctx, g.clk.Now, 10))
 	g.clk.Advance(outbox.Retention)
-	goldenMust(g.t, g.stores.Outbox.Maintain(g.ctx, g.clk, 10))
+	goldenMust(g.t, g.stores.Outbox.Maintain(g.ctx, g.clk.Now, 10))
 	check(nil)
 	reject()
 	check(nil)
 }
 
-func (g *goldenPath) rejectAtBothBoundaries(p goldenPayment, cmd effect.ApprovalInput, spec *v2.AdapterCapabilitySpec,
+func (g *goldenPath) rejectAtBothBoundaries(p goldenPayment, cmd effect.ApprovalInput, spec *v1.AdapterCapabilitySpec,
 	proof effect.ApprovalProof, wantDispatchErr, wantReceiverErr error) {
 	g.t.Helper()
 	before := g.receiver.actionCount()
@@ -693,7 +691,7 @@ type goldenReceiver struct {
 	settled        map[string]effect.Evidence
 }
 
-func (r *goldenReceiver) deliver(ctx context.Context, cmd effect.ApprovalInput, spec *v2.AdapterCapabilitySpec,
+func (r *goldenReceiver) deliver(ctx context.Context, cmd effect.ApprovalInput, spec *v1.AdapterCapabilitySpec,
 	proof effect.ApprovalProof, deadline time.Time, epoch int64) (*effect.Evidence, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -702,7 +700,7 @@ func (r *goldenReceiver) deliver(ctx context.Context, cmd effect.ApprovalInput, 
 	if err != nil {
 		return nil, err
 	}
-	replay, err := r.guard.Authorize(ctx, &v2.DispatchRequest{EffectId: cmd.EffectID, CapabilityId: cmd.CapabilityID,
+	replay, err := r.guard.Authorize(ctx, &v1.DispatchRequest{EffectId: cmd.EffectID, CapabilityId: cmd.CapabilityID,
 		CapabilityVersion: cmd.CapabilityVersion, ParamsSha256: hash, Deadline: timestamppb.New(deadline),
 	}, proof.Token, spec, toAdapterCommand(cmd))
 	if err != nil {
@@ -712,7 +710,7 @@ func (r *goldenReceiver) deliver(ctx context.Context, cmd effect.ApprovalInput, 
 	if replay && !settled {
 		return nil, errors.New("replayed approval had no matching receiver settlement")
 	}
-	if settled && spec.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
+	if settled && spec.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
 		if prior.Key != cmd.Key || prior.ParamsSHA256 != hash || prior.DispatchEpoch != epoch {
 			return nil, errors.New("keyed delivery changed the settled command")
 		}
@@ -745,7 +743,7 @@ func (r *goldenReceiver) transcript() ([]goldenDelivery, []string, []string) {
 
 type goldenRecovery struct {
 	receiver  *goldenReceiver
-	spec      *v2.AdapterCapabilitySpec
+	spec      *v1.AdapterCapabilitySpec
 	payment   goldenPayment
 	holdRetry func(context.Context) error
 }
@@ -766,7 +764,7 @@ func (a goldenRecovery) Reconcile(_ context.Context, row effect.Effect) (*effect
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.polls = append(r.polls, row.EffectID)
-	if a.spec.ReconcileMode != v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID {
+	if a.spec.ReconcileMode != v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID {
 		return nil, errors.New("receiver does not support polling")
 	}
 	if r.receiptDelayed {
@@ -784,7 +782,7 @@ func (a goldenRecovery) Cancel(_ context.Context, row effect.Effect) (*effect.Ev
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.cancels = append(r.cancels, row.EffectID)
-	if a.spec.CancelMode != v2.CancelMode_CANCEL_MODE_REQUEST || r.settled[row.EffectID].Outcome != effect.Succeeded {
+	if a.spec.CancelMode != v1.CancelMode_CANCEL_MODE_REQUEST || r.settled[row.EffectID].Outcome != effect.Succeeded {
 		return nil, errors.New("receiver cannot check cancellation of prior settlement")
 	}
 	return nil, nil // 结算先于取消请求，不能给出未执行证明。

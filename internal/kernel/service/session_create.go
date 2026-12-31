@@ -10,17 +10,15 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type CreateRequest struct {
-	TimeZone string
 	// DeleteAt 限制原文副本的寿命；零值不设置绝对期限。
 	DeleteAt     time.Time
 	BusinessLine string
@@ -30,13 +28,13 @@ type CreateRequest struct {
 	TargetVersion string
 	// IdempotencyKey 在业务线与 EndUser 内标识一次创建，与 SessionID 互斥。
 	IdempotencyKey string
-	// HiddenFromList 为 true 时，该 Session 不出现在默认 GET /v2/sessions 列表中；直达 ID 与服务恢复分页仍可见。
+	// HiddenFromList 为 true 时，该 Session 不出现在默认 GET /v1/sessions 列表中；直达 ID 与服务恢复分页仍可见。
 	HiddenFromList bool
 	// SessionID 只供内部调用指定（委托派生与测试）；HTTP / Connection 不接受指定 ID。
-	// 必须带版本并匹配真实 EndUser 的槽位。Parent 记录委托来处。
+	// Parent 记录委托来处。
 	SessionID string
-	Parent    *v2.ParentRef
-	Envelope  *v2.EventEnvelope
+	Parent    *v1.ParentRef
+	Envelope  *v1.EventEnvelope
 }
 
 var createKeyFormat = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -50,7 +48,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (string, error)
 type sessionCreation struct {
 	req              CreateRequest
 	id               string
-	target           *v2.TargetRef
+	target           *v1.TargetRef
 	progress         creationProgress
 	uncertainEventID string
 }
@@ -110,11 +108,6 @@ func (s *Service) normalizeCreation(req *CreateRequest) error {
 	if !req.DeleteAt.IsZero() && ((!keyed && !req.DeleteAt.After(s.Store.Clock.Now())) || timestamppb.New(req.DeleteAt).CheckValid() != nil) {
 		return fmt.Errorf("%w: delete_at must be a future timestamp", ErrInvalid)
 	}
-	if req.TimeZone != "" {
-		if _, err := time.LoadLocation(req.TimeZone); err != nil || req.TimeZone == "Local" {
-			return fmt.Errorf("%w: invalid IANA time_zone", ErrInvalid)
-		}
-	}
 	return nil
 }
 
@@ -150,11 +143,11 @@ func (s *Service) prepareCreation(ctx context.Context, req CreateRequest) (*sess
 			return nil, err
 		}
 	}
-	if slot, err := ids.EndUserSlotOfSession(c.id); err != nil || slot != shard.Hash(req.EndUser) {
+	if !ids.ValidSessionID(c.id) {
 		if deniedDelegation != nil {
 			return nil, deniedDelegation
 		}
-		return nil, fmt.Errorf("%w: session ID does not match EndUser or has an invalid format", ErrInvalid)
+		return nil, fmt.Errorf("%w: session ID has an invalid format", ErrInvalid)
 	}
 	if deniedDelegation != nil {
 		if err := s.checkDelegationReplay(ctx, req, deniedDelegation); err != nil {
@@ -220,7 +213,7 @@ func (s *Service) persistCreation(ctx context.Context, c *sessionCreation) (stri
 	envelope := req.Envelope
 	if req.Parent == nil && s.SelectCreationVersion != nil {
 		if envelope == nil {
-			envelope = &v2.EventEnvelope{BusinessLine: req.BusinessLine, EndUser: req.EndUser}
+			envelope = &v1.EventEnvelope{BusinessLine: req.BusinessLine, EndUser: req.EndUser}
 		}
 		envelope.BizVersion = s.SelectCreationVersion(req.BusinessLine, req.EndUser)
 	}
@@ -239,8 +232,8 @@ func (s *Service) persistCreation(ctx context.Context, c *sessionCreation) (stri
 	}
 
 	c.progress = creationWriteAttempted
-	created := &v2.Event{Envelope: envelope, Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Target: c.target, Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
+	created := &v1.Event{Envelope: envelope, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Target: c.target, Parent: req.Parent, DeleteAt: deadline,
 		HiddenFromList: req.HiddenFromList,
 	}}}
 	err := s.Store.Commit(ctx, st, created)
@@ -312,7 +305,7 @@ func (s *Service) allowsCreateTarget(req CreateRequest) bool {
 	return s.Targets == nil || s.Targets.AllowsTarget(req.BusinessLine, req.TargetID)
 }
 
-func (s *Service) resolveCreateTarget(req CreateRequest) (*v2.TargetRef, error) {
+func (s *Service) resolveCreateTarget(req CreateRequest) (*v1.TargetRef, error) {
 	if s.Targets == nil || !s.allowsCreateTarget(req) {
 		// 拒绝访问与定义缺失返回同一错误，避免暴露其他业务线的定义。
 		if req.TargetVersion != "" {
@@ -331,7 +324,7 @@ func replayCreate(req CreateRequest, existing *session.State) (string, bool, err
 	created := existing.Created
 	owned := createOwnerMatches(req, created)
 	if req.IdempotencyKey != "" {
-		if owned && created.GetTarget().GetTargetId() == req.TargetID && created.GetTimeZone() == req.TimeZone &&
+		if owned && created.GetTarget().GetTargetId() == req.TargetID &&
 			created.GetHiddenFromList() == req.HiddenFromList &&
 			(req.TargetVersion == "" || created.GetTarget().GetVersion() == req.TargetVersion) {
 			var deadline time.Time
@@ -351,7 +344,7 @@ func replayCreate(req CreateRequest, existing *session.State) (string, bool, err
 	return "", false, fmt.Errorf("%w: session %s already exists", ErrConflict, req.SessionID)
 }
 
-func createOwnerMatches(req CreateRequest, created *v2.SessionCreated) bool {
+func createOwnerMatches(req CreateRequest, created *v1.SessionCreated) bool {
 	return created != nil && created.GetBusinessLine() == req.BusinessLine && created.GetEndUser() == req.EndUser
 }
 

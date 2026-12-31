@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -67,10 +67,10 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 			}
 			// 在固定恢复水位之后完成创建和关闭。必须实际交付信封，不能仅认领后跳过。
 			st := &session.State{SessionID: pending}
-			executionMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-				BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "companion", Version: "1"},
+			executionMust(t, k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+				BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "companion", Version: "1"},
 			}}}))
-			executionMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{Reason: "fixture"}}}))
+			executionMust(t, k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{Reason: "fixture"}}}))
 			id := outbox.ID(pending, 2, outbox.SessionClosed)
 			abaUntil(t, c, func() bool { return state.data.claims[id] })
 			if _, ok := state.data.applied[id]; !ok {
@@ -109,7 +109,7 @@ type brokenRecoveryLog struct {
 	mode string
 }
 
-func (l brokenRecoveryLog) ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, error) {
+func (l brokenRecoveryLog) ReadCreations(ctx context.Context, ids []string) ([]*v1.Event, error) {
 	rows, err := eventlog.Creations(ctx, l.Log, ids)
 	if err == nil && len(rows) > 0 {
 		bad := proto.CloneOf(rows[0])
@@ -130,7 +130,7 @@ func (l brokenRecoveryLog) ReadCreations(ctx context.Context, ids []string) ([]*
 	return rows, err
 }
 
-func (l brokenRecoveryLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l brokenRecoveryLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	page, err := l.Log.Read(ctx, sid, after, limit)
 	if err == nil && limit == 2 && len(page) == 2 {
 		bad := proto.CloneOf(page[1])
@@ -142,23 +142,17 @@ func (l brokenRecoveryLog) Read(ctx context.Context, sid string, after uint64, l
 		case "rewind":
 			bad.Seq--
 		}
-		return []*v2.Event{page[0], bad}, nil
+		return []*v1.Event{page[0], bad}, nil
 	}
 	return page, err
 }
 
-func TestOutboxV2RecoveryRejectsUnboundPages(t *testing.T) {
+func TestOutboxV1RecoveryRejectsUnboundPages(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.Real{}
-	loc := splitLocator(t)
-	parts := map[int]wiring.Stores{}
-	for _, id := range loc.Shards() {
-		parts[id] = wiring.MemoryShard(clk, loc)
-	}
-	stores, err := wiring.Sharded(ctx, loc, parts, wiring.ShardOptions{})
-	executionMust(t, err)
-	sid := keysIn(t, loc, 0, "user")
-	for _, mode := range []string{"line", "owner", "slot", "duplicate", "cursor", "foreign", "gap", "rewind",
+	stores := wiring.Memory(clk)
+	sid := "ses_v1_000_000_recovery"
+	for _, mode := range []string{"line", "owner", "duplicate", "cursor", "foreign", "gap", "rewind",
 		"short", "swapped", "wrong_user", "wrong_line", "no_creation"} {
 		t.Run(mode, func(t *testing.T) {
 			k := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk})

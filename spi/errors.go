@@ -42,6 +42,10 @@ func (e *Error) ErrorCode() string {
 	return e.Code
 }
 
+// SafeErrorCode satisfies internal/platform/tracing's controlled error-code
+// interface so spi.Error sentinels flow directly into zero-PII logs and metrics.
+func (e *Error) SafeErrorCode() string { return e.ErrorCode() }
+
 // Unwrap exposes the underlying error for errors.Is and errors.As.
 func (e *Error) Unwrap() error {
 	if e == nil {

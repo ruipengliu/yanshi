@@ -3,14 +3,13 @@ package authority
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -18,7 +17,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
+
+type relayPolicyFunc func(context.Context, spipolicy.Request, spipolicy.Decision) (spipolicy.Decision, error)
+
+func (f relayPolicyFunc) Evaluate(ctx context.Context, req spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+	return f(ctx, req, base)
+}
 
 func adapterMust(t *testing.T, err error) {
 	t.Helper()
@@ -30,13 +36,13 @@ func adapterMust(t *testing.T, err error) {
 func registration() AdapterRegistration {
 	return AdapterRegistration{
 		AdapterID: "booking", ReceiverID: "receiver", BusinessLine: "biz", TargetID: "assistant", TargetVersion: "1",
-		Recipient: "travel-agent", Resource: "tickets", PolicyVersion: "p1", Risk: v2.Risk_RISK_LOW, ApprovalMode: ApprovalModeAlways,
+		Recipient: "travel-agent", Resource: "tickets", PolicyVersion: "p1", Risk: v1.Risk_RISK_LOW, ApprovalMode: ApprovalModeAlways,
 		ApprovalParams: []string{"amount"}, OptionalApprovalParams: []string{"currency"},
 		Description: "Book", ParamsSchemaJSON: []byte(`{"type":"object"}`),
-		Spec: &v2.AdapterCapabilitySpec{
+		Spec: &v1.AdapterCapabilitySpec{
 			CapabilityId: "book", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
-			IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_NONE,
-			CancelMode: v2.CancelMode_CANCEL_MODE_NONE, AllowedDataLabels: []string{policy.UntrustedExternal, "sensitivity:private"},
+			IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE, ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_NONE,
+			CancelMode: v1.CancelMode_CANCEL_MODE_NONE, AllowedDataLabels: []string{policy.UntrustedExternal, "sensitivity:private"},
 		},
 	}
 }
@@ -53,7 +59,6 @@ func TestAdapterRegistrationInvalid(t *testing.T) {
 		"blank destination":         func(r *AdapterRegistration) { r.AllowedDestinations = []string{r.Recipient, " \t"} },
 		"blank param":               func(r *AdapterRegistration) { r.ApprovalParams = []string{" \t"} },
 		"blank optional param":      func(r *AdapterRegistration) { r.OptionalApprovalParams = []string{" \t"} },
-		"non-a2a third party exit":  func(r *AdapterRegistration) { r.ExitKind = policy.ExitThirdPartyA2A },
 		"reply exit":                func(r *AdapterRegistration) { r.ExitKind = policy.ExitReplyArtifact },
 		"loop exit":                 func(r *AdapterRegistration) { r.ExitKind = policy.ExitExternalLoop },
 		"unknown exit":              func(r *AdapterRegistration) { r.ExitKind = 99 },
@@ -69,7 +74,7 @@ func TestAdapterRegistrationInvalid(t *testing.T) {
 		"unknown enum":              func(r *AdapterRegistration) { r.Spec.CancelMode = 99 },
 		"unknown field":             func(r *AdapterRegistration) { r.Spec.ProtoReflect().SetUnknown([]byte{0x78, 1}) },
 		"none window":               func(r *AdapterRegistration) { r.Spec.IdempotencyWindowSeconds = 1 },
-		"retry window":              func(r *AdapterRegistration) { r.Spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY },
+		"retry window":              func(r *AdapterRegistration) { r.Spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY },
 		"empty label":               func(r *AdapterRegistration) { r.Spec.AllowedDataLabels = []string{""} },
 		"duplicate label":           func(r *AdapterRegistration) { r.Spec.AllowedDataLabels = []string{"x", "x"} },
 		"empty param":               func(r *AdapterRegistration) { r.ApprovalParams = []string{""} },
@@ -80,14 +85,10 @@ func TestAdapterRegistrationInvalid(t *testing.T) {
 		"unknown risk":              func(r *AdapterRegistration) { r.Risk = 99 },
 		"mode":                      func(r *AdapterRegistration) { r.ApprovalMode = ApprovalModeUnspecified },
 		"unknown mode":              func(r *AdapterRegistration) { r.ApprovalMode = 99 },
-		"high exempt":               func(r *AdapterRegistration) { r.Risk = v2.Risk_RISK_HIGH; r.ApprovalMode = ApprovalModeExempt },
-		"high gated":                func(r *AdapterRegistration) { r.Risk = v2.Risk_RISK_HIGH; r.ApprovalMode = ApprovalModeTaintGated },
-		"a2a exempt":                func(r *AdapterRegistration) { r.AdapterID = "a2a"; r.ApprovalMode = ApprovalModeExempt },
-		"a2a gated":                 func(r *AdapterRegistration) { r.AdapterID = "a2a"; r.ApprovalMode = ApprovalModeTaintGated },
-		"a2a local":                 func(r *AdapterRegistration) { r.AdapterID = "a2a"; r.LocalDestination = new(true) },
-		"a2a exit":                  func(r *AdapterRegistration) { r.AdapterID = "a2a"; r.ExitKind = policy.ExitCapabilityAdapter },
+		"high exempt":               func(r *AdapterRegistration) { r.Risk = v1.Risk_RISK_HIGH; r.ApprovalMode = ApprovalModeExempt },
+		"high gated":                func(r *AdapterRegistration) { r.Risk = v1.Risk_RISK_HIGH; r.ApprovalMode = ApprovalModeTaintGated },
 	}
-	for _, id := range []string{"", "output", "capability", "interaction", "schedule", "child_execution", "cancel", "node", "sandbox"} {
+	for _, id := range []string{"", "output", "capability", "interaction", "schedule", "child_execution", "cancel", "node"} {
 		cases["reserved "+id] = func(r *AdapterRegistration) { r.AdapterID = id }
 	}
 	for name, change := range cases {
@@ -177,25 +178,25 @@ func TestStaticAdapterCatalog(t *testing.T) {
 
 type targetLookup struct{ target.Registry }
 
-func (d targetLookup) Resolve(bl string, ref *v2.TargetRef) (*target.Target, error) {
+func (d targetLookup) Resolve(bl string, ref *v1.TargetRef) (*target.Target, error) {
 	return d.Registry.Resolve(bl, ref.GetTargetId(), ref.GetVersion())
 }
 
-func testResolver(t *testing.T, catalog TrustedAdapterCatalog) (*Resolver, *session.State, *v2.EffectIntent) {
+func testResolver(t *testing.T, catalog TrustedAdapterCatalog) (*Resolver, *session.State, *v1.EffectIntent) {
 	t.Helper()
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "assistant", Version: "1", Default: true,
 		Decider: target.DeciderEndpoint{URL: "https://decider.invalid"}, Capabilities: []string{"clock_now"}})
 	adapterMust(t, err)
-	st := &session.State{SessionID: "s", Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user"}, Target: &v2.TargetRef{TargetId: "assistant", Version: "1"}}
+	st := &session.State{SessionID: "s", Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user"}, Target: &v1.TargetRef{TargetId: "assistant", Version: "1"}}
 	r := &Resolver{Clock: clk, Catalog: &capability.Catalog{Local: capability.NewRegistry(capability.ClockNow(clk))},
 		AdapterCatalog: catalog, Targets: targetLookup{targets}, TargetRegistry: targets}
 	svc := &service.Service{CapabilityScope: r.CapabilityScope}
 	r.CurrentScope = svc.CurrentCapabilityScope
-	return r, st, &v2.EffectIntent{IntentId: "intent", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "book", CapabilityVersion: "v1", Recipient: "travel-agent", Resource: "tickets", ParamsJson: []byte(`{"amount":1}`)}
+	return r, st, &v1.EffectIntent{IntentId: "intent", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "book", CapabilityVersion: "v1", Recipient: "travel-agent", Resource: "tickets", ParamsJson: []byte(`{"amount":1}`)}
 }
 
-func discover(t *testing.T, r *Resolver, st *session.State) []*v2.CapabilitySummary {
+func discover(t *testing.T, r *Resolver, st *session.State) []*v1.CapabilitySummary {
 	t.Helper()
 	tgt, err := r.Targets.Resolve(st.Created.BusinessLine, st.Target)
 	adapterMust(t, err)
@@ -215,10 +216,10 @@ func TestApprovalModesAndRelayIsolation(t *testing.T) {
 		reg.ApprovalMode = tc.mode
 		reg.Spec.AllowedDataLabels = nil
 		k, st, in := testResolver(t, mustCatalog(t, reg))
-		k.AcceptRelay = func(context.Context, string, string) (bool, error) {
+		k.Policy = &policy.Evaluator{External: relayPolicyFunc(func(context.Context, spipolicy.Request, spipolicy.Decision) (spipolicy.Decision, error) {
 			t.Fatal("目录适配器不应请求转发许可")
-			return true, nil
-		}
+			return spipolicy.Decision{Allow: true}, nil
+		})}
 		got, err := k.ResolveEffect(t.Context(), st, in)
 		adapterMust(t, err)
 		if got.AllowWithoutApproval != tc.automatic || got.AllowUntrusted != tc.untrusted || len(got.Capability.AllowedDataLabels) != 0 {
@@ -230,7 +231,7 @@ func TestApprovalModesAndRelayIsolation(t *testing.T) {
 func TestToolGateWithoutSummary(t *testing.T) {
 	k, st, in := testResolver(t, nil)
 	for _, gated := range []bool{false, true} {
-		spec := capability.Spec{Name: "clock_now", Risk: v2.Risk_RISK_LOW, TaintGated: gated}
+		spec := capability.Spec{Name: "clock_now", Risk: v1.Risk_RISK_LOW, TaintGated: gated}
 		k.Catalog.Local = capability.NewRegistry(capability.Func{S: spec})
 		tool := discover(t, k, st)[0]
 		in.CapabilityId, in.CapabilityVersion = tool.CapabilityId, tool.CapabilityVersion
@@ -242,13 +243,10 @@ func TestToolGateWithoutSummary(t *testing.T) {
 	}
 }
 
-func TestAdapterApprovalFieldsAndA2A(t *testing.T) {
+func TestAdapterApprovalFields(t *testing.T) {
 	for _, mode := range []ApprovalMode{ApprovalModeAlways, ApprovalModeTaintGated} {
 		r := registration()
 		r.ApprovalMode = mode
-		if mode == ApprovalModeAlways {
-			r.AdapterID = "a2a"
-		}
 		k, st, in := testResolver(t, mustCatalog(t, r))
 		for _, raw := range []string{"", "null", "[]", "{}", `{"amount":null}`, `{"Amount":1}`, `{"amount":1,"amount":2}`, `{"amount":1,"Amount":2}`, `{"amount":1,"Currency":"USD"}`} {
 			in.ParamsJson = []byte(raw)
@@ -262,9 +260,6 @@ func TestAdapterApprovalFieldsAndA2A(t *testing.T) {
 		if !slices.Equal(pol.RequiredParams, []string{"amount", "currency"}) || pol.AdapterID != r.AdapterID ||
 			pol.Operation != "book" || pol.PolicyVersion != "p1" || pol.ReceiverID != "receiver" || !pol.ReconcileUntil.Equal(k.Clock.Now().Add(time.Hour)) {
 			t.Fatalf("policy %+v", pol)
-		}
-		if r.AdapterID == "a2a" && (pol.LocalDestination || pol.ExitKind != policy.ExitThirdPartyA2A || pol.AllowWithoutApproval || pol.AllowUntrusted) {
-			t.Fatalf("a2a %+v", pol)
 		}
 	}
 }
@@ -307,9 +302,9 @@ func TestAdapterScopeAndDiscovery(t *testing.T) {
 	}
 	check(false)
 	k.CurrentScope = (&service.Service{}).CurrentCapabilityScope
-	st.CreatedEnvelope = &v2.EventEnvelope{CapabilityScope: []*v2.CapabilityVersion{{CapabilityId: "book", CapabilityVersion: "v2"}}}
+	st.CreatedEnvelope = &v1.EventEnvelope{CapabilityScope: []*v1.CapabilityVersion{{CapabilityId: "book", CapabilityVersion: "v2"}}}
 	check(false)
-	st.CreatedEnvelope.CapabilityScope = []*v2.CapabilityVersion{r.version()}
+	st.CreatedEnvelope.CapabilityScope = []*v1.CapabilityVersion{r.version()}
 	check(true)
 }
 
@@ -344,17 +339,16 @@ func TestAdapterMismatchNeverFallsBack(t *testing.T) {
 
 func TestTightenEffectPolicy(t *testing.T) {
 	spec := registration().Spec
-	spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	spec.IdempotencyWindowSeconds = 30
 	base := service.EffectPolicy{AdapterID: "a", ReceiverID: "receiver", Operation: "op", PolicyVersion: "p1", ExitKind: policy.ExitCapabilityAdapter,
-		DestinationBusinessLine: "biz", Capability: spec, AllowedDestinations: []string{"one", "two"}, BudgetCharges: map[string]int64{"calls": 3, "other": 2}, ReconcileUntil: time.Unix(1000, 0)}
-	override := service.EffectPolicy{Capability: proto.CloneOf(spec), AllowedDestinations: []string{"one"}, BudgetCharges: map[string]int64{"calls": 4, "other": 1, "new": 1}}
+		DestinationBusinessLine: "biz", Capability: spec, AllowedDestinations: []string{"one", "two"}, ReconcileUntil: time.Unix(1000, 0)}
+	override := service.EffectPolicy{Capability: proto.CloneOf(spec), AllowedDestinations: []string{"one"}}
 	override.Capability.AllowedDataLabels = []string{policy.UntrustedExternal}
 	override.Capability.IdempotencyWindowSeconds = 10
 	got, err := (&Resolver{}).TightenEffectPolicy(base, override)
 	adapterMust(t, err)
-	if !maps.Equal(got.BudgetCharges, map[string]int64{"calls": 4, "other": 2, "new": 1}) || base.BudgetCharges["calls"] != 3 ||
-		!proto.Equal(got.Capability, override.Capability) || !slices.Equal(got.AllowedDestinations, override.AllowedDestinations) {
+	if !proto.Equal(got.Capability, override.Capability) || !slices.Equal(got.AllowedDestinations, override.AllowedDestinations) {
 		t.Fatalf("got %+v", got)
 	}
 	for name, change := range map[string]func(*service.EffectPolicy){
@@ -367,22 +361,20 @@ func TestTightenEffectPolicy(t *testing.T) {
 		"id":            func(p *service.EffectPolicy) { p.Capability.CapabilityId = "other" },
 		"version":       func(p *service.EffectPolicy) { p.Capability.CapabilityVersion = "other" },
 		"canonicalizer": func(p *service.EffectPolicy) { p.Capability.CanonicalizerVersion = "other" },
-		"idempotency":   func(p *service.EffectPolicy) { p.Capability.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE },
+		"idempotency":   func(p *service.EffectPolicy) { p.Capability.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE },
 		"reconcile": func(p *service.EffectPolicy) {
-			p.Capability.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+			p.Capability.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 		},
-		"cancel":          func(p *service.EffectPolicy) { p.Capability.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST },
-		"prepare":         func(p *service.EffectPolicy) { p.Capability.RequiresPrepare = true },
-		"window":          func(p *service.EffectPolicy) { p.Capability.IdempotencyWindowSeconds = 31 },
-		"labels":          func(p *service.EffectPolicy) { p.Capability.AllowedDataLabels = []string{"extra"} },
-		"destination":     func(p *service.EffectPolicy) { p.AllowedDestinations = []string{"other"} },
-		"unrestricted":    func(p *service.EffectPolicy) { p.AllowedDestinations = nil },
-		"deadline":        func(p *service.EffectPolicy) { p.ReconcileUntil = base.ReconcileUntil.Add(time.Second) },
-		"approval":        func(p *service.EffectPolicy) { p.AllowWithoutApproval = true },
-		"relay":           func(p *service.EffectPolicy) { p.AllowUntrusted = true },
-		"local":           func(p *service.EffectPolicy) { p.LocalDestination = true },
-		"zero charge":     func(p *service.EffectPolicy) { p.BudgetCharges = map[string]int64{"calls": 0} },
-		"negative charge": func(p *service.EffectPolicy) { p.BudgetCharges = map[string]int64{"calls": -1} },
+		"cancel":       func(p *service.EffectPolicy) { p.Capability.CancelMode = v1.CancelMode_CANCEL_MODE_REQUEST },
+		"prepare":      func(p *service.EffectPolicy) { p.Capability.RequiresPrepare = true },
+		"window":       func(p *service.EffectPolicy) { p.Capability.IdempotencyWindowSeconds = 31 },
+		"labels":       func(p *service.EffectPolicy) { p.Capability.AllowedDataLabels = []string{"extra"} },
+		"destination":  func(p *service.EffectPolicy) { p.AllowedDestinations = []string{"other"} },
+		"unrestricted": func(p *service.EffectPolicy) { p.AllowedDestinations = nil },
+		"deadline":     func(p *service.EffectPolicy) { p.ReconcileUntil = base.ReconcileUntil.Add(time.Second) },
+		"approval":     func(p *service.EffectPolicy) { p.AllowWithoutApproval = true },
+		"relay":        func(p *service.EffectPolicy) { p.AllowUntrusted = true },
+		"local":        func(p *service.EffectPolicy) { p.LocalDestination = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad := override
@@ -424,11 +416,13 @@ func TestAdapterCatalogDefensiveValidation(t *testing.T) {
 func TestAdapterRelayPrecedesBuiltInOverride(t *testing.T) {
 	var override service.EffectPolicy
 	k, st, _ := testResolver(t, mustCatalog(t, registration()))
-	k.AcceptRelay = func(context.Context, string, string) (bool, error) { return true, nil }
-	resolve := k.WrapEffectPolicyResolver(func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	k.Policy = &policy.Evaluator{External: relayPolicyFunc(func(context.Context, spipolicy.Request, spipolicy.Decision) (spipolicy.Decision, error) {
+		return spipolicy.Decision{Allow: true}, nil
+	})}
+	resolve := k.WrapEffectPolicyResolver(func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return override, nil
 	}, false)
-	in := &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply", SafetyProjection: &v2.SafetyProjection{Texts: []string{"reply"}}}
+	in := &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply", SafetyProjection: &v1.SafetyProjection{Texts: []string{"reply"}}}
 	base, err := k.ResolveEffect(t.Context(), st, in)
 	adapterMust(t, err)
 	if !slices.Contains(base.Capability.AllowedDataLabels, policy.UntrustedExternal) {
@@ -469,8 +463,8 @@ func TestAdapterShadowingBeforeScopeFilter(t *testing.T) {
 	}
 }
 
-func TestTightenEffectPolicyParamsAndBudgetIsolation(t *testing.T) {
-	base := service.EffectPolicy{RequiredParams: []string{"amount"}, BudgetCharges: map[string]int64{"calls": 2}}
+func TestTightenEffectPolicyParams(t *testing.T) {
+	base := service.EffectPolicy{RequiredParams: []string{"amount"}}
 	for _, names := range [][]string{{" "}, {"amount", "Amount"}, {"currency", "CURRENCY"}} {
 		if _, err := (&Resolver{}).TightenEffectPolicy(base, service.EffectPolicy{RequiredParams: names}); !errors.Is(err, service.ErrInvalid) {
 			t.Errorf("accepted %q: %v", names, err)
@@ -480,10 +474,6 @@ func TestTightenEffectPolicyParamsAndBudgetIsolation(t *testing.T) {
 	adapterMust(t, err)
 	if !slices.Equal(got.RequiredParams, []string{"amount", "currency"}) {
 		t.Fatalf("params %v", got.RequiredParams)
-	}
-	got.BudgetCharges["calls"] = 9
-	if base.BudgetCharges["calls"] != 2 {
-		t.Fatal("budget alias")
 	}
 }
 
@@ -495,18 +485,18 @@ func (childEffects) Get(_ context.Context, key effect.Key) (effect.Effect, error
 
 func TestBuiltinPoliciesAndChildLimits(t *testing.T) {
 	r, st, _ := testResolver(t, nil)
-	for kind, id := range map[v2.EffectKind]string{
-		v2.EffectKind_EFFECT_KIND_OUTPUT:          effect.OutputAdapterID,
-		v2.EffectKind_EFFECT_KIND_INTERACTION:     effect.InteractionAdapterID,
-		v2.EffectKind_EFFECT_KIND_SCHEDULE:        effect.ScheduleAdapterID,
-		v2.EffectKind_EFFECT_KIND_CANCEL:          effect.CancelAdapterID,
-		v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION: effect.ChildExecutionAdapterID,
+	for kind, id := range map[v1.EffectKind]string{
+		v1.EffectKind_EFFECT_KIND_OUTPUT:          effect.OutputAdapterID,
+		v1.EffectKind_EFFECT_KIND_INTERACTION:     effect.InteractionAdapterID,
+		v1.EffectKind_EFFECT_KIND_SCHEDULE:        effect.ScheduleAdapterID,
+		v1.EffectKind_EFFECT_KIND_CANCEL:          effect.CancelAdapterID,
+		v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION: effect.ChildExecutionAdapterID,
 	} {
-		in := &v2.EffectIntent{Kind: kind, Recipient: "user", Resource: "resource"}
-		if kind == v2.EffectKind_EFFECT_KIND_OUTPUT {
-			in.SafetyProjection = &v2.SafetyProjection{Texts: []string{"reply"}}
+		in := &v1.EffectIntent{Kind: kind, Recipient: "user", Resource: "resource"}
+		if kind == v1.EffectKind_EFFECT_KIND_OUTPUT {
+			in.SafetyProjection = &v1.SafetyProjection{Texts: []string{"reply"}}
 		}
-		if kind == v2.EffectKind_EFFECT_KIND_CANCEL {
+		if kind == v1.EffectKind_EFFECT_KIND_CANCEL {
 			in.TargetEffectId = "prior"
 		}
 		got, err := r.ResolveEffect(t.Context(), st, in)
@@ -515,10 +505,10 @@ func TestBuiltinPoliciesAndChildLimits(t *testing.T) {
 			t.Fatalf("%v: %+v", kind, got)
 		}
 	}
-	if _, err := r.ResolveEffect(t.Context(), st, &v2.EffectIntent{Kind: 99}); !errors.Is(err, service.ErrInvalid) {
+	if _, err := r.ResolveEffect(t.Context(), st, &v1.EffectIntent{Kind: 99}); !errors.Is(err, service.ErrInvalid) {
 		t.Fatal(err)
 	}
-	st.Created.Parent = &v2.ParentRef{Ancestors: []*v2.TargetRef{st.Target}}
+	st.Created.Parent = &v1.ParentRef{Ancestors: []*v1.TargetRef{st.Target}}
 	if err := r.CheckChildDelegationLimits(t.Context(), st, ""); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("超过委托深度仍放行 %v", err)
 	}
@@ -526,7 +516,7 @@ func TestBuiltinPoliciesAndChildLimits(t *testing.T) {
 	tracks := map[string]session.EffectTrack{}
 	r.Effects = childEffects{}
 	for _, id := range []string{"a", "b", "c", "d"} {
-		tracks[id] = session.EffectTrack{OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING, CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE}
+		tracks[id] = session.EffectTrack{OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING, CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE}
 	}
 	st.EffectStates = session.NewEffectIndex(tracks)
 	if err := r.CheckChildDelegationLimits(t.Context(), st, ""); !errors.Is(err, service.ErrInvalid) {

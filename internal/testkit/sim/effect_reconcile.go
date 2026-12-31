@@ -9,12 +9,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 )
 
@@ -45,10 +44,8 @@ func (w *World) stepEffects(quiescing bool) error {
 		if !errors.Is(err, session.ErrGone) && !errors.Is(err, effect.ErrDeleted) {
 			return fmt.Errorf("invariant: late evidence for deleted effect %s: %w", key.EffectID, err)
 		}
-		for _, part := range w.stores.Shards() {
-			if err := checkDeletedEffects(ctx, part, key.SessionID, e.budget.EndUser); err != nil {
-				return err
-			}
+		if err := w.checkDeletedEffects(ctx, key.SessionID); err != nil {
+			return err
 		}
 		w.Stats.EffectLateRejectedOnTombstone++
 		w.effectSim.active = nil
@@ -117,9 +114,6 @@ func (w *World) reconcileEffect(ctx context.Context, e *simEffect) error {
 		w.Stats.EffectsReconciled++
 		return w.finishEffect(ctx, e)
 	case effect.Unknown:
-		if err := w.checkEffectBudget(ctx, e, row.Key, usage.BudgetUnknownHeld, 3, 0); err != nil {
-			return err
-		}
 		if (e.scenario == effectUnknown || e.scenario == effectExpired) && e.unknown == nil {
 			return fmt.Errorf("invariant: unknown outcome %s was not published", row.EffectID)
 		}
@@ -152,7 +146,7 @@ func (e *simEffect) Dispatch(_ context.Context, row effect.Effect) (*effect.Evid
 }
 
 func (e *simEffect) Reconcile(_ context.Context, row effect.Effect) (*effect.Evidence, error) {
-	if e.scenario.capability().ReconcileMode != v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID || row.Key != e.success.Key {
+	if e.scenario.capability().ReconcileMode != v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID || row.Key != e.success.Key {
 		return nil, fmt.Errorf("invariant: unsupported poll for %s", row.EffectID)
 	}
 	e.polls++
@@ -170,35 +164,8 @@ func (e *simEffect) Cancel(_ context.Context, row effect.Effect) (*effect.Eviden
 	return nil, nil
 }
 
-func (w *World) checkEffectPlacement(ctx context.Context, key effect.Key) error {
-	matches := 0
-	for _, part := range w.stores.Shards() {
-		hasEffect, err := part.Effects.HasSession(ctx, key.SessionID)
-		if err != nil {
-			return err
-		}
-		hasProposal, err := part.ProposalReceipts.HasSession(ctx, key.SessionID)
-		if err != nil {
-			return err
-		}
-		if hasEffect != hasProposal {
-			return fmt.Errorf("invariant: effect %s and proposal stored on different shards", key.EffectID)
-		}
-		if hasEffect {
-			matches++
-		}
-	}
-	if matches != 1 {
-		return fmt.Errorf("invariant: effect %s is stored on %d shards", key.EffectID, matches)
-	}
-	return nil
-}
-
 func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	key := e.command.Key
-	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetSettled, 0, 3); err != nil {
-		return err
-	}
 	row, err := w.stores.Effects.Get(ctx, key)
 	if err != nil {
 		return err
@@ -216,11 +183,11 @@ func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 		return err
 	}
 	track := st.EffectStates.Get(key.EffectID)
-	projectedCancel := v2.CancelDisposition_CANCEL_DISPOSITION_NONE
+	projectedCancel := v1.CancelDisposition_CANCEL_DISPOSITION_NONE
 	if cancel == effect.CancelRequested {
-		projectedCancel = v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
+		projectedCancel = v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
 	}
-	if track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED || track.CancelDisposition != projectedCancel {
+	if track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED || track.CancelDisposition != projectedCancel {
 		return fmt.Errorf("invariant: projected outcome or cancellation diverged for %s", key.EffectID)
 	}
 	if st.Closed != nil {
@@ -261,19 +228,6 @@ func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	}
 	w.deleted = append(w.deleted, key.SessionID)
 	e.deleteRequested = true
-	return nil
-}
-
-func (w *World) checkEffectBudget(ctx context.Context, e *simEffect, key effect.Key, state usage.ReservationState, reserved, consumed int64) error {
-	b, err := w.stores.Budgets.GetBudget(ctx, e.budget.BusinessLine, e.budget.EndUser, e.budget.RootExecID)
-	if err != nil || b.Reserved["calls"] != reserved || b.Consumed["calls"] != consumed {
-		return fmt.Errorf("invariant: effect %s budget = %+v, %w", key.EffectID, b, err)
-	}
-	r, err := w.stores.Budgets.GetReservation(ctx, usage.BudgetReservationKey{BudgetKey: e.budget, EffectID: key.EffectID, Dimension: "calls"})
-	if err != nil || r.State != state || r.SessionID != key.SessionID || r.SettledAmount != consumed || r.ReservedAmount != 3 {
-		return fmt.Errorf("invariant: effect %s reservation = %+v, %w", key.EffectID, r, err)
-	}
-	fmt.Fprintf(&w.effectSim.fingerprint, "budget:%s|%s|%d|%d;", r.EffectID, r.State, b.Reserved["calls"], b.Consumed["calls"])
 	return nil
 }
 
@@ -320,7 +274,7 @@ func (w *World) fingerprintEffect(ctx context.Context, e *simEffect, row effect.
 	if e.unknown != nil {
 		wantReceipts++
 	}
-	if n := countPayload[*v2.Event_EffectEvidenceRecorded](events); n != wantReceipts {
+	if n := countPayload[*v1.Event_EffectEvidenceRecorded](events); n != wantReceipts {
 		return fmt.Errorf("invariant: effect %s has %d evidence events, want %d", row.EffectID, n, wantReceipts)
 	}
 	for _, event := range events {
@@ -350,7 +304,7 @@ func (w *World) fingerprintEffect(ctx context.Context, e *simEffect, row effect.
 	return w.checkOutbox()
 }
 
-func countPayload[T any](events []*v2.Event) int {
+func countPayload[T any](events []*v1.Event) int {
 	n := 0
 	for _, e := range events {
 		if _, ok := e.GetPayload().(T); ok {

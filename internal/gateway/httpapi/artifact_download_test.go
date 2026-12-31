@@ -24,7 +24,7 @@ func TestDownloadBoundToInvocationSession(t *testing.T) {
 		{"ambiguous", []string{e.sid, "other"}, http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.srv.URL+"/v2/artifacts/"+e.art, nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, e.srv.URL+"/v1/artifacts/"+e.art, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

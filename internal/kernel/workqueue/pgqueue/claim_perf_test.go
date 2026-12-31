@@ -251,42 +251,6 @@ func TestClaimSkipsLongLockedPrefix(t *testing.T) {
 	}
 }
 
-func TestPeekAndClaimSkipDrainingAndFenced(t *testing.T) {
-	ctx := t.Context()
-	pool, _ := pgtest.Fresh(t)
-	clk := clock.NewFake(time.Unix(100, 0))
-	for _, table := range []string{Sessions, Sandboxes, Janitor} {
-		q := New(pool, clk, table)
-		prefix := ""
-		if table == Sandboxes {
-			prefix = "sbx_"
-		}
-		for _, sid := range []string{"ses_v1_001_000_draining", "ses_v1_002_000_fenced", "ses_v1_000_000_available"} {
-			if err := q.Enqueue(ctx, prefix+sid, workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if _, err := pool.Exec(ctx, `UPDATE slot_fences SET state = CASE WHEN slot=1 THEN 'draining' ELSE 'fenced' END WHERE slot IN (1,2)`); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{Sessions, Sandboxes, Janitor} {
-		q := New(pool, clk, table)
-		want := "ses_v1_000_000_available"
-		if table == Sandboxes {
-			want = "sbx_" + want
-		}
-		l, err := q.Peek(ctx, workqueue.Pool{})
-		if err != nil || l.SessionID != want {
-			t.Errorf("%s peek = %+v, %v", table, l, err)
-		}
-		l, err = q.Claim(ctx, "w", time.Minute, workqueue.Pool{})
-		if err != nil || l.SessionID != want {
-			t.Errorf("%s claim = %+v, %v", table, l, err)
-		}
-	}
-}
-
 func BenchmarkClaimWithLargeInflight(b *testing.B) {
 	if os.Getenv("YANSHI_TEST_PG") == "" {
 		b.Skip("YANSHI_TEST_PG not set")

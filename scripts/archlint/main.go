@@ -270,11 +270,8 @@ func forbiddenImport(source, target string, isTest bool) string {
 	}
 	if source == "server" && !isTest && inTree(target,
 		"internal/kernel/artifact/fsblob",
-		"internal/kernel/artifact/s3blob",
-		"internal/extensions/sandbox",
-		"internal/extensions/console",
 	) {
-		return "装配层 server 主包不得直接依赖具体基础设施或 UI 扩展实现（应隔离在 server/builtins 并经 Registry 注册）"
+		return "装配层 server 主包不得直接依赖具体基础设施实现（应隔离在 server/builtins 并经 Registry 注册）"
 	}
 	if source == wiring && !isTest && (inTree(target, "internal/platform/pg") ||
 		(inTree(target, "internal/kernel") && strings.HasPrefix(filepath.Base(target), "pg"))) {
@@ -313,16 +310,12 @@ func forbiddenImport(source, target string, isTest bool) string {
 		if inTree(source, authority) && inTree(target, wiring) {
 			return "效果策略（authority）不得依赖装配层"
 		}
-		if srcLayer == "extensions" && inTree(source, "internal/extensions/sandbox") &&
+		if srcLayer == "extensions" && !inTree(source, "internal/extensions/cli") &&
 			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/workqueue") {
-			return "沙箱扩展驱动仅允许依赖内核沙箱契约，不得依赖装配或调度设施"
-		}
-		if srcLayer == "extensions" && !inTree(source, "internal/extensions/cli", "internal/extensions/console", "internal/extensions/sandbox") &&
-			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/sandbox", "internal/kernel/workqueue") {
 			return "扩展适配器不得依赖内核装配或执行设施"
 		}
 		if srcLayer == "gateway" && (source != "internal/gateway" || target != wiring) &&
-			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/sandbox", "internal/kernel/effect/pgeffect") {
+			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/effect/pgeffect") {
 			return "网关不得依赖内核装配、执行或效果存储实现"
 		}
 	}

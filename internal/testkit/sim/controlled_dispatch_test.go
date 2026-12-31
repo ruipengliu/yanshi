@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -47,17 +47,16 @@ func simulateControlled(t *testing.T, scenario string) string {
 	must(err)
 	execID, err := ids.WithSession("exec", "transfer", sid)
 	must(err)
-	must(w.stores.Budgets.InitBudget(ctx, simEffectBusinessLine, user, execID, sid, map[string]int64{"calls": 3}, w.clock.Now()))
 	st, err := s.Load(ctx, sid)
 	must(err)
-	must(s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: execID, ExecEpoch: 1, BizVersion: "v1"}}}))
+	must(s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: execID, ExecEpoch: 1, BizVersion: "v1"}}}))
 	params := []byte(`{"recipient":"alice","amount":"5"}`)
 	digest, err := jcs.ParamsSHA256(params)
 	must(err)
-	result, err := s.SubmitProposal(ctx, sid, &v2.Proposal{ProposalId: "transfer", ExecId: execID, ExecEpoch: 1, ConsumedSeq: st.Seq,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
-		Intents: []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "transfer", CapabilityVersion: "v1",
-			Recipient: "alice", Resource: "account", ParamsJson: params, SafetyProjection: &v2.SafetyProjection{Recipient: "alice", PayloadSha256: digest}}},
+	result, err := s.SubmitProposal(ctx, sid, &v1.Proposal{ProposalId: "transfer", ExecId: execID, ExecEpoch: 1, ConsumedSeq: st.Seq,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Intents: []*v1.EffectIntent{{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "transfer", CapabilityVersion: "v1",
+			Recipient: "alice", Resource: "account", ParamsJson: params, SafetyProjection: &v1.SafetyProjection{Recipient: "alice", PayloadSha256: digest}}},
 	}, nil)
 	must(err)
 	key := effect.Key{SessionID: sid, EffectID: result.GetEffectIdsByIntent()["send"]}
@@ -71,7 +70,7 @@ func simulateControlled(t *testing.T, scenario string) string {
 			return nil, nil
 		},
 	}, service.ApprovalProofFromEffect(row)))
-	build := func() *v2.ControlledDispatch {
+	build := func() *v1.ControlledDispatch {
 		d, err := s.BuildControlledDispatch(ctx, key, service.ControlledDispatchOptions{})
 		must(err)
 		return d
@@ -83,7 +82,7 @@ func simulateControlled(t *testing.T, scenario string) string {
 	if !proto.Equal(d, build()) {
 		t.Fatal("恢复后信封发生变化")
 	}
-	req := &v2.ExecutionCheckRequest{RequestId: "sim", SessionId: sid, EffectId: key.EffectID, DispatchEpoch: d.Request.DispatchEpoch,
+	req := &v1.ExecutionCheckRequest{RequestId: "sim", SessionId: sid, EffectId: key.EffectID, DispatchEpoch: d.Request.DispatchEpoch,
 		DeliveryNo: d.Request.DeliveryNo, ExecutionProof: d.Authorization.ExecutionProof}
 	check := func(svc *service.Service, want string) {
 		t.Helper()

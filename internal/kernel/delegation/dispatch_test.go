@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
@@ -20,7 +20,7 @@ import (
 
 type targetSelector struct{ target.Registry }
 
-func (t targetSelector) SelectTarget(bl, id, version string) (*v2.TargetRef, error) {
+func (t targetSelector) SelectTarget(bl, id, version string) (*v1.TargetRef, error) {
 	if version == "" {
 		v, err := t.DefaultVersion(bl, id)
 		if err != nil {
@@ -32,7 +32,7 @@ func (t targetSelector) SelectTarget(bl, id, version string) (*v2.TargetRef, err
 	if err != nil {
 		return nil, err
 	}
-	return &v2.TargetRef{TargetId: entry.ID, Version: entry.Version}, nil
+	return &v1.TargetRef{TargetId: entry.ID, Version: entry.Version}, nil
 }
 
 func (t targetSelector) AllowsTarget(bl, id string) bool {
@@ -42,12 +42,11 @@ func (t targetSelector) AllowsTarget(bl, id string) bool {
 func singleTarget(t *testing.T, id string) service.TargetSelector {
 	t.Helper()
 	reg, err := target.NewRegistry(&target.Target{
-		BusinessLine:  "bl",
-		ID:            id,
-		Version:       "1",
-		Default:       true,
-		Decider:       target.DeciderEndpoint{URL: "http://127.0.0.1:1"},
-		AllowedModels: []string{"echo/any"},
+		BusinessLine: "bl",
+		ID:           id,
+		Version:      "1",
+		Default:      true,
+		Decider:      target.DeciderEndpoint{URL: "http://127.0.0.1:1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +77,7 @@ func TestDispatchUsesParentEndUserAndRetriesSameChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := &delegation.Delegator{Service: svc}
-		inv := &v2.Invoke{SessionId: parent, ExecId: "exec", CallId: "external", Capability: "a", ArgumentsJson: `{"task":"work"}`}
+		inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec", CallId: "external", Capability: "a", ParamsJson: []byte(`{"task":"work"}`)}
 		for range 2 {
 			if err := d.Dispatch(ctx, delegation.NodeID(child), inv); err != nil {
 				t.Fatal(err)
@@ -139,8 +138,8 @@ func TestDispatchRejectsForeignArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &delegation.Delegator{Service: svc, Artifacts: arts}
-	inv := &v2.Invoke{SessionId: parent, ExecId: "exec", CallId: "call", Capability: "a",
-		ArgumentsJson: `{"task":"work","artifacts":["artifact://` + foreign.ID + `"]}`}
+	inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec", CallId: "call", Capability: "a",
+		ParamsJson: []byte(`{"task":"work","artifacts":["artifact://` + foreign.ID + `"]}`)}
 	if err := d.Dispatch(ctx, delegation.NodeID(child), inv); err != nil {
 		t.Fatal(err)
 	}

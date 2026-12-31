@@ -14,7 +14,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
@@ -43,7 +43,7 @@ func TestNegotiationContract(t *testing.T) {
 		p.Mandatory = tc.Mandatory
 		for name, h := range map[string]http.Handler{
 			"kernel":       p.HTTPHandler(),
-			"sdk":          kernel.DeciderHandler{GuaranteeTier: tier, SupportedMandatoryKinds: tc.Mandatory, Mandatory: func(*v2.MandatoryConstraint) bool { return true }}.Handler(),
+			"sdk":          kernel.DeciderHandler{GuaranteeTier: tier, SupportedMandatoryKinds: tc.Mandatory, Mandatory: func(*v1.MandatoryConstraint) bool { return true }}.Handler(),
 			"orchestrator": orchestrator.NegotiateHandler(tier, tc.Mandatory...),
 		} {
 			t.Run(name+"/"+tc.Name, func(t *testing.T) {
@@ -59,15 +59,15 @@ func TestNegotiationContract(t *testing.T) {
 				if w.Code != 200 && w.Code != 422 {
 					return
 				}
-				var out v2.NegotiateResponse
+				var out v1.NegotiateResponse
 				if err := protojson.Unmarshal(w.Body.Bytes(), &out); err != nil {
 					t.Fatal(err)
 				}
-				if out.GetProtocolMajor() != 2 || out.GetProtocolMinor() != 0 || out.GetGuaranteeTier() != tier || out.GetRejectionCode() != tc.Code {
+				if out.GetProtocolMajor() != 1 || out.GetProtocolMinor() != 0 || out.GetGuaranteeTier() != tier || out.GetRejectionCode() != tc.Code {
 					t.Fatalf("unexpected response %v", &out)
 				}
 				if w.Code == 200 {
-					var req v2.NegotiateRequest
+					var req v1.NegotiateRequest
 					if err := protojson.Unmarshal(body, &req); err != nil {
 						t.Fatal(err)
 					}
@@ -95,7 +95,7 @@ func TestDecideContract(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
-			testDecision(t, tc.Request, tc.Status, tc.Status == 200, func(req *v2.DecideRequest) (*v2.Proposal, error) {
+			testDecision(t, tc.Request, tc.Status, tc.Status == 200, func(req *v1.DecideRequest) (*v1.Proposal, error) {
 				return validProposal(req), nil
 			})
 		})
@@ -104,31 +104,31 @@ func TestDecideContract(t *testing.T) {
 
 func TestDecisionBoundBeforeCallback(t *testing.T) {
 	body := []byte(`{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v"}`)
-	testDecision(t, body, 500, true, func(req *v2.DecideRequest) (*v2.Proposal, error) {
+	testDecision(t, body, 500, true, func(req *v1.DecideRequest) (*v1.Proposal, error) {
 		req.ExecId = "other"
 		return validProposal(req), nil
 	})
-	testDecision(t, body, 500, true, func(req *v2.DecideRequest) (*v2.Proposal, error) {
+	testDecision(t, body, 500, true, func(req *v1.DecideRequest) (*v1.Proposal, error) {
 		return nil, errors.New("sensitive_decider_error")
 	})
 }
 
-func validProposal(req *v2.DecideRequest) *v2.Proposal {
-	return &v2.Proposal{ProposalId: "id", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+func validProposal(req *v1.DecideRequest) *v1.Proposal {
+	return &v1.Proposal{ProposalId: "id", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 		ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}
 }
 
-func testDecision(t *testing.T, body []byte, status int, called bool, fn func(*v2.DecideRequest) (*v2.Proposal, error)) {
+func testDecision(t *testing.T, body []byte, status int, called bool, fn func(*v1.DecideRequest) (*v1.Proposal, error)) {
 	t.Helper()
 	calls := 0
-	decide := func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	decide := func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 		calls++
 		return fn(req)
 	}
 	for name, h := range map[string]http.Handler{
-		"sdk": kernel.DeciderHandler{Decide: func(ctx context.Context, req *v2.DecideRequest, _ kernel.DraftWriter) (*v2.Proposal, error) {
+		"sdk": kernel.DeciderHandler{Decide: func(ctx context.Context, req *v1.DecideRequest, _ kernel.DraftWriter) (*v1.Proposal, error) {
 			return decide(ctx, req)
 		}}.Handler(),
 		"orchestrator": orchestrator.HTTPHandler(orchestrator.DecideFunc(decide), nil),
@@ -147,12 +147,12 @@ func testDecision(t *testing.T, body []byte, status int, called bool, fn func(*v
 func TestRejectAmbiguousOrOversizeSnapshot(t *testing.T) {
 	body := []byte(`{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v"}`)
 	for _, ref := range []string{"", "ref"} {
-		testDecision(t, body, 500, true, func(req *v2.DecideRequest) (*v2.Proposal, error) {
+		testDecision(t, body, 500, true, func(req *v1.DecideRequest) (*v1.Proposal, error) {
 			p := validProposal(req)
 			p.NewExactSnapshotArtifactRef = ref
 			p.NewExactSnapshot = []byte("data")
 			if ref == "" {
-				p.NewExactSnapshot = make([]byte, v2.MaxExactSnapshotBytes+1)
+				p.NewExactSnapshot = make([]byte, v1.MaxExactSnapshotBytes+1)
 			}
 			return p, nil
 		})
@@ -171,12 +171,12 @@ func TestNegotiationScopedToEndpoint(t *testing.T) {
 		}
 		profile.HTTPHandler().ServeHTTP(w, r)
 	})
-	mux.Handle("/", orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	mux.Handle("/", orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 		decisions++
 		return validProposal(req), nil
 	}), nil))
 	c := decider.Client{URL: "http://shared.test", HTTP: &http.Client{Transport: handlerTransport{mux}}, Profile: profile, Headers: map[string]string{"X-Target": "allowed"}}
-	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "1", ExecEpoch: 1}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "1", ExecEpoch: 1}
 	for _, path := range []string{"/decide", "/decide", "/other"} {
 		c.DecidePath = path
 		if _, err := c.HandleDecide(t.Context(), req); err != nil {
@@ -208,8 +208,8 @@ func TestDeciderDoesNotPromiseUnhandledConstraints(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("missing validator: %d", w.Code)
 	}
-	d.Mandatory = func(*v2.MandatoryConstraint) bool { return true }
-	d.Decide = func(_ context.Context, req *v2.DecideRequest, _ kernel.DraftWriter) (*v2.Proposal, error) {
+	d.Mandatory = func(*v1.MandatoryConstraint) bool { return true }
+	d.Decide = func(_ context.Context, req *v1.DecideRequest, _ kernel.DraftWriter) (*v1.Proposal, error) {
 		return validProposal(req), nil
 	}
 	w = httptest.NewRecorder()
@@ -235,7 +235,7 @@ func TestDraftResponseContract(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			var sendErr error
-			h := kernel.DeciderHandler{Decide: func(_ context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
+			h := kernel.DeciderHandler{Decide: func(_ context.Context, req *v1.DecideRequest, draft kernel.DraftWriter) (*v1.Proposal, error) {
 				if err := draft.SendDelta("ok", ""); err != nil {
 					return nil, err
 				}
@@ -243,9 +243,9 @@ func TestDraftResponseContract(t *testing.T) {
 					// 即使业务回调忽略错误，超限流也不能出现成功终帧。
 					sendErr = draft.SendDelta(strings.Repeat("x", tc.Size), "")
 				}
-				return &v2.Proposal{ProposalId: "p", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
-					Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}, nil
+				return &v1.Proposal{ProposalId: "p", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+					Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+					Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}, nil
 			}}.Handler()
 			req := httptest.NewRequest("POST", "/decide", strings.NewReader(`{"sessionId":"s","execId":"e","execEpoch":1,"bizVersion":"1"}`))
 			req.Header.Set("Accept", tc.Accept)

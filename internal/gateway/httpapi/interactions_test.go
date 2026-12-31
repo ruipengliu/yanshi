@@ -10,12 +10,11 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -23,7 +22,17 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
+
+type toggleInputPolicy struct{ allow bool }
+
+func (p *toggleInputPolicy) Evaluate(_ context.Context, req spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+	if req.Stage == spipolicy.StageInput && !p.allow {
+		return spipolicy.Decision{Allow: false, Reason: "blocked"}, nil
+	}
+	return base, nil
+}
 
 func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -40,15 +49,16 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pol := &toggleInputPolicy{allow: true}
 	krn := wiring.New(wiring.Memory(clk), wiring.Options{
 		Clock:   clk,
 		IDs:     ids.Sequential,
 		Targets: targets,
 		Blobs:   artifact.NewMemBlobs(),
 		Security: wiring.SecurityOptions{
-			Moderator: moderation.Mock{},
+			ExternalPolicy: pol,
 		},
-		ResolveEffect: func(_ context.Context, st *session.State, _ *v2.EffectIntent) (service.EffectPolicy, error) {
+		ResolveEffect: func(_ context.Context, st *session.State, _ *v1.EffectIntent) (service.EffectPolicy, error) {
 			return service.EffectPolicy{
 				ExitKind:                policy.ExitInteractionCard,
 				LocalDestination:        true,
@@ -57,7 +67,7 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 				AllowWithoutApproval:    true,
 				AllowUntrusted:          true,
 				ReconcileUntil:          clk.Now().Add(time.Hour),
-				Capability: &v2.AdapterCapabilitySpec{
+				Capability: &v1.AdapterCapabilitySpec{
 					CapabilityId: "interaction", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
 				},
 			}, nil
@@ -106,7 +116,7 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := krn.Service.Submit(t.Context(), sid1, []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "hi"}}}})
+	res, err := krn.Service.Submit(t.Context(), sid1, []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "hi"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,21 +124,21 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := krn.Store.Commit(t.Context(), st1, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: res.ExecID, BizVersion: "1", ExecEpoch: 1, StartSeq: st1.Seq},
+	if err := krn.Store.Commit(t.Context(), st1, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: res.ExecID, BizVersion: "1", ExecEpoch: 1, StartSeq: st1.Seq},
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	interParams, _ := json.Marshal(map[string]any{"kind": "confirm", "version": 1, "responder_scope": []string{"u1"}})
 	st1b, _ := krn.Service.Load(t.Context(), sid1)
-	prop, err := krn.Service.SubmitProposal(t.Context(), sid1, &v2.Proposal{
+	prop, err := krn.Service.SubmitProposal(t.Context(), sid1, &v1.Proposal{
 		ProposalId: "p-int-http", ExecId: res.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st1b.Seq,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
-		Intents: []*v2.EffectIntent{{
-			IntentId: "int-1", Kind: v2.EffectKind_EFFECT_KIND_INTERACTION,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
+		Intents: []*v1.EffectIntent{{
+			IntentId: "int-1", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
 			Recipient: "u1", Resource: "interaction://u1/1", ParamsJson: interParams,
-			SafetyProjection: &v2.SafetyProjection{Recipient: "u1", PayloadSha256: mustJCSHash(t, interParams)},
+			SafetyProjection: &v1.SafetyProjection{Recipient: "u1", PayloadSha256: mustJCSHash(t, interParams)},
 		}},
 	}, nil)
 	if err != nil {
@@ -139,20 +149,22 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	respPath := "/v2/sessions/" + sid1 + "/interactions/" + intID + "/responses"
+	respPath := "/v1/sessions/" + sid1 + "/interactions/" + intID + "/responses"
+	pol.allow = false
 	code, _ := postJSON(respPath, userTok, map[string]any{
-		"version": 1, "response_id": "resp-mod", "response": map[string]any{"text": "[moderation-test]"},
+		"version": 1, "response_id": "resp-denied", "response": map[string]any{"text": "denied"},
 	})
-	if code != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 on moderated inline interaction response, got %d", code)
+	if code != http.StatusForbidden {
+		t.Fatalf("expected 403 on policy-denied inline interaction response, got %d", code)
 	}
-	artsAfterMod, err := krn.Artifacts.List(t.Context(), sid1)
+	artsAfterDenied, err := krn.Artifacts.List(t.Context(), sid1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(artsAfterMod) != 0 {
-		t.Fatalf("moderated response leaked artifact: %+v", artsAfterMod)
+	if len(artsAfterDenied) != 0 {
+		t.Fatalf("policy-denied response leaked artifact: %+v", artsAfterDenied)
 	}
+	pol.allow = true
 	code, body := postJSON(respPath, userTok, map[string]any{
 		"version": 1, "response_id": "resp-1", "response": map[string]any{"approved": true, "note": "confirm"},
 	})
@@ -185,7 +197,7 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("expected 409 on conflicting payload, got %d", code)
 	}
-	reqUser, _ := http.NewRequest(http.MethodGet, srv.URL+"/v2/sessions?order=session_id&limit=1", nil)
+	reqUser, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/sessions?order=session_id&limit=1", nil)
 	reqUser.Header.Set("Authorization", "Bearer "+userTok)
 	resUser, err := srv.Client().Do(reqUser)
 	if err != nil {
@@ -207,7 +219,7 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 	if listUser.NextCursor == "" || (listUser.Sessions[0].SessionID != sid1 && listUser.Sessions[0].SessionID != sid2) {
 		t.Fatalf("unexpected visible stable list page: %+v", listUser)
 	}
-	reqSvc, _ := http.NewRequest(http.MethodGet, srv.URL+"/v2/sessions?end_user=u1&order=session_id&limit=10", nil)
+	reqSvc, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/sessions?end_user=u1&order=session_id&limit=10", nil)
 	reqSvc.Header.Set("Authorization", "Bearer "+svcTok)
 	resSvc, err := srv.Client().Do(reqSvc)
 	if err != nil {

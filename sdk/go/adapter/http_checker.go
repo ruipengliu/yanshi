@@ -13,7 +13,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // HTTPExecutionChecker consumes deliveries through a configured gateway.
@@ -34,7 +34,7 @@ func NewHTTPExecutionChecker(endpointURL, bearerToken string, client *http.Clien
 		return nil, errors.New("adapter: invalid execution check URL")
 	}
 	if u.EscapedPath() == "" || u.EscapedPath() == "/" {
-		u.Path = "/v2/internal/effects/check-execution"
+		u.Path = "/v1/internal/effects/check-execution"
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Second}
@@ -45,7 +45,7 @@ func NewHTTPExecutionChecker(endpointURL, bearerToken string, client *http.Clien
 }
 
 // CheckExecution sends a protobuf request and strictly decodes the gateway decision.
-func (c *HTTPExecutionChecker) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+func (c *HTTPExecutionChecker) CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
 	body, err := proto.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -74,5 +74,5 @@ func (c *HTTPExecutionChecker) CheckExecution(ctx context.Context, req *v2.Execu
 	if len(data) > 1<<20 {
 		return nil, errors.New("adapter: execution check response too large")
 	}
-	return v2.DecodeExecutionCheckResponseProto(data)
+	return v1.DecodeExecutionCheckResponseProto(data)
 }

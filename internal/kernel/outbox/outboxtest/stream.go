@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -41,14 +41,14 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 	appendRows := func(t *testing.T, s Stores, bl, sid string, kinds ...outbox.Kind) []outbox.Envelope {
 		t.Helper()
 		var env []outbox.Envelope
-		var events []*v2.Event
+		var events []*v1.Event
 		for i, kind := range kinds {
 			seq := uint64(i + 1)
 			env = append(env, outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, kind), BusinessLine: bl,
 				SessionID: sid, Seq: seq, Kind: kind})
-			events = append(events, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			events = append(events, &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: "r", ExecEpoch: 1, ProposalId: "p", StateRev: 1,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 			}}})
 		}
 		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, env, events...); err != nil {
@@ -127,14 +127,13 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		for _, bad := range []outbox.Request{
 			{BusinessLine: "bl", After: "bad"}, {BusinessLine: "bl", After: page.Next + "x"},
 			{BusinessLine: "bl", Limit: 1001}, {BusinessLine: "bl", Kinds: []outbox.Kind{"bad"}},
-			{BusinessLine: "bl", Shard: 1}, {BusinessLine: "bl", After: strings.Repeat("x", 5000)},
+			{BusinessLine: "bl", After: strings.Repeat("x", 5000)},
 		} {
 			if _, err := s.Outbox.Read(ctx, bad); err == nil {
 				t.Fatal("invalid request accepted")
 			}
 		}
-		rotate := s.Outbox.(interface{ RotateEpoch(context.Context) error })
-		if err := rotate.RotateEpoch(ctx); err != nil {
+		if err := s.Outbox.RotateEpoch(ctx); err != nil {
 			t.Fatal(err)
 		}
 		req.After = page.Next
@@ -150,21 +149,21 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		req := outbox.Request{BusinessLine: "bl"}
 		old := read(t, s, req)
 		now := time.Unix(1000, 0)
-		if err := s.Outbox.Maintain(ctx, clock.NewFake(now), 1); err != nil {
+		if err := s.Outbox.Maintain(ctx, clock.NewFake(now).Now, 1); err != nil {
 			t.Fatal(err)
 		}
 		appendRows(t, s, "bl", "ses_v1_000_000_a", outbox.ExecutionCompleted, outbox.ApprovalRequested)
 		appendRows(t, s, "bl", "ses_v1_000_000_b", outbox.ExecutionCompleted)
 		Published(t, s.Outbox, req, 3)
 		// 旧检查点不覆盖随后才可发布的行；经过四天也不能按写入时间删。
-		if err := s.Outbox.Maintain(ctx, clock.NewFake(now.Add(96*time.Hour)), 1); err != nil {
+		if err := s.Outbox.Maintain(ctx, clock.NewFake(now.Add(96*time.Hour)).Now, 1); err != nil {
 			t.Fatal(err)
 		}
 		if page := read(t, s, req); len(page.Events) != 3 {
 			t.Fatal("premature retention")
 		}
 		at := now.Add(168 * time.Hour)
-		if err := s.Outbox.Maintain(ctx, clock.NewFake(at), 1); err != nil {
+		if err := s.Outbox.Maintain(ctx, clock.NewFake(at).Now, 1); err != nil {
 			t.Fatal(err)
 		}
 		req.After = old.Next
@@ -172,7 +171,7 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 			t.Fatalf("partial cleanup cursor=%v", err)
 		}
 		for range 4 {
-			if err := s.Outbox.Maintain(ctx, clock.NewFake(at), 1); err != nil {
+			if err := s.Outbox.Maintain(ctx, clock.NewFake(at).Now, 1); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -201,7 +200,7 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		read(t, s, req)
 		now := time.Unix(1000, 0)
 		for _, at := range []time.Time{now, now.Add(outbox.Retention)} {
-			if err := s.Outbox.Maintain(ctx, clock.NewFake(at), 100); err != nil {
+			if err := s.Outbox.Maintain(ctx, clock.NewFake(at).Now, 100); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -224,16 +223,16 @@ func RunDeletionRetention(t *testing.T, fresh func(*testing.T) Stores) {
 	if err := s.Outbox.DeleteSession(ctx, "ses_v1_000_000_s"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Outbox.Maintain(ctx, clock.NewFake(now), 1); err != nil {
+	if err := s.Outbox.Maintain(ctx, clock.NewFake(now).Now, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Outbox.Maintain(ctx, clock.NewFake(now.Add(outbox.Retention-time.Second)), 1); err != nil {
+	if err := s.Outbox.Maintain(ctx, clock.NewFake(now.Add(outbox.Retention-time.Second)).Now, 1); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := s.Outbox.List(ctx, "bl"); err != nil || len(rows) != 1 {
 		t.Fatal("deletion envelope pruned early")
 	}
-	if err := s.Outbox.Maintain(ctx, clock.NewFake(now.Add(outbox.Retention)), 1); err != nil {
+	if err := s.Outbox.Maintain(ctx, clock.NewFake(now.Add(outbox.Retention)).Now, 1); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := s.Outbox.List(ctx, "bl"); err != nil || len(rows) != 0 {

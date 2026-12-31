@@ -8,10 +8,8 @@ import (
 	"slices"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -35,36 +33,11 @@ type Hub struct {
 	// 而不是等到调用的截止时间。
 	Queue workqueue.Queue
 	Auth  Authenticator
-	Waker Waker
 	// Deletions 非 nil 时，派发后复查删除记录，撤回属于已删除 Session 的调用。
 	Deletions lifecycle.Deletions
-	// Push 非 nil 时，Hello 中带推送令牌的连接登记为推送设备。
-	Push   notify.Registry
-	Clock  clock.Clock
-	Logger *slog.Logger
-	Tracer *tracing.Tracer
-}
-
-// registerPush 登记连接的推送令牌（如有）。
-func (h *Hub) registerPush(ctx context.Context, hello *v2.Hello, id Identity, label string) error {
-	if h.Push == nil || hello.GetPushToken() == "" {
-		return nil
-	}
-	now := time.Now()
-	if h.Clock != nil {
-		now = h.Clock.Now()
-	}
-	// 登记结果未知时也复查，避免回包丢失后留下迟到的令牌。
-	registerErr := h.Push.Register(ctx, &notify.Device{BusinessLine: id.BusinessLine, EndUser: id.EndUser, DeviceID: hello.GetNodeId(),
-		Label: label, Kind: hello.GetKind(), Platform: hello.GetPushPlatform(), Token: hello.GetPushToken()}, now)
-	withdraw := func(ctx context.Context, _ *lifecycle.EndUserTombstone) error {
-		return h.Push.Unregister(ctx, id.BusinessLine, id.EndUser, hello.GetNodeId())
-	}
-	gone, err := lifecycle.RecheckEndUser(ctx, h.Deletions, id.BusinessLine, id.EndUser, withdraw)
-	if gone {
-		return errors.Join(ErrNotFound, err)
-	}
-	return errors.Join(registerErr, err)
+	Clock     clock.Clock
+	Logger    *slog.Logger
+	Tracer    *tracing.Tracer
 }
 
 // Withdrawn 报告刚写入的、属于 sessionID 的数据是否应撤回：Session 已有删除记录。
@@ -79,18 +52,18 @@ func Withdrawn(ctx context.Context, d lifecycle.Deletions, sessionID string) (bo
 // ResultWriter 写入设备返回的路由调用结果，并在同一事务中唤醒 Session。结果作废（调用已不在等待）时返回
 // session.ErrInvalid，Session 已删除时返回 session.ErrGone。
 type ResultWriter interface {
-	NodeResult(ctx context.Context, sessionID, execID, callID string, content []*v2.ContentBlock, isErr bool) error
+	NodeResult(ctx context.Context, sessionID, execID, callID string, content []*v1.ContentBlock, isErr bool) error
 }
 
 // LateResultWriter 处理设备补传的结果，负责核对结果归属并处理重复回执。
 // 返回 nil、session.ErrGone 或 session.ErrInvalid 时网关可确认；其他错误会保留设备的重传机会。
 type LateResultWriter interface {
-	LateNodeResult(ctx context.Context, endUser, nodeID string, res *v2.InvokeResult) error
+	LateNodeResult(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error
 }
 
 // Conn 是一条已认证的 Node 连接。
 type Conn struct {
-	DispatchSelection *v2.DispatchSelection
+	DispatchSelection *v1.DispatchSelection
 	NodeID            string
 	Label             string
 	BusinessLine      string
@@ -111,7 +84,7 @@ func (h *Hub) log() *slog.Logger {
 
 // Connect 认证并注册 Node。Hello.client_only 时只认证、不登记为 Node，返回的 Conn
 // 不能用于 Disconnect。
-func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
+func (h *Hub) Connect(ctx context.Context, hello *v1.Hello) (*Conn, error) {
 	if hello.GetNodeId() == "" {
 		return nil, errors.New("hello: node_id is required")
 	}
@@ -126,10 +99,12 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 		if err != nil {
 			return nil, fmt.Errorf("authenticate: %w", err)
 		}
-		label := SanitizeLabel(hello.GetLabel())
-		if err := h.registerPush(ctx, hello, id, label); err != nil {
+		if gone, err := lifecycle.EndUserDeleted(ctx, h.Deletions, id.BusinessLine, id.EndUser); err != nil {
 			return nil, err
+		} else if gone {
+			return nil, ErrNotFound
 		}
+		label := SanitizeLabel(hello.GetLabel())
 		return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine,
 			EndUser: id.EndUser, Expires: id.Expires, ClientOnly: true}, nil
 	}
@@ -141,13 +116,13 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 		if cs.GetName() == "" {
 			return nil, fmt.Errorf("hello: capabilities[%d].name is required", i)
 		}
-		if risk := cs.GetRisk(); risk != v2.Risk_RISK_LOW && risk != v2.Risk_RISK_HIGH {
+		if risk := cs.GetRisk(); risk != v1.Risk_RISK_LOW && risk != v1.Risk_RISK_HIGH {
 			return nil, fmt.Errorf("hello: capabilities[%d].risk must be RISK_LOW or RISK_HIGH, got %d", i, risk)
 		}
 	}
-	var selection *v2.DispatchSelection
+	var selection *v1.DispatchSelection
 	if f := hello.GetDispatchFeatures(); slices.Contains(f.GetSupportedVersions(), 1) && f.ApprovalProof && f.ExecutionProof && f.OnlineExecutionCheck {
-		selection = &v2.DispatchSelection{Version: 1, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
+		selection = &v1.DispatchSelection{Version: 1, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
 		if h.KeysetInfo != nil {
 			selection.KeysetSha256, selection.KeysetGeneration = h.KeysetInfo()
 			if selection.KeysetSha256 == "" {
@@ -171,9 +146,6 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 	}
 	if registerErr != nil || err != nil {
 		return nil, errors.Join(registerErr, err)
-	}
-	if err := h.registerPush(ctx, hello, id, label); err != nil {
-		return nil, err
 	}
 	h.log().Info("node connected", "capabilities", len(hello.GetCapabilities()))
 	return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine, EndUser: id.EndUser,
@@ -233,7 +205,7 @@ func awaits(st *session.State) bool {
 }
 
 // Dispatch 把一次路由调用放入目标 Node 的 Inbox；Node 离线时尝试唤醒。
-func (h *Hub) Dispatch(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error {
+func (h *Hub) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error {
 	if err := h.Inbox.Put(ctx, endUser, nodeID, inv); err != nil {
 		return err
 	}
@@ -241,11 +213,11 @@ func (h *Hub) Dispatch(ctx context.Context, endUser, nodeID string, inv *v2.Invo
 }
 
 // DispatchControlled 只向已协商 v1 的设备派发，绝不回退到裸调用。
-func (h *Hub) DispatchControlled(ctx context.Context, endUser, nodeID string, call *v2.ControlledInvoke) error {
+func (h *Hub) DispatchControlled(ctx context.Context, endUser, nodeID string, call *v1.DispatchInvoke) error {
 	if call.GetCallId() == "" {
 		return errors.New("node: missing call_id")
 	}
-	if err := v2.ValidateControlledDispatch(call.Dispatch); err != nil {
+	if err := v1.ValidateControlledDispatch(call.GetDispatch()); err != nil {
 		return err
 	}
 	info, err := h.Dir.Get(ctx, endUser, nodeID)
@@ -255,11 +227,11 @@ func (h *Hub) DispatchControlled(ctx context.Context, endUser, nodeID string, ca
 	if info.DispatchSelection.GetVersion() != 1 {
 		return errors.New("node: controlled dispatch not negotiated")
 	}
-	item := &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: call}}
+	item := &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: call}}
 	if err := h.Inbox.PutItem(ctx, endUser, nodeID, item); err != nil {
 		return err
 	}
-	return h.afterDispatch(ctx, endUser, nodeID, call.Dispatch.Command.SessionId, call.CallId)
+	return h.afterDispatch(ctx, endUser, nodeID, call.GetDispatch().GetCommand().GetSessionId(), call.GetCallId())
 }
 
 func (h *Hub) afterDispatch(ctx context.Context, endUser, nodeID, sid, callID string) error {
@@ -275,17 +247,11 @@ func (h *Hub) afterDispatch(ctx context.Context, endUser, nodeID, sid, callID st
 	}); err != nil || gone {
 		return err
 	}
-	info, err := h.Dir.Get(ctx, endUser, nodeID)
+	_, err := h.Dir.Get(ctx, endUser, nodeID)
 	if errors.Is(err, ErrNotFound) {
 		return errors.Join(err, h.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, nodeID, callID))
 	}
-	if err != nil {
-		return err
-	}
-	if !info.Online && h.Waker != nil {
-		h.Waker.Wake(ctx, info)
-	}
-	return nil
+	return err
 }
 
 // Cancel 撤回尚未完成的路由调用；已投递的由网关通知 Node 取消。
@@ -295,12 +261,12 @@ func (h *Hub) Cancel(ctx context.Context, endUser, nodeID, callID string) error 
 
 // Result 把 Node 返回的结果写入日志并唤醒 Session。
 // 返回 nil 时网关可发送 ResultAck，存储失败时设备应保留结果以便重传。
-func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v2.InvokeResult) error {
+func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error {
 	pending, _, err := h.Inbox.PendingItems(ctx, endUser, nodeID)
 	if err != nil {
 		return err
 	}
-	var item *v2.InboxItem
+	var item *v1.InboxItem
 	for _, p := range pending {
 		if id, _, _ := InboxItemMeta(p); id == res.GetCallId() {
 			item = p
@@ -320,14 +286,15 @@ func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v2.Invoke
 	if item.GetForgetSession() != nil {
 		return ErrConflict
 	}
-	execID := item.GetInvoke().GetExecId()
-	if ci := item.GetControlledInvoke(); ci != nil {
-		req, b := ci.Dispatch.Request, res.GetDispatchBinding()
+	inv := item.GetInvoke()
+	execID := inv.GetExecId()
+	if d := inv.GetDispatch(); d != nil {
+		req, b := d.Request, res.GetDispatchBinding()
 		if b.GetEffectId() != req.EffectId || b.ParamsSha256 != req.ParamsSha256 || b.ExecutionJti == "" ||
 			b.DispatchEpoch == 0 || b.DeliveryNo == 0 || b.DispatchEpoch > req.DispatchEpoch || (b.DispatchEpoch == req.DispatchEpoch && b.DeliveryNo > req.DeliveryNo) {
 			return ErrConflict
 		}
-		execID = ci.Dispatch.Command.ExecId
+		execID = d.Command.ExecId
 	} else if res.GetDispatchBinding() != nil {
 		return ErrConflict
 	}
@@ -359,21 +326,17 @@ func (h *Hub) AckForget(ctx context.Context, endUser, nodeID, callID string) err
 
 // commitResult 写入结果，并在同一事务中唤醒 Session（CommitAndWake）：写入之后、撤下 Inbox 之前崩溃时，
 // 设备重发的结果因调用已完成而作废，Session 已经在队列中。
-func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, res *v2.InvokeResult) error {
+func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, res *v1.InvokeResult) error {
 	var span *tracing.Span
 	if h.Tracer.Enabled() {
-		kind := tracing.Node
-		if capname.IsSandboxNode(nodeID) {
-			kind = tracing.Sandbox
-		}
 		span = h.Tracer.Start(tracing.ToolResult, tracing.Session(sid), tracing.Exec(execID),
-			tracing.Call(id), tracing.Kind(kind))
+			tracing.Call(id), tracing.Kind(tracing.Node))
 		ctx = span.Context(ctx)
 		defer span.End(tracing.Error)
 	}
 	var err error
 	if writer, ok := h.Results.(interface {
-		NodeReceipt(context.Context, string, string, *v2.InvokeResult) error
+		NodeReceipt(context.Context, string, string, *v1.InvokeResult) error
 	}); ok {
 		err = writer.NodeReceipt(ctx, sid, execID, res)
 	} else if h.Results != nil && res.GetDispatchBinding() == nil {
@@ -402,15 +365,6 @@ func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, 
 	// 存储故障：结果没有写入，或写入了而回包丢失。返回错误，调用方不确认、不撤下 Inbox，重连后设备从账本
 	// 重新返回结果：没写入的这次写入，写入了的这次作废。
 	return err
-}
-
-// LogWaker 只记录唤醒请求，不连接真实推送通道。
-type LogWaker struct{ Logger *slog.Logger }
-
-func (w LogWaker) Wake(_ context.Context, info *Info) {
-	if w.Logger != nil {
-		w.Logger.Info("wake offline node (push stub)")
-	}
 }
 
 // DeleteEndUser 删除 EndUser 的全部 Node 登记（注销账号）。

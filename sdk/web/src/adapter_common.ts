@@ -1,7 +1,7 @@
 // Shared constants, types, validators, and deduper for Yanshi v2 adapters.
 
 import { fromJson, type JsonValue } from "@bufbuild/protobuf";
-import { ExecutionCheckResponseSchema, IdempotencyMode } from "./gen/yanshi/v2/adapter_pb.js";
+import { ExecutionCheckResponseSchema, IdempotencyMode } from "./gen/yanshi/v1/adapter_pb.js";
 
 export const DEFAULT_MAX_CHECK_WINDOW_MS = 2000;
 export const DEFAULT_APPROVAL_PROOF_MAX_TTL_SEC = 300;

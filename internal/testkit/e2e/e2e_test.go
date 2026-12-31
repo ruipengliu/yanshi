@@ -1,4 +1,4 @@
-// Package e2e 在真实 HTTP/WebSocket 传输上验证纯 L0 yanshi.v2 端到端流程。
+// Package e2e 在真实 HTTP/WebSocket 传输上验证纯 L0 yanshi.v1 端到端流程。
 // 设备离线时执行挂起、设备上线后恢复，以及高风险调用的审批。
 package e2e
 
@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,44 +20,55 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
-	sandboxdocker "github.com/ruipengliu/yanshi/internal/extensions/sandbox/docker"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway"
-	"github.com/ruipengliu/yanshi/internal/gateway/call/calltask"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/faults"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
-	"github.com/ruipengliu/yanshi/internal/kernel/live/peer"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
-	"github.com/ruipengliu/yanshi/internal/platform/realtime"
-	"github.com/ruipengliu/yanshi/internal/platform/realtime/fake"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
-	"github.com/ruipengliu/yanshi/sdk/nodesdk"
+	nodesdk "github.com/ruipengliu/yanshi/sdk/go/node"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
+
+func textBlocks(s string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+}
+
+func blocksText(blocks []*v1.ContentBlock) string {
+	var b strings.Builder
+	for _, blk := range blocks {
+		if t := blk.GetText().GetText(); t != "" {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(t)
+		}
+	}
+	return b.String()
+}
+
+type allowRelayPolicy string
+
+func (bl allowRelayPolicy) Evaluate(_ context.Context, req spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+	if req.Stage == spipolicy.StageRelay {
+		return spipolicy.Decision{Allow: req.Tenant.BusinessLine == string(bl)}, nil
+	}
+	return base, nil
+}
 
 type env struct {
 	t      *testing.T
@@ -105,16 +115,11 @@ func bearer(req *http.Request) {
 type stores struct {
 	wiring.Stores
 	keys           *auth.KernelKeyring
-	provider       sandbox.Provider
 	blobs          artifact.BlobStore
 	artifacts      *artifact.Service
-	mcp            capability.MCPSource
-	wrapMCP        func(capability.MCPSource) capability.MCPSource
-	pusher         notify.Pusher
-	voice          *fake.Provider
-	holdFor        time.Duration
-	moderator      moderation.Moderator
-	onModelRequest func(*model.Request)
+	externalPolicy spipolicy.Evaluator
+	live           live.Bus
+	onHistoryText  func(string)
 	onLiveBus      func(live.Bus)
 	clock          clock.Clock
 }
@@ -134,7 +139,7 @@ func deploymentKeys(clk clock.Clock) *auth.KernelKeyring {
 
 func memStores() stores {
 	clk := clock.Real{}
-	s := stores{keys: deploymentKeys(clk), Stores: wiring.Memory(clk), voice: &fake.Provider{}, blobs: artifact.NewMemBlobs()}
+	s := stores{keys: deploymentKeys(clk), Stores: wiring.Memory(clk), blobs: artifact.NewMemBlobs()}
 	s.artifacts = &artifact.Service{Meta: s.ArtifactMeta, Blobs: s.blobs, IDs: ids.Random(), Clock: clk, Deletions: s.Deletions}
 	return s
 }
@@ -147,8 +152,9 @@ func pgStores(pool *pgxpool.Pool, n *pg.Notifier) stores {
 func sharedStores(pool *pgxpool.Pool, n *pg.Notifier) func() stores {
 	clk := clock.Real{}
 	keys, blobs := deploymentKeys(clk), artifact.NewMemBlobs()
+	sharedLive := live.NewMemBus()
 	return func() stores {
-		s := stores{keys: keys, Stores: pgwiring.Postgres(pool, n, clk), blobs: blobs}
+		s := stores{keys: keys, Stores: pgwiring.Postgres(pool, n, clk), blobs: blobs, live: sharedLive}
 		s.artifacts = &artifact.Service{Meta: s.ArtifactMeta, Blobs: s.blobs, IDs: ids.Random(), Clock: clk, Deletions: s.Deletions}
 		return s
 	}
@@ -158,34 +164,28 @@ func e2eTargets(t *testing.T) target.Registry {
 	t.Helper()
 	reg, err := target.NewRegistry(
 		&target.Target{
-			BusinessLine:          "bl",
-			ID:                    "dev",
-			Version:               "1",
-			Default:               true,
-			Decider:               target.DeciderEndpoint{URL: "http://e2e.decider.local", GuaranteeTier: decider.TierL0Mediated, Timeout: 20 * time.Second, Streaming: true},
-			AllowedModels:         []string{"echo/any"},
-			AllowedRealtimeModels: []string{"fake/voice"},
-			Capabilities:          []string{"clock_now", "device:*", "sandbox:*", "mcp:*/*", "agent:helper", "agent:slowhelper"},
-			Delegation:            target.DelegationBounds{MaxDepth: 2, MaxFanout: 4},
+			BusinessLine: "bl",
+			ID:           "dev",
+			Version:      "1",
+			Default:      true,
+			Decider:      target.DeciderEndpoint{URL: "http://e2e.decider.local", GuaranteeTier: decider.TierL0Mediated, Timeout: 20 * time.Second, Streaming: true},
+			Capabilities: []string{"clock_now", "device:*", "agent:helper", "agent:slowhelper"},
+			Delegation:   target.DelegationBounds{MaxDepth: 2, MaxFanout: 4},
 		},
 		&target.Target{
-			BusinessLine:          "bl",
-			ID:                    "helper",
-			Version:               "1",
-			Decider:               target.DeciderEndpoint{URL: "http://e2e.decider.local", GuaranteeTier: decider.TierL0Mediated, Timeout: 20 * time.Second, Streaming: true},
-			AllowedModels:         []string{"echo/any"},
-			AllowedRealtimeModels: []string{"fake/voice"},
-			Capabilities:          []string{"clock_now", "device:*"},
+			BusinessLine: "bl",
+			ID:           "helper",
+			Version:      "1",
+			Decider:      target.DeciderEndpoint{URL: "http://e2e.decider.local", GuaranteeTier: decider.TierL0Mediated, Timeout: 20 * time.Second, Streaming: true},
+			Capabilities: []string{"clock_now", "device:*"},
 		},
 		&target.Target{
-			BusinessLine:          "bl",
-			ID:                    "slowhelper",
-			Version:               "1",
-			Decider:               target.DeciderEndpoint{URL: "http://e2e.decider.local", GuaranteeTier: decider.TierL0Mediated, Timeout: 20 * time.Second, Streaming: true},
-			AllowedModels:         []string{"echo/any"},
-			AllowedRealtimeModels: []string{"fake/voice"},
-			Capabilities:          []string{"clock_now"},
-			Delegation:            target.DelegationBounds{BackgroundAfter: 300 * time.Millisecond},
+			BusinessLine: "bl",
+			ID:           "slowhelper",
+			Version:      "1",
+			Decider:      target.DeciderEndpoint{URL: "http://e2e.decider.local", GuaranteeTier: decider.TierL0Mediated, Timeout: 20 * time.Second, Streaming: true},
+			Capabilities: []string{"clock_now"},
+			Delegation:   target.DelegationBounds{BackgroundAfter: 300 * time.Millisecond},
 		},
 	)
 	if err != nil {
@@ -194,76 +194,50 @@ func e2eTargets(t *testing.T) target.Registry {
 	return reg
 }
 
-// instance 启动一个纯 L0 yanshi 实例：workers 个 Worker，serve 为 true 时装配 L2 gateway 提供 HTTP/SSE/WS。
+// instance 启动一个纯 L0 yanshi 实例：workers 个 Worker，serve 为 true 时装配 gateway 提供 HTTP/SSE/WS。
 func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server {
 	clk := st.clock
 	if clk == nil {
 		clk = clock.Real{}
 	}
 	targets := e2eTargets(t)
-	local := live.NewMemBusWithDeletions(t.Context(), st.Deletions)
-	peerMux := http.NewServeMux()
-	peerMux.Handle(peer.Path, peer.Handler{Local: local, Token: "t"})
-	peerSrv := httptest.NewServer(peerMux)
-	t.Cleanup(peerSrv.Close)
-	bus := &peer.Bus{Local: local, Log: st.Log, Self: peerSrv.URL, Token: "t", Retry: 20 * time.Millisecond}
+	bus := st.live
+	if bus == nil {
+		bus = live.NewMemBusWithDeletions(t.Context(), st.Deletions)
+	}
 	if st.onLiveBus != nil {
 		st.onLiveBus(bus)
-	}
-	injector := &faults.Injector{}
-	gw := model.NewGateway()
-	gw.Register("echo", faults.Model{Next: echo.Provider{}, Injector: injector})
-	rg := realtime.NewGateway()
-	if st.voice != nil {
-		rg.Register("fake", st.voice)
 	}
 	keys := st.keys
 	if keys == nil || st.clock != nil {
 		keys = deploymentKeys(clk)
 	}
-	dec := newScriptedV2Decider(st.Log, st.onModelRequest)
-	orch := e2eCallOrchestrator{holdFor: st.holdFor}
-	var core *wiring.Kernel
-	core = wiring.New(st.Stores, wiring.Options{
-		RecoverCallTools: func(ctx context.Context, state *session.State, streamID string) (bool, error) {
-			return calltask.Recover(ctx, core.Service, state, streamID, orch)
-		},
+	dec := newScriptedV2Decider(st.Log, st.onHistoryText)
+	extPol := st.externalPolicy
+	if extPol == nil {
+		extPol = allowRelayPolicy("bl")
+	}
+	core := wiring.New(st.Stores, wiring.Options{
 		Clock:      clk,
 		Targets:    targets,
 		HTTPClient: &http.Client{Transport: dec},
 		Blobs:      st.blobs,
-		MCP:        st.mcp,
 		Security: wiring.SecurityOptions{
 			Auth:             verifier,
 			NodeAuth:         node.TokenAuth{Verifier: verifier},
 			KernelKeys:       keys,
 			OutboxTokens:     testOutboxCodec(t),
 			SessionKeySecret: []byte("yanshi-e2e-session-key-secret-v1"),
-			Moderator:        st.moderator,
-			ConsentEnabled:   func(string, consent.Kind) bool { return true },
-			AcceptRelay:      func(_ context.Context, bl, _ string) (bool, error) { return bl == "bl", nil },
+			ExternalPolicy:   extPol,
 		},
-		Models: wiring.ModelOptions{Model: gw, Realtime: rg},
 		Limits: wiring.LimitOptions{
-			SandboxTools:   true,
 			DefaultTimeout: time.Minute,
 			LeaseTTL:       5 * time.Second,
 		},
 		Observability: wiring.ObservabilityOptions{
-			Live:         bus,
-			LiveEndpoint: peerSrv.URL,
-			Injector:     injector,
-			Pusher:       st.pusher,
+			Live: bus,
 		},
 	})
-	if conn, ok := st.mcp.(*mcpcap.Connector); ok && conn.Controlled == nil {
-		controlled, err := mcpcap.NewLocalControlledConfig(keys.JWKS(), clk.Now, core.Service.CheckExecution)
-		executionMust(t, err)
-		conn.Controlled = controlled
-	}
-	if st.wrapMCP != nil {
-		core.Catalog.MCP = st.wrapMCP(st.mcp)
-	}
 	dec.kernel = core
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -273,25 +247,15 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		cfg.IdleWait = 5 * time.Millisecond
 		go runtime.New(cfg).Run(ctx)
 	}
-	if st.provider != nil {
-		c := core.ControllerConfig("c1", st.provider, nil)
-		c.IdleWait = 5 * time.Millisecond
-		go c.Run(ctx)
-	}
 	if workers > 0 {
-		j := core.Janitor("j1", st.provider, nil, 0)
+		j := core.Janitor("j1", nil)
 		j.IdleWait = 10 * time.Millisecond
 		go j.Run(ctx)
 	}
 	if !serve {
 		return nil
 	}
-	gwOpts := gateway.Options{Orchestrator: orch}
-	if st.clock == nil {
-		gwOpts.EvidenceWindow = 5 * time.Millisecond
-		gwOpts.PlaybackGrace = 300 * time.Millisecond
-	}
-	rt := gateway.New(core, gwOpts)
+	rt := gateway.New(core, gateway.Options{})
 	srv := httptest.NewServer(rt.Handler())
 	t.Cleanup(srv.Close)
 	return srv
@@ -302,7 +266,7 @@ func setup(t *testing.T) *env {
 	return &env{t: t, srv: instance(t, st, 2, true), log: st.Log}
 }
 
-func (e *env) readInternalEvents(sid string) []*v2.Event {
+func (e *env) readInternalEvents(sid string) []*v1.Event {
 	e.t.Helper()
 	if e.log == nil {
 		e.t.Fatal("env.log is nil; cannot read internal events")
@@ -321,14 +285,14 @@ func (e *env) controlledNode(id string) *nodesdk.ControlledConfig {
 
 func (e *env) startNode(ledger nodesdk.Ledger) func() {
 	e.t.Helper()
-	text := func(s string) []*v2.ContentBlock {
-		return []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: s}}}}
+	text := func(s string) []*v1.ContentBlock {
+		return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
 	}
 	arts := &kernel.Client{BaseURL: e.srv.URL, TokenSource: userToken}
 	exec := nodesdk.NewExecutor(ledger,
 		nodesdk.Capability{
-			Spec: &v2.CapabilitySpec{Name: "upload_file", Idempotent: true, Risk: v2.Risk_RISK_LOW},
-			Handler: func(ctx context.Context, args string) ([]*v2.ContentBlock, error) {
+			Spec: &v1.CapabilitySpec{Name: "upload_file", Idempotent: true, Risk: v1.Risk_RISK_LOW},
+			Handler: func(ctx context.Context, args string) ([]*v1.ContentBlock, error) {
 				var in struct{ Path string }
 				_ = json.Unmarshal([]byte(args), &in)
 				e.diskMu.Lock()
@@ -341,12 +305,12 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 				if err != nil {
 					return nil, err
 				}
-				return []*v2.ContentBlock{b}, nil
+				return []*v1.ContentBlock{b}, nil
 			},
 		},
 		nodesdk.Capability{
-			Spec: &v2.CapabilitySpec{Name: "save_artifact", Risk: v2.Risk_RISK_HIGH},
-			Handler: func(ctx context.Context, args string) ([]*v2.ContentBlock, error) {
+			Spec: &v1.CapabilitySpec{Name: "save_artifact", Risk: v1.Risk_RISK_HIGH},
+			Handler: func(ctx context.Context, args string) ([]*v1.ContentBlock, error) {
 				var in struct{ Artifact, Path string }
 				_ = json.Unmarshal([]byte(args), &in)
 				body, _, err := arts.DownloadArtifact(ctx, nodesdk.Invocation(ctx).GetSessionId(), in.Artifact)
@@ -365,12 +329,12 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 			},
 		},
 		nodesdk.Capability{
-			Spec:    &v2.CapabilitySpec{Name: "read_file", Idempotent: true, Risk: v2.Risk_RISK_LOW},
-			Handler: func(context.Context, string) ([]*v2.ContentBlock, error) { return text("meeting notes"), nil },
+			Spec:    &v1.CapabilitySpec{Name: "read_file", Idempotent: true, Risk: v1.Risk_RISK_LOW},
+			Handler: func(context.Context, string) ([]*v1.ContentBlock, error) { return text("meeting notes"), nil },
 		},
 		nodesdk.Capability{
-			Spec: &v2.CapabilitySpec{Name: "write_file", Risk: v2.Risk_RISK_HIGH},
-			Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
+			Spec: &v1.CapabilitySpec{Name: "write_file", Risk: v1.Risk_RISK_HIGH},
+			Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
 				e.writes.Add(1)
 				return text("written"), nil
 			},
@@ -379,7 +343,7 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	connected := make(chan struct{}, 1)
 	c := nodesdk.NewClient(nodesdk.Config{
-		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v2/nodes/connect", NodeID: "node-1",
+		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/nodes/connect", NodeID: "node-1",
 		TokenSource: userToken, Label: "MacBook", Kind: "desktop", Executor: exec, Controlled: e.controlledNode("node-1"),
 		OnConnected: func(string) { connected <- struct{}{} },
 	})
@@ -437,7 +401,7 @@ func (e *env) until(sid string, cond func(sessionView) bool) sessionView {
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var v sessionView
-		e.do(http.MethodGet, "/v2/sessions/"+sid, nil, &v)
+		e.do(http.MethodGet, "/v1/sessions/"+sid, nil, &v)
 		if cond(v) {
 			return v
 		}
@@ -455,44 +419,16 @@ func lastExec(v sessionView) (status string, ok bool) {
 	return v.Executions[len(v.Executions)-1].Status, true
 }
 
-func isExecutionDone(ev *v2.Event) bool {
+func isExecutionDone(ev *v1.Event) bool {
 	pa := ev.GetProposalAccepted()
-	return pa != nil && pa.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
-}
-
-func splitLocator(t *testing.T) shard.Locator {
-	t.Helper()
-	l, err := shard.ParseDeployment([]byte(`{"version":"dual","table":{"shards":[0,1],"ranges":[{"first":0,"last":511,"shard":0},{"first":512,"last":1023,"shard":1}]}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return l
-}
-
-func keysIn(t *testing.T, l shard.Locator, target int, eu string) string {
-	t.Helper()
-	for i := range 10000 {
-		sid, err := ids.SessionID(fmt.Sprintf("key-%d", i), eu)
-		if err != nil {
-			t.Fatal(err)
-		}
-		id, err := l.Locate(shard.Target{Kind: shard.SessionData, Key: sid})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if id == target {
-			return sid
-		}
-	}
-	t.Fatal("no key")
-	return ""
+	return pa != nil && pa.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 }
 
 func (e *env) newSession() string {
 	var res struct {
 		SessionID string `json:"session_id"`
 	}
-	e.do(http.MethodPost, "/v2/sessions", map[string]string{"target_id": "dev"}, &res)
+	e.do(http.MethodPost, "/v1/sessions", map[string]string{"target_id": "dev"}, &res)
 	return res.SessionID
 }
 
@@ -500,10 +436,10 @@ func (e *env) lastAssistantText(sid string) string {
 	var res struct {
 		Events []json.RawMessage `json:"events"`
 	}
-	e.do(http.MethodGet, "/v2/sessions/"+sid+"/events", nil, &res)
+	e.do(http.MethodGet, "/v1/sessions/"+sid+"/events", nil, &res)
 	text := ""
 	for _, raw := range res.Events {
-		ev := &v2.Event{}
+		ev := &v1.Event{}
 		if err := protojson.Unmarshal(raw, ev); err == nil {
 			if out := ev.GetOutputDelivered(); out != nil {
 				if t := outputDeliveredText(out); t != "" {
@@ -523,7 +459,7 @@ func TestOfflineDeviceSuspendsAndResumes(t *testing.T) {
 	stop()
 
 	sid := e.newSession()
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": "call macbook__read_file"}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "call macbook__read_file"}, nil)
 	v := e.until(sid, func(v sessionView) bool {
 		st, ok := lastExec(v)
 		return ok && st == "waiting"
@@ -546,7 +482,7 @@ func TestHighRiskCallRequiresApproval(t *testing.T) {
 
 	for _, approve := range []bool{false, true} {
 		sid := e.newSession()
-		e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": "call macbook__write_file"}, nil)
+		e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "call macbook__write_file"}, nil)
 		v := e.until(sid, func(v sessionView) bool {
 			return len(v.Executions) > 0 && v.Executions[0].Waiting != nil && v.Executions[0].Waiting.Kind == "approval"
 		})
@@ -554,7 +490,7 @@ func TestHighRiskCallRequiresApproval(t *testing.T) {
 			t.Fatal("write executed before approval")
 		}
 		effID := v.Executions[0].Waiting.EffectID
-		if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/approvals/"+effID, map[string]bool{"approve": approve}, nil); code != http.StatusNoContent {
+		if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/approvals/"+effID, map[string]bool{"approve": approve}, nil); code != http.StatusNoContent {
 			t.Fatalf("decide: %d", code)
 		}
 		e.until(sid, func(v sessionView) bool { return e.lastExecDoneWithOutput(sid, v) })
@@ -565,7 +501,7 @@ func TestHighRiskCallRequiresApproval(t *testing.T) {
 		if !approve && (!strings.Contains(text, "denied") || e.writes.Load() != 0) {
 			t.Fatalf("denied: text %q writes %d", text, e.writes.Load())
 		}
-		if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/approvals/"+effID, map[string]bool{"approve": true}, nil); code != http.StatusNotFound && code != http.StatusConflict {
+		if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/approvals/"+effID, map[string]bool{"approve": true}, nil); code != http.StatusNotFound && code != http.StatusConflict {
 			t.Fatalf("second decision: %d", code)
 		}
 	}
@@ -575,9 +511,9 @@ func (e *env) hasOutputForExec(sid, execID string) bool {
 	var res struct {
 		Events []json.RawMessage `json:"events"`
 	}
-	e.do(http.MethodGet, "/v2/sessions/"+sid+"/events", nil, &res)
+	e.do(http.MethodGet, "/v1/sessions/"+sid+"/events", nil, &res)
 	for _, raw := range res.Events {
-		ev := &v2.Event{}
+		ev := &v1.Event{}
 		if err := protojson.Unmarshal(raw, ev); err == nil {
 			if out := ev.GetOutputDelivered(); out != nil && out.GetExecId() == execID {
 				return true
@@ -601,7 +537,7 @@ func TestCrossInstanceOnPostgres(t *testing.T) {
 	defer e.startNode(nodesdk.NewMemLedger())()
 
 	sid := e.newSession()
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": "call macbook__read_file"}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "call macbook__read_file"}, nil)
 	e.until(sid, func(v sessionView) bool {
 		st, ok := lastExec(v)
 		return ok && st == "done" && e.hasOutputForExec(sid, v.Executions[len(v.Executions)-1].ExecID)
@@ -611,7 +547,7 @@ func TestCrossInstanceOnPostgres(t *testing.T) {
 	}
 
 	deltas, events := e.subscribe(sid)
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": "stream 50"}, nil)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "stream 50"}, nil)
 	select {
 	case d := <-deltas:
 		if !strings.HasPrefix(d.Text, "chunk") {
@@ -635,7 +571,7 @@ func (e *env) subscribe(sid string) (<-chan live.Delta, chan string) {
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	e.t.Cleanup(cancel)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.srv.URL+"/v2/sessions/"+sid+"/stream", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, e.srv.URL+"/v1/sessions/"+sid+"/stream", nil)
 	bearer(req)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -675,44 +611,14 @@ func (e *env) subscribe(sid string) (<-chan live.Delta, chan string) {
 	return deltas, events
 }
 
-func TestSandboxInDocker(t *testing.T) {
-	if os.Getenv("YANSHI_TEST_DOCKER") == "" {
-		t.Skip("YANSHI_TEST_DOCKER not set")
-	}
-	t.Parallel()
-	st := memStores()
-	p := &sandboxdocker.Provider{Image: "python:3.12-slim", MemoryMB: 256}
-	st.provider = p
-	e := &env{t: t, srv: instance(t, st, 2, true)}
-	sid := e.newSession()
-	t.Cleanup(func() { _ = p.Destroy(context.Background(), sandbox.NodeID(sid)) })
-
-	steps := []struct{ input, want string }{
-		{`call sandbox__run_python {"code":"open('n.txt','w').write(str(6*7))"}`, "exit_code: 0"},
-		{`call sandbox__exec {"command":"cat n.txt && id -u"}`, "42"},
-	}
-	for i, step := range steps {
-		e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": step.input}, nil)
-		e.until(sid, func(v sessionView) bool {
-			return len(v.Executions) == i+1 && v.Executions[i].Status == "done" && e.hasOutputForExec(sid, v.Executions[i].ExecID)
-		})
-		if got := e.lastAssistantText(sid); !strings.Contains(got, step.want) {
-			t.Fatalf("step %d: assistant = %q, want containing %q", i, got, step.want)
-		}
-	}
-	if got := e.lastAssistantText(sid); !strings.Contains(got, "1000") {
-		t.Fatalf("sandbox did not run as uid 1000: %q", got)
-	}
-}
-
 func (e *env) lastToolMedia(sid string) string {
 	var res struct {
 		Events []json.RawMessage `json:"events"`
 	}
-	e.do(http.MethodGet, "/v2/sessions/"+sid+"/events", nil, &res)
+	e.do(http.MethodGet, "/v1/sessions/"+sid+"/events", nil, &res)
 	id := ""
 	for _, raw := range res.Events {
-		ev := &v2.Event{}
+		ev := &v1.Event{}
 		if err := protojson.Unmarshal(raw, ev); err != nil {
 			e.t.Fatal(err)
 		}
@@ -740,60 +646,6 @@ func (e *env) lastToolMedia(sid string) string {
 	return id
 }
 
-func TestScenarioADataPath(t *testing.T) {
-	if os.Getenv("YANSHI_TEST_DOCKER") == "" {
-		t.Skip("YANSHI_TEST_DOCKER not set")
-	}
-	t.Parallel()
-	st := memStores()
-	p := &sandboxdocker.Provider{Image: "python:3.12-slim", MemoryMB: 256}
-	st.provider = p
-	e := &env{t: t, srv: instance(t, st, 2, true), disk: map[string][]byte{
-		"meeting.csv": []byte("speaker,minutes\n张三,12\n李四,30\n张三,8\n"),
-	}}
-	defer e.startNode(nodesdk.NewMemLedger())()
-	sid := e.newSession()
-	t.Cleanup(func() { _ = p.Destroy(context.Background(), sandbox.NodeID(sid)) })
-
-	run := func(i int, input string) {
-		t.Helper()
-		e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": input}, nil)
-		e.until(sid, func(v sessionView) bool {
-			if len(v.Executions) == i+1 && v.Executions[i].Waiting != nil && v.Executions[i].Waiting.Kind == "approval" {
-				e.do(http.MethodPost, "/v2/sessions/"+sid+"/approvals/"+v.Executions[i].Waiting.EffectID, map[string]bool{"approve": true}, nil)
-			}
-			return len(v.Executions) == i+1 && v.Executions[i].Status == "done" && e.hasOutputForExec(sid, v.Executions[i].ExecID)
-		})
-	}
-	run(0, `call macbook__upload_file {"path":"meeting.csv"}`)
-	in := e.lastToolMedia(sid)
-	if in == "" {
-		t.Fatal("device upload produced no artifact")
-	}
-	run(1, `call sandbox__import_file {"artifact":"`+in+`","path":"data/meeting.csv"}`)
-	code := "import csv, collections\n" +
-		"c = collections.Counter()\n" +
-		"for r in csv.DictReader(open('data/meeting.csv')): c[r['speaker']] += int(r['minutes'])\n" +
-		"open('summary.txt', 'w').write(chr(10).join(f'{k}: {v} 分钟' for k, v in c.most_common()))\n"
-	args, _ := json.Marshal(map[string]string{"code": code})
-	run(2, "call sandbox__run_python "+string(args))
-	if got := e.lastAssistantText(sid); !strings.Contains(got, "exit_code: 0") {
-		t.Fatalf("python failed: %s", got)
-	}
-	run(3, `call sandbox__export_file {"path":"summary.txt"}`)
-	out := e.lastToolMedia(sid)
-	if out == "" || out == in {
-		t.Fatalf("export produced no new artifact (%q)", out)
-	}
-	run(4, `call macbook__save_artifact {"artifact":"`+out+`","path":"summary.txt"}`)
-
-	e.diskMu.Lock()
-	defer e.diskMu.Unlock()
-	if got := string(e.disk["summary.txt"]); got != "李四: 30 分钟\n张三: 20 分钟" {
-		t.Fatalf("summary on device = %q", got)
-	}
-}
-
 func TestNodeReconnectsWhenTokenExpires(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
@@ -805,7 +657,7 @@ func TestNodeReconnectsWhenTokenExpires(t *testing.T) {
 	connected := make(chan struct{}, 4)
 	exec := nodesdk.NewExecutor(nodesdk.NewMemLedger())
 	c := nodesdk.NewClient(nodesdk.Config{
-		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v2/nodes/connect", NodeID: "node-exp",
+		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/nodes/connect", NodeID: "node-exp",
 		TokenSource: short, Label: "phone", Kind: "mobile", Executor: exec,
 		OnConnected: func(string) { connected <- struct{}{} },
 	})
@@ -825,7 +677,7 @@ func TestNodeReconnectsWhenTokenExpires(t *testing.T) {
 
 	other, _ := blKey.Sign("yanshi", "someone-else", time.Hour, time.Now())
 	bad := nodesdk.NewClient(nodesdk.Config{
-		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v2/nodes/connect", NodeID: "node-bad",
+		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/nodes/connect", NodeID: "node-bad",
 		Token: other, EndUser: "u", Label: "x", Executor: exec,
 		OnConnected: func(string) { t.Error("node with mismatched identity was accepted") },
 	})

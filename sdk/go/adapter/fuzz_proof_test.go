@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -223,7 +223,7 @@ func FuzzVerifyProofsAndDigests(f *testing.F) {
 			RevocationEpoch:   2,
 			RequiresPrepare:   false,
 			ParamsJSON:        rawJSON,
-			Projection: &v2.SafetyProjection{
+			Projection: &v1.SafetyProjection{
 				Recipient:     "bank:acct-1",
 				PayloadSha256: payloadSHA,
 				Texts:         []string{"Pay"},

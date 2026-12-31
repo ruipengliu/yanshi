@@ -30,13 +30,12 @@ func (b *deletingBlobs) Put(ctx context.Context, id string, r io.Reader) error {
 }
 
 func TestImmutableArtifact(t *testing.T) {
-	for _, name := range []string{"fs", "pg-s3"} {
+	for _, name := range []string{"fs", "pg-fs"} {
 		t.Run(name, func(t *testing.T) {
 			s := service(t, 32)
-			if name == "pg-s3" {
+			if name == "pg-fs" {
 				pool, _ := pgtest.Fresh(t)
 				s.Meta = pgartifact.Meta{Pool: pool}
-				s.Blobs = s3Store(t)
 			}
 			ctx := t.Context()
 			sid, err := s.IDs.Session("user")

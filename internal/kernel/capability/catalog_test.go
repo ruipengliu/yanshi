@@ -3,7 +3,7 @@ package capability_test
 import (
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/node/pgnode"
@@ -24,19 +24,19 @@ func TestDeviceToolRequiresApprovalUnlessExplicitlyLowRisk(t *testing.T) {
 func checkDeviceApproval(t *testing.T, dir node.Directory) {
 	t.Helper()
 	for _, tc := range []struct {
-		risk v2.Risk
+		risk v1.Risk
 		want bool
 	}{
-		{v2.Risk_RISK_LOW, false},
-		{v2.Risk_RISK_HIGH, true},
-		{v2.Risk_RISK_UNSPECIFIED, true},
-		{v2.Risk(99), true},
+		{v1.Risk_RISK_LOW, false},
+		{v1.Risk_RISK_HIGH, true},
+		{v1.Risk_RISK_UNSPECIFIED, true},
+		{v1.Risk(99), true},
 	} {
 		t.Run(tc.risk.String(), func(t *testing.T) {
 			scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
 			// 直接写入目录，模拟握手校验上线前已登记的设备。
 			_, _, err := dir.Register(t.Context(), node.Info{NodeID: "n", Label: "pc", Scope: scope,
-				Capabilities: []*v2.CapabilitySpec{{Name: "probe", Risk: tc.risk}}})
+				Capabilities: []*v1.CapabilitySpec{{Name: "probe", Risk: tc.risk}}})
 			if err != nil {
 				t.Fatal(err)
 			}

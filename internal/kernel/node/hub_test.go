@@ -10,7 +10,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -21,18 +21,21 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
+
+func textBlocks(s string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+}
 
 func TestConnectAcceptsExplicitCapabilityRisks(t *testing.T) {
 	h := &node.Hub{Dir: node.NewMemDirectory(clock.Real{}), Auth: node.InsecureDevAuth{}}
-	_, err := h.Connect(t.Context(), &v2.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
-		Capabilities: []*v2.CapabilitySpec{{Name: "read", Risk: v2.Risk_RISK_LOW}, {Name: "send", Risk: v2.Risk_RISK_HIGH}}})
+	_, err := h.Connect(t.Context(), &v1.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
+		Capabilities: []*v1.CapabilitySpec{{Name: "read", Risk: v1.Risk_RISK_LOW}, {Name: "send", Risk: v1.Risk_RISK_HIGH}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	info, err := h.Dir.Get(t.Context(), "u", "pc")
-	if err != nil || info.Capability("read").GetRisk() != v2.Risk_RISK_LOW || info.Capability("send").GetRisk() != v2.Risk_RISK_HIGH {
+	if err != nil || info.Capability("read").GetRisk() != v1.Risk_RISK_LOW || info.Capability("send").GetRisk() != v1.Risk_RISK_HIGH {
 		t.Fatalf("registered node = %v, %v", info, err)
 	}
 }
@@ -40,17 +43,17 @@ func TestConnectAcceptsExplicitCapabilityRisks(t *testing.T) {
 func TestConnectRejectsInvalidCapability(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		spec  *v2.CapabilitySpec
+		spec  *v1.CapabilitySpec
 		field string
 	}{
-		{"missing name", &v2.CapabilitySpec{Risk: v2.Risk_RISK_LOW}, "name"},
-		{"unspecified risk", &v2.CapabilitySpec{Name: "send", Risk: v2.Risk_RISK_UNSPECIFIED}, "risk"},
-		{"unknown risk", &v2.CapabilitySpec{Name: "send", Risk: v2.Risk(99)}, "risk"},
+		{"missing name", &v1.CapabilitySpec{Risk: v1.Risk_RISK_LOW}, "name"},
+		{"unspecified risk", &v1.CapabilitySpec{Name: "send", Risk: v1.Risk_RISK_UNSPECIFIED}, "risk"},
+		{"unknown risk", &v1.CapabilitySpec{Name: "send", Risk: v1.Risk(99)}, "risk"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &node.Hub{Dir: node.NewMemDirectory(clock.Real{}), Auth: node.InsecureDevAuth{}}
-			hello := &v2.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
-				Capabilities: []*v2.CapabilitySpec{{Name: "read", Risk: v2.Risk_RISK_LOW}, tc.spec}}
+			hello := &v1.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
+				Capabilities: []*v1.CapabilitySpec{{Name: "read", Risk: v1.Risk_RISK_LOW}, tc.spec}}
 			if conn, err := h.Connect(t.Context(), hello); conn != nil || err == nil || !strings.Contains(err.Error(), tc.field) {
 				t.Errorf("Connect = %v, %v, want rejection for %s", conn, err, tc.field)
 			}
@@ -67,9 +70,9 @@ type downLog struct {
 	down bool
 }
 
-type lateResultFunc func(context.Context, string, string, *v2.InvokeResult) error
+type lateResultFunc func(context.Context, string, string, *v1.InvokeResult) error
 
-func (f lateResultFunc) LateNodeResult(ctx context.Context, endUser, nodeID string, res *v2.InvokeResult) error {
+func (f lateResultFunc) LateNodeResult(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error {
 	return f(ctx, endUser, nodeID, res)
 }
 
@@ -91,7 +94,7 @@ func TestDispatchDeletionRecheckReturnsDirectoryError(t *testing.T) {
 	}
 	want := errors.New("directory unavailable")
 	h := &node.Hub{Inbox: node.NewMemInbox(), Dir: unavailableDirectory{err: want}, Deletions: dels}
-	if err := h.Dispatch(ctx, "u", "n", &v2.Invoke{SessionId: sid, CallId: "c"}); !errors.Is(err, want) {
+	if err := h.Dispatch(ctx, "u", "n", &v1.DispatchInvoke{SessionId: sid, CallId: "c"}); !errors.Is(err, want) {
 		t.Fatalf("dispatch = %v, want %v", err, want)
 	}
 	if items, _, err := h.Inbox.Pending(ctx, "u", "n"); err != nil || len(items) != 1 {
@@ -113,9 +116,9 @@ func TestLateResultAcknowledgment(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
-			res := &v2.InvokeResult{CallId: "withdrawn", Content: model.TextBlocks("结果")}
+			res := &v1.InvokeResult{CallId: "withdrawn", Content: textBlocks("结果")}
 			calls := 0
-			h := &node.Hub{Inbox: node.NewMemInbox(), LateResults: lateResultFunc(func(gotCtx context.Context, user, id string, got *v2.InvokeResult) error {
+			h := &node.Hub{Inbox: node.NewMemInbox(), LateResults: lateResultFunc(func(gotCtx context.Context, user, id string, got *v1.InvokeResult) error {
 				calls++
 				if gotCtx != ctx || user != "u" || id != "n" || got != res {
 					t.Errorf("forwarded wrong late result: %s/%s: %v", user, id, got)
@@ -129,7 +132,7 @@ func TestLateResultAcknowledgment(t *testing.T) {
 	}
 }
 
-func (l *downLog) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *downLog) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if l.down {
 		return 0, errors.New("database unavailable")
 	}
@@ -148,22 +151,22 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
 	if err := store.Commit(ctx, st,
-		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "a", Version: "1"}}}},
-		&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r1", Input: model.TextBlocks("hi")}}},
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "r1", BizVersion: "1", ExecEpoch: 1}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "a", Version: "1"}}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r1", Input: textBlocks("hi")}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "r1", BizVersion: "1", ExecEpoch: 1}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", StateRev: 1, ConsumedSeq: 2, EffectIds: []string{"c1"},
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"c1"},
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"c1"},
 		}}},
-		&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{EffectId: "c1", AdapterId: "node", CapabilityVersion: "v1", Recipient: "n1"}}},
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "c1", AdapterId: "node", CapabilityVersion: "v1", Recipient: "n1"}}},
 	); err != nil {
 		t.Fatal(err)
 	}
-	inv := &v2.Invoke{SessionId: "ses_v1_000_000_s1", ExecId: "r1", CallId: "c1", Capability: "read_file"}
+	inv := &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s1", ExecId: "r1", CallId: "c1", Capability: "read_file"}
 	if err := h.Inbox.Put(ctx, "u", "n1", inv); err != nil {
 		t.Fatal(err)
 	}
-	res := &v2.InvokeResult{CallId: "c1", Content: model.TextBlocks("内容")}
+	res := &v1.InvokeResult{CallId: "c1", Content: textBlocks("内容")}
 
 	// 同名 Node 的另一个已认证用户不能取走或确认这条调用。
 	if err := h.Result(ctx, "other", "n1", res); err != nil {
@@ -185,7 +188,7 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	final, _ := store.Load(ctx, "ses_v1_000_000_s1")
-	if final.EffectStates.Get("c1").OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+	if final.EffectStates.Get("c1").OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 		t.Fatalf("result not stored after redelivery: %+v", final.EffectStates.Get("c1"))
 	}
 	// 结果与唤醒在同一事务中：Session 已在队列中，等 Worker 推进。
@@ -208,25 +211,25 @@ type nodeTestResultWriter struct {
 	store *session.Store
 }
 
-func (w nodeTestResultWriter) NodeResult(ctx context.Context, sid, execID, callID string, _ []*v2.ContentBlock, isErr bool) error {
+func (w nodeTestResultWriter) NodeResult(ctx context.Context, sid, execID, callID string, _ []*v1.ContentBlock, isErr bool) error {
 	st, err := w.store.Load(ctx, sid)
 	if err != nil {
 		return err
 	}
-	outcome := v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
+	outcome := v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
 	if isErr {
-		outcome = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+		outcome = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
 	}
 	return w.store.Update(ctx, st, func(cur *session.State) (session.Decision, error) {
 		track, ok := cur.EffectStates.Lookup(callID)
-		if !ok || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+		if !ok || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
 			return session.Decision{}, session.ErrInvalid
 		}
 		return session.Decision{
 			Wake: true,
-			Events: []*v2.Event{{
-				Envelope: &v2.EventEnvelope{ExecId: execID},
-				Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+			Events: []*v1.Event{{
+				Envelope: &v1.EventEnvelope{ExecId: execID},
+				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId: callID, FactId: "f_" + callID, OutcomeKnowledge: outcome,
 				}},
 			}},
@@ -239,7 +242,7 @@ func TestControlledNegotiation(t *testing.T) {
 	dir, in := node.NewMemStores(clock.Real{})
 	h := &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}, KeysetInfo: func() (string, uint64) { return "fp", 4 }}
 	for i := range 5 {
-		f := &v2.DispatchFeatures{SupportedVersions: []uint32{2, 1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
+		f := &v1.DispatchFeatures{SupportedVersions: []uint32{2, 1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
 		switch i {
 		case 1:
 			f.ApprovalProof = false
@@ -250,7 +253,7 @@ func TestControlledNegotiation(t *testing.T) {
 		case 4:
 			f.SupportedVersions = []uint32{2}
 		}
-		nc, err := h.Connect(ctx, &v2.Hello{NodeId: "pc", EndUser: "u", BusinessLine: "bl", DispatchFeatures: f})
+		nc, err := h.Connect(ctx, &v1.Hello{NodeId: "pc", EndUser: "u", BusinessLine: "bl", DispatchFeatures: f})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -268,26 +271,26 @@ func TestControlledNegotiation(t *testing.T) {
 			t.Fatal(i, nc, err)
 		}
 	}
-	if err := h.Result(ctx, "u", "pc", &v2.InvokeResult{CallId: "call"}); !errors.Is(err, node.ErrConflict) {
+	if err := h.Result(ctx, "u", "pc", &v1.InvokeResult{CallId: "call"}); !errors.Is(err, node.ErrConflict) {
 		t.Fatal(err)
 	}
-	if err := h.Dispatch(ctx, "u", "pc", &v2.Invoke{CallId: "legacy"}); err != nil {
+	if err := h.Dispatch(ctx, "u", "pc", &v1.DispatchInvoke{CallId: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Result(ctx, "u", "pc", &v2.InvokeResult{CallId: "legacy"}); err != nil {
+	if err := h.Result(ctx, "u", "pc", &v1.InvokeResult{CallId: "legacy"}); err != nil {
 		t.Fatal(err)
 	}
-	if items, _, err := in.PendingItems(ctx, "u", "pc"); err != nil || len(items) != 1 || items[0].GetControlledInvoke().GetDispatch().GetRequest().GetDeliveryNo() != 1 {
+	if items, _, err := in.PendingItems(ctx, "u", "pc"); err != nil || len(items) != 1 || items[0].GetInvoke().GetDispatch().GetRequest().GetDeliveryNo() != 1 {
 		t.Fatal(items, err)
 	}
 }
 
 type controlledWriter struct {
 	node.ResultWriter
-	receipt *v2.InvokeResult
+	receipt *v1.InvokeResult
 }
 
-func (w *controlledWriter) NodeReceipt(_ context.Context, sid, exec string, res *v2.InvokeResult) error {
+func (w *controlledWriter) NodeReceipt(_ context.Context, sid, exec string, res *v1.InvokeResult) error {
 	if sid != "s" || exec != "r" {
 		return errors.New("wrong receipt destination")
 	}
@@ -300,10 +303,10 @@ func TestControlledReceiptAfterRetry(t *testing.T) {
 	w := &controlledWriter{}
 	h := &node.Hub{Inbox: node.NewMemInbox(), Results: w}
 	ci := nodetest.ControlledCall(2)
-	if err := h.Inbox.PutItem(ctx, "u", "pc", &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: ci}}); err != nil {
+	if err := h.Inbox.PutItem(ctx, "u", "pc", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: ci}}); err != nil {
 		t.Fatal(err)
 	}
-	res := &v2.InvokeResult{CallId: ci.CallId, DispatchBinding: &v2.DispatchReceiptBinding{
+	res := &v1.InvokeResult{CallId: ci.CallId, DispatchBinding: &v1.DispatchReceiptBinding{
 		EffectId: "e", DispatchEpoch: 1, DeliveryNo: 3, ParamsSha256: ci.Dispatch.Request.ParamsSha256, ExecutionJti: "exec-1",
 	}}
 	if err := h.Result(ctx, "u", "pc", res); !errors.Is(err, node.ErrConflict) || w.receipt != nil {
@@ -324,7 +327,7 @@ func TestInboxPayloadIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p, err := node.EncodeInboxItem(&v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: nodetest.ControlledCall(1)}})
+	p, err := node.EncodeInboxItem(&v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: nodetest.ControlledCall(1)}})
 	if err != nil {
 		t.Fatal(err)
 	}

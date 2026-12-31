@@ -11,21 +11,21 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 func TestHTTPAdapterRoundTripAndErrors(t *testing.T) {
-	spec := &v2.AdapterCapabilitySpec{
+	spec := &v1.AdapterCapabilitySpec{
 		CapabilityId:             "charge",
 		CapabilityVersion:        "1",
 		CanonicalizerVersion:     "jcs",
-		IdempotencyMode:          v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
+		IdempotencyMode:          v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
 		IdempotencyWindowSeconds: 60,
-		ReconcileMode:            v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
-		CancelMode:               v2.CancelMode_CANCEL_MODE_REQUEST,
+		ReconcileMode:            v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+		CancelMode:               v1.CancelMode_CANCEL_MODE_REQUEST,
 		RequiresPrepare:          true,
 	}
 	specJSON, err := protojson.Marshal(spec)
@@ -52,30 +52,30 @@ func TestHTTPAdapterRoundTripAndErrors(t *testing.T) {
 				"spec": json.RawMessage(specJSON),
 			}})
 		case HTTPPrefix + "prepare":
-			req := new(v2.PrepareRequest)
+			req := new(v1.PrepareRequest)
 			if err := proto.Unmarshal(body, req); err != nil {
 				http.Error(w, "bad", http.StatusBadRequest)
 				return
 			}
-			out, _ := proto.Marshal(&v2.PrepareResponse{ImmutableCommand: req.ParamsJson, ResourceVersion: "v1"})
+			out, _ := proto.Marshal(&v1.PrepareResponse{ImmutableCommand: req.ParamsJson, ResourceVersion: "v1"})
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(out)
 		case HTTPPrefix + "controlled-dispatch":
-			out, _ := proto.Marshal(&v2.DispatchResponse{Evidence: &v2.AdapterEvidence{
-				ReceiverReceiptId: "rcpt-1", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
+			out, _ := proto.Marshal(&v1.DispatchResponse{Evidence: &v1.AdapterEvidence{
+				ReceiverReceiptId: "rcpt-1", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
 			}})
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(out)
 		case HTTPPrefix + "reconcile":
-			out, _ := proto.Marshal(&v2.ReconcileResponse{Evidence: &v2.AdapterEvidence{
-				ReceiverReceiptId: "rcpt-2", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			out, _ := proto.Marshal(&v1.ReconcileResponse{Evidence: &v1.AdapterEvidence{
+				ReceiverReceiptId: "rcpt-2", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 			}})
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(out)
 		case HTTPPrefix + "cancel":
-			out, _ := proto.Marshal(&v2.CancelEffectResponse{Evidence: &v2.AdapterEvidence{
-				ReceiverReceiptId: "rcpt-3", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
-				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED,
+			out, _ := proto.Marshal(&v1.CancelEffectResponse{Evidence: &v1.AdapterEvidence{
+				ReceiverReceiptId: "rcpt-3", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED,
 			}})
 			w.Header().Set("Content-Type", "application/x-protobuf")
 			_, _ = w.Write(out)
@@ -101,7 +101,7 @@ func TestHTTPAdapterRoundTripAndErrors(t *testing.T) {
 	if err := VerifyCatalog(descs, []authority.AdapterRegistration{reg}); err != nil {
 		t.Fatal(err)
 	}
-	prep, err := cl.Prepare(ctx, &v2.PrepareRequest{CapabilityId: "charge", CapabilityVersion: "1", ParamsJson: []byte(`{"a":1}`)})
+	prep, err := cl.Prepare(ctx, &v1.PrepareRequest{CapabilityId: "charge", CapabilityVersion: "1", ParamsJson: []byte(`{"a":1}`)})
 	if err != nil || prep.GetResourceVersion() != "v1" {
 		t.Fatalf("Prepare = %v, %v", prep, err)
 	}
@@ -113,7 +113,7 @@ func TestHTTPAdapterRoundTripAndErrors(t *testing.T) {
 	if _, err := cl.Dispatch(ctx, row); !errors.Is(err, adapter.ErrExecutionDenied) {
 		t.Fatalf("legacy Dispatch = %v", err)
 	}
-	ev, err := cl.DispatchControlled(ctx, row, &v2.ControlledDispatch{ProtocolVersion: 1})
+	ev, err := cl.DispatchControlled(ctx, row, &v1.ControlledDispatch{ProtocolVersion: 1})
 	if err != nil || ev.Outcome != effect.Pending || ev.ReceiverReceiptID != "rcpt-1" {
 		t.Fatalf("DispatchControlled = %+v, %v", ev, err)
 	}

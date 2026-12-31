@@ -1,11 +1,12 @@
-"""Async pure-L0 Python SDK for Yanshi v2.
+"""Async pure-L0 Python SDK for Yanshi v1.
 
 Provides:
 - ``@tool`` decorator with JSON Schema inference and RFC 8785 JCS ``params_sha256`` binding.
 - ``DeciderApp`` ASGI server implementing ``POST /negotiate`` and ``POST /decide`` (unary JSON & streaming NDJSON).
 - Intent builders (``output_intent``, ``capability_intent``, ``interaction_intent``, ``child_execution_intent``).
-- ``ModelGatewayClient`` targeting ``/v2/model/chat/completions`` with ``step_token`` and W3C ``traceparent`` propagation.
-- Strict v2 wire helpers (``load_json``, ``decode_message``) and RFC 8785 JCS canonicalization (``canonicalize_json``).
+- ``SnapshotClient`` targeting ``/v1/snapshots`` with ``step_token`` and W3C ``traceparent`` propagation.
+- ``KernelClient``, ``ArtifactClient``, ``OutboxClient``, and ``AdapterApp`` for the v1 HTTP control plane.
+- Strict v1 wire helpers (``load_json``, ``decode_message``) and RFC 8785 JCS canonicalization (``canonicalize_json``).
 """
 
 from .adapter import (
@@ -44,7 +45,6 @@ from .client import (
 )
 from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
 from .jcs import canonicalize_json
-from .modelgw import ModelGatewayClient
 from .outbox import (
     AsyncOutboxClient,
     AsyncOutboxConsumer,
@@ -58,6 +58,7 @@ from .outbox import (
     OutboxPartitionError,
     OutboxRecovery,
 )
+from .snapshots import SnapshotClient, SnapshotError
 from .tools import (
     ToolSpec,
     capability_intent,
@@ -98,7 +99,6 @@ __all__ = [
     "KernelTransportError",
     "MemoryCheckpointStore",
     "MemoryReceiptDeduper",
-    "ModelGatewayClient",
     "OutboxClient",
     "OutboxConsumer",
     "OutboxDeletedError",
@@ -111,6 +111,8 @@ __all__ = [
     "ProposalBuilder",
     "ReceiptDeduper",
     "ReplayConflictError",
+    "SnapshotClient",
+    "SnapshotError",
     "TokenLifetime",
     "ToolSpec",
     "canonicalize_json",
@@ -126,4 +128,4 @@ __all__ = [
     "tool",
 ]
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"

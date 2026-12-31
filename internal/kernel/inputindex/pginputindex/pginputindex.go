@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
@@ -96,18 +96,18 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) ([]in
 	return hits, nil
 }
 
-func (s Store) IndexAppend(ctx context.Context, sid string, expected uint64, events []*v2.Event) error {
+func (s Store) IndexAppend(ctx context.Context, sid string, expected uint64, events []*v1.Event) error {
 	return s.write(ctx, sid, expected, events, true)
 }
 
-func (s Store) BackfillPage(ctx context.Context, sid string, after uint64, events []*v2.Event) error {
+func (s Store) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
 	if err := inputindex.ValidatePage(sid, after, events); err != nil {
 		return err
 	}
 	return s.write(ctx, sid, after, events, false)
 }
 
-func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2.Event, appendOnly bool) error {
+func (s Store) write(ctx context.Context, sid string, after uint64, events []*v1.Event, appendOnly bool) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -153,7 +153,7 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2
 
 // appendIndependent 只处理无需读取上一轮执行信息就能确定结果的页。
 // 条件更新与回填串行。水位落后或已前进时，不得插入任何输入记录。
-func appendIndependent(ctx context.Context, tx pgx.Tx, sid string, after uint64, events []*v2.Event) (bool, error) {
+func appendIndependent(ctx context.Context, tx pgx.Tx, sid string, after uint64, events []*v1.Event) (bool, error) {
 	next, rows, err := inputindex.ApplyPage(inputindex.IndexState{IndexedThroughSeq: after}, sid, after, events)
 	if err != nil {
 		return false, err

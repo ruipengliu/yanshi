@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
@@ -24,7 +24,7 @@ type executionSnapshotLog struct {
 	read  int
 }
 
-func (l *executionSnapshotLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *executionSnapshotLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	events, err := l.Log.Read(ctx, sid, after, limit)
 	l.after = append(l.after, after)
 	l.read += len(events)
@@ -38,7 +38,7 @@ type executionSnapshots struct {
 	puts []uint64
 }
 
-func (s *executionSnapshots) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
+func (s *executionSnapshots) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
 	if s.inTx {
 		s.t.Fatal("Snapshots.Put inside ExecutionTransaction")
 	}
@@ -63,12 +63,12 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 		return commitErr
 	}}
 
-	input := func() *v2.Event {
-		return &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", Steered: true}}}
+	input := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", Steered: true}}}
 	}
-	events := []*v2.Event{
-		{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "biz", EndUser: "u", Target: &v2.TargetRef{TargetId: "t"}}}},
-		{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}},
+	events := []*v1.Event{
+		{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "u", Target: &v1.TargetRef{TargetId: "t"}}}},
+		{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}},
 	}
 	for len(events) < 512 {
 		events = append(events, input())
@@ -107,7 +107,7 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 			if !proto.Equal(st.Snapshot(), want.Snapshot()) {
 				t.Fatalf("state at %d differs from full replay", want.Seq)
 			}
-			return session.Decision{Events: []*v2.Event{input()}}, nil
+			return session.Decision{Events: []*v1.Event{input()}}, nil
 		})
 		if err != nil {
 			t.Fatal(err)

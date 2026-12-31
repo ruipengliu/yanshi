@@ -10,9 +10,8 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/faults"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -40,12 +39,14 @@ func TestStalledTakeoversAcrossWorkersAndSnapshots(t *testing.T) {
 			t.Fatalf("attempt %d: %+v", i, exec)
 		}
 		if i == 1 {
-			// 跨过一页的纯审计事件不代表执行进展。
-			var audit []*v2.Event
-			for range 40 {
-				audit = append(audit, &v2.Event{Payload: &v2.Event_ContentModerated{ContentModerated: &v2.ContentModerated{Stage: "output"}}})
+			// 跨过一页的无关事件不代表执行进展。
+			var filler []*v1.Event
+			for j := range 40 {
+				filler = append(filler, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: &v1.ArtifactCopied{
+					EffectId: "other", SourceSessionId: "ses_v1_src", SourceArtifactId: fmt.Sprintf("art_v1_s%d", j), ArtifactId: fmt.Sprintf("art_v1_d%d", j),
+				}}})
 			}
-			if err := d.store.Commit(ctx, w.st, audit...); err != nil {
+			if err := d.store.Commit(ctx, w.st, filler...); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -88,8 +89,8 @@ func TestTakeoverFailureCannotOverwriteConcurrentProgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 读取时预算已耗尽，提交前另一个写入者追加了新输入。
-	if err := d.store.Commit(ctx, w.st.Clone(), &v2.Event{Payload: &v2.Event_InputAccepted{
-		InputAccepted: &v2.InputAccepted{ExecId: "r1", Steered: true},
+	if err := d.store.Commit(ctx, w.st.Clone(), &v1.Event{Payload: &v1.Event_InputAccepted{
+		InputAccepted: &v1.InputAccepted{ExecId: "r1", Steered: true},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -113,23 +114,23 @@ func TestWaitingExecutionTakeovers(t *testing.T) {
 			mustStep(t, w)
 			st := w.st
 			deadline := clk.Now().Add(time.Minute)
-			p := &v2.ProposalAccepted{
+			p := &v1.ProposalAccepted{
 				ExecId: "r1", ExecEpoch: 1, ProposalId: "wait", StateRev: 1, ConsumedSeq: st.Seq,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
+				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
 				EffectIds:   []string{"e1"}, WaitEffectIds: []string{"e1"},
 			}
-			events := []*v2.Event{{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: p}}}
+			events := []*v1.Event{{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: p}}}
 			switch phase {
 			case "timer":
-				p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
+				p.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
 				p.EffectIds, p.WaitEffectIds = nil, nil
 				p.ResumeAt = timestamppb.New(deadline)
 			case "receipt":
-				events = append(events, &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+				events = append(events, &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 					EffectId: "e1", AdapterId: "node", CapabilityVersion: "1",
 				}}})
 			case "approval timeout":
-				events = append(events, &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
+				events = append(events, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 					ExecId: "r1", ExecEpoch: 1, EffectId: "e1", Deadline: timestamppb.New(deadline),
 				}}})
 			}
@@ -153,8 +154,8 @@ func TestWaitingExecutionTakeovers(t *testing.T) {
 					t.Fatalf("spurious wakes changed log: state=%+v err=%v", got, err)
 				}
 				if phase == "receipt" {
-					if err := d.store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
-						EffectId: "e1", FactId: "f1", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+					if err := d.store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+						EffectId: "e1", FactId: "f1", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 					}}}); err != nil {
 						t.Fatal(err)
 					}
@@ -177,7 +178,7 @@ func TestWaitingExecutionTakeovers(t *testing.T) {
 				}
 			}
 			decisions, dispatches := 0, 0
-			w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(context.Context, *v2.DecideRequest) (*v2.Proposal, error) {
+			w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(context.Context, *v1.DecideRequest) (*v1.Proposal, error) {
 				decisions++
 				return nil, nil
 			}}}
@@ -185,19 +186,14 @@ func TestWaitingExecutionTakeovers(t *testing.T) {
 				dispatches++
 				return true, nil
 			}}
-			w.cfg.Faults = &faults.Injector{Now: clk.Now}
-			if _, err := w.cfg.Faults.Add(faults.Rule{Kind: faults.WorkerCrash}); err != nil {
-				t.Fatal(err)
-			}
 			for range 2 {
 				mustStep(t, w)
 				if exec := w.st.Active(); exec == nil || exec.StateRev != 1 {
 					t.Fatalf("failed too early: %+v", exec)
 				}
 				mustStep(t, w)
-				if w.lease != nil {
-					t.Fatal("worker did not crash")
-				}
+				// 模拟进程崩溃：直接丢弃租约而不移交。
+				w.drop()
 				clk.Advance(w.cfg.LeaseTTL)
 			}
 			mustStep(t, w)
@@ -223,19 +219,19 @@ func TestTakeoverBudgetResets(t *testing.T) {
 			mustStep(t, w)
 			for i := range 24 {
 				exec := w.st.Active()
-				var ev *v2.Event
+				var ev *v1.Event
 				switch kind {
 				case "proposal":
-					ev = &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+					ev = &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 						ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev + 1, ConsumedSeq: w.st.Seq,
-						ProposalId: fmt.Sprintf("p-%d", i), ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
+						ProposalId: fmt.Sprintf("p-%d", i), ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
 					}}}
 				case "suspend":
-					ev = &v2.Event{Payload: &v2.Event_ExecutionSuspended{ExecutionSuspended: &v2.ExecutionSuspended{
+					ev = &v1.Event{Payload: &v1.Event_ExecutionSuspended{ExecutionSuspended: &v1.ExecutionSuspended{
 						ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, Reason: "backoff",
 					}}}
 				case "steer":
-					ev = &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: exec.ExecID, Steered: true}}}
+					ev = &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: exec.ExecID, Steered: true}}}
 				case "handoff":
 					if err := w.Stop(ctx); err != nil {
 						t.Fatal(err)
@@ -266,7 +262,7 @@ type failingReadLog struct {
 	err error
 }
 
-func (l *failingReadLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *failingReadLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	if sid == l.sid {
 		return nil, l.err
 	}
@@ -291,7 +287,7 @@ func TestSessionReadFailureIsolation(t *testing.T) {
 				}
 				d.store.Log = &failingReadLog{Log: d.store.Log, sid: d.sid, err: bad}
 				good := &session.State{SessionID: "ses_v1_000_000_s2"}
-				if err := d.store.Commit(ctx, good, sessionCreated(), &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2"}}}); err != nil {
+				if err := d.store.Commit(ctx, good, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r2"}}}); err != nil {
 					t.Fatal(err)
 				}
 				if err := d.q.Enqueue(ctx, good.SessionID, good.WorkClass()); err != nil {
@@ -387,10 +383,10 @@ func TestWorkerYieldsBetweenExecutions(t *testing.T) {
 	if err := d.q.Enqueue(ctx, other, st.WorkClass()); err != nil {
 		t.Fatal(err)
 	}
-	done := &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
-		ExecId: "r1", ExecEpoch: 1, ProposalId: "finished", StateRev: 1, ConsumedSeq: st.Seq, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+	done := &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+		ExecId: "r1", ExecEpoch: 1, ProposalId: "finished", StateRev: 1, ConsumedSeq: st.Seq, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 	}}}
-	next := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2"}}}
+	next := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r2"}}}
 	if err := d.store.Commit(ctx, st, done, next); err != nil {
 		t.Fatal(err)
 	}
@@ -414,11 +410,11 @@ func TestWorkerFinishesReadyOutputBeforeYield(t *testing.T) {
 	d := newDrainSetup(t, 0)
 	mustStep(t, d.w)
 	st := d.w.st.Clone()
-	done := &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+	done := &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 		ExecId: "r1", ExecEpoch: 1, ProposalId: "done", StateRev: 1, ConsumedSeq: st.Seq, EffectIds: []string{"answer"},
-		ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+		ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 	}}}
-	next := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2"}}}
+	next := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r2"}}}
 	if err := d.store.Commit(ctx, st, done, next); err != nil {
 		t.Fatal(err)
 	}
@@ -428,7 +424,7 @@ func TestWorkerFinishesReadyOutputBeforeYield(t *testing.T) {
 			t.Fatalf("unexpected execution %s", id)
 		}
 		dispatched++
-		return true, d.store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+		return true, d.store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 			EffectId: "answer", AdapterId: "output", CapabilityVersion: "1",
 		}}})
 	}}

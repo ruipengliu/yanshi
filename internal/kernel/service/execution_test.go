@@ -9,16 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
@@ -29,13 +27,12 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 type executionWake struct {
@@ -44,7 +41,7 @@ type executionWake struct {
 	count int
 }
 
-func (w *executionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *executionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	w.count++
 	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
@@ -77,19 +74,19 @@ func executionService(t *testing.T) (*service.Service, string, *executionWake) {
 	}
 	st := &session.State{SessionID: sid}
 	if err := store.Commit(ctx, st,
-		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "t", Version: "1"}}}},
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}},
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "t", Version: "1"}}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}},
 	); err != nil {
 		t.Fatal(err)
 	}
 	return s, sid, wake
 }
 
-func baseProposal() *v2.Proposal {
-	return &v2.Proposal{
+func baseProposal() *v1.Proposal {
+	return &v1.Proposal{
 		ProposalId: "proposal", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: 2,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("private"),
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("private"),
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
 }
 
@@ -133,8 +130,8 @@ func TestExecutionProposalReplayAndDecide(t *testing.T) {
 		len(req.GetNewFacts()) != 1 || len(req.GetNewFacts()[0].GetProposalAccepted().GetExactSnapshot()) != 0 {
 		t.Fatalf("decide = %v, %v", req, err)
 	}
-	if err := s.Store.Commit(ctx, st.Clone(), &v2.Event{Payload: &v2.Event_InteractionResponded{
-		InteractionResponded: &v2.InteractionResponded{InteractionId: "i", ResponseId: "r"},
+	if err := s.Store.Commit(ctx, st.Clone(), &v1.Event{Payload: &v1.Event_InteractionResponded{
+		InteractionResponded: &v1.InteractionResponded{InteractionId: "i", ResponseId: "r"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +146,7 @@ func TestExecutionProposalReplayAndDecide(t *testing.T) {
 	if updated, err := s.BuildDecideRequest(ctx, fresh, "exec"); err != nil || updated.GetFactsThrough() != 4 || len(updated.GetNewFacts()) != 2 || req.GetFactsThrough() != 3 || len(req.GetNewFacts()) != 1 {
 		t.Fatalf("decision boundary changed: old=%d new=%d err=%v", req.GetFactsThrough(), updated.GetFactsThrough(), err)
 	}
-	binding := auth.StepTokenBinding{Audience: "model-gateway", ExecID: "exec", ExecEpoch: 1, SessionID: sid, BusinessLine: "biz", EndUser: "user"}
+	binding := auth.StepTokenBinding{Audience: service.ExecutionStepAudience, ExecID: "exec", ExecEpoch: 1, SessionID: sid, BusinessLine: "biz", EndUser: "user"}
 	if _, err := s.KernelKeys.VerifyStepToken(req.GetStepToken(), "biz", binding); err != nil {
 		t.Fatal(err)
 	}
@@ -184,11 +181,7 @@ func TestBuildDecideRequestOtherBusinessLineStepKey(t *testing.T) {
 	}
 	req, err := s.BuildDecideRequest(ctx, st, "exec")
 	if err != nil || req == nil || req.GetStepToken() != "" {
-		t.Errorf("无允许模型时应成功构建请求且不签发其他业务线的令牌: %v", err)
-	}
-	opts := service.DecideOptions{AllowedModels: []string{"openai/chat"}}
-	if req, err := s.BuildDecideRequest(ctx, st, "exec", opts); req != nil || err == nil || !strings.Contains(err.Error(), "signing key") {
-		t.Fatalf("允许调用模型但本业务线无签名密钥时应拒绝构建请求: %v", err)
+		t.Errorf("本业务线无签名密钥时不应签发其他业务线的令牌: %v", err)
 	}
 }
 
@@ -199,18 +192,18 @@ func TestExecutionProposalUpgradesBarriers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_InteractionResponded{
-		InteractionResponded: &v2.InteractionResponded{InteractionId: "i", ResponseId: "r"},
+	if err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InteractionResponded{
+		InteractionResponded: &v1.InteractionResponded{InteractionId: "i", ResponseId: "r"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	done := baseProposal()
-	done.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+	done.Control.Kind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 	if _, err := s.SubmitProposal(ctx, sid, done, nil); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("stale terminal control = %v", err)
 	}
 	p := baseProposal()
-	p.Intents = []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT}}
+	p.Intents = []*v1.EffectIntent{{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT}}
 	result, err := s.SubmitProposal(ctx, sid, p, nil)
 	if !errors.Is(err, service.ErrConflict) || result.GetFactsThrough() != 3 || len(result.GetNewFacts()) != 1 {
 		t.Fatalf("stale effect = %v, %v", result, err)
@@ -234,10 +227,10 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	if err := s.KernelKeys.GenerateKey(auth.PurposeApprovalProof, "biz", "approval"); err != nil {
 		t.Fatal(err)
 	}
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{
 			AdapterID: "adapter", RequiredParams: []string{"message"}, ReconcileUntil: s.Store.Clock.Now().Add(time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"},
+			Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"},
 		}, nil
 	}
 	p := baseProposal()
@@ -246,9 +239,9 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	projection := &v2.SafetyProjection{Recipient: "recipient", PayloadSha256: hash, Texts: []string{"ok"}}
-	p.Intents = []*v2.EffectIntent{{
-		IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1",
+	projection := &v1.SafetyProjection{Recipient: "recipient", PayloadSha256: hash, Texts: []string{"ok"}}
+	p.Intents = []*v1.EffectIntent{{
+		IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1",
 		Recipient: "recipient", Resource: "resource", ParamsJson: params, SafetyProjection: projection,
 	}}
 	reply, err := s.SubmitProposal(ctx, sid, p, nil)
@@ -282,8 +275,8 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 				t.Fatalf("dispatch proof is not bound to the command: %v", err)
 			}
 			if err := s.Store.Commit(ctx, st,
-				&v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}},
-				&v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}},
+				&v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}},
+				&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}},
 			); err != nil {
 				t.Fatal(err)
 			}
@@ -323,7 +316,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	}
 	originalLog := s.Store.Log
 	reads := 0
-	s.Store.Log = conversationLog{Log: originalLog, after: p.ConsumedSeq, rewrite: func(page []*v2.Event) []*v2.Event {
+	s.Store.Log = conversationLog{Log: originalLog, after: p.ConsumedSeq, rewrite: func(page []*v1.Event) []*v1.Event {
 		reads++
 		if len(page) != 1 || page[0].GetProposalAccepted().GetProposalId() != p.ProposalId {
 			t.Fatal("unexpected disclosure page")
@@ -401,7 +394,7 @@ func TestExecutionMissingTransactionFailsClosed(t *testing.T) {
 
 type conflictingExecutionWaking struct{ eventlog.WakingLog }
 
-func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, lifecycle.Scope, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
+func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, lifecycle.Scope, uint64, workqueue.Wake, []outbox.Envelope, ...*v1.Event) (uint64, error) {
 	return 0, eventlog.ErrConflict
 }
 
@@ -428,8 +421,8 @@ func TestExecutionProposalRetriesFromNewTransaction(t *testing.T) {
 		if loadErr != nil {
 			t.Fatal(loadErr)
 		}
-		if loadErr = s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-			ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 2, BizVersion: "v1"},
+		if loadErr = s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+			ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 2, BizVersion: "v1"},
 		}}); loadErr != nil {
 			t.Fatal(loadErr)
 		}
@@ -450,23 +443,27 @@ func TestExecutionProposalRetriesFromNewTransaction(t *testing.T) {
 func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		kind v2.EffectKind
+		kind v1.EffectKind
 		exit policy.ExitKind
 	}{
-		{"output", v2.EffectKind_EFFECT_KIND_OUTPUT, policy.ExitReplyArtifact},
-		{"interaction", v2.EffectKind_EFFECT_KIND_INTERACTION, policy.ExitInteractionCard},
-		{"adapter", v2.EffectKind_EFFECT_KIND_CAPABILITY, policy.ExitCapabilityAdapter},
-		{"a2a", v2.EffectKind_EFFECT_KIND_CAPABILITY, policy.ExitThirdPartyA2A},
+		{"output", v1.EffectKind_EFFECT_KIND_OUTPUT, policy.ExitReplyArtifact},
+		{"interaction", v1.EffectKind_EFFECT_KIND_INTERACTION, policy.ExitInteractionCard},
+		{"adapter", v1.EffectKind_EFFECT_KIND_CAPABILITY, policy.ExitCapabilityAdapter},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s, sid, _ := executionService(t)
-			cs, revoked := consent.NewMem(), revocation.NewMem()
-			s.Policy = &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revoked}}
-			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+			allowed := false
+			s.Policy = &policy.Evaluator{
+				Clock: s.Store.Clock,
+				External: preparePolicy(func(spipolicy.Request) spipolicy.Decision {
+					return spipolicy.Decision{Allow: allowed}
+				}),
+			}
+			s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 				return service.EffectPolicy{ExitKind: tc.exit, AdapterID: "adapter", AllowWithoutApproval: true, RequiredParams: []string{"message"},
-					Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
-						AllowedDataLabels: []string{"consent:health"}},
+					Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
+						AllowedDataLabels: []string{"sensitivity:private"}},
 					ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil
 			}
 			p := baseProposal()
@@ -475,23 +472,19 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			projection := &v2.SafetyProjection{Recipient: "destination", PayloadSha256: hash}
-			p.Intents = []*v2.EffectIntent{{IntentId: "send", Kind: tc.kind, CapabilityId: "send", CapabilityVersion: "1",
+			projection := &v1.SafetyProjection{Recipient: "destination", PayloadSha256: hash}
+			p.Intents = []*v1.EffectIntent{{IntentId: "send", Kind: tc.kind, CapabilityId: "send", CapabilityVersion: "1",
 				Recipient: "destination", Resource: "resource", ParamsJson: params, SafetyProjection: projection,
-				DataLabels: []string{"consent:health"}}}
+				DataLabels: []string{"sensitivity:private"}}}
 			if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, policy.ErrDenied) {
-				t.Fatalf("accepted without consent: %v", err)
+				t.Fatalf("accepted while policy denied: %v", err)
 			}
-			if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
-				t.Fatal(err)
-			}
+			allowed = true
 			result, err := s.SubmitProposal(ctx, sid, p, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := cs.Delete(ctx, "biz", "user", consent.Kind("health")); err != nil {
-				t.Fatal(err)
-			}
+			allowed = false
 			id := result.GetEffectIdsByIntent()["send"]
 			sent := false
 			adapter := service.EffectDispatchAdapter{ID: "adapter",
@@ -507,15 +500,8 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 			if err != nil || st.EffectStates.Get(id).Dispatched || sent {
 				t.Fatalf("denied dispatch recorded as sent: %v", err)
 			}
-			if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
-				t.Fatal(err)
-			}
-			err = s.DispatchEffect(ctx, sid, id, adapter, effect.ApprovalProof{})
-			if tc.exit == policy.ExitThirdPartyA2A {
-				if !errors.Is(err, policy.ErrDenied) || sent {
-					t.Fatalf("A2A dispatched without its own approval: %v", err)
-				}
-			} else if err != nil || !sent {
+			allowed = true
+			if err := s.DispatchEffect(ctx, sid, id, adapter, effect.ApprovalProof{}); err != nil || !sent {
 				t.Fatalf("authorized dispatch did not reach adapter: %v", err)
 			}
 		})
@@ -529,49 +515,25 @@ func TestProposalCannotDropActiveLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.Commit(ctx, st, &v2.Event{
-		Envelope: &v2.EventEnvelope{Provenance: v2.Provenance_PROVENANCE_OTHER_PARTY, DataLabels: []string{"sensitivity:private"}},
-		Payload:  &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{InteractionId: "i", ResponseId: "r"}},
+	if err := s.Store.Commit(ctx, st, &v1.Event{
+		Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_OTHER_PARTY, DataLabels: []string{"sensitivity:private"}},
+		Payload:  &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{InteractionId: "i", ResponseId: "r"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	req, err := s.BuildDecideRequest(ctx, st, "exec")
-	if err != nil || !slices.Equal(req.GetActiveDataLabels(), []string{policy.NoThirdPartyA2A, "sensitivity:private", policy.UntrustedExternal}) {
+	if err != nil || !slices.Equal(req.GetActiveDataLabels(), []string{"sensitivity:private", policy.UntrustedExternal}) {
 		t.Fatalf("active labels: %v, %v", req.GetActiveDataLabels(), err)
 	}
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{AdapterID: "adapter",
-			Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
+			Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
 	}
 	p := baseProposal()
 	p.ConsumedSeq = st.Seq
-	p.Intents = []*v2.EffectIntent{{IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "remote"}}
+	p.Intents = []*v1.EffectIntent{{IntentId: "out", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "remote"}}
 	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("accepted omitted labels: %v", err)
-	}
-}
-
-func TestA2ADispatchWithoutPersistedDisclosureIsDenied(t *testing.T) {
-	ctx := t.Context()
-	s, sid, _ := executionService(t)
-	key, err := effect.NewKey(s.Store.IDs, sid)
-	requireInteractionError(t, err, nil)
-	hash, err := jcs.ParamsSHA256([]byte(`{}`))
-	requireInteractionError(t, err, nil)
-	_, err = s.Effects.Create(ctx, effect.Effect{Key: key, ExecID: "exec", AdapterID: effect.ThirdPartyA2AAdapterID,
-		CapabilityID: "send", CapabilityVersion: "1", Recipient: "peer", Resource: "test", DispatchStage: effect.Ready,
-		ParamsSHA256: hash, ProjectionSHA256: hash, ReconcileUntil: s.Store.Clock.Now().Add(time.Minute)})
-	requireInteractionError(t, err, nil)
-	requireInteractionError(t, s.AuthorizeEffectRetry(ctx, key), policy.ErrDenied)
-	called := false
-	adapter := service.EffectDispatchAdapter{ID: effect.ThirdPartyA2AAdapterID,
-		Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
-			called = true
-			return nil, nil
-		}}
-	requireInteractionError(t, s.DispatchEffect(ctx, sid, key.EffectID, adapter, effect.ApprovalProof{}), policy.ErrDenied)
-	if called {
-		t.Fatal("A2A reached the adapter without an L0 disclosure binding")
 	}
 }
 
@@ -580,7 +542,7 @@ func TestExecutionControlSubmissionAndTerminalReplay(t *testing.T) {
 	s, sid, _ := executionService(t)
 	clk := s.Store.Clock.(*clock.Fake)
 	wait := baseProposal()
-	wait.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER}
+	wait.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER}
 	if _, err := s.SubmitProposal(ctx, sid, wait, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("missing resume_at: %v", err)
 	}
@@ -598,7 +560,7 @@ func TestExecutionControlSubmissionAndTerminalReplay(t *testing.T) {
 	}
 	next := baseProposal()
 	next.ProposalId, next.ExpectedStateRev, next.ConsumedSeq = "finish", first.GetStateRev(), st.Seq
-	next.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "business_error"}
+	next.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "business_error"}
 	if _, err := s.SubmitProposal(ctx, sid, next, nil); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("early continuation = %v", err)
 	}
@@ -608,7 +570,7 @@ func TestExecutionControlSubmissionAndTerminalReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	fact := req.GetNewFacts()[0].GetProposalAccepted()
-	if fact.GetControlKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER ||
+	if fact.GetControlKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER ||
 		!proto.Equal(fact.GetResumeAt(), wait.GetControl().GetResumeAt()) || len(fact.GetExactSnapshot()) != 0 {
 		t.Fatalf("unexpected public control fact: %v", fact)
 	}
@@ -640,9 +602,9 @@ func TestExecutionControlSubmissionAndTerminalReplay(t *testing.T) {
 func TestWaitEffectsResolveIntentIDs(t *testing.T) {
 	ctx := t.Context()
 	s, sid, _ := executionService(t)
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{
-			AdapterID: "adapter", ReconcileUntil: s.Store.Clock.Now().Add(time.Hour), Capability: &v2.AdapterCapabilitySpec{
+			AdapterID: "adapter", ReconcileUntil: s.Store.Clock.Now().Add(time.Hour), Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId: "lookup", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
 			},
 		}, nil
@@ -653,10 +615,10 @@ func TestWaitEffectsResolveIntentIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Intents = []*v2.EffectIntent{{IntentId: "lookup-1", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
+	p.Intents = []*v1.EffectIntent{{IntentId: "lookup-1", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId: "lookup", CapabilityVersion: "v1", ParamsJson: params, Recipient: "receiver", Resource: "resource",
-		SafetyProjection: &v2.SafetyProjection{Recipient: "receiver", PayloadSha256: hash}}}
-	p.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"wrong"}}
+		SafetyProjection: &v1.SafetyProjection{Recipient: "receiver", PayloadSha256: hash}}}
+	p.Control = &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"wrong"}}
 	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("unknown effect = %v", err)
 	}
@@ -677,23 +639,23 @@ func TestWaitEffectsResolveIntentIDs(t *testing.T) {
 func TestProposalWakeFollowsControlAndNewEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		kind   v2.ExecutionControlKind
+		kind   v1.ExecutionControlKind
 		intent bool
 		wake   bool
 	}{
-		{"continue", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE, false, true},
-		{"timer", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, false, true},
-		{"done", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, false, false},
-		{"fail", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, false, false},
-		{"wait-existing", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, false, false},
-		{"wait-new", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, true, true},
-		{"done-with-intent", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, true, true},
+		{"continue", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE, false, true},
+		{"timer", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, false, true},
+		{"done", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, false, false},
+		{"fail", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, false, false},
+		{"wait-existing", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, false, false},
+		{"wait-new", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, true, true},
+		{"done-with-intent", v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, sid, wake := executionService(t)
 			p := baseProposal()
 			p.Control.Kind = tc.kind
-			if tc.kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER {
+			if tc.kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER {
 				p.Control.ResumeAt = timestamppb.New(s.Store.Clock.Now().Add(time.Minute))
 			}
 			if tc.name == "wait-existing" {
@@ -701,8 +663,8 @@ func TestProposalWakeFollowsControlAndNewEffects(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := s.Store.Commit(t.Context(), st, &v2.Event{Payload: &v2.Event_EffectDispatched{
-					EffectDispatched: &v2.EffectDispatched{EffectId: "existing", AdapterId: "adapter", CapabilityVersion: "v1"},
+				if err := s.Store.Commit(t.Context(), st, &v1.Event{Payload: &v1.Event_EffectDispatched{
+					EffectDispatched: &v1.EffectDispatched{EffectId: "existing", AdapterId: "adapter", CapabilityVersion: "v1"},
 				}}); err != nil {
 					t.Fatal(err)
 				}
@@ -710,10 +672,10 @@ func TestProposalWakeFollowsControlAndNewEffects(t *testing.T) {
 				p.Control.EffectIds = []string{"existing"}
 			}
 			if tc.intent {
-				s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+				s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 					return service.EffectPolicy{
 						AdapterID: "adapter", ReconcileUntil: s.Store.Clock.Now().Add(time.Hour),
-						Capability: &v2.AdapterCapabilitySpec{CapabilityId: "lookup", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"},
+						Capability: &v1.AdapterCapabilitySpec{CapabilityId: "lookup", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"},
 					}, nil
 				}
 				params := []byte("{}")
@@ -721,12 +683,12 @@ func TestProposalWakeFollowsControlAndNewEffects(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				p.Intents = []*v2.EffectIntent{{IntentId: "lookup", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
+				p.Intents = []*v1.EffectIntent{{IntentId: "lookup", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
 					CapabilityId: "lookup", CapabilityVersion: "v1", ParamsJson: params, Recipient: "recipient", Resource: "resource",
-					SafetyProjection: &v2.SafetyProjection{Recipient: "recipient", PayloadSha256: hash}}}
+					SafetyProjection: &v1.SafetyProjection{Recipient: "recipient", PayloadSha256: hash}}}
 			}
 			out, err := s.SubmitProposal(t.Context(), sid, p, nil)
-			if err != nil || out.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED {
+			if err != nil || out.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED {
 				t.Fatalf("submit = %v, %v", out, err)
 			}
 			wantCount := 0
@@ -743,22 +705,22 @@ func TestProposalWakeFollowsControlAndNewEffects(t *testing.T) {
 	}
 }
 
-func TestAuthorizeExecutionModelRequiresStoreClock(t *testing.T) {
+func TestAuthorizeExecutionStepRequiresStoreClock(t *testing.T) {
 	for _, store := range []*session.Store{nil, {}} {
 		s := &service.Service{Store: store}
-		if _, _, _, err := s.AuthorizeExecutionModel(t.Context(), ""); !errors.Is(err, service.ErrExecutionConfiguration) {
+		if _, _, _, err := s.AuthorizeExecutionStep(t.Context(), ""); !errors.Is(err, service.ErrExecutionConfiguration) {
 			t.Fatalf("authorization without store clock: %v", err)
 		}
 	}
 }
 
-func submitInteractionEffect(t *testing.T, s *service.Service, sid, recipient string, kind v2.EffectKind, charges map[string]int64) (service.InteractionOpenRequest, service.InteractionResponse) {
+func submitInteractionEffect(t *testing.T, s *service.Service, sid, recipient string, kind v1.EffectKind, _ map[string]int64) (service.InteractionOpenRequest, service.InteractionResponse) {
 	t.Helper()
 	ctx := t.Context()
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{
 			AdapterID: "device", ReconcileUntil: s.Store.Clock.Now().Add(time.Hour), AllowWithoutApproval: true,
-			LocalDestination: true, BudgetCharges: charges, Capability: &v2.AdapterCapabilitySpec{
+			LocalDestination: true, Capability: &v1.AdapterCapabilitySpec{
 				CapabilityId: "confirm", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
 			},
 		}, nil
@@ -768,13 +730,13 @@ func submitInteractionEffect(t *testing.T, s *service.Service, sid, recipient st
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.Intents = []*v2.EffectIntent{{IntentId: "confirm", Kind: kind,
+	p.Intents = []*v1.EffectIntent{{IntentId: "confirm", Kind: kind,
 		Recipient: recipient, Resource: "review", ParamsJson: []byte("{}"),
-		SafetyProjection: &v2.SafetyProjection{Recipient: recipient, PayloadSha256: digest}}}
-	if kind == v2.EffectKind_EFFECT_KIND_CAPABILITY {
+		SafetyProjection: &v1.SafetyProjection{Recipient: recipient, PayloadSha256: digest}}}
+	if kind == v1.EffectKind_EFFECT_KIND_CAPABILITY {
 		p.Intents[0].CapabilityId, p.Intents[0].CapabilityVersion = "confirm", "v1"
 	}
-	p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+	p.Control.Kind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 	reply, err := s.SubmitProposal(ctx, sid, p, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -796,7 +758,7 @@ func TestInteractionLifecycle(t *testing.T) {
 	s, sid, wake := executionService(t)
 	tracer, recorder := tracing.NewRecorder()
 	s.Tracer = tracer
-	in, resp := submitInteractionEffect(t, s, sid, "user", v2.EffectKind_EFFECT_KIND_INTERACTION, nil)
+	in, resp := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
 	id := in.EffectID
 	if err := s.RespondInteraction(ctx, sid, resp); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("answer before open = %v", err)
@@ -877,143 +839,6 @@ func TestInteractionLifecycle(t *testing.T) {
 
 }
 
-func TestInteractionResponseUsesVerifiedConsentOrigin(t *testing.T) {
-	ctx := t.Context()
-	s, sid, _ := executionService(t)
-	in, resp := submitInteractionEffect(t, s, sid, "user", v2.EffectKind_EFFECT_KIND_INTERACTION, nil)
-	resp.DataLabels = []string{"consent:health", "origin:bl:foreign"}
-	if err := s.OpenInteraction(ctx, sid, in); err != nil {
-		t.Fatal(err)
-	}
-	st, err := s.Load(ctx, sid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RespondInteraction(ctx, sid, resp); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RespondInteraction(ctx, sid, resp); err != nil {
-		t.Fatalf("重放响应失败 %v", err)
-	}
-	events, err := s.Store.Log.Read(ctx, sid, st.Seq, 2)
-	if err != nil || len(events) != 2 || events[0].GetInteractionResponded() == nil {
-		t.Fatalf("响应事件 %v，%v", events, err)
-	}
-	envelope := events[0].GetEnvelope()
-	taint := session.TaintFromEnvelope(envelope)
-	if !slices.ContainsFunc(envelope.GetMandatory(), func(c *v2.MandatoryConstraint) bool { return c.GetVersion() == 2 }) ||
-		!slices.Equal(taint.ConsentOrigins, []policy.ConsentOrigin{{Kind: consent.Kind("health"), BusinessLine: "biz"}}) {
-		t.Fatalf("响应未写入已验证的 v2 来源 %v，%+v", envelope, taint)
-	}
-	cs := consent.NewMem()
-	evaluator := &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revocation.NewMem()}}
-	if err := cs.Put(ctx, "foreign", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
-		t.Fatal(err)
-	}
-	req := policy.DisclosureRequest{Exit: policy.ExitReplyArtifact, Local: true, BusinessLine: "biz", EndUser: "user", Destination: "user",
-		AllowedLabels: taint.Labels, TaintContext: taint}
-	if _, err := evaluator.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrDenied) {
-		t.Fatalf("自报业务线的同意放行了响应 %v", err)
-	}
-	if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if decision, err := evaluator.AuthorizeDisclosure(ctx, req); err != nil || decision.Decision != policy.Allow {
-		t.Fatalf("真实业务线同意后拒绝响应 %v，%v", decision, err)
-	}
-}
-
-type unavailableInteractionBudget struct {
-	usage.BudgetStore
-	unavailable bool
-}
-
-func (s *unavailableInteractionBudget) Settle(ctx context.Context, key usage.BudgetReservationKey, amount int64, at time.Time) (usage.BudgetReservation, error) {
-	if s.unavailable {
-		return usage.BudgetReservation{}, shard.Unavailable(1)
-	}
-	return s.BudgetStore.Settle(ctx, key, amount, at)
-}
-
-func TestInteractionBudgetRecovery(t *testing.T) {
-	for _, fault := range []string{"budget_shard_unavailable", "commit_reply_lost"} {
-		t.Run(fault, func(t *testing.T) {
-			ctx := t.Context()
-			s, sid, wake := executionService(t)
-			store := &unavailableInteractionBudget{BudgetStore: usage.NewMemBudgets()}
-			s.Budgets = store
-			const (
-				dimension = "claims"
-				limit     = 10
-				charge    = 3
-			)
-			if err := store.InitBudget(ctx, "biz", "user", "exec", sid, map[string]int64{dimension: limit}, s.Store.Clock.Now()); err != nil {
-				t.Fatal(err)
-			}
-			in, resp := submitInteractionEffect(t, s, sid, "user", v2.EffectKind_EFFECT_KIND_INTERACTION, map[string]int64{dimension: charge})
-			if err := s.OpenInteraction(ctx, sid, in); err != nil {
-				t.Fatal(err)
-			}
-			key := usage.BudgetReservationKey{BudgetKey: usage.BudgetKey{BusinessLine: "biz", EndUser: "user", RootExecID: "exec"},
-				EffectID: in.EffectID, Dimension: dimension}
-			checkBudget := func(want usage.ReservationState, reserved, consumed int64) {
-				t.Helper()
-				r, err := store.GetReservation(ctx, key)
-				if err != nil || r.State != want || r.ReservedAmount != charge || r.SettledAmount != consumed {
-					t.Fatalf("reservation = %+v, %v", r, err)
-				}
-				b, err := store.GetBudget(ctx, "biz", "user", "exec")
-				if err != nil || b.Limits[dimension] != limit || b.Reserved[dimension] != reserved || b.Consumed[dimension] != consumed {
-					t.Fatalf("budget = %+v, %v", b, err)
-				}
-			}
-			checkBudget(usage.BudgetReserved, charge, 0)
-
-			tx := s.ExecutionTransaction
-			var wantErr error
-			if fault == "budget_shard_unavailable" {
-				store.unavailable = true
-				wantErr = shard.ErrUnavailable
-			} else {
-				wantErr = errors.New("commit reply lost")
-				s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
-					if err := tx(ctx, scope, run); err != nil {
-						return err
-					}
-					return wantErr
-				}
-			}
-			wakes := wake.count
-			if err := s.RespondInteraction(ctx, sid, resp); !errors.Is(err, wantErr) {
-				t.Fatalf("first response = %v, want %v", err, wantErr)
-			}
-			s.ExecutionTransaction, store.unavailable = tx, false
-			row, err := s.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: in.EffectID})
-			if err != nil || row.OutcomeKnowledge != effect.Succeeded {
-				t.Fatalf("durable effect = %v, %v", row.OutcomeKnowledge, err)
-			}
-			if fault == "budget_shard_unavailable" {
-				checkBudget(usage.BudgetReserved, charge, 0)
-				conflict := resp
-				conflict.ResponseID = "conflicting-response"
-				requireInteractionError(t, s.RespondInteraction(ctx, sid, conflict), service.ErrConflict)
-				checkBudget(usage.BudgetReserved, charge, 0)
-			} else {
-				checkBudget(usage.BudgetSettled, 0, charge)
-			}
-			for range 2 {
-				if err := s.RespondInteraction(ctx, sid, resp); err != nil {
-					t.Fatal(err)
-				}
-				checkBudget(usage.BudgetSettled, 0, charge)
-			}
-			if wake.count != wakes+1 {
-				t.Fatalf("response woke execution %d times", wake.count-wakes)
-			}
-		})
-	}
-}
-
 func TestInteractionReplayAfterTakeover(t *testing.T) {
 	for _, responder := range []string{"user/phone", "external-device"} {
 		t.Run(responder, func(t *testing.T) {
@@ -1023,7 +848,7 @@ func TestInteractionReplayAfterTakeover(t *testing.T) {
 			if responder == "external-device" {
 				recipient = responder
 			}
-			in, resp := submitInteractionEffect(t, s, sid, recipient, v2.EffectKind_EFFECT_KIND_INTERACTION, nil)
+			in, resp := submitInteractionEffect(t, s, sid, recipient, v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
 			resp.Responder = responder
 			resp.DataLabels = []string{"sensitivity:claim", "origin:bl:biz", "sensitivity:claim"}
 			if err := s.OpenInteraction(ctx, sid, in); err != nil {
@@ -1036,7 +861,7 @@ func TestInteractionReplayAfterTakeover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+			if err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 				ExecId: "exec", ExecEpoch: 2, BizVersion: "v1",
 			}}}); err != nil {
 				t.Fatal(err)
@@ -1047,7 +872,7 @@ func TestInteractionReplayAfterTakeover(t *testing.T) {
 				t.Fatalf("replay after takeover = %v", err)
 			}
 			changed := resp
-			changed.Provenance = v2.Provenance_PROVENANCE_MODEL_RELAY
+			changed.Provenance = v1.Provenance_PROVENANCE_MODEL_RELAY
 			if err := s.RespondInteraction(ctx, sid, changed); !errors.Is(err, service.ErrConflict) {
 				t.Fatalf("replay with altered provenance = %v", err)
 			}
@@ -1069,7 +894,7 @@ func TestInteractionLifecycleBoundaries(t *testing.T) {
 		name      string
 		before    string
 		after     string
-		kind      v2.EffectKind
+		kind      v1.EffectKind
 		openError error
 		want      error
 	}{
@@ -1078,15 +903,15 @@ func TestInteractionLifecycleBoundaries(t *testing.T) {
 		{name: "closed_before_open", before: "close", openError: service.ErrConflict, want: service.ErrConflict},
 		{name: "closed_after_open", after: "close", want: service.ErrConflict},
 		{name: "deadline_reached", after: "expire", want: service.ErrConflict},
-		{name: "non_interaction", kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, openError: service.ErrInvalid, want: service.ErrInvalid},
+		{name: "non_interaction", kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, openError: service.ErrInvalid, want: service.ErrInvalid},
 		{name: "missing_effect", before: "missing", openError: service.ErrNotFound, want: service.ErrNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			s, sid, wake := executionService(t)
 			kind := tc.kind
-			if kind == v2.EffectKind_EFFECT_KIND_UNSPECIFIED {
-				kind = v2.EffectKind_EFFECT_KIND_INTERACTION
+			if kind == v1.EffectKind_EFFECT_KIND_UNSPECIFIED {
+				kind = v1.EffectKind_EFFECT_KIND_INTERACTION
 			}
 			in, resp := submitInteractionEffect(t, s, sid, "user", kind, nil)
 			apply := func(action string) {
@@ -1146,7 +971,7 @@ func TestInteractionRejectsLateEvidenceForLegacyRow(t *testing.T) {
 			return run(ctx, stores)
 		})
 	}
-	in, _ := submitInteractionEffect(t, s, sid, "user", v2.EffectKind_EFFECT_KIND_INTERACTION, nil)
+	in, _ := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
 	requireInteractionError(t, s.OpenInteraction(ctx, sid, in), nil)
 	row, err := s.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: in.EffectID})
 	requireInteractionError(t, err, nil)
@@ -1173,7 +998,7 @@ func TestInteractionResponseArtifactBinding(t *testing.T) {
 	artifacts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(),
 		IDs: s.Store.IDs, Clock: s.Store.Clock, Deletions: s.Deletions}
 	s.Artifacts = artifacts
-	in, resp := submitInteractionEffect(t, s, sid, "user", v2.EffectKind_EFFECT_KIND_INTERACTION, nil)
+	in, resp := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
 	requireInteractionError(t, s.OpenInteraction(ctx, sid, in), nil)
 	st, err := s.Load(ctx, sid)
 	requireInteractionError(t, err, nil)
@@ -1199,15 +1024,15 @@ func TestInteractionResponseArtifactBinding(t *testing.T) {
 func TestInteractionExternalResponderProvenance(t *testing.T) {
 	ctx := t.Context()
 	s, sid, _ := executionService(t)
-	in, resp := submitInteractionEffect(t, s, sid, "external-device", v2.EffectKind_EFFECT_KIND_INTERACTION, nil)
+	in, resp := submitInteractionEffect(t, s, sid, "external-device", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
 	resp.Responder = "external-device"
 	requireInteractionError(t, s.OpenInteraction(ctx, sid, in), nil)
-	for _, provenance := range []v2.Provenance{v2.Provenance_PROVENANCE_USER_DIRECT,
-		v2.Provenance_PROVENANCE_PLATFORM_SYSTEM, v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE} {
+	for _, provenance := range []v1.Provenance{v1.Provenance_PROVENANCE_USER_DIRECT,
+		v1.Provenance_PROVENANCE_PLATFORM_SYSTEM, v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE} {
 		resp.Provenance = provenance
 		requireInteractionError(t, s.RespondInteraction(ctx, sid, resp), policy.ErrDenied)
 	}
-	resp.Provenance = v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
+	resp.Provenance = v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
 	requireInteractionError(t, s.RespondInteraction(ctx, sid, resp), nil)
 }
 
@@ -1215,40 +1040,5 @@ func requireInteractionError(t *testing.T, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
-	}
-}
-
-func TestProposalConsentDeclarationUsesVerifiedBusinessLine(t *testing.T) {
-	ctx := t.Context()
-	s, sid, _ := executionService(t)
-	cs := consent.NewMem()
-	s.Policy = &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revocation.NewMem()}}
-	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
-		return service.EffectPolicy{ExitKind: policy.ExitCapabilityAdapter, AdapterID: "adapter", AllowWithoutApproval: true,
-			Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
-				AllowedDataLabels: []string{"consent:health", "origin:bl:foreign"}},
-			ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil
-	}
-	if err := cs.Put(ctx, "foreign", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
-		t.Fatal(err)
-	}
-	p := baseProposal()
-	params := []byte(`{"message":"ok"}`)
-	hash, err := jcs.ParamsSHA256(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.Intents = []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "1",
-		Recipient: "destination", Resource: "resource", ParamsJson: params,
-		SafetyProjection: &v2.SafetyProjection{Recipient: "destination", PayloadSha256: hash},
-		DataLabels:       []string{"consent:health", "origin:bl:foreign"}}}
-	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, policy.ErrDenied) {
-		t.Fatalf("提案用自报业务线替代权威主体 %v", err)
-	}
-	if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.SubmitProposal(ctx, sid, p, nil); err != nil {
-		t.Fatalf("权威主体登记后仍拒绝 %v", err)
 	}
 }

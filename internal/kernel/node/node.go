@@ -10,7 +10,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 )
@@ -24,18 +24,18 @@ type Scope struct {
 }
 
 type Info struct {
-	DispatchSelection *v2.DispatchSelection
+	DispatchSelection *v1.DispatchSelection
 	NodeID            string
 	Scope             Scope
 	Label             string
 	Kind              string
 	HostApp           string
-	Capabilities      []*v2.CapabilitySpec
+	Capabilities      []*v1.CapabilitySpec
 	Online            bool
 	LastSeen          time.Time
 }
 
-func (i *Info) Capability(name string) *v2.CapabilitySpec {
+func (i *Info) Capability(name string) *v1.CapabilitySpec {
 	for _, c := range i.Capabilities {
 		if c.GetName() == name {
 			return c
@@ -60,11 +60,11 @@ type Directory interface {
 // Inbox 按 (EndUser, Node ID) 保存待投递的 Invocation 与版本；EndUser 来自认证连接或 Session 投影。
 type Inbox interface {
 	// 同一 call_id 禁止切换协议。PendingItems 按加入顺序返回完整快照与版本号。
-	PutItem(ctx context.Context, endUser, nodeID string, item *v2.InboxItem) error
-	PendingItems(ctx context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error)
+	PutItem(ctx context.Context, endUser, nodeID string, item *v1.InboxItem) error
+	PendingItems(ctx context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error)
 	// Put 按 call_id 幂等地加入。已有同一调用时保留原位，只在新的截止时间更晚时换成新的（Extends）：调用转入后台时
 	// 以延长的截止时间重新派发，过时的派发不会把截止时间改回去。
-	Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error
+	Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error
 	Remove(ctx context.Context, endUser, nodeID, callID string) error
 	// RemoveAndDropEmptyVersion 撤回失去所有者的调用，若 Inbox 已空则清除其版本。
 	RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error
@@ -72,19 +72,14 @@ type Inbox interface {
 	// 扫描恢复 EndUser 后逐键删除，不能把跨用户删除放进同一事务。
 	RemoveSession(ctx context.Context, endUser, sessionID string) error
 	// Pending 只支持全裸调用快照，包含受控项时返回 ErrUnsupportedPayload。
-	Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error)
+	Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error)
 	// Wait 阻塞直到收到变化通知、发现版本号已变化或 ctx 结束。
 	Wait(ctx context.Context, endUser, nodeID string, version uint64) error
 }
 
 // Extends 报告 next 是否延长了 cur 的截止时间（同一调用的再次派发，见 Inbox.Put）。
-func Extends(cur, next *v2.Invoke) bool {
+func Extends(cur, next *v1.DispatchInvoke) bool {
 	return next.GetDeadline().AsTime().After(cur.GetDeadline().AsTime())
-}
-
-// Waker 唤醒离线 Node 所在的 HostApp（移动推送等）。
-type Waker interface {
-	Wake(ctx context.Context, info *Info)
 }
 
 type Identity struct {
@@ -95,14 +90,14 @@ type Identity struct {
 }
 
 type Authenticator interface {
-	Authenticate(ctx context.Context, hello *v2.Hello) (Identity, error)
+	Authenticate(ctx context.Context, hello *v1.Hello) (Identity, error)
 }
 
 // TokenAuth 以 Hello.token 中业务线签发的用户令牌确定身份。
 // Hello 中自报的业务线与 EndUser 只能为空或与令牌一致；服务令牌不能接入 Node。
 type TokenAuth struct{ Verifier auth.Verifier }
 
-func (a TokenAuth) Authenticate(_ context.Context, h *v2.Hello) (Identity, error) {
+func (a TokenAuth) Authenticate(_ context.Context, h *v1.Hello) (Identity, error) {
 	p, err := a.Verifier.Verify(h.GetToken())
 	if err != nil {
 		return Identity{}, err
@@ -119,7 +114,7 @@ func (a TokenAuth) Authenticate(_ context.Context, h *v2.Hello) (Identity, error
 // InsecureDevAuth 信任 Hello 中自报的身份，仅用于开发（serve -auth none，仅限回环地址）。
 type InsecureDevAuth struct{}
 
-func (InsecureDevAuth) Authenticate(_ context.Context, h *v2.Hello) (Identity, error) {
+func (InsecureDevAuth) Authenticate(_ context.Context, h *v1.Hello) (Identity, error) {
 	if h.GetBusinessLine() == "" || h.GetEndUser() == "" {
 		return Identity{}, errors.New("business_line and end_user are required")
 	}
@@ -152,15 +147,19 @@ var (
 	ErrUnsupportedPayload = errors.New("node: unsupported inbox payload version")
 )
 
-// InboxItemMeta 提取三类收件箱条目的存储键。
-func InboxItemMeta(item *v2.InboxItem) (callID, sessionID string, ok bool) {
+// InboxItemMeta 提取收件箱条目的存储键。
+func InboxItemMeta(item *v1.InboxItem) (callID, sessionID string, ok bool) {
 	switch x := item.GetItem().(type) {
-	case *v2.InboxItem_Invoke:
-		return x.Invoke.GetCallId(), x.Invoke.GetSessionId(), x.Invoke.GetCallId() != ""
-	case *v2.InboxItem_ControlledInvoke:
-		ci := x.ControlledInvoke
-		return ci.GetCallId(), ci.GetDispatch().GetCommand().GetSessionId(), ci.GetCallId() != "" && ci.GetDispatch().GetCommand() != nil
-	case *v2.InboxItem_ForgetSession:
+	case *v1.InboxItem_Invoke:
+		inv := x.Invoke
+		if inv.GetCallId() == "" {
+			return "", "", false
+		}
+		if d := inv.GetDispatch(); d != nil {
+			return inv.GetCallId(), d.GetCommand().GetSessionId(), d.GetCommand() != nil
+		}
+		return inv.GetCallId(), inv.GetSessionId(), true
+	case *v1.InboxItem_ForgetSession:
 		fs := x.ForgetSession
 		return fs.GetCallId(), "", fs.GetCallId() != "" && fs.GetSessionId() != ""
 	default:
@@ -169,7 +168,7 @@ func InboxItemMeta(item *v2.InboxItem) (callID, sessionID string, ok bool) {
 }
 
 // CompareControlledUpdate 按派发代次、投递序号比较已校验的调用。
-func CompareControlledUpdate(cur, next *v2.ControlledInvoke) (bool, error) {
+func CompareControlledUpdate(cur, next *v1.DispatchInvoke) (bool, error) {
 	a, b := cur.GetDispatch().GetRequest(), next.GetDispatch().GetRequest()
 	ca, cb := cur.GetDispatch().GetCommand(), next.GetDispatch().GetCommand()
 	if a == nil || b == nil || ca == nil || cb == nil || a.EffectId != b.EffectId ||
@@ -185,22 +184,18 @@ func CompareControlledUpdate(cur, next *v2.ControlledInvoke) (bool, error) {
 	return false, nil
 }
 
-// InboxPayload 在内存和 PG 共享相同的版本边界。版本 0 保存裸 Invoke；版本 1 保存 InboxItem（ControlledInvoke 或 ForgetSession）。
+// InboxPayload 在内存和 PG 共享统一的编码版本边界（版本 1 保存完整 InboxItem）。
 type InboxPayload struct {
 	Version int16
 	Data    []byte
 }
 
-func EncodeInboxItem(item *v2.InboxItem) (InboxPayload, error) {
+func EncodeInboxItem(item *v1.InboxItem) (InboxPayload, error) {
 	if _, _, ok := InboxItemMeta(item); !ok {
 		return InboxPayload{}, errors.New("node: invalid inbox item")
 	}
-	if inv := item.GetInvoke(); inv != nil {
-		b, err := proto.Marshal(inv)
-		return InboxPayload{Data: b}, err
-	}
-	if ci := item.GetControlledInvoke(); ci != nil {
-		if err := v2.ValidateControlledDispatch(ci.Dispatch); err != nil {
+	if inv := item.GetInvoke(); inv != nil && inv.GetDispatch() != nil {
+		if err := v1.ValidateControlledDispatch(inv.GetDispatch()); err != nil {
 			return InboxPayload{}, err
 		}
 	}
@@ -213,23 +208,23 @@ func EncodeInboxItem(item *v2.InboxItem) (InboxPayload, error) {
 	return payload, err
 }
 
-func (p InboxPayload) Decode() (*v2.InboxItem, error) {
+func (p InboxPayload) Decode() (*v1.InboxItem, error) {
 	switch p.Version {
 	case 0:
-		inv := &v2.Invoke{}
+		inv := &v1.DispatchInvoke{}
 		if err := proto.Unmarshal(p.Data, inv); err != nil {
 			return nil, err
 		}
-		if inv.CallId == "" {
+		if inv.GetCallId() == "" {
 			return nil, ErrConflict
 		}
-		return &v2.InboxItem{Item: &v2.InboxItem_Invoke{Invoke: inv}}, nil
+		return &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}}, nil
 	case 1:
-		it, err := v2.DecodeInboxItemProto(p.Data)
+		it, err := v1.DecodeInboxItemProto(p.Data)
 		if err != nil {
 			return nil, err
 		}
-		if it.GetControlledInvoke() == nil && it.GetForgetSession() == nil {
+		if it.GetInvoke() == nil && it.GetForgetSession() == nil {
 			return nil, ErrConflict
 		}
 		return it, nil
@@ -238,16 +233,10 @@ func (p InboxPayload) Decode() (*v2.InboxItem, error) {
 	}
 }
 
-func (p InboxPayload) ShouldReplace(next *v2.InboxItem) (bool, error) {
-	if (p.Version == 0) != (next.GetInvoke() != nil) {
-		return false, ErrConflict
-	}
+func (p InboxPayload) ShouldReplace(next *v1.InboxItem) (bool, error) {
 	cur, err := p.Decode()
 	if err != nil {
 		return false, err
-	}
-	if inv := cur.GetInvoke(); inv != nil {
-		return Extends(inv, next.GetInvoke()), nil
 	}
 	if fs := cur.GetForgetSession(); fs != nil {
 		nf := next.GetForgetSession()
@@ -256,20 +245,28 @@ func (p InboxPayload) ShouldReplace(next *v2.InboxItem) (bool, error) {
 		}
 		return false, nil
 	}
-	return CompareControlledUpdate(cur.GetControlledInvoke(), next.GetControlledInvoke())
+	curInv, nextInv := cur.GetInvoke(), next.GetInvoke()
+	if curInv == nil || nextInv == nil || (curInv.GetDispatch() != nil) != (nextInv.GetDispatch() != nil) {
+		return false, ErrConflict
+	}
+	if curInv.GetDispatch() != nil {
+		return CompareControlledUpdate(curInv, nextInv)
+	}
+	return Extends(curInv, nextInv), nil
 }
 
-// DirectPending 只返回裸 Invoke 项，拒绝混合或受控条目以免返回不完整快照。
-func DirectPending(items []*v2.InboxItem, version uint64, err error) ([]*v2.Invoke, uint64, error) {
+// DirectPending 只返回非受控的裸调用项，拒绝混合或受控条目以免返回不完整快照。
+func DirectPending(items []*v1.InboxItem, version uint64, err error) ([]*v1.DispatchInvoke, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	var out []*v2.Invoke
+	var out []*v1.DispatchInvoke
 	for _, it := range items {
-		if it.GetInvoke() == nil {
+		inv := it.GetInvoke()
+		if inv == nil || inv.GetDispatch() != nil {
 			return nil, 0, ErrUnsupportedPayload
 		}
-		out = append(out, it.GetInvoke())
+		out = append(out, inv)
 	}
 	return out, version, nil
 }

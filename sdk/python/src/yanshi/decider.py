@@ -1,4 +1,4 @@
-"""Async ASGI DeciderApp implementing Yanshi v2 ``/negotiate`` and ``/decide``."""
+"""Async ASGI DeciderApp implementing Yanshi v1 ``/negotiate`` and ``/decide``."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from .wire import decode_message, load_json
 from .wire_schema import ENUMS
 
 if TYPE_CHECKING:
-    from .modelgw import ModelGatewayClient
+    from .snapshots import SnapshotClient
 
 TIER_L0_MEDIATED = "TIER_L0_MEDIATED"
 TIER_STEP_CHECKPOINT = "TIER_STEP_CHECKPOINT"
@@ -105,7 +105,7 @@ def _validate_window(req: dict[str, Any], snapshot: bytes) -> None:
 
 @dataclass(frozen=True)
 class DecideContext:
-    """Parsed view of a Yanshi v2 ``DecideRequest``."""
+    """Parsed view of a Yanshi v1 ``DecideRequest``."""
 
     raw: dict[str, Any]
     session_id: str
@@ -116,7 +116,6 @@ class DecideContext:
     state_rev: int
     facts_through: int
     step_token: str
-    allowed_models: list[str]
     new_facts: list[dict[str, Any]]
     effect_results: list[dict[str, Any]]
     traceparent: str = ""
@@ -124,7 +123,6 @@ class DecideContext:
     exact_snapshot_artifact_ref: str = ""
     biz_state_version: str = ""
     capabilities: list[dict[str, Any]] = field(default_factory=list)
-    valid_summaries: list[dict[str, Any]] = field(default_factory=list)
     active_data_labels: list[str] = field(default_factory=list)
     superseded_facts: list[dict[str, Any]] = field(default_factory=list)
 
@@ -145,7 +143,6 @@ class DecideContext:
             state_rev=req.get("stateRev", 0),
             facts_through=req.get("factsThrough", 0),
             step_token=req.get("stepToken", ""),
-            allowed_models=req.get("allowedModels", []),
             new_facts=req.get("newFacts", []),
             effect_results=req.get("effectResults", []),
             traceparent=traceparent,
@@ -153,7 +150,6 @@ class DecideContext:
             exact_snapshot_artifact_ref=req.get("exactSnapshotArtifactRef", ""),
             biz_state_version=req.get("bizStateVersion", ""),
             capabilities=req.get("capabilities", []),
-            valid_summaries=req.get("validSummaries", []),
             active_data_labels=req.get("activeDataLabels", []),
             superseded_facts=req.get("supersededFacts", []),
         )
@@ -178,7 +174,7 @@ class DecideContext:
         """Create a ProposalBuilder pre-bound to this request's revision and epoch."""
         return ProposalBuilder(self, control_kind=control_kind)
 
-    def resolve_exact_snapshot(self, client: ModelGatewayClient) -> bytes:
+    def resolve_exact_snapshot(self, client: SnapshotClient) -> bytes:
         """Return inline exact snapshot bytes or fetch spilled bytes via ``step_token``."""
         if self.exact_snapshot:
             return self.exact_snapshot
@@ -190,7 +186,7 @@ class DecideContext:
             )
         return b""
 
-    async def aresolve_exact_snapshot(self, client: ModelGatewayClient) -> bytes:
+    async def aresolve_exact_snapshot(self, client: SnapshotClient) -> bytes:
         """Async version of :meth:`resolve_exact_snapshot`."""
         if self.exact_snapshot:
             return self.exact_snapshot
@@ -256,11 +252,11 @@ class ProposalBuilder:
     def exact_snapshot_spill(
         self,
         snapshot: bytes | str,
-        client: ModelGatewayClient,
+        client: SnapshotClient,
         *,
         biz_state_version: str = "",
     ) -> ProposalBuilder:
-        """Inline snapshot up to 64 KiB, or spill larger payloads via ``/v2/model/snapshots``."""
+        """Inline snapshot up to 64 KiB, or spill larger payloads via ``/v1/snapshots``."""
         raw = snapshot.encode("utf-8") if isinstance(snapshot, str) else bytes(snapshot)
         if len(raw) <= MAX_EXACT_SNAPSHOT_BYTES:
             return self.state(raw, biz_state_version=biz_state_version)
@@ -274,7 +270,7 @@ class ProposalBuilder:
     async def aexact_snapshot_spill(
         self,
         snapshot: bytes | str,
-        client: ModelGatewayClient,
+        client: SnapshotClient,
         *,
         biz_state_version: str = "",
     ) -> ProposalBuilder:
@@ -460,11 +456,11 @@ class DeciderApp:
         req_mand = body.get("supportedMandatoryKinds", [])
 
         resp: dict[str, Any] = {
-            "protocolMajor": 2,
+            "protocolMajor": 1,
             "protocolMinor": 0,
             "guaranteeTier": self.guarantee_tier,
         }
-        if major != 2:
+        if major != 1:
             resp["rejectionCode"] = "unsupported_protocol"
             return JSONResponse(resp, status_code=422)
         if self.guarantee_tier not in (TIER_L0_MEDIATED, TIER_STEP_CHECKPOINT) or (tier and tier != self.guarantee_tier):

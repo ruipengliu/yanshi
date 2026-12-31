@@ -14,20 +14,20 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/api/yanshi/v2/negotiation"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/api/yanshi/v1/negotiation"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
 const MaxHTTPBody = kernel.MaxBodyBytes
 
 type DecideHandler interface {
-	HandleDecide(context.Context, *v2.DecideRequest) (*v2.Proposal, error)
+	HandleDecide(context.Context, *v1.DecideRequest) (*v1.Proposal, error)
 }
 
 // StreamingDecideHandler extends DecideHandler with incremental draft streaming before returning the final proposal.
 type StreamingDecideHandler interface {
-	HandleDecideStream(context.Context, *v2.DecideRequest, kernel.DraftWriter) (*v2.Proposal, error)
+	HandleDecideStream(context.Context, *v1.DecideRequest, kernel.DraftWriter) (*v1.Proposal, error)
 }
 
 // Decider receives facts from the kernel and returns a proposal for kernel adjudication.
@@ -38,35 +38,35 @@ const (
 	TierStepCheckpoint = negotiation.TierStepCheckpoint
 )
 
-type DecideFunc func(context.Context, *v2.DecideRequest) (*v2.Proposal, error)
+type DecideFunc func(context.Context, *v1.DecideRequest) (*v1.Proposal, error)
 
-func (f DecideFunc) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (f DecideFunc) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	return f(ctx, req)
 }
 
 // StreamingDecideFunc adapts a streaming decision callback to both DecideHandler and StreamingDecideHandler.
-type StreamingDecideFunc func(context.Context, *v2.DecideRequest, kernel.DraftWriter) (*v2.Proposal, error)
+type StreamingDecideFunc func(context.Context, *v1.DecideRequest, kernel.DraftWriter) (*v1.Proposal, error)
 
-func (f StreamingDecideFunc) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (f StreamingDecideFunc) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	return f(ctx, req, nil)
 }
 
-func (f StreamingDecideFunc) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
+func (f StreamingDecideFunc) HandleDecideStream(ctx context.Context, req *v1.DecideRequest, draft kernel.DraftWriter) (*v1.Proposal, error) {
 	return f(ctx, req, draft)
 }
 
 // ValidateDecide checks execution identity and the fact window.
-func ValidateDecide(req *v2.DecideRequest) error { return v2.ValidateDecide(req) }
+func ValidateDecide(req *v1.DecideRequest) error { return v1.ValidateDecide(req) }
 
 // HTTPHandler serves a unary or streaming decision endpoint using the same validation checks.
-func HTTPHandler(handler DecideHandler, mandatory v2.MandatoryValidator) http.Handler {
+func HTTPHandler(handler DecideHandler, mandatory v1.MandatoryValidator) http.Handler {
 	return unary(handler, mandatory).DecideHTTPHandler()
 }
 
-func unary(handler DecideHandler, mandatory v2.MandatoryValidator) kernel.DeciderHandler {
+func unary(handler DecideHandler, mandatory v1.MandatoryValidator) kernel.DeciderHandler {
 	h := kernel.DeciderHandler{
 		Mandatory: mandatory,
-		Decide: func(ctx context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
+		Decide: func(ctx context.Context, req *v1.DecideRequest, draft kernel.DraftWriter) (*v1.Proposal, error) {
 			if sh, ok := handler.(StreamingDecideHandler); ok {
 				return sh.HandleDecideStream(ctx, req, draft)
 			}
@@ -79,7 +79,7 @@ func unary(handler DecideHandler, mandatory v2.MandatoryValidator) kernel.Decide
 	return h
 }
 
-// NegotiateHandler negotiates guarantee tier and supported mandatory constraints over the v2 wire protocol.
+// NegotiateHandler negotiates guarantee tier and supported mandatory constraints over the v1 wire protocol.
 func NegotiateHandler(guaranteeTier string, supportedMandatory ...string) http.Handler {
 	profile := negotiation.StandardProfile(guaranteeTier)
 	profile.Mandatory = supportedMandatory
@@ -87,7 +87,7 @@ func NegotiateHandler(guaranteeTier string, supportedMandatory ...string) http.H
 }
 
 // NewServerMux exposes an L0-mediated Entry B server; deciders advertising mandatory constraints may implement SupportedMandatoryKinds.
-func NewServerMux(decider Decider, token string, mandatory v2.MandatoryValidator) http.Handler {
+func NewServerMux(decider Decider, token string, mandatory v1.MandatoryValidator) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	expected := []byte("Bearer " + token)
@@ -116,19 +116,19 @@ type Client struct {
 	DecidePath string
 	HTTP       *http.Client
 	Token      string
-	Mandatory  v2.MandatoryValidator
+	Mandatory  v1.MandatoryValidator
 }
 
 type StatusError struct{ Status int }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("execution HTTP status %d", e.Status) }
 
-func (c Client) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (c Client) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	if err := ValidateDecide(req); err != nil {
 		return nil, err
 	}
-	binding := v2.BindingFor(req)
-	if err := v2.ValidateFactConstraints(req, c.Mandatory); err != nil {
+	binding := v1.BindingFor(req)
+	if err := v1.ValidateFactConstraints(req, c.Mandatory); err != nil {
 		return nil, err
 	}
 	path := c.DecidePath
@@ -139,7 +139,7 @@ func (c Client) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 	if err != nil {
 		return nil, err
 	}
-	p, err := v2.DecodeProposalJSON(raw, c.Mandatory)
+	p, err := v1.DecodeProposalJSON(raw, c.Mandatory)
 	if err != nil {
 		return nil, err
 	}
@@ -149,12 +149,12 @@ func (c Client) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 	return p, nil
 }
 
-func (c Client) BuildDecideRequest(ctx context.Context, sessionID, execID string) (*v2.DecideRequest, error) {
+func (c Client) BuildDecideRequest(ctx context.Context, sessionID, execID string) (*v1.DecideRequest, error) {
 	raw, _, err := c.exchange(ctx, http.MethodPost, executionPath(sessionID, execID)+"/decide", nil)
 	if err != nil {
 		return nil, err
 	}
-	req := &v2.DecideRequest{}
+	req := &v1.DecideRequest{}
 	if err := protojson.Unmarshal(raw, req); err != nil {
 		return nil, err
 	}
@@ -164,11 +164,11 @@ func (c Client) BuildDecideRequest(ctx context.Context, sessionID, execID string
 	if err := ValidateDecide(req); err != nil {
 		return nil, err
 	}
-	return req, v2.ValidateFactConstraints(req, c.Mandatory)
+	return req, v1.ValidateFactConstraints(req, c.Mandatory)
 }
 
 // Submit sends the caller proposal; callers may safely replay the identical proposal after a lost response.
-func (c Client) Submit(ctx context.Context, sessionID string, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+func (c Client) Submit(ctx context.Context, sessionID string, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
 	if p == nil {
 		return nil, errors.New("missing proposal")
 	}
@@ -176,20 +176,20 @@ func (c Client) Submit(ctx context.Context, sessionID string, p *v2.Proposal) (*
 	if err != nil {
 		return nil, err
 	}
-	if _, err := v2.DecodeProposalJSON(body, c.Mandatory); err != nil {
+	if _, err := v1.DecodeProposalJSON(body, c.Mandatory); err != nil {
 		return nil, err
 	}
 	raw, status, err := c.exchange(ctx, http.MethodPost, executionPath(sessionID, p.GetExecId())+"/proposals", p)
 	if err != nil && status != http.StatusConflict {
 		return nil, err
 	}
-	result := &v2.SubmitProposalResponse{}
+	result := &v1.SubmitProposalResponse{}
 	if decodeErr := protojson.Unmarshal(raw, result); decodeErr != nil {
 		return nil, errors.Join(err, decodeErr)
 	}
-	want := v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED
+	want := v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED
 	if status == http.StatusConflict {
-		want = v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT
+		want = v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT
 	}
 	if result.GetStatus() != want {
 		return nil, errors.Join(err, errors.New("invalid proposal receipt"))
@@ -198,7 +198,7 @@ func (c Client) Submit(ctx context.Context, sessionID string, p *v2.Proposal) (*
 }
 
 func executionPath(sid, execID string) string {
-	return "/v2/sessions/" + url.PathEscape(sid) + "/executions/" + url.PathEscape(execID)
+	return "/v1/sessions/" + url.PathEscape(sid) + "/executions/" + url.PathEscape(execID)
 }
 
 func (c Client) exchange(ctx context.Context, method, path string, payload proto.Message) ([]byte, int, error) {

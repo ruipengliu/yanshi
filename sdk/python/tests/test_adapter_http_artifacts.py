@@ -280,39 +280,39 @@ def test_adapter_app_endpoints_and_415_protojson_negotiation() -> None:
     )
 
     # Missing/wrong adapter token -> 401.
-    status, _ = asyncio.run(_call_asgi(app, "POST", "/v2/adapter/descriptors", b"{}", [(b"content-type", b"application/json")]))
+    status, _ = asyncio.run(_call_asgi(app, "POST", "/v1/adapter/descriptors", b"{}", [(b"content-type", b"application/json")]))
     assert status == 401
 
     auth_headers = [(b"x-yanshi-adapter-token", b"secret-tok")]
     # Protobuf request triggers 415 so Go httpadapter.Client switches to ProtoJSON.
     status, _ = asyncio.run(
-        _call_asgi(app, "POST", "/v2/adapter/reconcile", b"\x0a\x01x", auth_headers + [(b"content-type", b"application/x-protobuf")])
+        _call_asgi(app, "POST", "/v1/adapter/reconcile", b"\x0a\x01x", auth_headers + [(b"content-type", b"application/x-protobuf")])
     )
     assert status == 415
 
-    # End-to-end real ProofGuard /v2/adapter/controlled-dispatch with KEYED_RETRY replay detection.
+    # End-to-end real ProofGuard /v1/adapter/controlled-dispatch with KEYED_RETRY replay detection.
     d1 = json.dumps(make_dispatch(1)).encode("utf-8")
     d2 = json.dumps(make_dispatch(2)).encode("utf-8")
-    status, raw = asyncio.run(_call_asgi(app, "POST", "/v2/adapter/controlled-dispatch", d1, auth_headers + [(b"content-type", b"application/json")]))
+    status, raw = asyncio.run(_call_asgi(app, "POST", "/v1/adapter/controlled-dispatch", d1, auth_headers + [(b"content-type", b"application/json")]))
     assert status == 200
     assert json.loads(raw)["evidence"]["receiverReceiptId"] == "rcpt-1"
-    status, _ = asyncio.run(_call_asgi(app, "POST", "/v2/adapter/controlled-dispatch", d1, auth_headers + [(b"content-type", b"application/json")]))
+    status, _ = asyncio.run(_call_asgi(app, "POST", "/v1/adapter/controlled-dispatch", d1, auth_headers + [(b"content-type", b"application/json")]))
     assert status == 409
-    status, _ = asyncio.run(_call_asgi(app, "POST", "/v2/adapter/controlled-dispatch", d2, auth_headers + [(b"content-type", b"application/json")]))
+    status, _ = asyncio.run(_call_asgi(app, "POST", "/v1/adapter/controlled-dispatch", d2, auth_headers + [(b"content-type", b"application/json")]))
     assert status == 200
     assert replays == [False, True]
 
     # Valid ProtoJSON reconcile succeeds.
     body = json.dumps({"effectId": "eff-1", "capabilityId": "mail.send", "capabilityVersion": "v1", "dispatchEpoch": 1}).encode("utf-8")
     status, raw = asyncio.run(
-        _call_asgi(app, "POST", "/v2/adapter/reconcile", body, auth_headers + [(b"content-type", b"application/json")])
+        _call_asgi(app, "POST", "/v1/adapter/reconcile", body, auth_headers + [(b"content-type", b"application/json")])
     )
     assert status == 200
     assert json.loads(raw)["evidence"]["receiverReceiptId"] == "rcpt-1"
 
     # Descriptors endpoint works.
     status, raw = asyncio.run(
-        _call_asgi(app, "POST", "/v2/adapter/descriptors", b"{}", auth_headers + [(b"content-type", b"application/json")])
+        _call_asgi(app, "POST", "/v1/adapter/descriptors", b"{}", auth_headers + [(b"content-type", b"application/json")])
     )
     assert status == 200
     assert json.loads(raw)[0]["adapter_id"] == "py-mail"
@@ -349,7 +349,7 @@ def test_artifact_client_upload_download_and_tamper_detection() -> None:
             self.wfile.write(resp)
 
         def do_GET(self) -> None:
-            if self.path == "/v2/artifacts/art_1":
+            if self.path == "/v1/artifacts/art_1":
                 name, mime_type, data = store["art_1"]
                 sha = hashlib.sha256(data).hexdigest()
                 body = b"corrupted" if tamper[0] else data

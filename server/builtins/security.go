@@ -39,16 +39,11 @@ func pemFilesKMSFactory(_ context.Context, raw spi.RawConfig, opts spikms.BuildO
 	if kc.StepDir == "" && kc.ApprovalDir == "" && kc.ExecutionDir == "" {
 		return nil, nil
 	}
-	clk := funcClock{now: opts.Now}
-	var (
-		keys *auth.KernelKeyring
-		err  error
-	)
-	if opts.Roles[spi.RoleGateway] || opts.Roles[spi.RoleWorker] {
-		keys, err = loadRoleKeys(kc.StepDir, kc.ApprovalDir, kc.ExecutionDir, opts.Roles[spi.RoleGateway], opts.Roles[spi.RoleWorker], clk)
-	} else if opts.Roles[spi.RoleSandbox] && kc.ExecutionDir != "" {
-		keys, err = loadRoleKeys("", kc.ApprovalDir, kc.ExecutionDir, false, false, clk)
+	if !opts.Roles[spi.RoleGateway] && !opts.Roles[spi.RoleWorker] {
+		return nil, nil
 	}
+	clk := funcClock{now: opts.Now}
+	keys, err := loadRoleKeys(kc.StepDir, kc.ApprovalDir, kc.ExecutionDir, opts.Roles[spi.RoleGateway], opts.Roles[spi.RoleWorker], clk)
 	if err != nil || keys == nil {
 		return nil, err
 	}
@@ -193,7 +188,7 @@ func (s *fileEnvSecretStore) SessionKeySecret(_ context.Context) ([]byte, error)
 func (s *fileEnvSecretStore) OutboxKeys(_ context.Context) (spisecrets.OutboxKeyRing, error) {
 	path := strings.TrimSpace(s.cfg.OutboxKeysFile)
 	if path == "" {
-		path = strings.TrimSpace(os.Getenv("YANSHI_OUTBOX_V2_KEYS"))
+		path = strings.TrimSpace(os.Getenv("YANSHI_OUTBOX_KEYS"))
 	}
 	if path == "" {
 		return spisecrets.OutboxKeyRing{}, nil

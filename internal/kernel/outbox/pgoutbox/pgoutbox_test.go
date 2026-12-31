@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
@@ -27,12 +27,12 @@ func TestTransactionMetadata(t *testing.T) {
 			sid = "ses_v1_000_000_waking"
 		}
 		var envelopes []outbox.Envelope
-		var events []*v2.Event
+		var events []*v1.Event
 		for seq := uint64(1); seq <= 2; seq++ {
 			envelopes = append(envelopes, outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.ExecutionCompleted), BusinessLine: "bl", SessionID: sid, Seq: seq, Kind: outbox.ExecutionCompleted})
-			events = append(events, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			events = append(events, &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: "r", ExecEpoch: 1, ProposalId: "p", StateRev: 1,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 			}}})
 		}
 		var err error

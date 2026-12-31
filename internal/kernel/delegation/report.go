@@ -8,13 +8,12 @@ import (
 	"slices"
 	"strings"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -41,7 +40,7 @@ func (d *Delegator) Reconcile(ctx context.Context, child *session.State) (bool, 
 	return true, err
 }
 
-func (d *Delegator) parentWaiting(ctx context.Context, p *v2.ParentRef) (bool, error) {
+func (d *Delegator) parentWaiting(ctx context.Context, p *v1.ParentRef) (bool, error) {
 	svc := d.Service
 	if gone, err := lifecycle.Deleted(ctx, svc.Deletions, p.GetSessionId()); err != nil || gone {
 		return false, err
@@ -58,8 +57,8 @@ func (d *Delegator) parentWaiting(ctx context.Context, p *v2.ParentRef) (bool, e
 		return false, nil
 	}
 	if tr, ok := st.EffectStates.Lookup(p.GetEffectId()); ok {
-		return tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING &&
-			tr.CancelDisposition == v2.CancelDisposition_CANCEL_DISPOSITION_NONE, nil
+		return tr.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING &&
+			tr.CancelDisposition == v1.CancelDisposition_CANCEL_DISPOSITION_NONE, nil
 	}
 	return true, nil
 }
@@ -115,21 +114,15 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 			return d.result(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), policy.ErrDenied.Error(), true)
 		}
 		req.Labels = decision.Labels
-		protectedLabel := func(label string) bool { return label != policy.UntrustedExternal && label != policy.NoThirdPartyA2A }
+		protectedLabel := func(label string) bool { return label != policy.UntrustedExternal }
 		protected := slices.ContainsFunc(decision.Labels, protectedLabel)
 		if slices.ContainsFunc(decision.Labels, func(label string) bool {
 			return protectedLabel(label) && !slices.Contains(parentTaint.Labels, label)
-		}) || slices.ContainsFunc(decision.ConsentOrigins, func(origin policy.ConsentOrigin) bool {
-			return !slices.Contains(parentTaint.ConsentOrigins, origin)
 		}) || (protected && slices.ContainsFunc(req.Sources, func(source policy.SourceRef) bool {
 			return (source.Kind != "input" || source.ID != InputID(p.GetEffectId())) && !slices.Contains(parentTaint.Sources, source)
 		})) {
 			return d.result(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), policy.ErrDenied.Error(), true)
 		}
-	}
-	var inheritedLabels []string
-	if slices.Contains(req.Labels, policy.NoThirdPartyA2A) {
-		inheritedLabels = []string{policy.NoThirdPartyA2A}
 	}
 	switch exec.Status {
 	case session.ExecutionDone:
@@ -137,20 +130,20 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 		if err != nil || content == nil {
 			return err
 		}
-		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID, content, false, copies, inheritedLabels...)
+		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID, content, false, copies)
 	case session.ExecutionFailed:
 		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID,
-			model.TextBlocks("the delegated target failed: "+text), true, nil, inheritedLabels...)
+			textBlocks("the delegated target failed: "+text), true, nil)
 	default:
 		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID,
-			model.TextBlocks("the delegated task was interrupted"), true, nil)
+			textBlocks("the delegated task was interrupted"), true, nil)
 	}
 }
 
-func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execID string) (string, []*v2.Media, error) {
+func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execID string) (string, []*v1.Media, error) {
 	text := ""
-	var media []*v2.Media
-	err := session.ScanLog(ctx, d.Service.Store.Log, child.SessionID, func(e *v2.Event) bool {
+	var media []*v1.Media
+	err := session.ScanLog(ctx, d.Service.Store.Log, child.SessionID, func(e *v1.Event) bool {
 		if out := e.GetOutputDelivered(); out != nil && out.GetExecId() == execID {
 			var t string
 			if d.DeliveredText != nil {
@@ -163,7 +156,7 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execI
 				text, media = t, m
 			}
 		}
-		if pa := e.GetProposalAccepted(); pa != nil && pa.GetExecId() == execID && pa.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
+		if pa := e.GetProposalAccepted(); pa != nil && pa.GetExecId() == execID && pa.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
 			if pa.GetFailureCode() != "" {
 				text, media = pa.GetFailureCode(), nil
 			}
@@ -180,7 +173,7 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execI
 	return text, media, err
 }
 
-func defaultOutputDeliveredMedia(out *v2.OutputDelivered) []*v2.Media {
+func defaultOutputDeliveredMedia(out *v1.OutputDelivered) []*v1.Media {
 	if out == nil || len(out.GetParamsJson()) == 0 {
 		return nil
 	}
@@ -194,25 +187,25 @@ func defaultOutputDeliveredMedia(out *v2.OutputDelivered) []*v2.Media {
 	if json.Unmarshal(out.GetParamsJson(), &payload) != nil {
 		return nil
 	}
-	var outMedia []*v2.Media
+	var outMedia []*v1.Media
 	for _, m := range payload.Media {
 		uri := strings.TrimSpace(m.URI)
 		if uri == "" && strings.TrimSpace(m.ArtifactID) != "" {
 			uri = artifact.URI(strings.TrimSpace(m.ArtifactID))
 		}
 		if uri != "" {
-			outMedia = append(outMedia, &v2.Media{Uri: uri})
+			outMedia = append(outMedia, &v1.Media{Uri: uri})
 		}
 	}
 	for _, id := range payload.ArtifactIDs {
 		if id = strings.TrimSpace(id); id != "" {
-			outMedia = append(outMedia, &v2.Media{Uri: artifact.URI(id)})
+			outMedia = append(outMedia, &v1.Media{Uri: artifact.URI(id)})
 		}
 	}
 	return outMedia
 }
 
-func defaultOutputDeliveredText(out *v2.OutputDelivered) string {
+func defaultOutputDeliveredText(out *v1.OutputDelivered) string {
 	if out == nil || len(out.GetParamsJson()) == 0 {
 		return ""
 	}
@@ -229,7 +222,7 @@ func defaultOutputDeliveredText(out *v2.OutputDelivered) string {
 	return ""
 }
 
-func (d *Delegator) handBack(ctx context.Context, child string, p *v2.ParentRef, text string, media []*v2.Media) ([]*v2.ContentBlock, []*v2.ArtifactCopied, error) {
+func (d *Delegator) handBack(ctx context.Context, child string, p *v1.ParentRef, text string, media []*v1.Media) ([]*v1.ContentBlock, []*v1.ArtifactCopied, error) {
 	var refs []string
 	for _, m := range media {
 		if id, ok := artifact.ParseURI(m.GetUri()); ok && !slices.Contains(refs, id) {
@@ -242,13 +235,13 @@ func (d *Delegator) handBack(ctx context.Context, child string, p *v2.ParentRef,
 		}
 	}
 	if len(refs) == 0 || d.Artifacts == nil {
-		return model.TextBlocks(text), nil, nil
+		return textBlocks(text), nil, nil
 	}
 	if waiting, err := d.parentWaiting(ctx, p); err != nil || !waiting {
 		return nil, nil, err
 	}
-	var blocks []*v2.ContentBlock
-	var copies []*v2.ArtifactCopied
+	var blocks []*v1.ContentBlock
+	var copies []*v1.ArtifactCopied
 	skipped := 0
 	for _, src := range refs {
 		if _, err := d.Artifacts.Stat(ctx, child, src); errors.Is(err, artifact.ErrNotFound) {
@@ -274,14 +267,14 @@ func (d *Delegator) handBack(ctx context.Context, child string, p *v2.ParentRef,
 	if skipped > 0 {
 		text += fmt.Sprintf("\n\n[%d more artifacts were not handed over: at most %d per delegation]", skipped, MaxArtifacts)
 	}
-	return append(model.TextBlocks(text), blocks...), copies, nil
+	return append(textBlocks(text), blocks...), copies, nil
 }
 
 func (d *Delegator) result(ctx context.Context, sessionID, execID, effectID, text string, isErr bool) error {
-	return d.write(ctx, sessionID, execID, effectID, "", model.TextBlocks(text), isErr, nil)
+	return d.write(ctx, sessionID, execID, effectID, "", textBlocks(text), isErr, nil)
 }
 
-func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, childExecID string, content []*v2.ContentBlock, isErr bool, copies []*v2.ArtifactCopied, labels ...string) error {
+func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, childExecID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, labels ...string) error {
 	var span *tracing.Span
 	if d.Tracer.Enabled() {
 		span = d.Tracer.Start(tracing.ToolResult, tracing.Session(sessionID), tracing.Exec(execID), tracing.Call(effectID),

@@ -7,9 +7,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func TestScheduledSessionsSurviveIdle(t *testing.T) {
@@ -18,7 +16,7 @@ func TestScheduledSessionsSurviveIdle(t *testing.T) {
 	active, stale := e.session(t, "day"), e.session(t, "day")
 	due := e.clk.Now().Add(7 * 24 * time.Hour)
 	for _, sid := range []string{active, stale} {
-		if _, err := e.core.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{ScheduleID: "s", Input: model.TextBlocks("提醒"), At: due.Format("2006-01-02T15:04"), TimeZone: "UTC", By: "service"}); err != nil {
+		if _, err := e.core.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{ScheduleID: "s", Input: textBlocks("提醒"), DueAt: due, By: "service"}); err != nil {
 			t.Fatal(err)
 		}
 		row, err := e.stors.Index.Get(ctx, "u", sid)
@@ -41,7 +39,7 @@ func TestScheduledSessionsSurviveIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.clk.Advance(2 * time.Hour)
-	j := e.core.Janitor("j", sandbox.NewFake(), map[string]lifecycle.Retention{"bl": {CloseAfterIdle: time.Hour}}, 0)
+	j := e.core.Janitor("j", map[string]lifecycle.Retention{"bl": {CloseAfterIdle: time.Hour}})
 	if err := j.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +81,7 @@ func TestScheduleReconciliationPages(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i < 100 {
-			if _, err := e.core.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{ScheduleID: "s", Input: model.TextBlocks("提醒"), At: due.Format("2006-01-02T15:04"), TimeZone: "UTC", By: "service"}); err != nil {
+			if _, err := e.core.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{ScheduleID: "s", Input: textBlocks("提醒"), DueAt: due, By: "service"}); err != nil {
 				t.Fatal(err)
 			}
 		} else if err := e.stors.Index.SetNextDue(ctx, "u", sid, due); err != nil {
@@ -91,7 +89,7 @@ func TestScheduleReconciliationPages(t *testing.T) {
 		}
 	}
 	e.clk.Advance(2 * time.Hour)
-	j := e.core.Janitor("j", sandbox.NewFake(), map[string]lifecycle.Retention{"bl": {CloseAfterIdle: time.Hour}}, 0)
+	j := e.core.Janitor("j", map[string]lifecycle.Retention{"bl": {CloseAfterIdle: time.Hour}})
 	for range 2 {
 		if err := j.Sweep(ctx); err != nil {
 			t.Fatal(err)
@@ -110,11 +108,11 @@ func TestScheduledSessionAbsoluteDeletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.core.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{ScheduleID: "s", Input: model.TextBlocks("提醒"), At: e.clk.Now().Add(7 * 24 * time.Hour).Format("2006-01-02T15:04"), TimeZone: "UTC", By: "service"}); err != nil {
+	if _, err := e.core.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{ScheduleID: "s", Input: textBlocks("提醒"), DueAt: e.clk.Now().Add(7 * 24 * time.Hour), By: "service"}); err != nil {
 		t.Fatal(err)
 	}
 	e.clk.Advance(2 * time.Hour)
-	if err := e.core.Janitor("j", sandbox.NewFake(), nil, 0).Sweep(ctx); err != nil {
+	if err := e.core.Janitor("j", nil).Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if gone, err := lifecycle.Deleted(ctx, e.stors.Deletions, sid); err != nil || !gone {

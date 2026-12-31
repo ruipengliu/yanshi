@@ -11,7 +11,6 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 // TestMigrateFS：迁移可重复执行；标记 NoTransaction 的迁移在事务之外执行（CREATE INDEX CONCURRENTLY 在事务中会失败）；
@@ -226,79 +225,12 @@ func TestSchemaRecyclingResetsDataAndSequences(t *testing.T) {
 	})
 }
 
-// TestDatabaseRecyclingResetsShardIdentity 验证 pgtest.FreshDatabase 回收干净数据库时会清空 public.shard_identity
-// 并复用已预热的干净 schema，使下一个测试可重新绑定新分片号。
-func TestDatabaseRecyclingResetsShardIdentity(t *testing.T) {
-	ctx := context.Background()
-	t.Run("shard0", func(t *testing.T) {
-		pool, _ := pgtest.FreshDatabase(t)
-		if err := pg.InitShardIdentity(ctx, pool, 0); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pool.Exec(ctx, `
-			INSERT INTO outbox (envelope_id, business_line, session_id, kind, reason)
-			VALUES ('env-db-recycle-1', 'bl', 's-db-recycle-1', 'session_deleted', 'service')`); err != nil {
-			t.Fatal(err)
-		}
-	})
-	t.Run("shard1", func(t *testing.T) {
-		pool, _ := pgtest.FreshDatabase(t)
-		if err := pg.InitShardIdentity(ctx, pool, 1); err != nil {
-			t.Fatalf("InitShardIdentity(1) on recycled database failed: %v", err)
-		}
-		id, _, err := pg.DatabaseIdentity(ctx, pool)
-		if err != nil || id.Shard != 1 {
-			t.Fatalf("DatabaseIdentity = %+v, err = %v, want shard 1", id, err)
-		}
-		var rows int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
-			t.Fatalf("recycled database outbox rows = %d, err = %v", rows, err)
-		}
-	})
-}
-
 func readCatalogStrings(ctx context.Context, pool *pgxpool.Pool, query string) ([]string, error) {
 	rows, err := pool.Query(ctx, query)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
-// TestBaselineSlotFencesAndGuards 验证基线 0001_init.sql 预置了 1024 条 slot_fences 记录，
-// 并正确执行 ” / 'draining'（禁止新建 seq=1 会话但允许收尾 seq>1） / 'fenced' 写围栏。
-func TestBaselineSlotFencesAndGuards(t *testing.T) {
-	ctx := t.Context()
-	pool, _ := pgtest.Fresh(t)
-	var total, active int
-	if err := pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE state='' AND generation=0 AND NOT bound) FROM slot_fences`).Scan(&total, &active); err != nil {
-		t.Fatal(err)
-	}
-	if total != 1024 || active != 1024 {
-		t.Fatalf("slot_fences baseline total=%d active=%d, want 1024/1024", total, active)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_000_000_a',1,'x')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := pg.SetSlotFences(ctx, pool, []int{0}, shard.SlotDraining, 1); err != nil {
-		t.Fatal(err)
-	}
-	// draining 允许在途会话提交 seq>1，但拒绝新建 seq=1 会话。
-	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_000_000_a',2,'y')`); err != nil {
-		t.Fatalf("in-flight seq=2 blocked during draining: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_000_000_b',1,'z')`); !pg.IsUnavailable(err) {
-		t.Fatalf("new session seq=1 allowed during draining: %v", err)
-	}
-	if err := pg.SetSlotFences(ctx, pool, []int{1}, shard.SlotFenced, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_001_000_a',1,'x')`); !pg.IsUnavailable(err) {
-		t.Fatalf("fenced slot allowed write: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_002_000_a',1,'x')`); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestMigrationHistoryRequiresKnownPrefix(t *testing.T) {

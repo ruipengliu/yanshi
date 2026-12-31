@@ -1,0 +1,107 @@
+// Step-token /v1/snapshots HTTP client for TypeScript/Node.js Deciders.
+
+export const MAX_SNAPSHOT_ARTIFACT_BYTES = 16 * 1024 * 1024;
+
+export interface SnapshotErrorBody {
+  code?: string;
+  message?: string;
+}
+
+export class SnapshotError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string = "",
+    readonly detail: string = "",
+  ) {
+    super(code ? `snapshot gateway error (status=${status}, code=${code}): ${detail}` : `snapshot gateway HTTP status ${status}`);
+    this.name = "SnapshotError";
+  }
+}
+
+export interface SnapshotCallOptions {
+  traceparent?: string;
+  signal?: AbortSignal;
+}
+
+async function decodeGatewayError(resp: Response, fallbackCode = ""): Promise<SnapshotError> {
+  try {
+    const body = (await resp.json()) as { error?: SnapshotErrorBody | string; code?: string };
+    if (body && typeof body.error === "object" && body.error) {
+      return new SnapshotError(resp.status, body.error.code || fallbackCode, body.error.message || "");
+    }
+    if (body && typeof body.error === "string") {
+      return new SnapshotError(resp.status, body.code || fallbackCode, body.error);
+    }
+  } catch {
+    // ignore non-JSON bodies
+  }
+  return new SnapshotError(resp.status, fallbackCode);
+}
+
+export class SnapshotClient {
+  readonly #baseUrl: string;
+  readonly #fetch: typeof fetch;
+
+  constructor(gatewayUrl: string, fetchImpl: typeof fetch = globalThis.fetch) {
+    this.#baseUrl = gatewayUrl.replace(/\/+$/, "");
+    this.#fetch = fetchImpl;
+  }
+
+  async putSnapshot(stepToken: string, data: Uint8Array, opts: SnapshotCallOptions = {}): Promise<string> {
+    if (!stepToken.trim()) throw new Error("stepToken is required");
+    if (!data.byteLength || data.byteLength > MAX_SNAPSHOT_ARTIFACT_BYTES) {
+      throw new Error("snapshot size out of bounds");
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/octet-stream",
+      Accept: "application/json",
+      Authorization: `Bearer ${stepToken}`,
+    };
+    if (opts.traceparent) headers.traceparent = opts.traceparent;
+    const resp = await this.#fetch(`${this.#baseUrl}/v1/snapshots`, {
+      method: "POST",
+      headers,
+      body: data as BodyInit,
+      redirect: "error",
+      signal: opts.signal,
+    });
+    if (resp.status !== 200 && resp.status !== 201) {
+      throw await decodeGatewayError(resp, "snapshot_upload_failed");
+    }
+    const body = (await resp.json()) as { uri?: string };
+    if (!body?.uri || !body.uri.startsWith("artifact://") || body.uri === "artifact://") {
+      throw new SnapshotError(502, "invalid_snapshot_uri", "gateway returned invalid snapshot artifact URI");
+    }
+    return body.uri;
+  }
+
+  async getSnapshot(stepToken: string, artifactRef: string, opts: SnapshotCallOptions = {}): Promise<Uint8Array> {
+    if (!stepToken.trim()) throw new Error("stepToken is required");
+    if (!artifactRef.startsWith("artifact://")) {
+      throw new Error("invalid snapshot artifact reference");
+    }
+    const id = artifactRef.slice("artifact://".length);
+    if (!id || /[/?#\\]/.test(id)) {
+      throw new Error("invalid snapshot artifact reference");
+    }
+    const headers: Record<string, string> = {
+      Accept: "application/octet-stream",
+      Authorization: `Bearer ${stepToken}`,
+    };
+    if (opts.traceparent) headers.traceparent = opts.traceparent;
+    const resp = await this.#fetch(`${this.#baseUrl}/v1/snapshots/${encodeURIComponent(id)}`, {
+      method: "GET",
+      headers,
+      redirect: "error",
+      signal: opts.signal,
+    });
+    if (resp.status !== 200) {
+      throw await decodeGatewayError(resp, "snapshot_download_failed");
+    }
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.byteLength > MAX_SNAPSHOT_ARTIFACT_BYTES) {
+      throw new SnapshotError(413, "snapshot_too_large", "snapshot artifact exceeded maximum size");
+    }
+    return buf;
+  }
+}

@@ -25,7 +25,7 @@ func TestPrivateWriterError(t *testing.T) {
 			t.Error("connection diagnostic contains configuration data")
 		}
 	}
-	_, err := pg.OpenShard(ctx, invalid, false)
+	_, err := pg.Open(ctx, invalid, "")
 	check(err)
 	if _, ok := errors.AsType[*pgconn.ParseConfigError](err); !ok {
 		t.Fatal("lost configuration error type")

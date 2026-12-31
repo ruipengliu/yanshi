@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -44,7 +44,6 @@ func TestKeyedCreateReplay(t *testing.T) {
 	svc, clk, req := keyedCreateService(t)
 	req.TargetVersion = "1"
 	req.DeleteAt = clk.Now().Add(time.Hour)
-	req.TimeZone = "UTC"
 	id, replay, err := svc.CreateWithReplay(ctx, req)
 	if err != nil || replay || id == "" {
 		t.Fatalf("first create = %q, %v, %v", id, replay, err)
@@ -56,11 +55,10 @@ func TestKeyedCreateReplay(t *testing.T) {
 		t.Fatalf("replay without explicit version, same deadline second = %q, %v, %v", got, replay, err)
 	}
 	for name, change := range map[string]func(*service.CreateRequest){
-		"target":    func(r *service.CreateRequest) { r.TargetID = "b" },
-		"version":   func(r *service.CreateRequest) { r.TargetVersion = "2" },
-		"deadline":  func(r *service.CreateRequest) { r.DeleteAt = r.DeleteAt.Add(time.Second) },
-		"unset":     func(r *service.CreateRequest) { r.DeleteAt = time.Time{} },
-		"time zone": func(r *service.CreateRequest) { r.TimeZone = "" },
+		"target":   func(r *service.CreateRequest) { r.TargetID = "b" },
+		"version":  func(r *service.CreateRequest) { r.TargetVersion = "2" },
+		"deadline": func(r *service.CreateRequest) { r.DeleteAt = r.DeleteAt.Add(time.Second) },
+		"unset":    func(r *service.CreateRequest) { r.DeleteAt = time.Time{} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			other := req
@@ -270,7 +268,7 @@ type hookedCreateLog struct {
 	before, after func()
 }
 
-func (l *hookedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *hookedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if run := l.before; run != nil {
 		l.before = nil
 		run()
@@ -365,9 +363,9 @@ func TestKeyedCreateBarrierReadFailure(t *testing.T) {
 func TestKeyedCreateConflictCannotWithdrawWinner(t *testing.T) {
 	ctx := t.Context()
 	svc, _, winner := keyedCreateService(t)
-	winner.TimeZone = "UTC"
+	winner.TargetVersion = "1"
 	loser := winner
-	loser.TimeZone = "Asia/Shanghai" // 时区只在日志里绑定，两个请求都能通过索引检查。
+	loser.TargetVersion = "2" // 版本只在日志里绑定，两个请求都能通过索引检查。
 	deletions := svc.Deletions
 	readErr := errors.New("cannot read EndUser deletion barrier")
 	log := &hookedCreateLog{Log: svc.Store.Log}
@@ -400,7 +398,7 @@ type failedCreateAppend struct {
 	err    error
 }
 
-func (l *failedCreateAppend) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *failedCreateAppend) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if run := l.before; run != nil {
 		l.before = nil
 		run()
@@ -520,7 +518,7 @@ type ambiguousCreateLog struct {
 	err error
 }
 
-func (l ambiguousCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l ambiguousCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if _, err := l.Log.Append(ctx, scope, expected, envelopes, events...); err != nil {
 		return 0, err
 	}

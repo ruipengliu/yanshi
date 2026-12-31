@@ -4,24 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"maps"
-	"math"
 	"slices"
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type checkedDisclosure struct {
 	effectID string
-	prepared *v2.PrepareResponse
+	prepared *v1.PrepareResponse
 	rules    EffectPolicy
 	binding  disclosureBinding
 }
@@ -30,10 +26,7 @@ func (s *Service) disclosureEvaluator() *policy.Evaluator {
 	if s.Policy != nil {
 		return s.Policy
 	}
-	e := &policy.Evaluator{Consents: s.Consents}
-	if s.Revocations != nil {
-		e.Revocations = revocation.Checker{Store: s.Revocations, Deletions: s.Deletions}
-	}
+	e := &policy.Evaluator{}
 	if s.Artifacts != nil {
 		e.ArtifactBlocked = s.Artifacts.Stat
 		e.CheckSnapshotSource = s.CheckSnapshotSource
@@ -44,21 +37,16 @@ func (s *Service) disclosureEvaluator() *policy.Evaluator {
 	return e
 }
 
-func intentExit(kind v2.EffectKind, explicit policy.ExitKind) policy.ExitKind {
+func intentExit(kind v1.EffectKind, explicit policy.ExitKind) policy.ExitKind {
 	var mapped policy.ExitKind
 	switch kind {
-	case v2.EffectKind_EFFECT_KIND_OUTPUT:
+	case v1.EffectKind_EFFECT_KIND_OUTPUT:
 		mapped = policy.ExitReplyArtifact
-	case v2.EffectKind_EFFECT_KIND_INTERACTION:
+	case v1.EffectKind_EFFECT_KIND_INTERACTION:
 		mapped = policy.ExitInteractionCard
-	case v2.EffectKind_EFFECT_KIND_SCHEDULE:
-		mapped = policy.ExitMemoryScheduleWrite
-	case v2.EffectKind_EFFECT_KIND_CAPABILITY:
-		if explicit == policy.ExitThirdPartyA2A {
-			return explicit
-		}
-		mapped = policy.ExitCapabilityAdapter
-	case v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION, v2.EffectKind_EFFECT_KIND_CANCEL:
+	case v1.EffectKind_EFFECT_KIND_SCHEDULE:
+		mapped = policy.ExitScheduleWrite
+	case v1.EffectKind_EFFECT_KIND_CAPABILITY, v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, v1.EffectKind_EFFECT_KIND_CANCEL:
 		mapped = policy.ExitCapabilityAdapter
 	}
 	if explicit != 0 && explicit != mapped {
@@ -67,38 +55,15 @@ func intentExit(kind v2.EffectKind, explicit policy.ExitKind) policy.ExitKind {
 	return mapped
 }
 
-func intentSourceRefs(deps []*v2.SourceVersion, businessLine string) ([]policy.SourceRef, error) {
-	if len(deps) == 0 {
-		return nil, nil
-	}
-	out := make([]policy.SourceRef, 0, len(deps))
-	for _, dep := range deps {
-		if err := validateExternalSourceKind(dep.GetSourceKind()); err != nil {
-			return nil, err
-		}
-		if dep.GetSourceId() == "" || dep.GetSourceEpoch() > math.MaxInt64 {
-			return nil, fmt.Errorf("%w: invalid source dependency", ErrInvalid)
-		}
-		out = append(out, policy.SourceRef{
-			BusinessLine: businessLine,
-			Kind:         dep.GetSourceKind(),
-			ID:           dep.GetSourceId(),
-			Epoch:        dep.GetSourceEpoch(),
-			VersionRef:   dep.GetVersionRef(),
-		})
-	}
-	return out, nil
-}
-
-func effectDisclosureRequest(st *session.State, intent *v2.EffectIntent, rules EffectPolicy, t policy.TaintContext, exit policy.ExitKind) policy.DisclosureRequest {
+func effectDisclosureRequest(st *session.State, intent *v1.EffectIntent, rules EffectPolicy, t policy.TaintContext, exit policy.ExitKind) policy.DisclosureRequest {
 	allowed := rules.Capability.GetAllowedDataLabels()
 	if allowed == nil {
 		allowed = []string{}
 	}
-	capability := &v2.CapabilityVersion{CapabilityId: rules.Capability.GetCapabilityId(), CapabilityVersion: rules.Capability.GetCapabilityVersion()}
+	capability := &v1.CapabilityVersion{CapabilityId: rules.Capability.GetCapabilityId(), CapabilityVersion: rules.Capability.GetCapabilityVersion()}
 	// 发给本会话用户的内置回复或本地交互不是目录工具。保留目的端、来源和披露限制。
-	localOutput := intent.Kind == v2.EffectKind_EFFECT_KIND_OUTPUT && rules.AdapterID == effect.OutputAdapterID && exit == policy.ExitReplyArtifact && rules.LocalDestination && intent.Recipient == st.Created.GetEndUser() && intent.Resource != ""
-	localInteraction := intent.GetKind() == v2.EffectKind_EFFECT_KIND_INTERACTION && rules.AdapterID == effect.InteractionAdapterID && exit == policy.ExitInteractionCard && rules.LocalDestination && intent.GetRecipient() == st.Created.GetEndUser()
+	localOutput := intent.Kind == v1.EffectKind_EFFECT_KIND_OUTPUT && rules.AdapterID == effect.OutputAdapterID && exit == policy.ExitReplyArtifact && rules.LocalDestination && intent.Recipient == st.Created.GetEndUser() && intent.Resource != ""
+	localInteraction := intent.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION && rules.AdapterID == effect.InteractionAdapterID && exit == policy.ExitInteractionCard && rules.LocalDestination && intent.GetRecipient() == st.Created.GetEndUser()
 	if localOutput || localInteraction {
 		capability = nil
 		allowed = rules.Capability.GetAllowedDataLabels()
@@ -111,20 +76,13 @@ func effectDisclosureRequest(st *session.State, intent *v2.EffectIntent, rules E
 	}
 }
 
-func effectIntentExit(intent *v2.EffectIntent, rules EffectPolicy) policy.ExitKind {
-	if rules.AdapterID == effect.ThirdPartyA2AAdapterID {
-		return intentExit(intent.GetKind(), policy.ExitThirdPartyA2A)
-	}
+func effectIntentExit(intent *v1.EffectIntent, rules EffectPolicy) policy.ExitKind {
 	return intentExit(intent.GetKind(), rules.ExitKind)
 }
 
-func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, exec *session.Execution, p *v2.Proposal, digest string, mandatory v2.MandatoryValidator) ([]checkedDisclosure, error) {
+func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, _ *session.Execution, p *v1.Proposal, _ string, mandatory v1.MandatoryValidator) ([]checkedDisclosure, error) {
 	if s.ResolveEffect == nil {
 		return nil, ErrExecutionConfiguration
-	}
-	chargeCalls, err := s.chargeManagedCalls(exec, p.GetIntents())
-	if err != nil {
-		return nil, err
 	}
 	checked := make([]checkedDisclosure, len(p.GetIntents()))
 	base := st.SessionTaintContext()
@@ -134,15 +92,7 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 		if err != nil {
 			return nil, err
 		}
-		// 旧执行可能由适配器按多单位计费，不能用新版单次费率覆盖。
-		_, manualCalls := rules.BudgetCharges["calls"]
-		if chargeCalls && intent.GetKind() == v2.EffectKind_EFFECT_KIND_CAPABILITY && (exec.CallBudget != nil || !manualCalls) {
-			charges := make(map[string]int64)
-			maps.Copy(charges, rules.BudgetCharges)
-			charges["calls"] = 1
-			rules.BudgetCharges = charges
-		}
-		id, err := proposalEffectID(st.SessionID, p, digest, intent, rules)
+		id, err := proposalEffectID(st.SessionID, p, intent)
 		if err != nil {
 			return nil, err
 		}
@@ -153,18 +103,10 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 			Operation: rules.Operation, ReceiverID: rules.ReceiverID, SessionSeq: st.Seq,
 		}
 		source := base
-		if exit == policy.ExitThirdPartyA2A {
-			if err := s.checkA2AAncestors(ctx, st); err != nil {
-				return nil, err
-			}
+		declared := policy.TaintContext{
+			Labels:    slices.Clone(intent.GetDataLabels()),
+			Mandatory: slices.Concat(p.GetMandatory(), intent.GetMandatory()),
 		}
-		intentSources, err := intentSourceRefs(intent.GetSourceDependencies(), st.Created.GetBusinessLine())
-		if err != nil {
-			return nil, err
-		}
-		declared := policy.DeclareConsentLabels(intent.GetDataLabels(), st.Created.GetBusinessLine())
-		declared.Sources = intentSources
-		declared.Mandatory = slices.Concat(p.GetMandatory(), intent.GetMandatory())
 		t := policy.Merge(source, declared)
 		t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
 		req := effectDisclosureRequest(st, intent, rules, t, exit)
@@ -178,7 +120,6 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 			return nil, err
 		}
 		t.Labels, t.Destinations, t.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
-		t.ConsentOrigins = d.ConsentOrigins
 		// 强制字段已在严格解码与门控中解释；派发重新核对内核继承约束。
 		t.Mandatory = source.Mandatory
 		binding.Taint, binding.ArtifactRefs = t, req.ArtifactRefs
@@ -275,7 +216,7 @@ func (s *Service) evaluateEffectDisclosure(ctx context.Context, st *session.Stat
 		return 0, ErrExecutionConfiguration
 	}
 	targetEffectID := row.TargetEffectID
-	if binding.Kind == v2.EffectKind_EFFECT_KIND_CANCEL && targetEffectID == "" && len(command.ParamsJSON) > 0 {
+	if binding.Kind == v1.EffectKind_EFFECT_KIND_CANCEL && targetEffectID == "" && len(command.ParamsJSON) > 0 {
 		var cp struct {
 			TargetEffectID string `json:"target_effect_id"`
 		}
@@ -283,10 +224,10 @@ func (s *Service) evaluateEffectDisclosure(ctx context.Context, st *session.Stat
 			targetEffectID = cp.TargetEffectID
 		}
 	}
-	intent := &v2.EffectIntent{IntentId: row.EffectID, Kind: binding.Kind, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
+	intent := &v1.EffectIntent{IntentId: row.EffectID, Kind: binding.Kind, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
 		Recipient: row.Recipient, Resource: row.Resource, CompensationOf: row.CompensationOf, TargetEffectId: targetEffectID,
 		DataLabels: binding.Taint.Labels, ArtifactRefs: binding.ArtifactRefs, ParamsJson: command.ParamsJSON, SafetyProjection: command.Projection}
-	if binding.Kind == v2.EffectKind_EFFECT_KIND_CAPABILITY && len(intent.ParamsJson) == 0 && len(row.ParamsJSON) > 0 && proof == nil {
+	if binding.Kind == v1.EffectKind_EFFECT_KIND_CAPABILITY && len(intent.ParamsJson) == 0 && len(row.ParamsJSON) > 0 && proof == nil {
 		// 对账器重投没有现场命令，检查器必须复核账本中的实际参数。
 		intent.ParamsJson = []byte(row.ParamsJSON)
 	}
@@ -314,11 +255,6 @@ func (s *Service) evaluateEffectDisclosure(ctx context.Context, st *session.Stat
 		}
 		command.Prepared = stored.Prepared
 	}
-	if binding.Exit == policy.ExitThirdPartyA2A {
-		if err := s.checkA2AAncestors(ctx, st); err != nil {
-			return 0, err
-		}
-	}
 	t = policy.Merge(t, binding.Taint)
 	t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
 	req := effectDisclosureRequest(st, intent, rules, t, binding.Exit)
@@ -335,9 +271,6 @@ func (s *Service) evaluateEffectDisclosure(ctx context.Context, st *session.Stat
 			}
 			return st.Seq, nil
 		}
-		if binding.Exit == policy.ExitThirdPartyA2A && proof.Token == "" {
-			return 0, policy.ErrDenied
-		}
 		if s.KernelKeys == nil {
 			return 0, ErrExecutionConfiguration
 		}
@@ -351,30 +284,4 @@ func (s *Service) evaluateEffectDisclosure(ctx context.Context, st *session.Stat
 		}
 	}
 	return st.Seq, nil
-}
-
-// 旧子会话的创建事件可能早于旁听标签。核对同一用户的权威祖先投影，避免旧委托脱落限制。
-func (s *Service) checkA2AAncestors(ctx context.Context, st *session.State) error {
-	seen := map[string]bool{st.SessionID: true}
-	businessLine, endUser := st.Created.GetBusinessLine(), st.Created.GetEndUser()
-	for parent := st.Created.GetParent(); parent != nil; parent = st.Created.GetParent() {
-		id := parent.GetSessionId()
-		if id == "" || seen[id] {
-			return policy.ErrDenied
-		}
-		seen[id] = true
-		var err error
-		st, err = s.Load(ctx, id)
-		if err != nil {
-			return errors.Join(policy.ErrDenied, err)
-		}
-		if st.Created.GetBusinessLine() != businessLine || st.Created.GetEndUser() != endUser {
-			return policy.ErrDenied
-		}
-		t := st.SessionTaintContext()
-		if slices.Contains(t.Labels, policy.NoThirdPartyA2A) || t.Provenance == v2.Provenance_PROVENANCE_OTHER_PARTY {
-			return policy.ErrDenied
-		}
-	}
-	return nil
 }

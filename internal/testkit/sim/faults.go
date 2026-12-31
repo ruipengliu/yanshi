@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
@@ -29,7 +29,7 @@ type flakyLog struct {
 	w *World
 }
 
-func (l flakyLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l flakyLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if !l.w.faults || !l.w.chance(0.03) {
 		return l.Log.Append(ctx, scope, expected, envelopes, events...)
 	}
@@ -50,7 +50,7 @@ type simExecTxWake struct {
 	woke *bool
 }
 
-func (w simExecTxWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w simExecTxWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	head, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 	if err == nil {
 		*w.woke = true
@@ -94,7 +94,7 @@ type flakyWaking struct {
 	w *World
 }
 
-func (l flakyWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l flakyWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if ctx.Value(inExecTxKey{}) != nil {
 		return l.WakingLog.AppendAndEnqueue(ctx, scope, expected, wake, envelopes, events...)
 	}
@@ -151,6 +151,6 @@ func (q poolQueue) Claim(ctx context.Context, holder string, ttl time.Duration, 
 
 type simNodeAuth struct{}
 
-func (simNodeAuth) Authenticate(_ context.Context, h *v2.Hello) (node.Identity, error) {
+func (simNodeAuth) Authenticate(_ context.Context, h *v1.Hello) (node.Identity, error) {
 	return node.Identity{BusinessLine: h.GetBusinessLine(), EndUser: h.GetEndUser()}, nil
 }

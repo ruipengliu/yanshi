@@ -6,19 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"os/exec"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	sandboxdocker "github.com/ruipengliu/yanshi/internal/extensions/sandbox/docker"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
-	"github.com/ruipengliu/yanshi/sdk/nodesdk"
+	nodesdk "github.com/ruipengliu/yanshi/sdk/go/node"
 )
 
 // doAs 以指定令牌发请求（serviceToken 为业务线服务令牌）。
@@ -59,31 +54,19 @@ func eventually(t *testing.T, what string, timeout time.Duration, cond func() bo
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// lifecycleEnv 启动带沙箱（设置 YANSHI_TEST_DOCKER 时为真实 Docker，否则为内存实现）与设备 Node 的实例。
-func lifecycleEnv(t *testing.T) (*env, stores, *nodesdk.MemLedger, func(id string) bool) {
+func lifecycleEnv(t *testing.T) (*env, stores, *nodesdk.MemLedger) {
 	st := memStores()
-	var exists func(string) bool
-	if os.Getenv("YANSHI_TEST_DOCKER") != "" {
-		st.provider = &sandboxdocker.Provider{Image: "python:3.12-slim", MemoryMB: 256}
-		name := regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
-		exists = func(id string) bool {
-			return exec.Command("docker", "volume", "inspect", "yanshi-ws-"+name.ReplaceAllString(id, "-")).Run() == nil
-		}
-	} else {
-		fake := sandbox.NewFake()
-		st.provider, exists = fake, fake.Exists
-	}
 	e := &env{t: t, srv: instance(t, st, 2, true)}
 	ledger := nodesdk.NewMemLedger()
 	t.Cleanup(e.startNode(ledger))
-	return e, st, ledger, exists
+	return e, st, ledger
 }
 
 func (e *env) run(sid, input string) {
 	e.t.Helper()
 	var before sessionView
-	e.do(http.MethodGet, "/v2/sessions/"+sid, nil, &before)
-	e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": input}, nil)
+	e.do(http.MethodGet, "/v1/sessions/"+sid, nil, &before)
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": input}, nil)
 	e.until(sid, func(v sessionView) bool {
 		return len(v.Executions) == len(before.Executions)+1 &&
 			v.Executions[len(v.Executions)-1].Status == "done" &&
@@ -91,29 +74,26 @@ func (e *env) run(sid, input string) {
 	})
 }
 
-// TestDeleteSessionRemovesEverything：Session 用过设备、沙箱与工件；删除后立即不可见，
-// 后台清理完成后日志、索引、工件、沙箱工作区（Docker 卷）、设备端账本中都不再有它的数据。
+// TestDeleteSessionRemovesEverything：Session 用过设备与工件；删除后立即不可见，
+// 后台清理完成后日志、索引、工件、设备端账本中都不再有它的数据。
 func TestDeleteSessionRemovesEverything(t *testing.T) {
 	t.Parallel()
-	e, st, deviceLedger, workspaceExists := lifecycleEnv(t)
+	e, st, deviceLedger := lifecycleEnv(t)
 	ctx := context.Background()
 	sid := e.newSession()
-	sbx := sandbox.NodeID(sid)
-	t.Cleanup(func() { _ = st.provider.Destroy(context.Background(), sbx) })
 
 	e.run(sid, "call macbook__read_file")
-	e.run(sid, `call sandbox__exec {"command":"echo secret > note.txt"}`)
-	if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/artifacts?name=a.txt", "personal data", nil); code != http.StatusCreated {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/artifacts?name=a.txt", "personal data", nil); code != http.StatusCreated {
 		t.Fatalf("upload: %d", code)
 	}
-	if !deviceLedger.HasSession(sid) || !workspaceExists(sbx) {
-		t.Fatalf("setup: device ledger = %v, workspace = %v", deviceLedger.HasSession(sid), workspaceExists(sbx))
+	if !deviceLedger.HasSession(sid) {
+		t.Fatalf("setup: device ledger missing session %s", sid)
 	}
 
-	if code := e.do(http.MethodDelete, "/v2/sessions/"+sid, nil, nil); code != http.StatusAccepted {
+	if code := e.do(http.MethodDelete, "/v1/sessions/"+sid, nil, nil); code != http.StatusAccepted {
 		t.Fatalf("delete: %d", code)
 	}
-	if code := e.do(http.MethodGet, "/v2/sessions/"+sid, nil, nil); code != http.StatusNotFound {
+	if code := e.do(http.MethodGet, "/v1/sessions/"+sid, nil, nil); code != http.StatusNotFound {
 		t.Fatalf("deleted session still visible: %d", code)
 	}
 	eventually(t, "deletion to complete and the device to forget", 30*time.Second, func() bool {
@@ -129,35 +109,24 @@ func TestDeleteSessionRemovesEverything(t *testing.T) {
 	if list, _ := st.artifacts.List(ctx, sid); len(list) != 0 {
 		t.Errorf("%d artifacts remain", len(list))
 	}
-	if workspaceExists(sbx) {
-		t.Errorf("sandbox workspace %s still exists", sbx)
-	}
-	if exists, err := st.Ledger.HasSession(sid); err != nil {
-		t.Fatal(err)
-	} else if exists {
-		t.Error("sandbox ledger still has records")
-	}
 }
 
-// TestCloseDestroysWorkspaceButKeepsHistory：关闭后不再接受输入、销毁沙箱工作区，对话仍可查看。
-func TestCloseDestroysWorkspaceButKeepsHistory(t *testing.T) {
+// TestCloseKeepsHistory：关闭后不再接受输入，对话历史仍可查看。
+func TestCloseKeepsHistory(t *testing.T) {
 	t.Parallel()
-	e, st, _, workspaceExists := lifecycleEnv(t)
+	e, _, _ := lifecycleEnv(t)
 	sid := e.newSession()
-	sbx := sandbox.NodeID(sid)
-	t.Cleanup(func() { _ = st.provider.Destroy(context.Background(), sbx) })
-	e.run(sid, `call sandbox__exec {"command":"echo hi > x"}`)
+	e.run(sid, "call macbook__read_file")
 
-	if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/close", nil, nil); code != http.StatusNoContent {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/close", nil, nil); code != http.StatusNoContent {
 		t.Fatalf("close: %d", code)
 	}
-	if code := e.do(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"text": "more"}, nil); code != http.StatusConflict {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "more"}, nil); code != http.StatusConflict {
 		t.Fatalf("input after close: %d, want 409", code)
 	}
 	if got := e.lastAssistantText(sid); !strings.HasPrefix(got, "done:") {
 		t.Fatalf("history not readable after close: %q", got)
 	}
-	eventually(t, "workspace to be destroyed", 30*time.Second, func() bool { return !workspaceExists(sbx) })
 
 	var list struct {
 		Sessions []struct {
@@ -165,7 +134,7 @@ func TestCloseDestroysWorkspaceButKeepsHistory(t *testing.T) {
 			ClosedAt  *time.Time `json:"closed_at"`
 		} `json:"sessions"`
 	}
-	e.do(http.MethodGet, "/v2/sessions", nil, &list)
+	e.do(http.MethodGet, "/v1/sessions", nil, &list)
 	if len(list.Sessions) != 1 || list.Sessions[0].SessionID != sid || list.Sessions[0].ClosedAt == nil {
 		t.Fatalf("list = %+v", list)
 	}
@@ -174,7 +143,7 @@ func TestCloseDestroysWorkspaceButKeepsHistory(t *testing.T) {
 // TestDeleteEndUser：注销账号删除该 EndUser 的全部 Session 与 Node 登记，进度可查询。
 func TestDeleteEndUser(t *testing.T) {
 	t.Parallel()
-	e, st, _, _ := lifecycleEnv(t)
+	e, st, _ := lifecycleEnv(t)
 	a, b := e.newSession(), e.newSession()
 	e.run(a, "call macbook__read_file")
 	e.run(b, "call macbook__read_file")
@@ -183,20 +152,19 @@ func TestDeleteEndUser(t *testing.T) {
 	var del struct {
 		RequestID string `json:"request_id"`
 	}
-	if code := e.doAs(svcTok, http.MethodDelete, "/v2/end_users/u", nil, &del); code != http.StatusAccepted || del.RequestID == "" {
+	if code := e.doAs(svcTok, http.MethodDelete, "/v1/end_users/u", nil, &del); code != http.StatusAccepted || del.RequestID == "" {
 		t.Fatalf("delete end user: %d %+v", code, del)
 	}
-	if code := e.doAs(svcTok, http.MethodPost, "/v2/sessions", map[string]string{"end_user": "u", "target_id": "dev"}, nil); code != http.StatusNotFound {
+	if code := e.doAs(svcTok, http.MethodPost, "/v1/sessions", map[string]string{"end_user": "u", "target_id": "dev"}, nil); code != http.StatusNotFound {
 		t.Fatalf("create for deleted end user with service token: %d, want 404", code)
 	}
-	if code := e.do(http.MethodDelete, "/v2/end_users/u", nil, nil); code != http.StatusForbidden {
+	if code := e.do(http.MethodDelete, "/v1/end_users/u", nil, nil); code != http.StatusForbidden {
 		t.Fatalf("user token deleting an end user: %d, want 403", code)
 	}
-	// Node 登记随请求同步删除，屏障阻止宽限期内的重连登记。
 	var nodes struct {
 		Nodes []any `json:"nodes"`
 	}
-	e.doAs(svcTok, http.MethodGet, "/v2/nodes?end_user=u", nil, &nodes)
+	e.doAs(svcTok, http.MethodGet, "/v1/nodes?end_user=u", nil, &nodes)
 	if len(nodes.Nodes) != 0 {
 		t.Fatalf("nodes still registered: %v", nodes.Nodes)
 	}
@@ -205,7 +173,7 @@ func TestDeleteEndUser(t *testing.T) {
 		Done                bool
 	}
 	eventually(t, "account deletion to complete", 30*time.Second, func() bool {
-		e.doAs(svcTok, http.MethodGet, "/v2/deletions/"+del.RequestID, nil, &progress)
+		e.doAs(svcTok, http.MethodGet, "/v1/deletions/"+del.RequestID, nil, &progress)
 		return progress.Done
 	})
 	if progress.Sessions != 3 || progress.Completed != 3 {

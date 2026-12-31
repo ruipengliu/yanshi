@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
@@ -20,7 +20,7 @@ type badAnchorLog struct {
 	wrongSession bool
 }
 
-func (l badAnchorLog) Read(ctx context.Context, id string, after uint64, limit int) ([]*v2.Event, error) {
+func (l badAnchorLog) Read(ctx context.Context, id string, after uint64, limit int) ([]*v1.Event, error) {
 	events, err := l.Log.Read(ctx, id, after, limit)
 	if after > 0 && len(events) > 0 {
 		events[0] = proto.CloneOf(events[0])
@@ -49,7 +49,7 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 			case "UnknownEffect":
 				snap.Executions[0].EffectIds = []string{"missing"}
 			case "OversizedInputWindow":
-				snap.Inputs = make([]*v2.InputSnapshot, MaxRecentInputs+1)
+				snap.Inputs = make([]*v1.InputSnapshot, MaxRecentInputs+1)
 			case "WrongSession":
 				snap.SessionId = "other"
 			case "OldVersion":

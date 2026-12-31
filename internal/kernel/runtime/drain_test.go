@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -20,14 +20,14 @@ type blockingLoop struct {
 	once             sync.Once
 }
 
-func (m *blockingLoop) Decide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (m *blockingLoop) Decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	m.once.Do(func() { close(m.started) })
 	select {
 	case <-m.release:
-		return &v2.Proposal{
+		return &v1.Proposal{
 			ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ConsumedSeq: req.GetFactsThrough(),
-			Control:     &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+			Control:     &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
@@ -62,7 +62,7 @@ func newDrainSetup(t *testing.T, drain time.Duration) *drainSetup {
 		DrainTimeout:     drain, IdleWait: time.Millisecond,
 	})
 	st := &session.State{SessionID: d.sid}
-	if err := d.store.Commit(ctx, st, sessionCreated(), &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r1"}}}); err != nil {
+	if err := d.store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r1"}}}); err != nil {
 		t.Fatal(err)
 	}
 	_ = d.q.Enqueue(ctx, d.sid, st.WorkClass())

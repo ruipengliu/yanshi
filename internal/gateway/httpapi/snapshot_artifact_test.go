@@ -18,12 +18,12 @@ func TestPrivateSnapshotHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _ := artifact.ParseURI(ref)
-	list := "/v2/sessions/" + e.sid + "/artifacts"
+	list := "/v1/sessions/" + e.sid + "/artifacts"
 	for _, tc := range []struct {
 		method, path string
 		status       int
 	}{
-		{"GET", list, 200}, {"GET", "/v2/artifacts/" + id, 404}, {"GET", "/v2/artifacts/" + id + "/meta", 404}, {"POST", list + "?name=exact-snapshot", 400},
+		{"GET", list, 200}, {"GET", "/v1/artifacts/" + id, 404}, {"GET", "/v1/artifacts/" + id + "/meta", 404}, {"POST", list + "?name=exact-snapshot", 400},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("private"))
 		req.Header.Set("Authorization", "Bearer "+token)

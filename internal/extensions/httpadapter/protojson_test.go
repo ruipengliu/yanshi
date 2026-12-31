@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 )
 
@@ -27,15 +27,15 @@ func TestClientProtoJSONNegotiationOn415(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		var req v2.ReconcileRequest
+		var req v1.ReconcileRequest
 		if err := protojson.Unmarshal(body, &req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		resp, err := protojson.Marshal(&v2.ReconcileResponse{
-			Evidence: &v2.AdapterEvidence{
+		resp, err := protojson.Marshal(&v1.ReconcileResponse{
+			Evidence: &v1.AdapterEvidence{
 				ReceiverReceiptId: "rcpt-" + req.GetEffectId(),
-				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 			},
 		})
 		if err != nil {

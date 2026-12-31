@@ -6,16 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
@@ -30,21 +28,20 @@ type EffectPolicy struct {
 	PolicyVersion           string
 	Operation               string
 	ReceiverID              string
-	Capability              *v2.AdapterCapabilitySpec
+	Capability              *v1.AdapterCapabilitySpec
 	AllowWithoutApproval    bool
 	RequiredParams          []string
 	// Preparer 仅供事务外、经授权的参数披露。Prepared 是可信本地纯计算的结果，
 	// 不得由策略覆盖层设置，也不能和外部调用同时存在。
 	Preparer       effect.Preparer
-	Prepared       *v2.PrepareResponse
+	Prepared       *v1.PrepareResponse
 	ReconcileUntil time.Time
-	BudgetCharges  map[string]int64
 }
 
 // EffectPolicyResolver 根据 Session 权限、当前授权和输入标签裁定能力与目的端。
-type EffectPolicyResolver func(context.Context, *session.State, *v2.EffectIntent) (EffectPolicy, error)
+type EffectPolicyResolver func(context.Context, *session.State, *v1.EffectIntent) (EffectPolicy, error)
 
-// effectPlan 是事务外授权、命令绑定与预算预留的结果。计划中不保留适配器回调。
+// effectPlan 是事务外授权与命令绑定的结果。计划中不保留适配器回调。
 // 只有相同会话版本可以消费计划，事务冲突重试不能再次向外披露参数。
 type effectPlan struct {
 	seq            uint64
@@ -53,13 +50,11 @@ type effectPlan struct {
 	approvalParams [][]string
 	disclosures    []byte
 	artifacts      []string
-	requests       []usage.BudgetReserveRequest
-	funded         bool
 }
 
-func (s *Service) planEffects(ctx context.Context, st *session.State, p *v2.Proposal, receiptID, digest string, mandatory v2.MandatoryValidator) (*effectPlan, *v2.SubmitProposalResponse, error) {
+func (s *Service) planEffects(ctx context.Context, st *session.State, p *v1.Proposal, receiptID, digest string, mandatory v1.MandatoryValidator) (*effectPlan, *v1.SubmitProposalResponse, error) {
 	if len(p.GetIntents()) == 0 {
-		return &effectPlan{funded: true}, nil, nil
+		return &effectPlan{}, nil, nil
 	}
 	if s.Store == nil || s.Store.Log == nil || s.Store.Clock == nil {
 		return nil, nil, ErrExecutionConfiguration
@@ -93,14 +88,10 @@ func (s *Service) planEffects(ctx context.Context, st *session.State, p *v2.Prop
 		}
 	}
 	plan, err := s.bindEffects(ctx, st, exec, p, checked)
-	if err != nil {
-		return nil, nil, err
-	}
-	plan.funded, err = s.reserveProposalBudget(ctx, st, exec, receiptID, digest, plan.requests)
 	return plan, nil, err
 }
 
-func (s *Service) bindEffects(ctx context.Context, st *session.State, exec *session.Execution, p *v2.Proposal, checked []checkedDisclosure) (*effectPlan, error) {
+func (s *Service) bindEffects(ctx context.Context, st *session.State, exec *session.Execution, p *v1.Proposal, checked []checkedDisclosure) (*effectPlan, error) {
 	plan := &effectPlan{
 		seq: st.Seq, rows: make([]effect.Effect, len(checked)),
 		mapping: make(map[string]string, len(checked)), approvalParams: make([][]string, len(checked)),
@@ -109,20 +100,8 @@ func (s *Service) bindEffects(ctx context.Context, st *session.State, exec *sess
 	for i, item := range checked {
 		ids[i] = item.effectID
 		plan.mapping[p.Intents[i].IntentId] = item.effectID
-		for dim, amount := range item.rules.BudgetCharges {
-			if s.Budgets == nil {
-				return nil, ErrExecutionConfiguration
-			}
-			if dim == "" || amount <= 0 {
-				return nil, usage.ErrBudgetConflict
-			}
-			plan.requests = append(plan.requests, usage.BudgetReserveRequest{
-				BudgetReservationKey: usage.BudgetReservationKey{BudgetKey: executionBudgetKey(st, exec), EffectID: item.effectID, Dimension: dim},
-				SessionID:            st.SessionID, Amount: amount, At: s.Store.Clock.Now(),
-			})
-		}
 	}
-	if err := recordProposalControl(&v2.ProposalAccepted{EffectIds: ids}, p.GetControl(), plan.mapping, st.EffectStates); err != nil {
+	if err := recordProposalControl(&v1.ProposalAccepted{EffectIds: ids}, p.GetControl(), plan.mapping, st.EffectStates); err != nil {
 		return nil, err
 	}
 	// 所有本地校验先结束。第二轮才允许外部 Prepare，行序始终与提案一致。
@@ -154,49 +133,35 @@ func (s *Service) bindEffects(ctx context.Context, st *session.State, exec *sess
 	}
 	slices.Sort(plan.artifacts)
 	plan.artifacts = slices.Compact(plan.artifacts)
-	slices.SortFunc(plan.requests, func(a, b usage.BudgetReserveRequest) int {
-		if order := strings.Compare(a.EffectID, b.EffectID); order != 0 {
-			return order
-		}
-		return strings.Compare(a.Dimension, b.Dimension)
-	})
 	var err error
 	plan.disclosures, err = json.Marshal(bindings)
 	return plan, err
 }
 
-func proposalEffectID(sid string, p *v2.Proposal, digest string, intent *v2.EffectIntent, rules EffectPolicy) (string, error) {
-	if len(rules.BudgetCharges) == 0 {
-		return executionID("eff", sid, p.GetProposalId(), intent.GetIntentId())
-	}
-	// 绑定提案内容和额度，防止异摘要重试或目录变更共用同一预留。
-	charges, err := json.Marshal(rules.BudgetCharges)
-	if err != nil {
-		return "", err
-	}
-	return executionID(budgetEffectPrefix, sid, p.GetProposalId(), digest, intent.GetIntentId(), string(charges))
+func proposalEffectID(sid string, p *v1.Proposal, intent *v1.EffectIntent) (string, error) {
+	return executionID("eff", sid, p.GetProposalId(), intent.GetIntentId())
 }
 
-func validateEffectShape(intent *v2.EffectIntent) error {
+func validateEffectShape(intent *v1.EffectIntent) error {
+	switch intent.GetKind() {
+	case v1.EffectKind_EFFECT_KIND_CAPABILITY,
+		v1.EffectKind_EFFECT_KIND_OUTPUT,
+		v1.EffectKind_EFFECT_KIND_INTERACTION,
+		v1.EffectKind_EFFECT_KIND_SCHEDULE,
+		v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
+		v1.EffectKind_EFFECT_KIND_CANCEL:
+	default:
+		return fmt.Errorf("%w: unsupported effect kind %v", ErrInvalid, intent.GetKind())
+	}
 	if intent.GetSourceBinding() != nil {
 		return fmt.Errorf("%w: source_binding is not supported", ErrInvalid)
-	}
-	if len(intent.GetModelParamsJson()) != 0 {
-		return fmt.Errorf("%w: model_params_json is not supported", ErrInvalid)
-	}
-	if intent.GetKind() == v2.EffectKind_EFFECT_KIND_STREAM_COMMAND {
-		return fmt.Errorf("%w: unsupported effect kind %s", ErrInvalid, intent.GetKind())
 	}
 	return nil
 }
 
-func validateEffectIntent(intent *v2.EffectIntent, rules EffectPolicy) error {
+func validateEffectIntent(intent *v1.EffectIntent, rules EffectPolicy) error {
 	if err := validateEffectShape(intent); err != nil {
 		return err
-	}
-	// 账本没有独立口播列，交付时只能从已绑定的 params_json 还原口播文本。
-	if speech := intent.GetSpeechText(); speech != "" && (rules.Capability.GetRequiresPrepare() || extractSpeechText(intent.GetParamsJson()) != speech) {
-		return fmt.Errorf("%w: speech_text must match persisted params_json.speech_text", ErrInvalid)
 	}
 	if rules.Capability.GetRequiresPrepare() {
 		if (rules.Preparer == nil) == (rules.Prepared == nil) || rules.Prepared != nil && !rules.LocalDestination {
@@ -212,7 +177,7 @@ func validateEffectIntent(intent *v2.EffectIntent, rules EffectPolicy) error {
 	if err != nil {
 		return err
 	}
-	spec, err := v2.DecodeAdapterCapabilitySpecProto(raw)
+	spec, err := v1.DecodeAdapterCapabilitySpecProto(raw)
 	if err != nil {
 		return err
 	}
@@ -224,7 +189,7 @@ func validateEffectIntent(intent *v2.EffectIntent, rules EffectPolicy) error {
 	return nil
 }
 
-func (s *Service) planEffect(ctx context.Context, st *session.State, execID, proposalID string, intent *v2.EffectIntent, checked checkedDisclosure) (effect.Effect, error) {
+func (s *Service) planEffect(ctx context.Context, st *session.State, execID, proposalID string, intent *v1.EffectIntent, checked checkedDisclosure) (effect.Effect, error) {
 	if err := validateEffectShape(intent); err != nil {
 		return effect.Effect{}, err
 	}
@@ -239,7 +204,7 @@ func (s *Service) planEffect(ctx context.Context, st *session.State, execID, pro
 		}
 	}
 	var targetEffectID string
-	if intent.GetKind() == v2.EffectKind_EFFECT_KIND_CANCEL {
+	if intent.GetKind() == v1.EffectKind_EFFECT_KIND_CANCEL {
 		var err error
 		targetEffectID, err = canonicalCancelTargetID(intent)
 		if err != nil {
@@ -256,7 +221,7 @@ func (s *Service) planEffect(ctx context.Context, st *session.State, execID, pro
 		}), IdempotencyMode: spec.GetIdempotencyMode(),
 		IdempotencyWindowSeconds: spec.GetIdempotencyWindowSeconds(), ReconcileMode: spec.GetReconcileMode(),
 		CancelMode: spec.GetCancelMode(), ReconcileUntil: rules.ReconcileUntil,
-		AcceptsLateEvidence: intent.GetKind() != v2.EffectKind_EFFECT_KIND_INTERACTION,
+		AcceptsLateEvidence: intent.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION,
 	}
 	in := effect.ApprovalInput{
 		ApprovalTarget: approvalTarget(st, row, "", 0), RequiresPrepare: spec.GetRequiresPrepare(),
@@ -299,7 +264,7 @@ func approvalTarget(st *session.State, row effect.Effect, approver string, revoc
 	}
 }
 
-func canonicalCancelTargetID(intent *v2.EffectIntent) (string, error) {
+func canonicalCancelTargetID(intent *v1.EffectIntent) (string, error) {
 	if intent == nil {
 		return "", ErrInvalid
 	}

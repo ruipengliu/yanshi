@@ -1,14 +1,13 @@
-# 开发依赖（PostgreSQL、S3 兼容对象存储）。启动：make deps-up；停止：make deps-down。
+# 开发依赖（PostgreSQL）。启动：make deps-up；停止：make deps-down。
 # 项目名固定、配置不引用相对路径：主工作树与各 git worktree 共用同一组容器（make check 可在 worktree 中运行），
-# 而不是按目录名各起一组、争抢同一端口。测试之间由各自的 schema 与对象前缀隔离。
+# 而不是按目录名各起一组、争抢同一端口。测试之间由各自的 schema 隔离。
 name: yanshi
 services:
   postgres:
     # 标准 PostgreSQL 16（纯 L0 内核不依赖 pgvector）。
     image: postgres:16-alpine
-    # pg_stat_statements 用于性能分析（scripts/bench.sh 输出每类查询的次数与耗时）。
-    # max_connections 300：并行 PG  race 测试与模拟差分约 200 条连接。
-    command: postgres -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all -c max_connections=300 -c shared_buffers=256MB
+    # max_connections 300：并行 PG race 测试与模拟差分约 200 条连接。
+    command: postgres -c max_connections=300 -c shared_buffers=256MB
     environment:
       POSTGRES_USER: yanshi
       POSTGRES_PASSWORD: yanshi
@@ -22,34 +21,5 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-  # S3 兼容对象存储：开发环境用 SeaweedFS，生产可替换为任何 S3 兼容实现。
-  s3:
-    image: chrislusf/seaweedfs:3.80
-    command: server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data -master.volumeSizeLimitMB=64 -volume.max=50
-    ports:
-      - "127.0.0.1:58333:8333"
-    configs:
-      - source: seaweedfs-s3
-        target: /etc/seaweedfs/s3.json
-    volumes:
-      - s3data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/status || exit 1"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-configs:
-  seaweedfs-s3:
-    content: |
-      {
-        "identities": [
-          {
-            "name": "yanshi",
-            "credentials": [{"accessKey": "yanshi", "secretKey": "yanshi-dev-secret"}],
-            "actions": ["Admin", "Read", "Write", "List", "Tagging"]
-          }
-        ]
-      }
 volumes:
   pgdata-pg16:
-  s3data:

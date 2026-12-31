@@ -3,12 +3,10 @@ package server
 import (
 	"context"
 	"net"
-	"strings"
 	"sync/atomic"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 )
 
@@ -84,7 +82,7 @@ func (d *dynamicNodeAuth) Swap(a node.Authenticator) {
 	d.current.Store(&a)
 }
 
-func (d *dynamicNodeAuth) Authenticate(ctx context.Context, h *v2.Hello) (node.Identity, error) {
+func (d *dynamicNodeAuth) Authenticate(ctx context.Context, h *v1.Hello) (node.Identity, error) {
 	if d == nil {
 		return node.Identity{}, auth.ErrUnauthenticated
 	}
@@ -95,53 +93,32 @@ func (d *dynamicNodeAuth) Authenticate(ctx context.Context, h *v2.Hello) (node.I
 	return (*ap).Authenticate(ctx, h)
 }
 
-// dynamicTenantPolicies holds atomically swappable per-business-line policy maps
-// (consents, identity domains) updated whenever businesslines reload.
-type dynamicTenantPolicies struct {
-	allowAllConsents bool
-	consents         atomic.Pointer[map[string]map[consent.Kind]bool]
-	domains          atomic.Pointer[map[string]string]
+// dynamicIdentityDomains holds atomically swappable per-business-line identity
+// domain mappings updated whenever businesslines reload.
+type dynamicIdentityDomains struct {
+	allowAll bool
+	domains  atomic.Pointer[map[string]string]
 }
 
-func newDynamicTenantPolicies(allowAllConsents bool, lines []auth.BusinessLine) *dynamicTenantPolicies {
-	p := &dynamicTenantPolicies{allowAllConsents: allowAllConsents}
+func newDynamicIdentityDomains(allowAll bool, lines []auth.BusinessLine) *dynamicIdentityDomains {
+	p := &dynamicIdentityDomains{allowAll: allowAll}
 	p.Update(lines)
 	return p
 }
 
-func (p *dynamicTenantPolicies) Update(lines []auth.BusinessLine) {
+func (p *dynamicIdentityDomains) Update(lines []auth.BusinessLine) {
 	if p == nil {
 		return
 	}
-	cMap := make(map[string]map[consent.Kind]bool, len(lines))
 	dMap := make(map[string]string, len(lines))
 	for _, bl := range lines {
-		m := make(map[consent.Kind]bool, len(bl.Consents))
-		for _, k := range bl.Consents {
-			if strings.TrimSpace(k) != "" {
-				m[consent.Kind(k)] = true
-			}
-		}
-		cMap[bl.Name] = m
 		dMap[bl.Name] = bl.IdentityDomain
 	}
-	p.consents.Store(&cMap)
 	p.domains.Store(&dMap)
 }
 
-func (p *dynamicTenantPolicies) ConsentEnabled(businessLine string, kind consent.Kind) bool {
-	if p == nil || p.allowAllConsents {
-		return true
-	}
-	m := p.consents.Load()
-	if m == nil {
-		return false
-	}
-	return (*m)[businessLine][kind]
-}
-
-func (p *dynamicTenantPolicies) IdentityDomain(businessLine string) (string, bool) {
-	if p == nil || p.allowAllConsents {
+func (p *dynamicIdentityDomains) IdentityDomain(businessLine string) (string, bool) {
+	if p == nil || p.allowAll {
 		return "", false
 	}
 	m := p.domains.Load()

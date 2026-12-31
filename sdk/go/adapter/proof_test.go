@@ -18,7 +18,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -66,11 +66,11 @@ func TestProofGuardPrepareAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(immutable)
-	prepared := &v2.PrepareResponse{
+	prepared := &v1.PrepareResponse{
 		ImmutableCommand:   immutable,
 		DisplayManifestJcs: manifest,
 		ResourceVersion:    "rev-7",
-		SafetyProjection: &v2.SafetyProjection{
+		SafetyProjection: &v1.SafetyProjection{
 			Recipient:     "bank:acct-1",
 			PayloadSha256: hex.EncodeToString(sum[:]),
 			Texts:         []string{"Pay USD 100"},
@@ -105,13 +105,13 @@ func TestProofGuardPrepareAndReplay(t *testing.T) {
 		RevocationEpoch:   cmd.RevocationEpoch,
 	}, "jti-1", now.Add(-time.Second), now.Add(time.Minute))
 
-	spec := &v2.AdapterCapabilitySpec{
+	spec := &v1.AdapterCapabilitySpec{
 		CapabilityId:      "pay.transfer",
 		CapabilityVersion: "v1",
-		IdempotencyMode:   v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
+		IdempotencyMode:   v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
 		RequiresPrepare:   true,
 	}
-	req := &v2.DispatchRequest{
+	req := &v1.DispatchRequest{
 		EffectId:          "eff_1",
 		CapabilityId:      "pay.transfer",
 		CapabilityVersion: "v1",
@@ -134,15 +134,15 @@ func TestProofGuardPrepareAndReplay(t *testing.T) {
 	}
 	// Tampering with resource version must fail verification.
 	badCmd := cmd
-	badPrepared := proto.Clone(prepared).(*v2.PrepareResponse)
+	badPrepared := proto.Clone(prepared).(*v1.PrepareResponse)
 	badPrepared.ResourceVersion = "rev-8"
 	badCmd.Prepared = badPrepared
 	if _, err := guard.Authorize(context.Background(), req, token, spec, badCmd); !errors.Is(err, adapter.ErrInvalidToken) {
 		t.Fatalf("tampered command err = %v, want ErrInvalidToken", err)
 	}
 	// Non-idempotent replay must return ErrReplayConflict.
-	nonIdem := proto.Clone(spec).(*v2.AdapterCapabilitySpec)
-	nonIdem.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE
+	nonIdem := proto.Clone(spec).(*v1.AdapterCapabilitySpec)
+	nonIdem.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE
 	if _, err := guard.Authorize(context.Background(), req, token, nonIdem, cmd); !errors.Is(err, adapter.ErrReplayConflict) {
 		t.Fatalf("non-idempotent replay err = %v, want ErrReplayConflict", err)
 	}
@@ -166,7 +166,7 @@ func TestProofGuardRejectsExpiredAndUnknownFields(t *testing.T) {
 		SessionID: "ses_1", EffectID: "eff_2", Audience: "svc", Domain: "prod",
 		CapabilityID: "cap", CapabilityVersion: "v1", Recipient: "r", Resource: "res", Approver: "u",
 		ParamsJSON:      params,
-		Projection:      &v2.SafetyProjection{Recipient: "r", PayloadSha256: pSHA, Texts: []string{"ok"}},
+		Projection:      &v1.SafetyProjection{Recipient: "r", PayloadSha256: pSHA, Texts: []string{"ok"}},
 		RevocationEpoch: 0,
 	}
 	digests, err := adapter.ComputeDigestBinding(cmd)
@@ -179,8 +179,8 @@ func TestProofGuardRejectsExpiredAndUnknownFields(t *testing.T) {
 		Approver: "u", RevocationEpoch: 0,
 	}, "jti-exp", now.Add(-2*time.Minute), now.Add(-time.Second))
 	guard := adapter.ProofGuard{Now: func() time.Time { return now }, Verifier: verifier, Deduper: &adapter.MemDeduper{}}
-	spec := &v2.AdapterCapabilitySpec{CapabilityId: "cap", CapabilityVersion: "v1", IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE}
-	req := &v2.DispatchRequest{
+	spec := &v1.AdapterCapabilitySpec{CapabilityId: "cap", CapabilityVersion: "v1", IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE}
+	req := &v1.DispatchRequest{
 		EffectId: "eff_2", CapabilityId: "cap", CapabilityVersion: "v1",
 		ParamsSha256: digests.ParamsSHA256, Deadline: timestamppb.New(now.Add(time.Minute)),
 	}

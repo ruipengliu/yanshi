@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 type Mem struct {
@@ -47,17 +47,17 @@ func (m *Mem) Watermark(_ context.Context, sid string) (uint64, error) {
 	return 0, nil
 }
 
-func (m *Mem) IndexAppend(_ context.Context, sid string, after uint64, events []*v2.Event) error {
+func (m *Mem) IndexAppend(_ context.Context, sid string, after uint64, events []*v1.Event) error {
 	return m.CommitAppend(sid, after, events, nil)
 }
 
 // CommitAppend 在同一把锁下检查水位，再发布日志的其他派生数据与交互索引。
 // publish 失败时交互索引尚未写入，成功后索引推进不会失败。
-func (m *Mem) CommitAppend(sid string, after uint64, events []*v2.Event, publish func() error) error {
+func (m *Mem) CommitAppend(sid string, after uint64, events []*v1.Event, publish func() error) error {
 	return m.write(sid, after, events, true, publish)
 }
 
-func (m *Mem) BackfillPage(ctx context.Context, sid string, after uint64, events []*v2.Event) error {
+func (m *Mem) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func (m *Mem) BackfillPage(ctx context.Context, sid string, after uint64, events
 	return m.write(sid, after, events, false, nil)
 }
 
-func (m *Mem) write(sid string, after uint64, events []*v2.Event, appendOnly bool, publish func() error) error {
+func (m *Mem) write(sid string, after uint64, events []*v1.Event, appendOnly bool, publish func() error) error {
 	if len(events) == 0 {
 		return nil
 	}

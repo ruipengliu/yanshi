@@ -1,4 +1,4 @@
-// Package httpadapter 实现面向外部独立 HTTP v2 效果适配器的通用受控客户端。
+// Package httpadapter 实现面向外部独立 HTTP v1 效果适配器的通用受控客户端。
 package httpadapter
 
 import (
@@ -18,7 +18,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	// HTTPPrefix 是外部通用 HTTP v2 效果适配器的路由前缀。
-	HTTPPrefix         = "/v2/adapter/"
+	// HTTPPrefix 是外部通用 HTTP v1 效果适配器的路由前缀。
+	HTTPPrefix         = "/v1/adapter/"
 	adapterTokenHeader = "X-Yanshi-Adapter-Token" //nolint:gosec // G101: HTTP header name, not a credential
 	maxResponseBytes   = 1 << 20
 	defaultTimeout     = 20 * time.Second
@@ -39,17 +39,17 @@ var (
 	errUnsupportedMediaType = errors.New("httpadapter: unsupported media type")
 )
 
-// Descriptor 是远端适配器在 /v2/adapter/descriptors 公开的能力声明。
+// Descriptor 是远端适配器在 /v1/adapter/descriptors 公开的能力声明。
 type Descriptor struct {
 	AdapterID     string                    `json:"adapter_id"`
 	ReceiverID    string                    `json:"receiver_id"`
 	BusinessLines []string                  `json:"business_lines,omitempty"`
 	Recipient     string                    `json:"recipient"`
 	Resource      string                    `json:"resource"`
-	Spec          *v2.AdapterCapabilitySpec `json:"spec"`
+	Spec          *v1.AdapterCapabilitySpec `json:"spec"`
 }
 
-// Client 通过 HTTP v2 契约调用单个外部效果适配器，强制受控派发。
+// Client 通过 HTTP v1 契约调用单个外部效果适配器，强制受控派发。
 type Client struct {
 	adapterID  string
 	base       string
@@ -117,7 +117,7 @@ func (c *Client) Descriptors(ctx context.Context) ([]Descriptor, error) {
 	}
 	out := make([]Descriptor, 0, len(items))
 	for _, it := range items {
-		spec := new(v2.AdapterCapabilitySpec)
+		spec := new(v1.AdapterCapabilitySpec)
 		if err := protojson.Unmarshal(it.Spec, spec); err != nil {
 			return nil, ErrAdapterResponse
 		}
@@ -125,7 +125,7 @@ func (c *Client) Descriptors(ctx context.Context) ([]Descriptor, error) {
 		if err != nil {
 			return nil, ErrAdapterResponse
 		}
-		strict, err := v2.DecodeAdapterCapabilitySpecProto(pb)
+		strict, err := v1.DecodeAdapterCapabilitySpecProto(pb)
 		if err != nil {
 			return nil, ErrAdapterResponse
 		}
@@ -168,11 +168,11 @@ func VerifyCatalog(descriptors []Descriptor, regs []authority.AdapterRegistratio
 }
 
 // Prepare 在提案绑定前向远端适配器申请不可变命令与同源审批展示清单。
-func (c *Client) Prepare(ctx context.Context, req *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+func (c *Client) Prepare(ctx context.Context, req *v1.PrepareRequest) (*v1.PrepareResponse, error) {
 	if req == nil {
 		return nil, effect.ErrInvalid
 	}
-	resp := new(v2.PrepareResponse)
+	resp := new(v1.PrepareResponse)
 	if err := c.callProto(ctx, "prepare", req, resp); err != nil {
 		return nil, err
 	}
@@ -185,11 +185,11 @@ func (c *Client) Dispatch(context.Context, effect.Effect) (*effect.Evidence, err
 }
 
 // DispatchControlled 通过 protobuf 发送受控派发信封并绑定回执证据。
-func (c *Client) DispatchControlled(ctx context.Context, row effect.Effect, d *v2.ControlledDispatch) (*effect.Evidence, error) {
+func (c *Client) DispatchControlled(ctx context.Context, row effect.Effect, d *v1.ControlledDispatch) (*effect.Evidence, error) {
 	if row.AdapterID != c.adapterID || row.DispatchStage != effect.DispatchStarted || d == nil {
 		return nil, effect.ErrInvalid
 	}
-	resp := new(v2.DispatchResponse)
+	resp := new(v1.DispatchResponse)
 	if err := c.callProto(ctx, "controlled-dispatch", d, resp); err != nil {
 		return nil, err
 	}
@@ -201,8 +201,8 @@ func (c *Client) Reconcile(ctx context.Context, row effect.Effect) (*effect.Evid
 	if row.AdapterID != c.adapterID || row.DispatchStage != effect.DispatchStarted || row.DispatchEpoch < 0 {
 		return nil, effect.ErrInvalid
 	}
-	resp := new(v2.ReconcileResponse)
-	err := c.callProto(ctx, "reconcile", &v2.ReconcileRequest{
+	resp := new(v1.ReconcileResponse)
+	err := c.callProto(ctx, "reconcile", &v1.ReconcileRequest{
 		EffectId:          row.EffectID,
 		CapabilityId:      row.CapabilityID,
 		CapabilityVersion: row.CapabilityVersion,
@@ -219,8 +219,8 @@ func (c *Client) Cancel(ctx context.Context, row effect.Effect) (*effect.Evidenc
 	if row.AdapterID != c.adapterID || row.DispatchStage != effect.DispatchStarted || row.DispatchEpoch < 0 {
 		return nil, effect.ErrInvalid
 	}
-	resp := new(v2.CancelEffectResponse)
-	err := c.callProto(ctx, "cancel", &v2.CancelEffectRequest{
+	resp := new(v1.CancelEffectResponse)
+	err := c.callProto(ctx, "cancel", &v1.CancelEffectRequest{
 		EffectId:          row.EffectID,
 		CapabilityId:      row.CapabilityID,
 		CapabilityVersion: row.CapabilityVersion,
@@ -322,19 +322,19 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 	}
 }
 
-func bindEvidence(row effect.Effect, ev *v2.AdapterEvidence) (*effect.Evidence, error) {
+func bindEvidence(row effect.Effect, ev *v1.AdapterEvidence) (*effect.Evidence, error) {
 	if ev == nil {
 		return nil, nil
 	}
 	var outcome effect.OutcomeKnowledge
 	switch ev.GetOutcomeKnowledge() {
-	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
 		outcome = effect.Pending
-	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
 		outcome = effect.Succeeded
-	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 		outcome = effect.FailedConfirmed
-	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
 		outcome = effect.Unknown
 	default:
 		return nil, effect.ErrInvalid
@@ -347,7 +347,7 @@ func bindEvidence(row effect.Effect, ev *v2.AdapterEvidence) (*effect.Evidence, 
 		DispatchEpoch:        row.DispatchEpoch,
 		ReceiverReceiptID:    ev.GetReceiverReceiptId(),
 		Outcome:              outcome,
-		CancellationVerified: ev.GetCancelDisposition() == v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED,
+		CancellationVerified: ev.GetCancelDisposition() == v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED,
 		EvidenceRef:          ev.GetEvidenceRef(),
 	}, nil
 }

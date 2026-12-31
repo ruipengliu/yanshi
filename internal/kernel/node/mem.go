@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
@@ -145,11 +145,11 @@ func (m *MemInbox) notify(key nodeKey) {
 	}
 }
 
-func (m *MemInbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error {
-	return m.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_Invoke{Invoke: inv}})
+func (m *MemInbox) Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error {
+	return m.PutItem(ctx, endUser, nodeID, &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}})
 }
 
-func (m *MemInbox) PutItem(_ context.Context, endUser, nodeID string, item *v2.InboxItem) error {
+func (m *MemInbox) PutItem(_ context.Context, endUser, nodeID string, item *v1.InboxItem) error {
 	payload, err := EncodeInboxItem(item)
 	if err != nil {
 		return err
@@ -209,18 +209,18 @@ func (m *MemInbox) remove(endUser, nodeID, callID string, dropEmptyVersion bool)
 	return nil
 }
 
-func (m *MemInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
+func (m *MemInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error) {
 	return DirectPending(m.PendingItems(ctx, endUser, nodeID))
 }
 
-func (m *MemInbox) PendingItems(_ context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error) {
+func (m *MemInbox) PendingItems(_ context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b := m.boxes[nodeKey{endUser, nodeID}]
 	if b == nil {
 		return nil, 0, nil
 	}
-	var items []*v2.InboxItem
+	var items []*v1.InboxItem
 	for _, row := range b.items {
 		metrics.RecordInboxPayload(row.Version)
 		item, err := row.Decode()

@@ -7,13 +7,12 @@ import (
 	"testing"
 	"testing/iotest"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
-	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
+
+var errEvidenceUnavailable = errors.New("evidence store unavailable")
 
 type evidenceFaults struct {
 	ArtifactStore
@@ -32,8 +31,8 @@ func (f evidenceFaults) Open(context.Context, string, string) (*artifact.Meta, i
 }
 
 func TestEffectResultInfrastructureErrors(t *testing.T) {
-	st := &session.State{SessionID: "s", Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user"}}
-	facts := []*v2.Event{{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+	st := &session.State{SessionID: "s", Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user"}}
+	facts := []*v1.Event{{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 		EffectId: "effect", EvidenceRef: artifact.URI("proof"), EvidenceMediaType: EffectResultMediaType,
 	}}}}
 	for _, tc := range []struct {
@@ -41,7 +40,7 @@ func TestEffectResultInfrastructureErrors(t *testing.T) {
 		faults evidenceFaults
 		want   error
 	}{
-		{"metadata", evidenceFaults{stat: shard.ErrUnavailable}, shard.ErrUnavailable},
+		{"metadata", evidenceFaults{stat: errEvidenceUnavailable}, errEvidenceUnavailable},
 		{"open", evidenceFaults{open: context.DeadlineExceeded}, context.DeadlineExceeded},
 		{"read", evidenceFaults{read: io.ErrUnexpectedEOF}, io.ErrUnexpectedEOF},
 	} {
@@ -52,12 +51,8 @@ func TestEffectResultInfrastructureErrors(t *testing.T) {
 			}
 		})
 	}
-	s := &Service{Artifacts: evidenceFaults{stat: shard.ErrUnavailable}, RevocationChecker: revocation.Checker{Store: revocation.NewMem()}}
-	ctx := txscope.Bind(t.Context(), "sid")
-	if views, err := s.populateEffectResultViews(ctx, st, facts); views != nil || !errors.Is(err, txscope.ErrInTransaction) {
-		t.Fatalf("cross-pool check: views=%v err=%v", views, err)
-	}
-	canceled, cancel := context.WithCancel(ctx)
+	s := &Service{Artifacts: evidenceFaults{stat: errEvidenceUnavailable}}
+	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if views, err := s.populateEffectResultViews(canceled, st, facts); views != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled before check: views=%v err=%v", views, err)

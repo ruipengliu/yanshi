@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -41,7 +41,7 @@ func TestInboxNotificationKeyIncludesEndUser(t *testing.T) {
 		default:
 		}
 	}
-	if err := in.Put(ctx, "a", "node:12", &v2.Invoke{CallId: "c"}); err != nil {
+	if err := in.Put(ctx, "a", "node:12", &v1.DispatchInvoke{CallId: "c"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -54,7 +54,7 @@ func TestInboxNotificationKeyIncludesEndUser(t *testing.T) {
 		t.Fatal("notification crossed end users")
 	default:
 	}
-	if err := in.Put(ctx, "a:b", "node:12", &v2.Invoke{CallId: "c"}); err != nil {
+	if err := in.Put(ctx, "a:b", "node:12", &v1.DispatchInvoke{CallId: "c"}); err != nil {
 		t.Fatal(err)
 	}
 	select {

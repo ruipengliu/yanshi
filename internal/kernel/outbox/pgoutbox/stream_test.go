@@ -101,7 +101,7 @@ func TestLongTransactionRetentionStartsAtPublication(t *testing.T) {
 	}
 	now := time.Unix(1000, 0)
 	for _, at := range []time.Time{now, now.Add(96 * time.Hour)} {
-		if err := s.Maintain(ctx, clock.NewFake(at), 100); err != nil {
+		if err := s.Maintain(ctx, clock.NewFake(at).Now, 100); err != nil {
 			t.Fatal(err)
 		}
 		page, err := s.Read(ctx, req)
@@ -121,16 +121,16 @@ func TestLongTransactionRetentionStartsAtPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := now.Add(97 * time.Hour)
-	if err := s.Maintain(ctx, clock.NewFake(first), 100); err != nil {
+	if err := s.Maintain(ctx, clock.NewFake(first).Now, 100); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Maintain(ctx, clock.NewFake(first.Add(outbox.Retention-time.Second)), 100); err != nil {
+	if err := s.Maintain(ctx, clock.NewFake(first.Add(outbox.Retention-time.Second)).Now, 100); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := s.List(ctx, "bl"); err != nil || len(rows) != 2 {
 		t.Fatal("publication retention shorter than 72h")
 	}
-	pruned, err := s.MaintainBatch(ctx, clock.NewFake(first.Add(outbox.Retention)), 1)
+	pruned, err := s.MaintainBatch(ctx, clock.NewFake(first.Add(outbox.Retention)).Now, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestLongTransactionRetentionStartsAtPublication(t *testing.T) {
 	if floor == target || target == "0" {
 		t.Fatal("floor advanced before batches completed")
 	}
-	pruned, err = s.MaintainBatch(ctx, clock.NewFake(first.Add(outbox.Retention)), 100)
+	pruned, err = s.MaintainBatch(ctx, clock.NewFake(first.Add(outbox.Retention)).Now, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,11 +182,11 @@ func TestCursorAndFloorSurviveStoreReconstruction(t *testing.T) {
 		t.Fatalf("cursor did not survive reconstruction: %+v %v", page, err)
 	}
 	now := clock.NewFake(time.Unix(1000, 0))
-	if err := s.Maintain(ctx, now, 1); err != nil {
+	if err := s.Maintain(ctx, now.Now, 1); err != nil {
 		t.Fatal(err)
 	}
 	now.Advance(outbox.Retention)
-	if err := rebuilt.Maintain(ctx, now, 1); err != nil {
+	if err := rebuilt.Maintain(ctx, now.Now, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Read(ctx, req); !errors.Is(err, outbox.ErrExpired) {

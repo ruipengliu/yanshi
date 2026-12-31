@@ -33,7 +33,7 @@ func TestStableSessionList(t *testing.T) {
 		t.Fatal(err)
 	}
 	serviceToken := e.token(t, "demo/", time.Hour)
-	path := "/v2/sessions?end_user=u2&order=session_id&limit=1"
+	path := "/v1/sessions?end_user=u2&order=session_id&limit=1"
 	cursor := ""
 	for _, want := range []string{"ses_v1_000_000_a", "ses_v1_000_000_b", "ses_v1_000_000_c"} {
 		code, body := e.do(t, http.MethodGet, path+"&cursor="+url.QueryEscape(cursor), serviceToken, "")
@@ -59,7 +59,7 @@ func TestStableSessionList(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"ses_v1_000_000_a", "ses_v1_000_000_c"} {
-		if code, body := e.do(t, http.MethodGet, "/v2/sessions/"+id+"/events", serviceToken, ""); code != 404 {
+		if code, body := e.do(t, http.MethodGet, "/v1/sessions/"+id+"/events", serviceToken, ""); code != 404 {
 			t.Fatalf("empty/deleted index: %d %s", code, body)
 		}
 	}
@@ -69,15 +69,15 @@ func TestStableSessionList(t *testing.T) {
 	}{
 		{path, "demo/u1", 403},
 		{path, "demo/u2", 200},
-		{"/v2/sessions?order=session_id", "demo/", 400},
-		{"/v2/sessions?order=unknown", "demo/", 400},
-		{"/v2/sessions?end_user=u2", "demo/", 200},
+		{"/v1/sessions?order=session_id", "demo/", 400},
+		{"/v1/sessions?order=unknown", "demo/", 400},
+		{"/v1/sessions?end_user=u2", "demo/", 200},
 	} {
 		if code, body := e.do(t, http.MethodGet, tc.path, e.token(t, tc.principal, time.Hour), ""); code != tc.want {
 			t.Fatalf("%s %s: %d %s", tc.principal, tc.path, code, body)
 		}
 	}
-	code, body := e.do(t, http.MethodGet, "/v2/sessions?end_user=u2&limit=1", serviceToken, "")
+	code, body := e.do(t, http.MethodGet, "/v1/sessions?end_user=u2&limit=1", serviceToken, "")
 	var recent struct {
 		Sessions []struct {
 			ID string `json:"session_id"`

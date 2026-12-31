@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
@@ -14,7 +14,7 @@ var (
 )
 
 // Observe 用本构建的归约器处理固定前缀，再交给只读观察器。发布对照使用不同构建各自的结果。
-func Observe(ctx context.Context, src Source, cut Cut, inspect func(*session.State, []*v2.Event) error) (SkipReason, error) {
+func Observe(ctx context.Context, src Source, cut Cut, inspect func(*session.State, []*v1.Event) error) (SkipReason, error) {
 	events, skip, err := readPrefix(ctx, src, cut)
 	if err != nil || skip != "" {
 		return skip, err

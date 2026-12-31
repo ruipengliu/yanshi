@@ -233,7 +233,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, plan func() ([]Migration, 
 			_ = conn.Conn().Close(unlock)
 		}
 	}()
-	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY)`); err != nil {
+	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version int PRIMARY KEY, min_compatible_version int NOT NULL DEFAULT 0)`); err != nil {
 		return err
 	}
 	todo, err := remaining(ctx, conn, all, false)

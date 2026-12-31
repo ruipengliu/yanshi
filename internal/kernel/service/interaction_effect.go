@@ -12,12 +12,11 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -32,7 +31,7 @@ type InteractionOpenRequest struct {
 type InteractionResponse struct {
 	EffectID, InteractionID, ResponseID, Responder, ResponseSHA256, ResponseRef string
 	Version                                                                     uint64
-	Provenance                                                                  v2.Provenance
+	Provenance                                                                  v1.Provenance
 	DataLabels                                                                  []string
 }
 
@@ -92,11 +91,6 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		return err
 	}
 	key := effect.Key{SessionID: sid, EffectID: req.EffectID}
-	if isBudgetedEffect(req.EffectID) {
-		if _, err := s.checkEffectBudgetForDispatch(ctx, key); err != nil {
-			return err
-		}
-	}
 	if s.Effects == nil {
 		return ErrExecutionConfiguration
 	}
@@ -109,7 +103,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if err := s.checkExecutionArtifact(ctx, sid, req.PayloadRef); err != nil {
 			return err
 		}
-		command.Projection = &v2.SafetyProjection{ArtifactRefs: []string{req.PayloadRef}}
+		command.Projection = &v1.SafetyProjection{ArtifactRefs: []string{req.PayloadRef}}
 	}
 	var proofPtr *effect.ApprovalProof
 	if row.ApprovalProofID != "" {
@@ -121,7 +115,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		return err
 	}
 	span := s.Tracer.Start(tracing.InteractionOpen, tracing.Session(sid), tracing.EffectID(req.EffectID))
-	defer func() { span.End(model.TraceOutcome(err)) }()
+	defer func() { span.End(tracing.OutcomeFromError(err)) }()
 	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
 		track, ok := st.EffectStates.Lookup(key.EffectID)
 		if st.Closed != nil || indexed.OpenedSeq != 0 || track.Dispatched || st.Seq != checkedAt {
@@ -130,7 +124,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if !ok {
 			return session.Decision{}, ErrNotFound
 		}
-		if track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return session.Decision{}, ErrConflict
 		}
 		row, err := interactionEffect(ctx, stores, st, key)
@@ -172,13 +166,13 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if row.DeliveryNo < 0 || row.DispatchEpoch < 0 {
 			return session.Decision{}, effect.ErrInvalid
 		}
-		return session.Decision{Events: []*v2.Event{
-			{Envelope: executionEnvelope(st, exec), Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+		return session.Decision{Events: []*v1.Event{
+			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 				EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityVersion: row.CapabilityVersion,
 				DeliveryNo: uint64(row.DeliveryNo), DispatchEpoch: uint64(row.DispatchEpoch),
 				ParamsSha256: row.ParamsSHA256, ApprovalProofId: row.ApprovalProofID, Recipient: row.Recipient,
 			}}},
-			{Envelope: executionEnvelope(st, exec), Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
+			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 				InteractionId: key.EffectID, ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
 				ResponderScope: slices.Clone(req.ResponderScope), Deadline: deadline, PayloadRef: req.PayloadRef,
 			}}},
@@ -195,7 +189,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		digestErr != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != resp.ResponseSHA256 {
 		return ErrInvalid
 	}
-	if _, ok := v2.Provenance_name[int32(resp.Provenance)]; !ok {
+	if _, ok := v1.Provenance_name[int32(resp.Provenance)]; !ok {
 		return policy.ErrDenied
 	}
 	labels, err := policy.NormalizeLabels(resp.DataLabels)
@@ -207,10 +201,8 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 	}
 	key := effect.Key{SessionID: sid, EffectID: resp.EffectID}
 	span := s.Tracer.Start(tracing.InteractionRespond, tracing.Session(sid), tracing.EffectID(resp.EffectID))
-	defer func() { span.End(model.TraceOutcome(err)) }()
-	var budget effectSettlement
-	err = s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
-		budget = effectSettlement{}
+	defer func() { span.End(tracing.OutcomeFromError(err)) }()
+	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
 		if st.Closed != nil && indexed.RespondedSeq == 0 {
 			return session.Decision{}, ErrConflict
 		}
@@ -224,10 +216,10 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			return session.Decision{}, policy.ErrDenied
 		}
 		provenance := resp.Provenance
-		if provenance == v2.Provenance_PROVENANCE_UNSPECIFIED {
-			provenance = v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
+		if provenance == v1.Provenance_PROVENANCE_UNSPECIFIED {
+			provenance = v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
 			if userDevice {
-				provenance = v2.Provenance_PROVENANCE_USER_DIRECT
+				provenance = v1.Provenance_PROVENANCE_USER_DIRECT
 			}
 		}
 		if !userDevice && !policy.ExternalProvenance(provenance) {
@@ -235,7 +227,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		}
 		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
-		response := &v2.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
+		response := &v1.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
 			ResponseId: resp.ResponseID, Responder: resp.Responder, ResponseSha256: resp.ResponseSHA256, ResponseRef: resp.ResponseRef}
 		if indexed.OpenedSeq == 0 || indexed.ExecID != row.ExecID {
 			return session.Decision{}, ErrConflict
@@ -256,12 +248,12 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 				!interactionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
 				return session.Decision{}, ErrConflict
 			}
-			return session.Decision{}, budget.capture(st, row)
+			return session.Decision{}, nil
 		}
 		track, ok := st.EffectStates.Lookup(key.EffectID)
 		if !ok || !track.Dispatched ||
-			track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE ||
-			track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
+			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE ||
+			track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 			indexed.InvalidatedSeq != 0 || st.SupersededExecs[indexed.ExecID] || indexed.Version != resp.Version {
 			return session.Decision{}, ErrConflict
 		}
@@ -291,28 +283,24 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if !inserted || row.OutcomeKnowledge != effect.Succeeded || row.CancelDisposition != effect.CancelNone {
 			return session.Decision{}, ErrConflict
 		}
-		if err := budget.capture(st, row); err != nil {
-			return session.Decision{}, err
-		}
-		var envelope *v2.EventEnvelope
-		if len(labels) > 0 || provenance != v2.Provenance_PROVENANCE_USER_DIRECT {
+		var envelope *v1.EventEnvelope
+		if len(labels) > 0 || provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
 			envelope = executionEnvelope(st, exec)
-			declared := session.TaintEnvelope(st, policy.DeclareConsentLabels(labels, st.Created.GetBusinessLine()))
+			declared := session.TaintEnvelope(st, policy.TaintContext{Labels: labels})
 			envelope.Provenance, envelope.DataLabels, envelope.Mandatory = provenance, declared.DataLabels, declared.Mandatory
 		}
 		if row.DispatchEpoch < 0 {
 			return session.Decision{}, effect.ErrInvalid
 		}
-		return session.Decision{Wake: true, Events: []*v2.Event{
-			{Envelope: envelope, Payload: &v2.Event_InteractionResponded{InteractionResponded: response}},
-			{Envelope: executionEnvelope(st, exec), Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+		return session.Decision{Wake: true, Events: []*v1.Event{
+			{Envelope: envelope, Payload: &v1.Event_InteractionResponded{InteractionResponded: response}},
+			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 				EffectId: key.EffectID, FactId: resp.ResponseID, ReceiverReceiptId: resp.ResponseID,
-				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE, EvidenceRef: resp.ResponseRef,
+				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE, EvidenceRef: resp.ResponseRef,
 			}}},
 		}}, nil
 	})
-	return s.settleEvidence(ctx, &budget, nil, err)
 }
 
 func interactionEffectError(err error) error {
@@ -322,11 +310,11 @@ func interactionEffectError(err error) error {
 	return err
 }
 
-func interactionResponseTaintMatches(prior *v2.EventEnvelope, provenance v2.Provenance, labels []string) bool {
+func interactionResponseTaintMatches(prior *v1.EventEnvelope, provenance v1.Provenance, labels []string) bool {
 	// 用户直源且无标签的旧事件省略信封。执行代次属于派发上下文。
 	priorProvenance := prior.GetProvenance()
 	if prior == nil {
-		priorProvenance = v2.Provenance_PROVENANCE_USER_DIRECT
+		priorProvenance = v1.Provenance_PROVENANCE_USER_DIRECT
 	}
 	priorLabels, err := policy.NormalizeLabels(prior.GetDataLabels())
 	return err == nil && priorProvenance == provenance && slices.Equal(priorLabels, labels)
@@ -344,7 +332,7 @@ func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.
 	if err != nil {
 		return effect.Effect{}, err
 	}
-	if binding.Kind != v2.EffectKind_EFFECT_KIND_INTERACTION {
+	if binding.Kind != v1.EffectKind_EFFECT_KIND_INTERACTION {
 		return effect.Effect{}, ErrInvalid
 	}
 	return row, nil

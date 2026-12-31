@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -109,7 +109,7 @@ type delayedSessionCreation struct {
 	beforeAppend func() error
 }
 
-func (l *delayedSessionCreation) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *delayedSessionCreation) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if hook := l.beforeAppend; hook != nil {
 		l.beforeAppend = nil
 		if err := hook(); err != nil {
@@ -133,7 +133,7 @@ func TestEndUserDeletionCompletesBeforeInFlightSessionAppend(t *testing.T) {
 	log := &delayedSessionCreation{Log: stores.Log}
 	stores.Log = log
 	core := wiring.New(stores, wiring.Options{Clock: c, Targets: reg})
-	j := core.Janitor("j", nil, nil, 0)
+	j := core.Janitor("j", nil)
 	log.beforeAppend = func() error {
 		if _, err := core.Service.DeleteEndUser(ctx, "bl", "u"); err != nil {
 			return err

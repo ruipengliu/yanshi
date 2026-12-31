@@ -19,14 +19,9 @@ const (
 	RouteSessionsApprovals  = "sessions.approvals"
 	RouteSessionsAnswers    = "sessions.answers"
 	RouteSessionsBackground = "sessions.background"
-	RouteSessionsSpeech     = "sessions.speech"
 	RouteSchedules          = "schedules"
-	RouteMemories           = "memories"
-	RouteGrants             = "grants"
 	RouteArtifacts          = "artifacts"
 	RouteNodes              = "nodes"
-	RouteQuota              = "quota"
-	RouteUsage              = "usage"
 )
 
 var validClientRouteGroups = map[string]bool{
@@ -41,14 +36,9 @@ var validClientRouteGroups = map[string]bool{
 	RouteSessionsApprovals:  true,
 	RouteSessionsAnswers:    true,
 	RouteSessionsBackground: true,
-	RouteSessionsSpeech:     true,
 	RouteSchedules:          true,
-	RouteMemories:           true,
-	RouteGrants:             true,
 	RouteArtifacts:          true,
 	RouteNodes:              true,
-	RouteQuota:              true,
-	RouteUsage:              true,
 }
 
 // ClientRouteSettings 声明业务线端侧用户令牌可访问的路由能力组白名单。

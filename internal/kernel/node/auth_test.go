@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -23,14 +23,14 @@ func TestTokenAuth(t *testing.T) {
 	user, _ := k.Sign("yanshi", "u1", time.Hour, now)
 	service, _ := k.Sign("yanshi", "", time.Hour, now)
 
-	id, err := a.Authenticate(context.Background(), &v2.Hello{NodeId: "n1", Token: user})
+	id, err := a.Authenticate(context.Background(), &v1.Hello{NodeId: "n1", Token: user})
 	if err != nil || id.BusinessLine != "demo" || id.EndUser != "u1" || id.Expires.IsZero() {
 		t.Fatalf("id = %+v, err = %v", id, err)
 	}
-	if _, err := a.Authenticate(context.Background(), &v2.Hello{NodeId: "n1", Token: user, BusinessLine: "demo", EndUser: "u1"}); err != nil {
+	if _, err := a.Authenticate(context.Background(), &v1.Hello{NodeId: "n1", Token: user, BusinessLine: "demo", EndUser: "u1"}); err != nil {
 		t.Fatalf("matching self-reported identity rejected: %v", err)
 	}
-	for name, h := range map[string]*v2.Hello{
+	for name, h := range map[string]*v1.Hello{
 		"no token":            {NodeId: "n1"},
 		"bad token":           {NodeId: "n1", Token: "x.y.z"},
 		"service token":       {NodeId: "n1", Token: service},

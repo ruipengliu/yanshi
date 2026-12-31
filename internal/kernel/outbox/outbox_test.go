@@ -11,10 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
-
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/outboxtest"
@@ -41,7 +39,7 @@ func TestPostgresConformance(t *testing.T) {
 
 func TestSessionDataRegistersOutbox(t *testing.T) {
 	s := wiring.Memory(clock.Real{})
-	for _, holder := range wiring.SessionData(s, sandbox.Workspaces{}, &artifact.Service{}) {
+	for _, holder := range wiring.SessionData(s, &artifact.Service{}) {
 		if holder.Name == "outbox" {
 			if holder.KeepOnRetention {
 				t.Fatal("ordinary envelopes must not survive retention or erasure")
@@ -84,7 +82,7 @@ func TestPostgresDeletionRetentionWithEarlierTransaction(t *testing.T) {
 	}
 	pgtest.AwaitXminHorizon(t, pool)
 	for _, at := range []time.Time{now, now.Add(outbox.Retention)} {
-		if err := s.Outbox.Maintain(ctx, clock.NewFake(at), 1); err != nil {
+		if err := s.Outbox.Maintain(ctx, clock.NewFake(at).Now, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -159,8 +157,8 @@ func TestEffectEnvelopes(t *testing.T) {
 			kinds := []outbox.Kind{outbox.EffectUnknown, outbox.EffectReconciled, outbox.EffectReconciledAfterClose, outbox.InteractionPending}
 			run := outbox.Envelope{EnvelopeID: outbox.ID(sid, 1, outbox.ExecutionCompleted), Kind: outbox.ExecutionCompleted, SessionID: sid,
 				Seq: 1, BusinessLine: "bl", EndUser: "user"}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, []outbox.Envelope{run}, &v2.Event{Payload: &v2.Event_ProposalAccepted{
-				ProposalAccepted: &v2.ProposalAccepted{ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, []outbox.Envelope{run}, &v1.Event{Payload: &v1.Event_ProposalAccepted{
+				ProposalAccepted: &v1.ProposalAccepted{ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}}); err != nil {
 				t.Fatal(err)
 			}
@@ -168,8 +166,8 @@ func TestEffectEnvelopes(t *testing.T) {
 				seq := uint64(i + 2)
 				env := outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, k), Kind: k, SessionID: sid,
 					Seq: seq, BusinessLine: "bl", EndUser: "user"}
-				if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), seq-1, []outbox.Envelope{env}, &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{
-					EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: "effect"},
+				if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), seq-1, []outbox.Envelope{env}, &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{
+					EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: "effect"},
 				}}); err != nil {
 					t.Fatal(err)
 				}
@@ -222,23 +220,23 @@ func TestOutputEnvelopes(t *testing.T) {
 				SessionID: sid, Seq: 4, BusinessLine: "bl", EndUser: "user",
 				ExecID: "run-3", Reason: "barrier_exhausted",
 			}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, []outbox.Envelope{run}, &v2.Event{Payload: &v2.Event_ProposalAccepted{
-				ProposalAccepted: &v2.ProposalAccepted{ExecId: "run-1", ExecEpoch: 1, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, []outbox.Envelope{run}, &v1.Event{Payload: &v1.Event_ProposalAccepted{
+				ProposalAccepted: &v1.ProposalAccepted{ExecId: "run-1", ExecEpoch: 1, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 1, []outbox.Envelope{delivered}, &v2.Event{Payload: &v2.Event_OutputDelivered{
-				OutputDelivered: &v2.OutputDelivered{ExecId: "run-1", ProposalId: "prop-1", EffectId: "eff-1", ParamsJson: []byte(`{"text":"hi"}`)},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 1, []outbox.Envelope{delivered}, &v1.Event{Payload: &v1.Event_OutputDelivered{
+				OutputDelivered: &v1.OutputDelivered{ExecId: "run-1", ProposalId: "prop-1", EffectId: "eff-1", ParamsJson: []byte(`{"text":"hi"}`)},
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 2, []outbox.Envelope{blockedModeration}, &v2.Event{Payload: &v2.Event_OutputBlocked{
-				OutputBlocked: &v2.OutputBlocked{ExecId: "run-2", ExecEpoch: 1, ProposalId: "prop-2", EffectId: "eff-2", Reason: "moderation_blocked"},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 2, []outbox.Envelope{blockedModeration}, &v1.Event{Payload: &v1.Event_OutputBlocked{
+				OutputBlocked: &v1.OutputBlocked{ExecId: "run-2", ExecEpoch: 1, ProposalId: "prop-2", EffectId: "eff-2", Reason: "moderation_blocked"},
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 3, []outbox.Envelope{blockedBarrier}, &v2.Event{Payload: &v2.Event_OutputBlocked{
-				OutputBlocked: &v2.OutputBlocked{ExecId: "run-3", ExecEpoch: 1, Reason: "barrier_exhausted"},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 3, []outbox.Envelope{blockedBarrier}, &v1.Event{Payload: &v1.Event_OutputBlocked{
+				OutputBlocked: &v1.OutputBlocked{ExecId: "run-3", ExecEpoch: 1, Reason: "barrier_exhausted"},
 			}}); err != nil {
 				t.Fatal(err)
 			}

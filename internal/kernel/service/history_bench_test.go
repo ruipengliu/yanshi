@@ -13,24 +13,23 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 // 每条历史都保留相同的一份未决输出。使用稳定且不连续的 ID，避免用高压缩率的
 // 连号短文本代替真实负载。凭据绑定该次提案之前的全部普通输入。
-func recoveryHistory(t testing.TB, n int) []*v2.Event {
+func recoveryHistory(t testing.TB, n int) []*v1.Event {
 	t.Helper()
 	makeID := func(kind string, i int) string {
 		digest := sha256.Sum256([]byte(fmt.Sprintf("%s/%d", kind, i)))
 		return fmt.Sprintf("%s_%x", kind, digest[:16])
 	}
 	st := new(session.State)
-	events := make([]*v2.Event, 0, n*6-2)
-	add := func(e *v2.Event) {
+	events := make([]*v1.Event, 0, n*6-2)
+	add := func(e *v1.Event) {
 		t.Helper()
 		e.SessionId = "ses_v1_000_000_a7b5c9d303220337ad123456789abc00"
 		e.Seq, e.Id = st.Seq+1, makeID("ev", len(events)+1)
@@ -40,24 +39,24 @@ func recoveryHistory(t testing.TB, n int) []*v2.Event {
 		}
 		events = append(events, e)
 	}
-	add(&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-		BusinessLine: "bl", EndUser: "owner", Target: &v2.TargetRef{TargetId: "helper", Version: "1"},
+	add(&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+		BusinessLine: "bl", EndUser: "owner", Target: &v1.TargetRef{TargetId: "helper", Version: "1"},
 	}}})
 	inputs := make([]string, 0, n)
 	for i := 1; i <= n; i++ {
 		exec, id, proposal := makeID("exec", i), makeID("in", i), makeID("pr", i)
 		fx := makeID("eff", i) + makeID("t", i)
 		inputs = append(inputs, id)
-		add(&v2.Event{
-			Envelope: &v2.EventEnvelope{BusinessLine: "bl", EndUser: "owner", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT},
-			Payload:  &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: exec, InputId: id, Input: model.TextBlocks("synthetic " + id)}},
+		add(&v1.Event{
+			Envelope: &v1.EventEnvelope{BusinessLine: "bl", EndUser: "owner", Provenance: v1.Provenance_PROVENANCE_USER_DIRECT},
+			Payload:  &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: exec, InputId: id, Input: testTextBlocks("synthetic " + id)}},
 		})
-		add(&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+		add(&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: exec, ExecEpoch: 1, BizVersion: "1", StartSeq: st.Seq, WorkerId: "w",
 		}}})
 		record := disclosureRecord{Version: disclosureVersion, InputPrefix: true, Binding: disclosureBinding{
-			Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, SessionSeq: st.Seq,
-			Taint: policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_USER_DIRECT},
+			Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, SessionSeq: st.Seq,
+			Taint: policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_USER_DIRECT},
 		}}
 		var err error
 		record.SHA256, err = record.digest(st, fx, inputs)
@@ -72,31 +71,31 @@ func recoveryHistory(t testing.TB, n int) []*v2.Event {
 		if err != nil {
 			t.Fatal(err)
 		}
-		add(&v2.Event{
-			Envelope: &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{Kind: session.EffectDisclosuresConstraint, Version: 1, Value: data}}},
-			Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		add(&v1.Event{
+			Envelope: &v1.EventEnvelope{Mandatory: []*v1.MandatoryConstraint{{Kind: session.EffectDisclosuresConstraint, Version: 1, Value: data}}},
+			Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: exec, ExecEpoch: 1, ProposalId: proposal, StateRev: 1, ConsumedSeq: st.Seq,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, EffectIds: []string{fx},
+				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, EffectIds: []string{fx},
 			}},
 		})
 		if i == n {
 			break
 		}
-		add(&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{EffectId: fx, AdapterId: "local", CapabilityVersion: "1"}}})
-		add(&v2.Event{
-			Envelope: &v2.EventEnvelope{BusinessLine: "bl", EndUser: "owner", Provenance: v2.Provenance_PROVENANCE_PLATFORM_SYSTEM, ExecId: exec},
-			Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
-				ExecId: exec, ProposalId: proposal, EffectId: fx, ParamsJson: []byte(fmt.Sprintf(`{"text":"synthetic %s"}`, id)), SpeechText: "synthetic " + id,
+		add(&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: fx, AdapterId: "local", CapabilityVersion: "1"}}})
+		add(&v1.Event{
+			Envelope: &v1.EventEnvelope{BusinessLine: "bl", EndUser: "owner", Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM, ExecId: exec},
+			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
+				ExecId: exec, ProposalId: proposal, EffectId: fx, ParamsJson: []byte(fmt.Sprintf(`{"text":"synthetic %s"}`, id)),
 			}},
 		})
-		add(&v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
-			EffectId: fx, FactId: makeID("fact", i), OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		add(&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: fx, FactId: makeID("fact", i), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}}})
 	}
 	return events
 }
 
-func recoveryFrame(t testing.TB, events []*v2.Event) []byte {
+func recoveryFrame(t testing.TB, events []*v1.Event) []byte {
 	t.Helper()
 	st, err := session.Reduce(events)
 	if err != nil {
@@ -109,7 +108,7 @@ func recoveryFrame(t testing.TB, events []*v2.Event) []byte {
 	return wire
 }
 
-func recoverHistory(t testing.TB, frame []byte, last *v2.Event, tail []*v2.Event) *session.State {
+func recoverHistory(t testing.TB, frame []byte, last *v1.Event, tail []*v1.Event) *session.State {
 	pb, err := snapshotcodec.Decode(frame, last.SessionId, last.Seq)
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +133,7 @@ func TestHistoryRecoveryAgreement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var want []*v2.Event
+	var want []*v1.Event
 	for _, e := range events {
 		if e.GetInputAccepted() != nil || e.GetOutputDelivered() != nil {
 			want = append(want, e)
@@ -148,7 +147,7 @@ func TestHistoryRecoveryAgreement(t *testing.T) {
 			t.Fatalf("projection or disclosure diverged with %d tail events", suffix)
 		}
 		history, err := s.Conversation(ctx, st)
-		if err != nil || !slices.EqualFunc(want, history, func(a, b *v2.Event) bool { return proto.Equal(a, b) }) {
+		if err != nil || !slices.EqualFunc(want, history, func(a, b *v1.Event) bool { return proto.Equal(a, b) }) {
 			t.Fatalf("history diverged with %d tail events: %v", suffix, err)
 		}
 		for id := range st.EffectStates.All {

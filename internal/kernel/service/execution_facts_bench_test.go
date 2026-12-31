@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -13,24 +13,24 @@ import (
 // 直接借出不可变日志页，单独测量读取循环与投影，不计存储后端的解码成本。
 type factHistory struct {
 	eventlog.Log
-	events []*v2.Event
+	events []*v1.Event
 }
 
-func (h factHistory) Read(_ context.Context, _ string, after uint64, limit int) ([]*v2.Event, error) {
+func (h factHistory) Read(_ context.Context, _ string, after uint64, limit int) ([]*v1.Event, error) {
 	return h.events[after:min(int(after)+limit, len(h.events))], nil
 }
 
 func BenchmarkExecutionFacts(b *testing.B) {
 	for _, name := range []string{"Small", "Snapshot64KiB"} {
 		b.Run(name, func(b *testing.B) {
-			h := factHistory{events: make([]*v2.Event, 1024)}
+			h := factHistory{events: make([]*v1.Event, 1024)}
 			for i := range h.events {
-				e := &v2.Event{SessionId: "s", Seq: uint64(i + 1)}
+				e := &v1.Event{SessionId: "s", Seq: uint64(i + 1)}
 				switch name {
 				case "Small":
-					e.Payload = &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec"}}
+					e.Payload = &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec"}}
 				case "Snapshot64KiB":
-					e.Payload = &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{ExecId: "exec", StateRev: e.Seq, ExactSnapshot: make([]byte, 64<<10)}}
+					e.Payload = &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: "exec", StateRev: e.Seq, ExactSnapshot: make([]byte, 64<<10)}}
 				}
 				h.events[i] = e
 			}
@@ -49,12 +49,12 @@ func BenchmarkExecutionFacts(b *testing.B) {
 func BenchmarkBuildDecideRequest(b *testing.B) {
 	for _, n := range []int{1, 32, 256, 1024} {
 		b.Run(fmt.Sprint(n, "inputs"), func(b *testing.B) {
-			st := &session.State{SessionID: "s", Seq: uint64(n), Created: &v2.SessionCreated{BusinessLine: "biz"},
+			st := &session.State{SessionID: "s", Seq: uint64(n), Created: &v1.SessionCreated{BusinessLine: "biz"},
 				Executions: session.NewExecutionIndex(session.Execution{ExecID: "exec", Active: true, Status: session.ExecutionRunning})}
 			for i := range n {
-				st.ContextFacts = append(st.ContextFacts, &v2.Event{SessionId: "s", Seq: uint64(i + 1), Envelope: &v2.EventEnvelope{
-					BusinessLine: "biz", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT, DataLabels: []string{"sensitivity:internal"}},
-					Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", InputId: fmt.Sprintf("input-%06d", i)}}})
+				st.ContextFacts = append(st.ContextFacts, &v1.Event{SessionId: "s", Seq: uint64(i + 1), Envelope: &v1.EventEnvelope{
+					BusinessLine: "biz", Provenance: v1.Provenance_PROVENANCE_USER_DIRECT, DataLabels: []string{"sensitivity:internal"}},
+					Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", InputId: fmt.Sprintf("input-%06d", i)}}})
 			}
 			s := Service{Store: &session.Store{Log: factHistory{events: st.ContextFacts}}}
 			b.ReportAllocs()

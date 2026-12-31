@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 )
 
@@ -31,15 +31,15 @@ func Run(t *testing.T, fresh func(*testing.T) interaction.Store) {
 			digest := strings.Repeat("a", 64)
 			scope := []string{"user/phone", "user/\x00tablet", ""}
 			deadline := time.Unix(1000, 987654321).UTC()
-			events := []*v2.Event{
-				{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 1}}},
-				{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 2}}},
-				{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{InteractionId: effectID,
+			events := []*v1.Event{
+				{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 1}}},
+				{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 2}}},
+				{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: effectID,
 					ExecId: exec, Kind: kind, Version: math.MaxUint64, Deadline: timestamppb.New(deadline), ResponderScope: scope}}},
-				{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{InteractionId: effect2,
+				{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: effect2,
 					ExecId: exec, Kind: kind, Version: 1}}},
-				{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "new", RedoOf: exec}}},
-				{Payload: &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{
+				{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "new", RedoOf: exec}}},
+				{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
 					InteractionId: effectID, ResponseId: responseID, ResponseSha256: digest, Responder: scope[0], Version: math.MaxUint64,
 				}}},
 			}

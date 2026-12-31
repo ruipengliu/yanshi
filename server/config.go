@@ -16,13 +16,13 @@ import (
 	"github.com/ruipengliu/yanshi/spi"
 )
 
-// SchemaVersion is the required YAML v2 schema version for Yanshi configs.
-const SchemaVersion = 2
+// SchemaVersion is the required YAML v1 schema version for Yanshi configs.
+const SchemaVersion = 1
 
 // DefaultProfileName is activated when neither -config nor -profile is supplied.
 const DefaultProfileName = "local"
 
-// Config is the layered YAML v2 configuration schema.
+// Config is the declarative YAML v1 configuration schema for the L0 runtime.
 type Config struct {
 	Version    int              `yaml:"version"`
 	Profile    string           `yaml:"profile"`
@@ -35,40 +35,30 @@ type Config struct {
 
 // RuntimeConfig holds process-scoped networking, worker pool, feature toggles, and debug settings.
 type RuntimeConfig struct {
-	Addr              string         `yaml:"addr"`
-	PeerAddr          string         `yaml:"peer_addr"`
-	PeerAdvertise     string         `yaml:"peer_advertise"`
-	DrainTimeout      string         `yaml:"drain_timeout"`
-	LeaseTTL          string         `yaml:"lease_ttl"`
-	UsageRetention    string         `yaml:"usage_retention"`
-	CallPlaybackGrace string         `yaml:"call_playback_grace"`
-	Workers           WorkersConfig  `yaml:"workers"`
-	Features          FeaturesConfig `yaml:"features"`
-	Debug             DebugConfig    `yaml:"debug"`
+	Addr         string         `yaml:"addr"`
+	MetricsAddr  string         `yaml:"metrics_addr"`
+	DrainTimeout string         `yaml:"drain_timeout"`
+	LeaseTTL     string         `yaml:"lease_ttl"`
+	Workers      WorkersConfig  `yaml:"workers"`
+	Features     FeaturesConfig `yaml:"features"`
+	Debug        DebugConfig    `yaml:"debug"`
 }
 
-// FeaturesConfig toggles optional product-layer kernel/gateway capabilities.
-// Unset booleans default to enabled for backward compatibility; cloud deployments
-// that outsource scheduling or realtime media can set them to false so endpoints
-// return HTTP 501 Not Implemented cleanly.
+// FeaturesConfig toggles optional kernel capabilities.
 type FeaturesConfig struct {
 	Schedules *bool `yaml:"schedules"`
-	Realtime  *bool `yaml:"realtime"`
 }
 
 // WorkersConfig configures worker concurrency and pool partitioning.
 type WorkersConfig struct {
-	Count              *int     `yaml:"count"`
-	Interactive        *int     `yaml:"interactive"`
-	Pool               string   `yaml:"pool"`
-	BusinessLines      []string `yaml:"business_lines"`
-	SandboxControllers *int     `yaml:"sandbox_controllers"`
+	Count         *int     `yaml:"count"`
+	Interactive   *int     `yaml:"interactive"`
+	Pool          string   `yaml:"pool"`
+	BusinessLines []string `yaml:"business_lines"`
 }
 
 // DebugConfig holds development-only toggles rejected in production mode.
 type DebugConfig struct {
-	Console        *bool `yaml:"console"`
-	Faults         *bool `yaml:"faults"`
 	InsecureRemote *bool `yaml:"insecure_remote"`
 	Trace          *bool `yaml:"trace"`
 }
@@ -84,11 +74,7 @@ type SourcesConfig struct {
 	DefaultProvider string     `yaml:"default_provider"`
 	Targets         SourceSpec `yaml:"targets"`
 	BusinessLines   SourceSpec `yaml:"businesslines"`
-	Shards          SourceSpec `yaml:"shards"`
-	Pricing         SourceSpec `yaml:"pricing"`
-	Providers       SourceSpec `yaml:"providers"`
 	AdapterCatalog  SourceSpec `yaml:"adapter_catalog"`
-	MCP             SourceSpec `yaml:"mcp"`
 }
 
 // StrategySpec selects a registered strategy provider and passes its opaque config.
@@ -97,45 +83,25 @@ type StrategySpec struct {
 	Config   RawYAML `yaml:"config"`
 }
 
-// StrategiesConfig collects all pluggable strategy domains.
+// StrategiesConfig collects all pluggable L0 strategy domains.
 type StrategiesConfig struct {
 	Storage       StrategySpec        `yaml:"storage"`
 	EventBus      StrategySpec        `yaml:"eventbus"`
 	LiveBus       StrategySpec        `yaml:"livebus"`
 	Blob          StrategySpec        `yaml:"blob"`
-	Sandbox       StrategySpec        `yaml:"sandbox"`
 	Auth          StrategySpec        `yaml:"auth"`
 	KMS           StrategySpec        `yaml:"kms"`
 	Secrets       StrategySpec        `yaml:"secrets"`
-	Moderation    StrategySpec        `yaml:"moderation"`
-	Disclosure    StrategySpec        `yaml:"disclosure"`
-	Relay         StrategySpec        `yaml:"relay"`
+	Policy        StrategySpec        `yaml:"policy"`
 	RateLimit     StrategySpec        `yaml:"ratelimit"`
 	Admission     StrategySpec        `yaml:"admission"`
-	Model         StrategySpec        `yaml:"model"`
-	Speech        StrategySpec        `yaml:"speech"`
-	Realtime      StrategySpec        `yaml:"realtime"`
 	Adapters      AdaptersConfig      `yaml:"adapters"`
-	Notify        NotifyConfig        `yaml:"notify"`
 	Observability ObservabilityConfig `yaml:"observability"`
 }
 
-// AdaptersConfig configures external effect adapters, MCP remote proxy, and A2A.
+// AdaptersConfig configures external HTTP v1 effect adapter endpoints.
 type AdaptersConfig struct {
-	Endpoints         map[string]string `yaml:"endpoints"`
-	A2AAdapterURL     string            `yaml:"a2a_adapter_url"`
-	A2AConfig         string            `yaml:"a2a_config"`
-	AdapterAddr       string            `yaml:"adapter_addr"`
-	AdapterURL        string            `yaml:"adapter_url"`
-	AdapterJWKSFile   string            `yaml:"adapter_jwks_file"`
-	AdapterJWKSURL    string            `yaml:"adapter_jwks_url"`
-	ExecutionCheckURL string            `yaml:"execution_check_url"`
-}
-
-// NotifyConfig configures outbound push and offline device wake strategies.
-type NotifyConfig struct {
-	Pusher StrategySpec `yaml:"pusher"`
-	Waker  StrategySpec `yaml:"waker"`
+	Endpoints map[string]string `yaml:"endpoints"`
 }
 
 // ObservabilityConfig configures logging, tracing, and metrics strategies.
@@ -145,14 +111,14 @@ type ObservabilityConfig struct {
 	Metrics StrategySpec `yaml:"metrics"`
 }
 
-// LoadOptions specifies minimal CLI overrides applied on top of YAML v2 and Profile defaults.
+// LoadOptions specifies minimal CLI overrides applied on top of YAML v1 and Profile defaults.
 type LoadOptions struct {
 	ConfigPath      string
 	ProfileOverride string
 	RolesOverride   []string
 }
 
-// LoadConfig reads an optional YAML v2 config file, merges it with the selected
+// LoadConfig reads an optional YAML v1 config file, merges it with the selected
 // Profile defaults, expands top-level ${ENV_VAR} placeholders strictly, and
 // applies minimal CLI overrides.
 func LoadConfig(opts LoadOptions, reg *Registry) (*Config, error) {
@@ -170,7 +136,7 @@ func LoadConfig(opts LoadOptions, reg *Registry) (*Config, error) {
 	return LoadConfigBytes(raw, opts.ProfileOverride, opts.RolesOverride, reg)
 }
 
-// LoadConfigBytes parses YAML v2 bytes (or empty bytes for zero-config mode),
+// LoadConfigBytes parses YAML v1 bytes (or empty bytes for zero-config mode),
 // merges Profile defaults, and applies CLI profile/roles overrides.
 func LoadConfigBytes(raw []byte, profileOverride string, rolesOverride []string, reg *Registry) (*Config, error) {
 	if reg == nil {
@@ -244,7 +210,7 @@ func ParseRoleSet(roles []string) (map[spi.Role]bool, error) {
 			}
 			role := spi.Role(r)
 			if !role.Valid() {
-				return nil, errors.New("unknown role (want gateway, worker, sandbox, janitor, adapter, or all)")
+				return nil, errors.New("unknown role (want gateway, worker, janitor, or all)")
 			}
 			out[role] = true
 		}
@@ -258,6 +224,11 @@ func ParseRoleSet(roles []string) (map[spi.Role]bool, error) {
 // IsProduction returns the effective production mode flag.
 func (c *Config) IsProduction() bool {
 	return c != nil && c.Production != nil && *c.Production
+}
+
+// SchedulesEnabled reports whether built-in one-shot session schedules are enabled (default true).
+func (c *Config) SchedulesEnabled() bool {
+	return c == nil || c.Runtime.Features.Schedules == nil || *c.Runtime.Features.Schedules
 }
 
 // ParseDuration parses a non-negative duration string, returning fallback when empty.
@@ -303,23 +274,14 @@ func mergeRuntime(base, over RuntimeConfig) RuntimeConfig {
 	if over.Addr != "" {
 		out.Addr = over.Addr
 	}
-	if over.PeerAddr != "" {
-		out.PeerAddr = over.PeerAddr
-	}
-	if over.PeerAdvertise != "" {
-		out.PeerAdvertise = over.PeerAdvertise
+	if over.MetricsAddr != "" {
+		out.MetricsAddr = over.MetricsAddr
 	}
 	if over.DrainTimeout != "" {
 		out.DrainTimeout = over.DrainTimeout
 	}
 	if over.LeaseTTL != "" {
 		out.LeaseTTL = over.LeaseTTL
-	}
-	if over.UsageRetention != "" {
-		out.UsageRetention = over.UsageRetention
-	}
-	if over.CallPlaybackGrace != "" {
-		out.CallPlaybackGrace = over.CallPlaybackGrace
 	}
 	if over.Workers.Count != nil {
 		v := *over.Workers.Count
@@ -335,25 +297,9 @@ func mergeRuntime(base, over RuntimeConfig) RuntimeConfig {
 	if len(over.Workers.BusinessLines) > 0 {
 		out.Workers.BusinessLines = slices.Clone(over.Workers.BusinessLines)
 	}
-	if over.Workers.SandboxControllers != nil {
-		v := *over.Workers.SandboxControllers
-		out.Workers.SandboxControllers = &v
-	}
 	if over.Features.Schedules != nil {
 		v := *over.Features.Schedules
 		out.Features.Schedules = &v
-	}
-	if over.Features.Realtime != nil {
-		v := *over.Features.Realtime
-		out.Features.Realtime = &v
-	}
-	if over.Debug.Console != nil {
-		v := *over.Debug.Console
-		out.Debug.Console = &v
-	}
-	if over.Debug.Faults != nil {
-		v := *over.Debug.Faults
-		out.Debug.Faults = &v
 	}
 	if over.Debug.InsecureRemote != nil {
 		v := *over.Debug.InsecureRemote
@@ -366,21 +312,10 @@ func mergeRuntime(base, over RuntimeConfig) RuntimeConfig {
 	return out
 }
 
-// SchedulesEnabled reports whether built-in session schedules are enabled (default true).
-func (c *Config) SchedulesEnabled() bool {
-	return c == nil || c.Runtime.Features.Schedules == nil || *c.Runtime.Features.Schedules
-}
-
-// RealtimeEnabled reports whether realtime duplex calls are enabled (default true unless explicitly disabled).
-func (c *Config) RealtimeEnabled() bool {
-	return c == nil || c.Runtime.Features.Realtime == nil || *c.Runtime.Features.Realtime
-}
-
 func mergeSourceSpec(base, over SourceSpec) SourceSpec {
 	out := base
 	if over.Provider != "" {
 		out.Provider = over.Provider
-		// When switching providers without explicit config, drop the old provider's config block.
 		if over.Config.IsZero() && over.Provider != base.Provider {
 			out.Config = RawYAML{}
 		}
@@ -398,11 +333,7 @@ func mergeSources(base, over SourcesConfig) SourcesConfig {
 	}
 	out.Targets = mergeSourceSpec(base.Targets, over.Targets)
 	out.BusinessLines = mergeSourceSpec(base.BusinessLines, over.BusinessLines)
-	out.Shards = mergeSourceSpec(base.Shards, over.Shards)
-	out.Pricing = mergeSourceSpec(base.Pricing, over.Pricing)
-	out.Providers = mergeSourceSpec(base.Providers, over.Providers)
 	out.AdapterCatalog = mergeSourceSpec(base.AdapterCatalog, over.AdapterCatalog)
-	out.MCP = mergeSourceSpec(base.MCP, over.MCP)
 	return out
 }
 
@@ -426,21 +357,13 @@ func mergeStrategies(base, over StrategiesConfig) StrategiesConfig {
 	out.EventBus = mergeStrategySpec(base.EventBus, over.EventBus)
 	out.LiveBus = mergeStrategySpec(base.LiveBus, over.LiveBus)
 	out.Blob = mergeStrategySpec(base.Blob, over.Blob)
-	out.Sandbox = mergeStrategySpec(base.Sandbox, over.Sandbox)
 	out.Auth = mergeStrategySpec(base.Auth, over.Auth)
 	out.KMS = mergeStrategySpec(base.KMS, over.KMS)
 	out.Secrets = mergeStrategySpec(base.Secrets, over.Secrets)
-	out.Moderation = mergeStrategySpec(base.Moderation, over.Moderation)
-	out.Disclosure = mergeStrategySpec(base.Disclosure, over.Disclosure)
-	out.Relay = mergeStrategySpec(base.Relay, over.Relay)
+	out.Policy = mergeStrategySpec(base.Policy, over.Policy)
 	out.RateLimit = mergeStrategySpec(base.RateLimit, over.RateLimit)
 	out.Admission = mergeStrategySpec(base.Admission, over.Admission)
-	out.Model = mergeStrategySpec(base.Model, over.Model)
-	out.Speech = mergeStrategySpec(base.Speech, over.Speech)
-	out.Realtime = mergeStrategySpec(base.Realtime, over.Realtime)
 	out.Adapters = mergeAdapters(base.Adapters, over.Adapters)
-	out.Notify.Pusher = mergeStrategySpec(base.Notify.Pusher, over.Notify.Pusher)
-	out.Notify.Waker = mergeStrategySpec(base.Notify.Waker, over.Notify.Waker)
 	out.Observability.Logging = mergeStrategySpec(base.Observability.Logging, over.Observability.Logging)
 	out.Observability.Tracing = mergeStrategySpec(base.Observability.Tracing, over.Observability.Tracing)
 	out.Observability.Metrics = mergeStrategySpec(base.Observability.Metrics, over.Observability.Metrics)
@@ -455,27 +378,6 @@ func mergeAdapters(base, over AdaptersConfig) AdaptersConfig {
 			out.Endpoints[k] = v
 		}
 	}
-	if over.A2AAdapterURL != "" {
-		out.A2AAdapterURL = over.A2AAdapterURL
-	}
-	if over.A2AConfig != "" {
-		out.A2AConfig = over.A2AConfig
-	}
-	if over.AdapterAddr != "" {
-		out.AdapterAddr = over.AdapterAddr
-	}
-	if over.AdapterURL != "" {
-		out.AdapterURL = over.AdapterURL
-	}
-	if over.AdapterJWKSFile != "" {
-		out.AdapterJWKSFile = over.AdapterJWKSFile
-	}
-	if over.AdapterJWKSURL != "" {
-		out.AdapterJWKSURL = over.AdapterJWKSURL
-	}
-	if over.ExecutionCheckURL != "" {
-		out.ExecutionCheckURL = over.ExecutionCheckURL
-	}
 	return out
 }
 
@@ -485,7 +387,7 @@ func applyDefaultSourceProvider(s *SourcesConfig) {
 		return
 	}
 	for _, spec := range []*SourceSpec{
-		&s.Targets, &s.BusinessLines, &s.Shards, &s.Pricing, &s.Providers, &s.AdapterCatalog, &s.MCP,
+		&s.Targets, &s.BusinessLines, &s.AdapterCatalog,
 	} {
 		if spec.Provider == "" && !spec.Config.IsZero() {
 			spec.Provider = def
@@ -497,21 +399,11 @@ func expandConfigStrings(c *Config) error {
 	fields := []*string{
 		&c.Profile,
 		&c.Runtime.Addr,
-		&c.Runtime.PeerAddr,
-		&c.Runtime.PeerAdvertise,
+		&c.Runtime.MetricsAddr,
 		&c.Runtime.DrainTimeout,
 		&c.Runtime.LeaseTTL,
-		&c.Runtime.UsageRetention,
-		&c.Runtime.CallPlaybackGrace,
 		&c.Runtime.Workers.Pool,
 		&c.Sources.DefaultProvider,
-		&c.Strategies.Adapters.A2AAdapterURL,
-		&c.Strategies.Adapters.A2AConfig,
-		&c.Strategies.Adapters.AdapterAddr,
-		&c.Strategies.Adapters.AdapterURL,
-		&c.Strategies.Adapters.AdapterJWKSFile,
-		&c.Strategies.Adapters.AdapterJWKSURL,
-		&c.Strategies.Adapters.ExecutionCheckURL,
 	}
 	for _, ptr := range fields {
 		if *ptr == "" {

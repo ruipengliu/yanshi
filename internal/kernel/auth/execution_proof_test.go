@@ -15,7 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
@@ -30,8 +30,8 @@ func (rt ringTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 type executionCheck struct{ epoch uint64 }
 
-func (c executionCheck) CheckExecution(_ context.Context, r *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
-	return &v2.ExecutionCheckResponse{Authorized: true, RequestId: r.RequestId, RevocationEpoch: c.epoch, ValidUntil: timestamppb.New(t0.Add(time.Minute))}, nil
+func (c executionCheck) CheckExecution(_ context.Context, r *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
+	return &v1.ExecutionCheckResponse{Authorized: true, RequestId: r.RequestId, RevocationEpoch: c.epoch, ValidUntil: timestamppb.New(t0.Add(time.Minute))}, nil
 }
 
 func executionVector(t *testing.T) ExecutionProofBinding {
@@ -74,7 +74,7 @@ func TestExecutionProofInterop(t *testing.T) {
 	}
 	b := executionVector(t)
 	params := []byte("{}")
-	projection := &v2.SafetyProjection{Recipient: b.Recipient, PayloadSha256: b.ParamsSHA256}
+	projection := &v1.SafetyProjection{Recipient: b.Recipient, PayloadSha256: b.ParamsSHA256}
 	digests, err := adapter.ComputeDigestBinding(adapter.CommandInput{SessionID: b.SessionID, EffectID: b.EffectID, CapabilityID: b.CapabilityID, Recipient: b.Recipient, ParamsJSON: params, Projection: projection})
 	if err != nil {
 		t.Fatal(err)
@@ -171,24 +171,24 @@ func TestExecutionProofInterop(t *testing.T) {
 	if _, err := static.VerifyApprovalProof(token, domain, adapter.ApprovalProofBinding(approval)); err == nil {
 		t.Fatal("SDK accepted execution proof as approval")
 	}
-	d := &v2.ControlledDispatch{ProtocolVersion: 1,
-		Request: &v2.DispatchRequest{EffectId: b.EffectID, DispatchEpoch: b.DispatchEpoch, DeliveryNo: b.DeliveryNo, CapabilityId: b.CapabilityID,
+	d := &v1.ControlledDispatch{ProtocolVersion: 1,
+		Request: &v1.DispatchRequest{EffectId: b.EffectID, DispatchEpoch: b.DispatchEpoch, DeliveryNo: b.DeliveryNo, CapabilityId: b.CapabilityID,
 			CapabilityVersion: b.CapabilityVersion, ParamsSha256: b.ParamsSHA256, Deadline: timestamppb.New(b.Deadline)},
-		Command: &v2.BoundCommand{SessionId: b.SessionID, ExecId: b.ExecID, BusinessLine: b.BusinessLine, EndUser: b.EndUser, AdapterId: b.AdapterID,
+		Command: &v1.BoundCommand{SessionId: b.SessionID, ExecId: b.ExecID, BusinessLine: b.BusinessLine, EndUser: b.EndUser, AdapterId: b.AdapterID,
 			ReceiverId: b.ReceiverID, Recipient: b.Recipient, Resource: b.Resource, Operation: b.Operation, CanonicalizerVersion: b.CanonicalizerVersion,
 			PolicyVersion: b.PolicyVersion, SessionSeq: b.SessionSeq, ProjectionSha256: b.ProjectionSHA256, DataLabels: []string{"a", "敏感"},
-			Payload: &v2.BoundCommand_Json{Json: &v2.JsonCommand{ParamsJson: params, SafetyProjection: projection}}},
-		Authorization: &v2.Authorization{ExecutionProof: token, RevocationEpoch: b.RevocationEpoch,
-			Approval: &v2.Authorization_Approved{Approved: &v2.ApprovedExecution{Approver: approval.Approver, ApprovalProof: proof}}}}
+			Payload: &v1.BoundCommand_Json{Json: &v1.JsonCommand{ParamsJson: params, SafetyProjection: projection}}},
+		Authorization: &v1.Authorization{ExecutionProof: token, RevocationEpoch: b.RevocationEpoch,
+			Approval: &v1.Authorization_Approved{Approved: &v1.ApprovedExecution{Approver: approval.Approver, ApprovalProof: proof}}}}
 	guard := adapter.ProofGuard{Now: clk.Now, Verifier: remote, Checker: executionCheck{b.RevocationEpoch}}
 	expected := adapter.ControlledExpectation{Domain: domain, Audience: b.Audience, AdapterID: b.AdapterID, ReceiverID: b.ReceiverID,
-		Spec: &v2.AdapterCapabilitySpec{CapabilityId: b.CapabilityID, CapabilityVersion: b.CapabilityVersion, CanonicalizerVersion: b.CanonicalizerVersion,
-			IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE}}
+		Spec: &v1.AdapterCapabilitySpec{CapabilityId: b.CapabilityID, CapabilityVersion: b.CapabilityVersion, CanonicalizerVersion: b.CanonicalizerVersion,
+			IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE}}
 	got, err := guard.AuthorizeControlled(t.Context(), d, expected)
 	if err != nil || got.ExecutionJTI != life.JTI || got.ApprovalJTI != b.ApprovalJTI {
 		t.Fatalf("guard: %+v %v", got, err)
 	}
-	d.Authorization.Approval = &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}
+	d.Authorization.Approval = &v1.Authorization_Exempt{Exempt: &v1.ExemptExecution{}}
 	if _, err := guard.AuthorizeControlled(t.Context(), d, expected); err == nil {
 		t.Fatal("forged exemption accepted")
 	}

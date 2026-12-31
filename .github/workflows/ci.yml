@@ -46,7 +46,6 @@ jobs:
           else
             make lint BUF_BREAKING_AGAINST=".git#ref=HEAD~1"
           fi
-      - run: make check-observability
       - run: |
           make gen
           git diff --exit-code

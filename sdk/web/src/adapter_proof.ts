@@ -1,7 +1,7 @@
 // Online execution checker and ProofGuard for Yanshi v2 controlled adapters.
 
 import { fromJson, type JsonValue } from "@bufbuild/protobuf";
-import { ControlledDispatchSchema, IdempotencyMode } from "./gen/yanshi/v2/adapter_pb.js";
+import { ControlledDispatchSchema, IdempotencyMode } from "./gen/yanshi/v1/adapter_pb.js";
 import {
   AdapterAuthError,
   DEFAULT_MAX_CHECK_WINDOW_MS,
@@ -20,7 +20,7 @@ import {
 import { computeDataLabelsSha256, computeDigestBinding } from "./adapter_digest.js";
 import type { JwksVerifier } from "./adapter_jwks.js";
 
-/** HTTP client calling Yanshi's POST /v2/internal/effects/check-execution endpoint. */
+/** HTTP client calling Yanshi's POST /v1/internal/effects/check-execution endpoint. */
 export class HttpExecutionChecker implements ExecutionChecker {
   readonly #url: string;
   readonly #token: string;

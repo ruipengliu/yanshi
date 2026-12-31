@@ -44,7 +44,7 @@ func TestKernelJWKSEndpoint(t *testing.T) {
 	if slices.Contains(api.Routes(), "GET "+path) {
 		t.Fatal("JWKS is registered in the authenticated routes")
 	}
-	request(h, http.MethodGet, "/v2/sessions", http.StatusUnauthorized)
+	request(h, http.MethodGet, "/v1/sessions", http.StatusUnauthorized)
 	request(h, http.MethodPost, path, http.StatusMethodNotAllowed)
 	w := request(h, http.MethodGet, path, http.StatusOK)
 	if w.Header().Get("Content-Type") != "application/jwk-set+json" || w.Header().Get("Cache-Control") != "no-store" {

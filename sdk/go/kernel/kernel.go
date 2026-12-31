@@ -1,8 +1,7 @@
 // Package kernel provides a lightweight public Go SDK (Go 1.24+, zero server dependencies)
 // for integrating external services with a pure-L0 Yanshi kernel:
 //   - DeciderHandler implements /negotiate and /decide (unary JSON Proposal and streaming application/x-ndjson drafts)
-//   - CallPrepareHandler implements POST /v2/call/prepare for cross-process realtime calls
-//   - Client manages sessions, inputs, target discovery, consents, cross-line grants, and end-user erasure
+//   - Client manages sessions, inputs, target discovery, artifacts, schedules, and end-user erasure
 package kernel
 
 import (
@@ -15,15 +14,15 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/api/yanshi/v2/negotiation"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/api/yanshi/v1/negotiation"
 )
 
 const (
 	ContentTypeJSON       = "application/json"
 	ContentTypeNDJSON     = "application/x-ndjson"
-	MaxBodyBytes          = v2.MaxDecisionBodyBytes
-	MaxExactSnapshotBytes = v2.MaxExactSnapshotBytes
+	MaxBodyBytes          = v1.MaxDecisionBodyBytes
+	MaxExactSnapshotBytes = v1.MaxExactSnapshotBytes
 	ProtocolMajor         = negotiation.ProtocolMajor
 	ProtocolMinor         = negotiation.ProtocolMinor
 	TierL0Mediated        = negotiation.TierL0Mediated
@@ -39,12 +38,12 @@ type DraftWriter interface {
 }
 
 // DeciderFunc handles a non-streaming execution decision request.
-type DeciderFunc func(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error)
+type DeciderFunc func(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error)
 
 // StreamingDeciderFunc handles an execution decision request with optional draft streaming.
-type StreamingDeciderFunc func(ctx context.Context, req *v2.DecideRequest, draft DraftWriter) (*v2.Proposal, error)
+type StreamingDeciderFunc func(ctx context.Context, req *v1.DecideRequest, draft DraftWriter) (*v1.Proposal, error)
 
-// DeciderHandler exposes /negotiate and /decide endpoints conforming to the L0 v2 wire contract.
+// DeciderHandler exposes /negotiate and /decide endpoints conforming to the L0 v1 wire contract.
 type DeciderHandler struct {
 	GuaranteeTier string
 	// RequiredSemantics declares supported semantics. A nil slice uses the standard profile.
@@ -52,7 +51,7 @@ type DeciderHandler struct {
 	SupportedMandatoryKinds []string
 	// Mandatory validates mandatory constraints on incoming facts and outgoing proposals.
 	// When nil, any mandatory constraint is rejected fail-closed.
-	Mandatory v2.MandatoryValidator
+	Mandatory v1.MandatoryValidator
 	Decide    StreamingDeciderFunc
 }
 
@@ -111,17 +110,17 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
-	var req v2.DecideRequest
+	var req v1.DecideRequest
 	if err := protojson.Unmarshal(raw, &req); err != nil {
 		http.Error(w, "invalid decide request", http.StatusBadRequest)
 		return
 	}
-	if err := v2.ValidateDecide(&req); err != nil {
+	if err := v1.ValidateDecide(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	binding := v2.BindingFor(&req)
-	if err := v2.ValidateFactConstraints(&req, h.Mandatory); err != nil {
+	binding := v1.BindingFor(&req)
+	if err := v1.ValidateFactConstraints(&req, h.Mandatory); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
@@ -140,7 +139,7 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	decoded, err := v2.DecodeProposalJSON(body, h.Mandatory)
+	decoded, err := v1.DecodeProposalJSON(body, h.Mandatory)
 	if err != nil || binding.Check(decoded) != nil {
 		if !draft.started {
 			http.Error(w, "invalid proposal", http.StatusInternalServerError)
@@ -164,19 +163,11 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 }
 
 // NewOutputIntent builds an EFFECT_KIND_OUTPUT intent with a valid RFC 8785 JCS SHA-256 digest and SafetyProjection.
-func NewOutputIntent(intentID, recipient, text, speechText string) (*v2.EffectIntent, error) {
+func NewOutputIntent(intentID, recipient, text string) (*v1.EffectIntent, error) {
 	if intentID == "" || recipient == "" || text == "" {
 		return nil, errors.New("sdk/go/kernel: intentID, recipient, and text are required")
 	}
-	payload := map[string]string{"text": text}
-	texts := []string{text}
-	if speechText != "" {
-		payload["speech_text"] = speechText
-		if speechText != text {
-			texts = append(texts, speechText)
-		}
-	}
-	params, err := json.Marshal(payload)
+	params, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {
 		return nil, err
 	}
@@ -184,54 +175,18 @@ func NewOutputIntent(intentID, recipient, text, speechText string) (*v2.EffectIn
 	if err != nil {
 		return nil, err
 	}
-	return &v2.EffectIntent{
+	return &v1.EffectIntent{
 		IntentId:          intentID,
-		Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+		Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 		CapabilityId:      "output",
 		CapabilityVersion: "v1",
 		Recipient:         recipient,
 		Resource:          "output://" + recipient + "/" + intentID,
 		ParamsJson:        params,
-		SafetyProjection: &v2.SafetyProjection{
+		SafetyProjection: &v1.SafetyProjection{
 			Recipient:     recipient,
 			PayloadSha256: sha,
-			Texts:         texts,
+			Texts:         []string{text},
 		},
 	}, nil
-}
-
-// CallPrepareHandler wraps a call-preparation callback as a POST /v2/call/prepare HTTP handler.
-func CallPrepareHandler(fn func(context.Context, *v2.PrepareCallRequest) (*v2.PrepareCallResponse, error)) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
-		if err != nil || len(raw) > MaxBodyBytes {
-			http.Error(w, "invalid body", http.StatusBadRequest)
-			return
-		}
-		var req v2.PrepareCallRequest
-		if err := protojson.Unmarshal(raw, &req); err != nil {
-			http.Error(w, "invalid prepare call request", http.StatusBadRequest)
-			return
-		}
-		if fn == nil {
-			http.Error(w, "call preparation not configured", http.StatusNotImplemented)
-			return
-		}
-		resp, err := fn(r.Context(), &req)
-		if err != nil || resp.GetModel() == "" {
-			http.Error(w, "call preparation failed", http.StatusInternalServerError)
-			return
-		}
-		b, err := protojson.Marshal(resp)
-		if err != nil || len(b) > MaxBodyBytes {
-			http.Error(w, "call preparation failed", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", ContentTypeJSON)
-		_, _ = w.Write(b)
-	})
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type backend struct{ pool *pgxpool.Pool }
@@ -115,22 +114,9 @@ func (b backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) err
 	if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
 		return err
 	}
-	// 必须在取得事务锁后的新语句中检查墓碑与围栏，确保 READ COMMITTED 下看到持锁等待期间提交的状态。
-	slot := pg.SessionSlotArg(sid)
-	var gone, fenced bool
-	var err error
-	if slot >= 0 {
-		err = tx.QueryRow(ctx, `SELECT
-			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1),
-			NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $2 AND state <> 'fenced')`, sid, slot).Scan(&gone, &fenced)
-	} else {
-		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone)
-	}
-	if err != nil {
+	var gone bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone); err != nil {
 		return err
-	}
-	if fenced {
-		return shard.ErrSlotFenced
 	}
 	if gone {
 		return effect.ErrDeleted
@@ -169,31 +155,7 @@ func (b backend) Get(ctx context.Context, key effect.Key) (effect.Effect, error)
 	if !validPGText(key.SessionID, key.EffectID) {
 		return effect.Effect{}, effect.ErrNotFound
 	}
-	slot := pg.SessionSlotArg(key.SessionID)
-	if slot < 0 {
-		return scanEffect(r.QueryRow(ctx, `SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2`, key.SessionID, key.EffectID))
-	}
-	var batch pgx.Batch
-	var fenced bool
-	var out effect.Effect
-	var scanErr error
-	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&fenced)
-	})
-	batch.Queue(`SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2`, key.SessionID, key.EffectID).QueryRow(func(row pgx.Row) error {
-		out, scanErr = scanEffect(row)
-		if errors.Is(scanErr, effect.ErrNotFound) {
-			return nil
-		}
-		return scanErr
-	})
-	if err := r.SendBatch(ctx, &batch).Close(); err != nil {
-		return effect.Effect{}, err
-	}
-	if fenced {
-		return effect.Effect{}, shard.ErrSlotFenced
-	}
-	return out, scanErr
+	return scanEffect(r.QueryRow(ctx, `SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2`, key.SessionID, key.EffectID))
 }
 
 func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effect, effect.PutReceipt) error) (effect.Effect, error) {

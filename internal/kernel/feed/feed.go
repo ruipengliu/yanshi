@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -37,7 +37,7 @@ var ErrLiveDisconnected = tracing.NewError("feed_live_disconnected", "feed: live
 
 // Sink 接收事件流。任一方法返回错误即结束 Stream。
 type Sink interface {
-	Event(e *v2.Event) error
+	Event(e *v1.Event) error
 	Delta(d live.Delta) error
 	// Ping 在空闲时周期性调用，传输层借此保活。
 	Ping() error
@@ -64,22 +64,17 @@ type Source struct {
 }
 
 // Stream 推送 seq 大于 after 的公开已提交事件，之后持续推送新事件与增量，直到 ctx 结束、
-// Sink 返回错误或 Session 被删除（ErrDeleted）。st 是调用方已读到的投影，用来确定当前的执行进程。
+// Sink 返回错误或 Session 被删除（ErrDeleted）。st 是调用方已读到的投影。
 func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sink Sink) error {
-	return s.stream(ctx, st, after, "", false, sink)
+	return s.stream(ctx, st, after, false, sink)
 }
 
 // StreamInteractions 供已经授权读取 Session 的端侧订阅方显式选择 v1 交互视图。
 func (s Source) StreamInteractions(ctx context.Context, st *session.State, after uint64, sink Sink) error {
-	return s.stream(ctx, st, after, "", true, sink)
+	return s.stream(ctx, st, after, true, sink)
 }
 
-// StreamCall 额外交付本次通话的工具事实、交互与终态提案摘要，供持有媒体连接的中转方消费。
-func (s Source) StreamCall(ctx context.Context, st *session.State, after uint64, streamID string, sink Sink) error {
-	return s.stream(ctx, st, after, streamID, true, sink)
-}
-
-func (s Source) stream(ctx context.Context, st *session.State, after uint64, callStream string, interactions bool, sink Sink) (streamErr error) {
+func (s Source) stream(ctx context.Context, st *session.State, after uint64, interactions bool, sink Sink) (streamErr error) {
 	id := st.SessionID
 	tracer := s.Tracer
 	if tracer == nil && s.Hub != nil {
@@ -94,38 +89,9 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 		}
 		defer func() { trace.finish(streamErr) }()
 	}
-	// 先订阅增量再读日志，避免两者之间的增量丢失。增量总线支持跟随时，由本流告知当前执行进程
-	// （投影中活跃 Execution 的当前 ExecEpoch，之后按读到的事件推进），总线不必再读一遍日志。
-	var deltas <-chan live.Delta
-	follow := func([]*v2.Event) {}
-	if f, ok := s.Live.(live.Follower); ok {
-		ch, setEndpoint, cancel := f.SubscribeFollowing(id)
-		defer cancel()
-		endpoint := ""
-		if a := st.Active(); a != nil && a.Status == session.ExecutionRunning {
-			endpoint = a.LiveEndpoint
-		}
-		setEndpoint(endpoint)
-		// 已读到 st.Seq 的投影；之后只按新读到的事件推进。
-		seen := st.Seq
-		deltas, follow = ch, func(events []*v2.Event) {
-			var fresh []*v2.Event
-			for _, e := range events {
-				if e.GetSeq() > seen {
-					fresh = append(fresh, e)
-					seen = e.GetSeq()
-				}
-			}
-			if len(fresh) > 0 {
-				endpoint = live.Endpoint(endpoint, fresh)
-				setEndpoint(endpoint)
-			}
-		}
-	} else {
-		ch, unsubscribe := s.Live.Subscribe(id)
-		defer unsubscribe()
-		deltas = ch
-	}
+	// 先订阅增量再读日志，避免两者之间的增量丢失。
+	deltas, unsubscribe := s.Live.Subscribe(id)
+	defer unsubscribe()
 
 	// 返回前先取消、再等辅助 goroutine 退出：流结束后不留下仍在访问存储的 goroutine。
 	var wg sync.WaitGroup
@@ -133,7 +99,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var heads <-chan struct{}
-	var batches <-chan []*v2.Event
+	var batches <-chan []*v1.Event
 	var lagged <-chan struct{}
 	if s.Hub != nil {
 		// 共享读者以第一个订阅者的位置为起点。客户端给的游标不可信（可能超过日志末尾），超过投影位置时以投影为准：
@@ -242,12 +208,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 	}
 
 	// deliver 推送 seq 大于 after 的事件（共享流的一批可能与已读到的重叠）。
-	var callFacts map[string]*v2.StreamToolRequested
-	if callStream != "" {
-		callFacts = make(map[string]*v2.StreamToolRequested)
-	}
-	deliver := func(events []*v2.Event) error {
-		var fresh []*v2.Event
+	deliver := func(events []*v1.Event) error {
 		for _, e := range events {
 			if e.GetSeq() <= after {
 				continue
@@ -258,29 +219,6 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 			event := Public(e)
 			if event == nil && interactions {
 				event = publicInteraction(e)
-			}
-			if callFacts != nil {
-				cause := e.GetEnvelope().GetCausalEventId()
-				if fact := e.GetStreamToolRequested(); fact.GetStreamId() == callStream {
-					callFacts[e.GetId()] = fact
-					event = e
-				} else if receipt := e.GetStreamToolSettled(); receipt.GetStreamId() == callStream {
-					for id, fact := range callFacts {
-						if fact.GetGeneration() == receipt.GetGeneration() && fact.GetProviderToolCallId() == receipt.GetProviderToolCallId() {
-							delete(callFacts, id)
-							event = e
-							break
-						}
-					}
-				} else if _, tracked := callFacts[cause]; tracked && e.GetInputAccepted().GetFromCall() != "" {
-					delete(callFacts, cause)
-					event = e
-				} else if event.GetProposalAccepted() != nil {
-					// 仅通话协调方需要关联动作和失败码。公开投影已隔离内部提案。
-					visible := event.GetProposalAccepted()
-					visible.EffectIds = slices.Clone(e.GetProposalAccepted().GetEffectIds())
-					visible.FailureCode = e.GetProposalAccepted().GetFailureCode()
-				}
 			}
 			if event != nil {
 				if err := checkDelivery(); err != nil {
@@ -294,9 +232,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 				trace.event(e)
 			}
 			after = e.GetSeq()
-			fresh = append(fresh, e)
 		}
-		follow(fresh)
 		return ds.flush()
 	}
 	// 只在日志前进时读日志：增量逐 token 到达，不应每个都引起一次读取。共享流只在开始时（补齐此前的事件）、
@@ -370,13 +306,13 @@ const (
 )
 
 // Public 返回端侧可见的事件，被拒绝的事件返回 nil。
-func Public(e *v2.Event) *v2.Event {
+func Public(e *v1.Event) *v1.Event {
 	pub, _ := Project(e, AudienceEndUser)
 	return pub
 }
 
 // Project 按受众投影不可变事件。内部受众仅供可信调用方使用。
-func Project(e *v2.Event, aud Audience) (*v2.Event, bool) {
+func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 	if e == nil {
 		return nil, false
 	}
@@ -395,14 +331,12 @@ func Project(e *v2.Event, aud Audience) (*v2.Event, bool) {
 	// 新事件须显式加入白名单才可对端侧开放。
 	payload := e.GetPayload()
 	switch payload.(type) {
-	case *v2.Event_SessionCreated, *v2.Event_TargetSwitched, *v2.Event_InputAccepted,
-		*v2.Event_ExecutionStarted, *v2.Event_ExecutionSuspended, *v2.Event_ExecutionInterrupted,
-		*v2.Event_ApprovalRequested, *v2.Event_ApprovalDecided, *v2.Event_SessionClosed,
-		*v2.Event_ContentModerated, *v2.Event_CallStarted, *v2.Event_CallTranscript,
-		*v2.Event_CallEnded, *v2.Event_DecisionMade, *v2.Event_ScheduleCreated,
-		*v2.Event_ScheduleCancelled, *v2.Event_ScheduleFired, *v2.Event_ScheduleSkipped,
-		*v2.Event_ArtifactCopied, *v2.Event_StreamEvidenceRecorded,
-		*v2.Event_OutputDelivered, *v2.Event_OutputBlocked, *v2.Event_ProposalAccepted:
+	case *v1.Event_SessionCreated, *v1.Event_TargetSwitched, *v1.Event_InputAccepted,
+		*v1.Event_ExecutionStarted, *v1.Event_ExecutionSuspended, *v1.Event_ExecutionInterrupted,
+		*v1.Event_ApprovalRequested, *v1.Event_ApprovalDecided, *v1.Event_SessionClosed,
+		*v1.Event_ScheduleCreated, *v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired,
+		*v1.Event_ArtifactCopied,
+		*v1.Event_OutputDelivered, *v1.Event_OutputBlocked, *v1.Event_ProposalAccepted:
 	default:
 		return nil, false
 	}
@@ -411,60 +345,50 @@ func Project(e *v2.Event, aud Audience) (*v2.Event, bool) {
 		return nil, false
 	}
 	switch p := payload.(type) {
-	case *v2.Event_ProposalAccepted:
+	case *v1.Event_ProposalAccepted:
 		// 只公开执行状态。快照、动作列表、失败原因和未知字段不得从提案透传。
 		m := p.ProposalAccepted
-		if m.GetExecId() == "" || (m.GetControlKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE &&
-			m.GetControlKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
+		if m.GetExecId() == "" || (m.GetControlKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE &&
+			m.GetControlKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
 			return nil, false
 		}
-		return &v2.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
-			Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
+			Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: m.GetExecId(), ControlKind: m.GetControlKind(),
 			}}}, true
-	case *v2.Event_StreamEvidenceRecorded:
-		if p.StreamEvidenceRecorded == nil {
-			return nil, false
-		}
-		return &v2.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
-			Payload: &v2.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: publicStreamEvidence(p.StreamEvidenceRecorded)}}, true
-	case *v2.Event_OutputDelivered:
+	case *v1.Event_OutputDelivered:
 		if p.OutputDelivered == nil {
 			return nil, false
 		}
 		m := p.OutputDelivered
-		return &v2.Event{
+		return &v1.Event{
 			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
-			Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 				ExecId: m.GetExecId(), ProposalId: m.GetProposalId(), EffectId: m.GetEffectId(),
 				ParamsJson: slices.Clone(m.GetParamsJson()),
 			}},
 		}, true
-	case *v2.Event_OutputBlocked:
+	case *v1.Event_OutputBlocked:
 		if p.OutputBlocked == nil {
 			return nil, false
 		}
 		m := p.OutputBlocked
-		return &v2.Event{
+		return &v1.Event{
 			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
-			Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+			Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 				ExecId: m.GetExecId(), ExecEpoch: m.GetExecEpoch(), ProposalId: m.GetProposalId(),
 				EffectId: m.GetEffectId(), Reason: m.GetReason(), Labels: slices.Clone(m.GetLabels()),
 			}},
 		}, true
 	}
 
-	// 信封与进程地址仅供内部使用。二进制端侧通道也不得转发未知的顶层字段。
-	a := e.GetExecutionStarted()
-	if e.GetEnvelope() == nil && a.GetLiveEndpoint() == "" && len(e.ProtoReflect().GetUnknown()) == 0 {
+	// 信封仅供内部使用。二进制端侧通道也不得转发未知的顶层字段。
+	if e.GetEnvelope() == nil && len(e.ProtoReflect().GetUnknown()) == 0 {
 		return e, true
 	}
-	cp := proto.Clone(e).(*v2.Event)
+	cp := proto.Clone(e).(*v1.Event)
 	cp.Envelope = nil
 	cp.ProtoReflect().SetUnknown(nil)
-	if a := cp.GetExecutionStarted(); a != nil {
-		a.LiveEndpoint = ""
-	}
 	return cp, true
 }
 
@@ -476,9 +400,9 @@ func publicTime(stamped *timestamppb.Timestamp) *timestamppb.Timestamp {
 }
 
 // publicInteraction 只披露经 L0 提交的交互状态控制字段。作用域、业务类型、响应主体和受控载荷均由权威路径持有。
-func publicInteraction(e *v2.Event) *v2.Event {
+func publicInteraction(e *v1.Event) *v1.Event {
 	at := publicTime(e.GetTime())
-	if p, ok := e.GetPayload().(*v2.Event_InteractionOpened); ok && p != nil {
+	if p, ok := e.GetPayload().(*v1.Event_InteractionOpened); ok && p != nil {
 		m := p.InteractionOpened
 		if m.GetInteractionId() == "" || m.GetVersion() == 0 {
 			return nil
@@ -487,42 +411,22 @@ func publicInteraction(e *v2.Event) *v2.Event {
 		if d := m.GetDeadline(); d != nil && d.IsValid() {
 			deadline = timestamppb.New(d.AsTime())
 		}
-		return &v2.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
-			Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
+			Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 				InteractionId: m.GetInteractionId(), Version: m.GetVersion(), Deadline: deadline,
 			}}}
 	}
-	if p, ok := e.GetPayload().(*v2.Event_InteractionResponded); ok && p != nil {
+	if p, ok := e.GetPayload().(*v1.Event_InteractionResponded); ok && p != nil {
 		m := p.InteractionResponded
 		if m.GetInteractionId() == "" || m.GetVersion() == 0 {
 			return nil
 		}
-		return &v2.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
-			Payload: &v2.Event_InteractionResponded{InteractionResponded: &v2.InteractionResponded{
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
+			Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
 				InteractionId: m.GetInteractionId(), Version: m.GetVersion(),
 			}}}
 	}
 	return nil
-}
-
-// publicStreamEvidence 只披露水位、范围及解释它们所需的元数据。受控引用和未知字段留在内部。
-func publicStreamEvidence(m *v2.StreamEvidenceRecorded) *v2.StreamEvidenceRecorded {
-	cp := &v2.StreamEvidenceRecorded{
-		StreamId: m.GetStreamId(), Generation: m.GetGeneration(), TerminalId: m.GetTerminalId(),
-		GeneratedThrough: m.GeneratedThrough, SentThrough: m.SentThrough, ReceivedThrough: m.ReceivedThrough,
-		PlayedThrough: m.PlayedThrough, PossiblyPlayedThrough: m.PossiblyPlayedThrough,
-		EvidenceVersion: m.GetEvidenceVersion(), PlaybackCapability: m.GetPlaybackCapability(), SampleRateHz: m.GetSampleRateHz(),
-		EndReason: m.GetEndReason(), UpperUnknown: m.GetUpperUnknown(), HasReliableAlignment: m.GetHasReliableAlignment(),
-	}
-	for _, gap := range m.GetMissingChunks() {
-		cp.MissingChunks = append(cp.MissingChunks, &v2.StreamSequenceRange{FromSeq: gap.GetFromSeq(), ThroughSeq: gap.GetThroughSeq()})
-	}
-	for _, segment := range m.GetConfirmedSegments() {
-		cp.ConfirmedSegments = append(cp.ConfirmedSegments, &v2.ConfirmedStreamSegment{
-			StartSample: segment.GetStartSample(), EndSample: segment.GetEndSample(),
-		})
-	}
-	return cp
 }
 
 func waitRetry(ctx context.Context, backoff time.Duration) time.Duration {

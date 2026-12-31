@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -12,8 +13,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
+
+func rtTextBlocks(s string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+}
 
 func scheduleWorld(t *testing.T) (*wiring.Kernel, *runtime.Worker, *clock.Fake, string) {
 	t.Helper()
@@ -43,8 +47,8 @@ func TestWorkerScheduleParkAndFire(t *testing.T) {
 	k, w, clk, sid := scheduleWorld(t)
 	due := clk.Now().Add(time.Hour)
 	if _, err := k.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{
-		ScheduleID: "one", Input: model.TextBlocks("提醒"),
-		At: due.Format("2006-01-02T15:04:05"), TimeZone: "UTC", By: "service",
+		ScheduleID: "one", Input: rtTextBlocks("提醒"),
+		DueAt: due, By: "service",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -76,12 +80,12 @@ func TestWorkerScheduleWaitsForActiveExecution(t *testing.T) {
 	k, w, clk, sid := scheduleWorld(t)
 	due := clk.Now().Add(time.Second)
 	if _, err := k.Service.CreateSchedule(ctx, sid, service.CreateScheduleRequest{
-		ScheduleID: "one", Input: model.TextBlocks("提醒"),
-		At: due.Format("2006-01-02T15:04:05"), TimeZone: "UTC", By: "service",
+		ScheduleID: "one", Input: rtTextBlocks("提醒"),
+		DueAt: due, By: "service",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sub, err := k.Service.Submit(ctx, sid, model.TextBlocks("active"))
+	sub, err := k.Service.Submit(ctx, sid, rtTextBlocks("active"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,7 @@ package outbox
 import (
 	"context"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // PartitionKey isolates single-DB recovery rounds from sharded rounds sharing the same handle.
@@ -75,8 +75,8 @@ type Tx interface {
 	// ClaimEnvelope returns true the first time a stable envelope ID is seen.
 	// Uniqueness commits atomically with ApplyEnvelope and Save.
 	ClaimEnvelope(envelopeID string) (bool, error)
-	ApplyEnvelope(*v2.OutboxEnvelope) error
-	ApplyFacts(sessionID string, facts []*v2.Event) error
+	ApplyEnvelope(*v1.OutboxEnvelope) error
+	ApplyFacts(sessionID string, facts []*v1.Event) error
 	// ConfirmDeletion requires explicit deletion evidence for this session.
 	// A missing directory entry or an unconfirmed 404 is insufficient.
 	ConfirmDeletion(sessionID string) error

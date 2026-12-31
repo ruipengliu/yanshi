@@ -1,0 +1,254 @@
+syntax = "proto3";
+
+// Connection v1 协议：Node 与会话客户端经 WebSocket /v1/connect 连接网关，每帧一条消息。
+package yanshi.v1;
+
+import "google/protobuf/timestamp.proto";
+import "yanshi/v1/adapter.proto";
+import "yanshi/v1/event.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1";
+
+enum Risk {
+  RISK_UNSPECIFIED = 0;
+  RISK_LOW = 1;
+  RISK_HIGH = 2;
+}
+
+message CapabilitySpec {
+  string name = 1;
+  string description = 2;
+  bytes params_schema_json = 3;
+  bool idempotent = 4;
+  Risk risk = 5;
+  uint32 timeout_seconds = 6;
+  AdapterCapabilitySpec effect_spec = 7;
+  repeated string approval_params = 8;
+  repeated string optional_approval_params = 9;
+  optional bool read_only = 10;
+}
+
+message NodeMessage {
+  oneof msg {
+    Hello hello = 1;
+    InvokeResult result = 2;
+    Subscribe subscribe = 3;
+    Unsubscribe unsubscribe = 4;
+    ClientRequest request = 5;
+    ExecutionCheckRequest execution_check = 6;
+    ForgetSessionAck forget_ack = 7;
+  }
+}
+
+message GatewayMessage {
+  oneof msg {
+    Welcome welcome = 1;
+    DispatchInvoke invoke = 2;
+    Cancel cancel = 3;
+    ResultAck result_ack = 4;
+    Event event = 5;
+    LiveDelta delta = 6;
+    ClientResponse response = 7;
+    SubscriptionEnded subscription_ended = 8;
+    StreamCancelled stream_cancelled = 9;
+    ExecutionCheckResponse execution_checked = 10;
+    ForgetSession forget_session = 11;
+  }
+}
+
+message Hello {
+  string node_id = 1;
+  string token = 2;
+  string business_line = 3;
+  string end_user = 4;
+  string label = 5;
+  string kind = 6;
+  string host_app = 7;
+  string sdk_version = 8;
+  repeated CapabilitySpec capabilities = 9;
+  bool client_only = 10;
+  DispatchFeatures dispatch_features = 11;
+}
+
+message Welcome {
+  string node_id = 1;
+  string label = 2;
+  DispatchSelection dispatch_selection = 3;
+}
+
+// DispatchInvoke 统一承载面向设备节点的受控与本地开发非受控调用。
+// 生产受控模式下由 dispatch 携带完整的授权/执行证明与绑定命令；
+// 仅本地非受控模式下省略 dispatch 并使用 session_id/exec_id/capability/params_json/deadline。
+message DispatchInvoke {
+  string call_id = 1;
+  string session_id = 2;
+  string exec_id = 3;
+  string capability = 4;
+  bytes params_json = 5;
+  google.protobuf.Timestamp deadline = 6;
+  ControlledDispatch dispatch = 7;
+}
+
+message Cancel {
+  string call_id = 1;
+}
+
+message InvokeResult {
+  string call_id = 1;
+  repeated ContentBlock content = 2;
+  bool is_error = 3;
+  optional OutcomeKnowledge outcome_knowledge = 4;
+  DispatchReceiptBinding dispatch_binding = 5;
+}
+
+message ResultAck {
+  string call_id = 1;
+}
+
+message CapabilitySet {
+  repeated CapabilitySpec capabilities = 1;
+  DispatchSelection dispatch_selection = 2;
+}
+
+message Subscribe {
+  string session_id = 1;
+  uint64 after_seq = 2;
+}
+
+message Unsubscribe {
+  string session_id = 1;
+}
+
+message SubscriptionEnded {
+  string session_id = 1;
+  string reason = 2;
+}
+
+message LiveDelta {
+  string session_id = 1;
+  string exec_id = 2;
+  uint64 exec_epoch = 3;
+  uint64 after_seq = 4;
+  string text = 5;
+  bool snapshot = 6;
+  bool end = 7;
+  string reasoning = 8;
+  uint64 generation = 9;
+  uint64 chunk_seq = 10;
+  string stream_id = 11;
+}
+
+message ClientRequest {
+  string request_id = 1;
+  oneof op {
+    CreateSession create_session = 2;
+    SubmitInput submit = 3;
+    InterruptExecution interrupt = 4;
+    DecideApproval decide = 5;
+    CloseSession close = 6;
+    RespondInteraction respond_interaction = 7;
+    CancelEffect cancel_effect = 8;
+  }
+}
+
+message CreateSession {
+  string target_id = 1;
+  string target_version = 2;
+  string idempotency_key = 3;
+}
+
+message SubmitInput {
+  string session_id = 1;
+  repeated ContentBlock input = 2;
+  string input_id = 3;
+}
+
+message InterruptExecution {
+  string session_id = 1;
+  string exec_id = 2;
+}
+
+message DecideApproval {
+  string session_id = 1;
+  string effect_id = 2;
+  bool approve = 3;
+}
+
+message CloseSession {
+  string session_id = 1;
+  string reason = 2;
+}
+
+message RespondInteraction {
+  string session_id = 1;
+  string interaction_id = 2;
+  string response_id = 3;
+  bytes payload_json = 4;
+}
+
+message CancelEffect {
+  string session_id = 1;
+  string effect_id = 2;
+}
+
+message ClientResponse {
+  string request_id = 1;
+  ClientError error = 2;
+  string session_id = 3;
+  string exec_id = 4;
+  bool steered = 5;
+  bool duplicate = 6;
+}
+
+message ClientError {
+  string code = 1;
+  string message = 2;
+  google.protobuf.Timestamp retry_at = 3;
+}
+
+message StreamCancelled {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string cancel_id = 3;
+  string reason = 4;
+}
+
+message DispatchFeatures {
+  repeated uint32 supported_versions = 1;
+  bool approval_proof = 2;
+  bool execution_proof = 3;
+  bool online_execution_check = 4;
+}
+
+message DispatchSelection {
+  uint32 version = 1;
+  bool approval_proof = 2;
+  bool execution_proof = 3;
+  bool online_execution_check = 4;
+  string keyset_sha256 = 5;
+  uint64 keyset_generation = 6;
+}
+
+message DispatchReceiptBinding {
+  string effect_id = 1;
+  uint64 dispatch_epoch = 2;
+  uint64 delivery_no = 3;
+  string params_sha256 = 4;
+  string execution_jti = 5;
+}
+
+message ForgetSession {
+  string call_id = 1;
+  string session_id = 2;
+}
+
+message ForgetSessionAck {
+  string call_id = 1;
+}
+
+message InboxItem {
+  oneof item {
+    DispatchInvoke invoke = 1;
+    ForgetSession forget_session = 2;
+  }
+}

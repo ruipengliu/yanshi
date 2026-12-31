@@ -35,7 +35,7 @@ def server() -> Iterator[tuple[str, dict[str, Any]]]:
             q = dict((k, v[0]) for k, v in parse_qs(url.query).items())
             case = state["case"]
             code = 200
-            if url.path == "/v2/outbox/partitions":
+            if url.path == "/v1/outbox/partitions":
                 body = V["view"]
                 if case.get("cursor") and not state["expired"]:
                     body = dict(body, partitions=[dict(body["partitions"][0], recoveryToken="obsolete")])

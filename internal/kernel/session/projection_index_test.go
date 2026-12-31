@@ -6,36 +6,36 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestEffectBranchesAndLateReceipt(t *testing.T) {
 	base := cloneFixture(t, 256)
 	applyCloneEvents(t, base, cloneProposal())
 	before, after := base.Clone(), base.Clone()
-	cancel := func() *v2.Event {
-		return &v2.Event{Envelope: &v2.EventEnvelope{ExecId: "live"}, Payload: &v2.Event_EffectCancelRequested{
-			EffectCancelRequested: &v2.EffectCancelRequested{EffectId: "new"},
+	cancel := func() *v1.Event {
+		return &v1.Event{Envelope: &v1.EventEnvelope{ExecId: "live"}, Payload: &v1.Event_EffectCancelRequested{
+			EffectCancelRequested: &v1.EffectCancelRequested{EffectId: "new"},
 		}}
 	}
 	applyCloneEvents(t, before, cancel())
 	applyCloneEvents(t, after, cloneDispatch("new"), cancel())
 	late := after.Clone()
-	applyCloneEvents(t, late, &v2.Event{Envelope: &v2.EventEnvelope{ExecId: "live"}, Payload: &v2.Event_EffectEvidenceRecorded{
-		EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
-			EffectId: "new", FactId: "late", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+	applyCloneEvents(t, late, &v1.Event{Envelope: &v1.EventEnvelope{ExecId: "live"}, Payload: &v1.Event_EffectEvidenceRecorded{
+		EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "new", FactId: "late", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		},
 	}})
 	for _, tc := range []struct {
 		st         *State
 		dispatched bool
-		cancel     v2.CancelDisposition
-		outcome    v2.OutcomeKnowledge
+		cancel     v1.CancelDisposition
+		outcome    v1.OutcomeKnowledge
 	}{
-		{base, false, v2.CancelDisposition_CANCEL_DISPOSITION_NONE, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING},
-		{before, false, v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED},
-		{after, true, v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING},
-		{late, true, v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED},
+		{base, false, v1.CancelDisposition_CANCEL_DISPOSITION_NONE, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING},
+		{before, false, v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED},
+		{after, true, v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING},
+		{late, true, v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED},
 	} {
 		tr := tc.st.EffectStates.Get("new")
 		if tr.Dispatched != tc.dispatched || tr.CancelDisposition != tc.cancel || tr.OutcomeKnowledge != tc.outcome || string(tr.disclosure) != "{}" {
@@ -52,19 +52,17 @@ func TestEffectBranchesAndLateReceipt(t *testing.T) {
 }
 
 func TestSnapshotRejectsBrokenProjectionKeys(t *testing.T) {
-	for name, corrupt := range map[string]func(*v2.SessionSnapshot){
-		"future result":       func(s *v2.SessionSnapshot) { s.Executions[0].FirstResultSeq = s.Seq + 1 },
-		"running result":      func(s *v2.SessionSnapshot) { s.Executions[len(s.Executions)-1].FirstResultSeq = s.Seq },
-		"empty execution":     func(s *v2.SessionSnapshot) { s.Executions[0].ExecId = "" },
-		"duplicate execution": func(s *v2.SessionSnapshot) { s.Executions = append(s.Executions, s.Executions[0]) },
-		"empty effect":        func(s *v2.SessionSnapshot) { s.EffectStates[0].EffectId = "" },
-		"duplicate effect":    func(s *v2.SessionSnapshot) { s.EffectStates = append(s.EffectStates, s.EffectStates[0]) },
-		"duplicate dispatch":  func(s *v2.SessionSnapshot) { s.DispatchedEffects = append(s.DispatchedEffects, "id-0") },
-		"unknown dispatch":    func(s *v2.SessionSnapshot) { s.DispatchedEffects = append(s.DispatchedEffects, "unknown") },
-		"unknown disclosure":  func(s *v2.SessionSnapshot) { s.EffectDisclosures["unknown"] = []byte("{}") },
-		"unknown effect":      func(s *v2.SessionSnapshot) { s.Executions[0].EffectIds = []string{"unknown"} },
-		"unknown wait":        func(s *v2.SessionSnapshot) { s.Executions[0].WaitEffectIds = []string{"unknown"} },
-		"duplicate owner":     func(s *v2.SessionSnapshot) { s.Executions[1].EffectIds = s.Executions[0].EffectIds },
+	for name, corrupt := range map[string]func(*v1.SessionSnapshot){
+		"empty execution":     func(s *v1.SessionSnapshot) { s.Executions[0].ExecId = "" },
+		"duplicate execution": func(s *v1.SessionSnapshot) { s.Executions = append(s.Executions, s.Executions[0]) },
+		"empty effect":        func(s *v1.SessionSnapshot) { s.EffectStates[0].EffectId = "" },
+		"duplicate effect":    func(s *v1.SessionSnapshot) { s.EffectStates = append(s.EffectStates, s.EffectStates[0]) },
+		"duplicate dispatch":  func(s *v1.SessionSnapshot) { s.DispatchedEffects = append(s.DispatchedEffects, "id-0") },
+		"unknown dispatch":    func(s *v1.SessionSnapshot) { s.DispatchedEffects = append(s.DispatchedEffects, "unknown") },
+		"unknown disclosure":  func(s *v1.SessionSnapshot) { s.EffectDisclosures["unknown"] = []byte("{}") },
+		"unknown effect":      func(s *v1.SessionSnapshot) { s.Executions[0].EffectIds = []string{"unknown"} },
+		"unknown wait":        func(s *v1.SessionSnapshot) { s.Executions[0].WaitEffectIds = []string{"unknown"} },
+		"duplicate owner":     func(s *v1.SessionSnapshot) { s.Executions[1].EffectIds = s.Executions[0].EffectIds },
 	} {
 		t.Run(name, func(t *testing.T) {
 			snap := cloneFixture(t, 3).Snapshot()
@@ -141,26 +139,26 @@ func TestDoneWorkTracksOnlyOutstandingEffects(t *testing.T) {
 			}
 		}
 	}
-	receipt := func(id string, outcome v2.OutcomeKnowledge) *v2.Event {
-		return &v2.Event{Envelope: &v2.EventEnvelope{ExecId: "unrelated"}, Payload: &v2.Event_EffectEvidenceRecorded{
-			EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: id, FactId: "fact", OutcomeKnowledge: outcome},
+	receipt := func(id string, outcome v1.OutcomeKnowledge) *v1.Event {
+		return &v1.Event{Envelope: &v1.EventEnvelope{ExecId: "unrelated"}, Payload: &v1.Event_EffectEvidenceRecorded{
+			EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: id, FactId: "fact", OutcomeKnowledge: outcome},
 		}}
 	}
 	check(st, "a", "")
 	original := st.Clone()
-	applyCloneEvents(t, st, cloneDispatch("a"), receipt("a", v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN))
+	applyCloneEvents(t, st, cloneDispatch("a"), receipt("a", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN))
 	check(st, "b", "a")
 	applyCloneEvents(t, st, interrupted("b"))
 	check(st, "z", "a")
-	applyCloneEvents(t, st, &v2.Event{Payload: &v2.Event_EffectCancelRequested{
-		EffectCancelRequested: &v2.EffectCancelRequested{EffectId: "z"},
+	applyCloneEvents(t, st, &v1.Event{Payload: &v1.Event_EffectCancelRequested{
+		EffectCancelRequested: &v1.EffectCancelRequested{EffectId: "z"},
 	}})
 	check(st, "", "a")
 	restored, err := FromSnapshot(st.Snapshot())
 	if err != nil {
 		t.Fatal(err)
 	}
-	applyCloneEvents(t, restored, receipt("a", v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED))
+	applyCloneEvents(t, restored, receipt("a", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED))
 	check(restored, "", "z")
 	failure := failed("z", 1)
 	failure.GetProposalAccepted().ConsumedSeq = restored.Seq
@@ -197,16 +195,16 @@ func TestDoneWorkWaitsForSiblingBeforeHandlingFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record := func(effect string, outcome v2.OutcomeKnowledge) {
-		applyCloneEvents(t, st, &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{
-			EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: effect, FactId: effect, OutcomeKnowledge: outcome},
+	record := func(effect string, outcome v1.OutcomeKnowledge) {
+		applyCloneEvents(t, st, &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{
+			EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: effect, FactId: effect, OutcomeKnowledge: outcome},
 		}})
 	}
-	record("one", v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED)
+	record("one", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED)
 	if p, f := st.DoneWork(); p != st.Executions.Get("live") || f != nil {
 		t.Fatal("failure should wait for remaining effect")
 	}
-	record("two", v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED)
+	record("two", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED)
 	if p, f := st.DoneWork(); p != nil || f != st.Executions.Get("live") {
 		t.Fatal("settling the last effect did not expose failure")
 	}

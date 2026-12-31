@@ -1,4 +1,4 @@
-// Package outbox provides the HTTP client and resumable consumer for Outbox v2.
+// Package outbox provides the HTTP client and resumable consumer for Outbox v1.
 package outbox
 
 import (
@@ -18,7 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 var (
@@ -31,10 +31,10 @@ var (
 // Source pins the business line and event-kind filter for a consumer lifetime.
 // Discovery responses explicitly list temporarily unavailable partitions.
 type Source interface {
-	Discover(context.Context) (*v2.DiscoverOutboxResponse, error)
-	Read(ctx context.Context, handle, token string, limit int) (*v2.ReadOutboxResponse, error)
-	Account(ctx context.Context, handle, head, owner, after string, limit int) (*v2.RecoverOutboxResponse, error)
-	Facts(ctx context.Context, handle, head, session string, after, snapshot uint64, limit int) (*v2.RecoverOutboxResponse, error)
+	Discover(context.Context) (*v1.DiscoverOutboxResponse, error)
+	Read(ctx context.Context, handle, token string, limit int) (*v1.ReadOutboxResponse, error)
+	Account(ctx context.Context, handle, head, owner, after string, limit int) (*v1.RecoverOutboxResponse, error)
+	Facts(ctx context.Context, handle, head, session string, after, snapshot uint64, limit int) (*v1.RecoverOutboxResponse, error)
 }
 
 type Client struct {
@@ -71,13 +71,13 @@ func NewClient(baseURL, businessLine string, kinds []string, bearer func(context
 		kinds: slices.Compact(kinds), bearer: bearer, http: &client}, nil
 }
 
-func (c *Client) Discover(ctx context.Context) (*v2.DiscoverOutboxResponse, error) {
-	response := &v2.DiscoverOutboxResponse{}
+func (c *Client) Discover(ctx context.Context) (*v1.DiscoverOutboxResponse, error) {
+	response := &v1.DiscoverOutboxResponse{}
 	return response, c.get(ctx, "", "", url.Values{}, response)
 }
 
-func (c *Client) Read(ctx context.Context, handle, token string, limit int) (*v2.ReadOutboxResponse, error) {
-	response := &v2.ReadOutboxResponse{}
+func (c *Client) Read(ctx context.Context, handle, token string, limit int) (*v1.ReadOutboxResponse, error) {
+	response := &v1.ReadOutboxResponse{}
 	if err := c.get(ctx, handle, "events", pageQuery(token, limit), response); err != nil {
 		return nil, err
 	}
@@ -87,13 +87,13 @@ func (c *Client) Read(ctx context.Context, handle, token string, limit int) (*v2
 	return response, nil
 }
 
-func (c *Client) Account(ctx context.Context, handle, head, owner, after string, limit int) (*v2.RecoverOutboxResponse, error) {
+func (c *Client) Account(ctx context.Context, handle, head, owner, after string, limit int) (*v1.RecoverOutboxResponse, error) {
 	q := pageQuery(head, limit)
 	q.Set("end_user", owner)
 	if after != "" {
 		q.Set("after_session", after)
 	}
-	page := &v2.RecoverOutboxResponse{}
+	page := &v1.RecoverOutboxResponse{}
 	if err := c.get(ctx, handle, "recovery", q, page); err != nil {
 		return nil, err
 	}
@@ -103,14 +103,14 @@ func (c *Client) Account(ctx context.Context, handle, head, owner, after string,
 	return page, nil
 }
 
-func (c *Client) Facts(ctx context.Context, handle, head, session string, after, snapshot uint64, limit int) (*v2.RecoverOutboxResponse, error) {
+func (c *Client) Facts(ctx context.Context, handle, head, session string, after, snapshot uint64, limit int) (*v1.RecoverOutboxResponse, error) {
 	q := pageQuery(head, limit)
 	q.Set("session_id", session)
 	q.Set("after_seq", strconv.FormatUint(after, 10))
 	if snapshot > 0 {
 		q.Set("snapshot_seq", strconv.FormatUint(snapshot, 10))
 	}
-	page := &v2.RecoverOutboxResponse{}
+	page := &v1.RecoverOutboxResponse{}
 	if err := c.get(ctx, handle, "recovery", q, page); err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func validHandle(handle string) bool {
 }
 
 func (c *Client) get(ctx context.Context, handle, operation string, q url.Values, out proto.Message) error {
-	path := c.baseURL + "/v2/outbox/partitions"
+	path := c.baseURL + "/v1/outbox/partitions"
 	if operation != "" {
 		if !validHandle(handle) {
 			return errors.New("outbox: invalid partition handle")

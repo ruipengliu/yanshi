@@ -15,25 +15,24 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var (
-	ErrNotFound     = tracing.NewError("artifact_not_found", "artifact: not found")
+	ErrNotFound     = storage.ErrNotFound
 	ErrUnavailable  = tracing.NewError("artifact_unavailable", "artifact: content store unavailable")
 	ErrTooLarge     = tracing.NewError("artifact_too_large", "artifact: too large")
 	ErrReservedType = tracing.NewError("artifact_reserved_type", "artifact: reserved media type")
 )
 
 // Scheme 是 Media.uri 中引用工件的前缀。
-const Scheme = "artifact://"
+const Scheme = storage.ArtifactURIScheme
 
 func URI(id string) string { return Scheme + id }
 
@@ -44,41 +43,27 @@ func ParseURI(uri string) (string, bool) {
 }
 
 const (
-	PurgeActive  = "active"
-	PurgeBlocked = "blocked"
-	PurgePurged  = "purged"
+	PurgeActive  = storage.ArtifactPurgeActive
+	PurgeBlocked = storage.ArtifactPurgeBlocked
+	PurgePurged  = storage.ArtifactPurgePurged
 )
 
-type Meta struct {
-	ID         string
-	SessionID  string
-	Name       string
-	MimeType   string
-	Size       int64
-	SHA256     string
-	CreatedAt  time.Time
-	BlockedAt  time.Time
-	PurgeState string
-}
-
-// Blocked 报告工件是否已封读或清除。清理路径仍能读取它的元数据。
-func (m *Meta) Blocked() bool {
-	return m != nil && (!m.BlockedAt.IsZero() || m.PurgeState == PurgeBlocked || m.PurgeState == PurgePurged)
-}
-
-// Block 返回引用该工件的内容块。
-func (m *Meta) Block() *v2.ContentBlock {
-	var size uint64
-	if m.Size > 0 {
-		size = uint64(m.Size)
-	}
-	return &v2.ContentBlock{Kind: &v2.ContentBlock_Media{Media: &v2.Media{
-		Uri: URI(m.ID), MimeType: m.MimeType, Name: m.Name, Size: size,
-	}}}
-}
+type Meta = storage.ArtifactMeta
 
 // Describe 把 Media 呈现为给模型看的一行文本。
-func Describe(m *v2.Media) string { return model.DescribeMedia(m) }
+func Describe(m *v1.Media) string {
+	if m == nil {
+		return ""
+	}
+	name := m.GetName()
+	if name == "" {
+		name = m.GetMimeType()
+	}
+	if m.GetUri() != "" {
+		return fmt.Sprintf("[%s (%s)]", name, m.GetUri())
+	}
+	return fmt.Sprintf("[%s]", name)
+}
 
 func HumanSize(n int64) string {
 	switch {
@@ -90,17 +75,7 @@ func HumanSize(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-type MetaStore interface {
-	Create(ctx context.Context, m *Meta) error
-	Get(ctx context.Context, sessionID, id string) (*Meta, error)
-	// Lookup 只用于尚不知道 Session 的入口；读取后仍须按真实 Session 鉴权。
-	Lookup(ctx context.Context, id string) (*Meta, error)
-	// List 返回 Session 的全部工件，按创建时间排序。
-	List(ctx context.Context, sessionID string) ([]*Meta, error)
-	BlockSession(ctx context.Context, sessionID string, at time.Time) error
-	// Delete 删除元数据；不存在时不报错。
-	Delete(ctx context.Context, sessionID, id string) error
-}
+type MetaStore = storage.ArtifactMetaStore
 
 type BlobStore interface {
 	Put(ctx context.Context, key string, r io.Reader) error

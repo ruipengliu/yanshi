@@ -16,7 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -229,7 +229,7 @@ func measureToolResultWAL(t *testing.T, pool *pgxpool.Pool, n int, write func())
 	return nil
 }
 
-func toolResultSizeEvents(t *testing.T, size, n int, payload string) (string, []*v2.Event) {
+func toolResultSizeEvents(t *testing.T, size, n int, payload string) (string, []*v1.Event) {
 	t.Helper()
 	const endUser = "size-profile"
 	const attempt = 1
@@ -246,22 +246,22 @@ func toolResultSizeEvents(t *testing.T, size, n int, payload string) (string, []
 		return id
 	}
 	runID := forSession("run")
-	events := []*v2.Event{
-		{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bench", EndUser: endUser}}},
-		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: runID}}},
-		{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: runID, BizVersion: "v1", ExecEpoch: uint64(attempt)}}},
+	events := []*v1.Event{
+		{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bench", EndUser: endUser}}},
+		{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: runID}}},
+		{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: runID, BizVersion: "v1", ExecEpoch: uint64(attempt)}}},
 	}
 	// 固定随机种子便于复现，每条结果从不同位置取样，避免重放同一份正文。
 	rng := rand.New(rand.NewPCG(42, 1))
 	for range n {
 		callID := forSession("call")
-		dispatched := &v2.EffectDispatched{EffectId: callID, AdapterId: "bench", CapabilityVersion: "v1"}
-		evidence := &v2.EffectEvidenceRecorded{EffectId: callID, FactId: "fact-" + callID, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED}
-		delivered := &v2.OutputDelivered{ExecId: runID, ProposalId: "p-" + callID, EffectId: callID, ParamsJson: []byte(toolResultSizePayload(rng, size, payload))}
+		dispatched := &v1.EffectDispatched{EffectId: callID, AdapterId: "bench", CapabilityVersion: "v1"}
+		evidence := &v1.EffectEvidenceRecorded{EffectId: callID, FactId: "fact-" + callID, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED}
+		delivered := &v1.OutputDelivered{ExecId: runID, ProposalId: "p-" + callID, EffectId: callID, ParamsJson: []byte(toolResultSizePayload(rng, size, payload))}
 		events = append(events,
-			&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: dispatched}},
-			&v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: evidence}},
-			&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: delivered}},
+			&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: dispatched}},
+			&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: evidence}},
+			&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: delivered}},
 		)
 	}
 	now := timestamppb.Now()

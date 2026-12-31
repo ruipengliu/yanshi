@@ -39,7 +39,7 @@ func TestZeroConfigActivatesLocalProfile(t *testing.T) {
 	}
 }
 
-func TestYAMLv2StrictDecodingAndEnvExpansion(t *testing.T) {
+func TestYAMLv1StrictDecodingAndEnvExpansion(t *testing.T) {
 	reg := newTestRegistry()
 
 	// Missing version must fail closed.
@@ -48,7 +48,7 @@ func TestYAMLv2StrictDecodingAndEnvExpansion(t *testing.T) {
 	}
 
 	// Unknown field must fail closed without leaking values.
-	if _, err := server.LoadConfigBytes([]byte("version: 2\nunknown_secret_key: super-secret\n"), "", nil, reg); err == nil {
+	if _, err := server.LoadConfigBytes([]byte("version: 1\nunknown_secret_key: super-secret\n"), "", nil, reg); err == nil {
 		t.Fatal("expected unknown field to fail")
 	} else if strings.Contains(err.Error(), "super-secret") {
 		t.Fatalf("error leaked secret value: %v", err)
@@ -56,7 +56,7 @@ func TestYAMLv2StrictDecodingAndEnvExpansion(t *testing.T) {
 
 	// Unset env var inside strategy config must fail closed on Decode.
 	rawYAML := []byte(`
-version: 2
+version: 1
 profile: local
 strategies:
   blob:
@@ -75,32 +75,39 @@ strategies:
 	// Escaped $$ yields literal $.
 	t.Setenv("YANSHI_TEST_ADDR", "127.0.0.1:9090")
 	cfg, err = server.LoadConfigBytes([]byte(`
-version: 2
+version: 1
 profile: local
 runtime:
   addr: "${YANSHI_TEST_ADDR}"
-  peer_advertise: "http://127.0.0.1:7070/$$literal"
+  metrics_addr: "127.0.0.1:7070"
+strategies:
+  blob:
+    provider: fs
+    config:
+      dir: "/tmp/$$literal"
 `), "", nil, reg)
 	if err != nil {
 		t.Fatalf("expected valid env expansion, got %v", err)
 	}
-	if cfg.Runtime.Addr != "127.0.0.1:9090" || cfg.Runtime.PeerAdvertise != "http://127.0.0.1:7070/$literal" {
-		t.Fatalf("unexpected expanded values: addr=%q peer=%q", cfg.Runtime.Addr, cfg.Runtime.PeerAdvertise)
+	if cfg.Runtime.Addr != "127.0.0.1:9090" {
+		t.Fatalf("unexpected expanded addr: %q", cfg.Runtime.Addr)
+	}
+	var blobCfg builtins.FSBlobConfig
+	if err := cfg.Strategies.Blob.Config.AsRawConfig().Decode(&blobCfg); err != nil || blobCfg.Dir != "/tmp/$literal" {
+		t.Fatalf("unexpected expanded blob dir: %q err=%v", blobCfg.Dir, err)
 	}
 }
 
-func TestCompanyCloudCustomProfilePassesSemanticPreflight(t *testing.T) {
+func TestCustomProfilePassesSemanticPreflight(t *testing.T) {
 	reg := newTestRegistry()
 
-	// Simulate an external company-cloud Go module registering non-PG, non-S3,
-	// custom SSO, custom KMS, custom Sandbox, custom Moderation, and custom ConfigSource.
-	reg.MustRegisterConfigSource("company-cfg", func(_ context.Context, _ spi.RawConfig) (spiconfig.ByteSource, error) {
+	reg.MustRegisterConfigSource("custom-cfg", func(_ context.Context, _ spi.RawConfig) (spiconfig.ByteSource, error) {
 		return nil, nil
 	})
 	reg.MustRegisterStrategy(server.DomainStorage, server.StrategyMeta{
-		Name: "company-tidb",
+		Name: "custom-db",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: true, SupportsSharding: true}, nil
+			return spi.Capabilities{Durable: true}, nil
 		},
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg struct {
@@ -116,76 +123,61 @@ func TestCompanyCloudCustomProfilePassesSemanticPreflight(t *testing.T) {
 		},
 	})
 	reg.MustRegisterStrategy(server.DomainBlob, server.StrategyMeta{
-		Name: "company-oss",
+		Name: "custom-oss",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: true, EncryptedTransit: true}, nil
 		},
 	})
 	reg.MustRegisterStrategy(server.DomainAuth, server.StrategyMeta{
-		Name: "company-sso",
+		Name: "custom-sso",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Authenticated: true}, nil
 		},
 	})
 	reg.MustRegisterStrategy(server.DomainKMS, server.StrategyMeta{
-		Name: "company-kms",
+		Name: "custom-kms",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{ControlledKeys: true}, nil
-		},
-	})
-	reg.MustRegisterStrategy(server.DomainSandbox, server.StrategyMeta{
-		Name: "company-fc",
-		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{IsolatedSandbox: true}, nil
-		},
-	})
-	reg.MustRegisterStrategy(server.DomainModeration, server.StrategyMeta{
-		Name: "company-mod",
-		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Moderated: true}, nil
 		},
 	})
 
 	var profileChecked atomic.Bool
 	reg.MustRegisterProfile(server.Profile{
-		Name: "company-cloud",
+		Name: "prod-custom",
 		Defaults: server.Config{
 			Version:    server.SchemaVersion,
-			Profile:    "company-cloud",
+			Profile:    "prod-custom",
 			Production: server.BoolPtr(true),
 			Roles:      []string{"gateway", "worker"},
 			Runtime: server.RuntimeConfig{
-				Addr:     "0.0.0.0:8080",
-				PeerAddr: "off",
+				Addr: "0.0.0.0:8080",
 			},
 			Sources: server.SourcesConfig{
-				DefaultProvider: "company-cfg",
+				DefaultProvider: "custom-cfg",
 			},
 			Strategies: server.StrategiesConfig{
-				Storage:    server.StrategySpec{Provider: "company-tidb", Config: server.RawYAMLFromValue(map[string]string{"cluster": "prod-cn-east"})},
-				Blob:       server.StrategySpec{Provider: "company-oss"},
-				Auth:       server.StrategySpec{Provider: "company-sso"},
-				KMS:        server.StrategySpec{Provider: "company-kms"},
-				Sandbox:    server.StrategySpec{Provider: "company-fc"},
-				Moderation: server.StrategySpec{Provider: "company-mod"},
+				Storage: server.StrategySpec{Provider: "custom-db", Config: server.RawYAMLFromValue(map[string]string{"cluster": "prod-1"})},
+				Blob:    server.StrategySpec{Provider: "custom-oss"},
+				Auth:    server.StrategySpec{Provider: "custom-sso"},
+				KMS:     server.StrategySpec{Provider: "custom-kms"},
 			},
 		},
 		Validate: func(cfg *server.Config, _ server.ResolvedCapabilities) error {
 			profileChecked.Store(true)
-			if cfg.Strategies.KMS.Provider != "company-kms" {
-				return errors.New("company-cloud profile mandates company-kms")
+			if cfg.Strategies.KMS.Provider != "custom-kms" {
+				return errors.New("prod-custom profile mandates custom-kms")
 			}
 			return nil
 		},
 	})
 
-	cfg, err := server.LoadConfigBytes([]byte("version: 2\nprofile: company-cloud\n"), "", nil, reg)
+	cfg, err := server.LoadConfigBytes([]byte("version: 1\nprofile: prod-custom\n"), "", nil, reg)
 	if err != nil {
-		t.Fatalf("LoadConfigBytes(company-cloud) failed: %v", err)
+		t.Fatalf("LoadConfigBytes failed: %v", err)
 	}
 	caps, err := server.Preflight(cfg, reg)
 	if err != nil {
-		t.Fatalf("company-cloud preflight failed: %v", err)
+		t.Fatalf("preflight failed: %v", err)
 	}
 	if !profileChecked.Load() {
 		t.Fatal("expected Profile.Validate to run")
@@ -194,10 +186,10 @@ func TestCompanyCloudCustomProfilePassesSemanticPreflight(t *testing.T) {
 		t.Fatalf("unexpected resolved capabilities: %+v", caps)
 	}
 
-	// Overriding KMS to dev-ephemeral must be rejected by both kernel and profile preflight.
+	// Overriding KMS to dev-ephemeral must be rejected by preflight.
 	badCfg, err := server.LoadConfigBytes([]byte(`
-version: 2
-profile: company-cloud
+version: 1
+profile: prod-custom
 strategies:
   kms:
     provider: dev-ephemeral
@@ -239,7 +231,6 @@ func TestLifecycleManagerOrderAndRollback(t *testing.T) {
 		}
 	}
 
-	// Happy path: Start in order, ReadyAll succeeds, Close in LIFO order.
 	mgr := &server.LifecycleManager{}
 	mgr.Register("a", makeComp(step{name: "a"}))
 	mgr.Register("b", makeComp(step{name: "b"}))
@@ -257,7 +248,6 @@ func TestLifecycleManagerOrderAndRollback(t *testing.T) {
 		t.Fatalf("lifecycle order = %q, want %q", got, want)
 	}
 
-	// Rollback on failure: b fails to start => a is closed automatically.
 	events = nil
 	mgr2 := &server.LifecycleManager{}
 	mgr2.Register("a", makeComp(step{name: "a"}))

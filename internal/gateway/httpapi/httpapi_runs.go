@@ -8,10 +8,9 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +31,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(req.Schedule) > 0 {
-		s.fail(w, service.CheckClientInput(nil, &v2.ScheduleMark{}))
+		s.fail(w, service.CheckClientInput(nil, &v1.ScheduleMark{}))
 		return
 	}
 	if len(req.RedoOf) > 0 {
@@ -74,12 +73,12 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		var input []*v2.ContentBlock
+		var input []*v1.ContentBlock
 		if text != "" {
-			input = model.TextBlocks(text)
+			input = []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: text}}}}
 		}
 		for _, raw := range content {
-			b := &v2.ContentBlock{}
+			b := &v1.ContentBlock{}
 			if err := protojson.Unmarshal(raw, b); err != nil {
 				s.fail(w, fmt.Errorf("%w: content: %w", service.ErrInvalid, err))
 				return

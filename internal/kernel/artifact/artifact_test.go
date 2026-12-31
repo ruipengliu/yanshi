@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/artifacttest"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/fsblob"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/pgartifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact/s3blob"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -41,26 +39,6 @@ func TestMemBlobs(t *testing.T) {
 
 func TestFSBlob(t *testing.T) {
 	artifacttest.RunBlob(t, func(t *testing.T) artifact.BlobStore { return fsblob.Store{Dir: t.TempDir()} })
-}
-
-// S3Config 返回测试用对象存储配置；未设置 YANSHI_TEST_S3 时跳过。
-func s3Store(t *testing.T) artifact.BlobStore {
-	endpoint := os.Getenv("YANSHI_TEST_S3")
-	if endpoint == "" {
-		t.Skip("YANSHI_TEST_S3 not set")
-	}
-	s, err := s3blob.New(context.Background(), s3blob.Config{
-		Endpoint: endpoint, AccessKey: "yanshi", SecretKey: "yanshi-dev-secret", Bucket: "yanshi-test",
-		Prefix: t.Name() + "/" + time.Now().Format("150405.000000") + "/",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-func TestS3Blob(t *testing.T) {
-	artifacttest.RunBlob(t, s3Store)
 }
 
 func service(t *testing.T, max int64) *artifact.Service {
@@ -88,8 +66,8 @@ func TestServicePutOpen(t *testing.T) {
 	if !bytes.Equal(b, data) || got.ID != m.ID {
 		t.Fatalf("open = %q", b)
 	}
-	if !strings.Contains(artifact.Describe(m.Block().GetMedia()), m.ID+": notes.txt") {
-		t.Fatalf("describe = %s", artifact.Describe(m.Block().GetMedia()))
+	if got := artifact.Describe(m.Block().GetMedia()); !strings.Contains(got, "notes.txt") || !strings.Contains(got, m.ID) {
+		t.Fatalf("describe = %s", got)
 	}
 }
 
@@ -107,7 +85,7 @@ func TestServiceRejectsOversize(t *testing.T) {
 	}
 }
 
-func TestServiceArtifactSlot(t *testing.T) {
+func TestServiceArtifactID(t *testing.T) {
 	ctx := context.Background()
 	sid, err := ids.Sequential("session").Session("u")
 	if err != nil {
@@ -115,18 +93,13 @@ func TestServiceArtifactSlot(t *testing.T) {
 	}
 	for _, sessionID := range []string{sid} {
 		s := service(t, 0)
-		want, err := ids.SessionSlotOf(sessionID)
-		if err != nil {
-			t.Fatal(err)
-		}
 		for range 2 {
 			m, err := s.Put(ctx, sessionID, "note.txt", "text/plain", strings.NewReader("data"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			slot, err := ids.SlotOf(m.ID)
-			if err != nil || slot != want || m.SessionID != sessionID {
-				t.Fatalf("artifact %s: %d, %v; want %d", m.ID, slot, err, want)
+			if !strings.HasPrefix(m.ID, "art_v1_") || m.SessionID != sessionID {
+				t.Fatalf("artifact %s: session=%s, want %s", m.ID, m.SessionID, sessionID)
 			}
 			id, ok := artifact.ParseURI(artifact.URI(m.ID))
 			if !ok || id != m.ID {
@@ -144,10 +117,10 @@ func TestServiceArtifactSlot(t *testing.T) {
 		}
 	}
 	s := service(t, 0)
-	if _, err := s.Put(ctx, "ses_v1_100_000_x", "note.txt", "text/plain", strings.NewReader("data")); err == nil {
+	if _, err := s.Put(ctx, "not_a_session", "note.txt", "text/plain", strings.NewReader("data")); err == nil {
 		t.Fatal("malformed Session accepted")
 	}
-	if rows, err := s.List(ctx, "ses_v1_100_000_x"); err != nil || len(rows) != 0 {
+	if rows, err := s.List(ctx, "not_a_session"); err != nil || len(rows) != 0 {
 		t.Fatalf("malformed Session left metadata: %v, %v", rows, err)
 	}
 }

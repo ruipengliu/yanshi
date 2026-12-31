@@ -9,7 +9,7 @@ import (
 	"slices"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
@@ -37,14 +37,14 @@ type targetDirectory struct {
 	http      *http.Client
 	clock     clock.Clock
 	logger    *slog.Logger
-	mandatory v2.MandatoryValidator
+	mandatory v1.MandatoryValidator
 }
 
 func (d targetDirectory) AllowsTarget(businessLine, targetID string) bool {
 	return d.reg != nil && d.reg.Allows(businessLine, targetID)
 }
 
-func (d targetDirectory) SelectTarget(businessLine, targetID, version string) (*v2.TargetRef, error) {
+func (d targetDirectory) SelectTarget(businessLine, targetID, version string) (*v1.TargetRef, error) {
 	if d.reg == nil {
 		return nil, target.ErrNotFound
 	}
@@ -62,10 +62,10 @@ func (d targetDirectory) SelectTarget(businessLine, targetID, version string) (*
 	if t.Retired {
 		return nil, target.ErrNotFound
 	}
-	return &v2.TargetRef{TargetId: t.ID, Version: t.Version}, nil
+	return &v1.TargetRef{TargetId: t.ID, Version: t.Version}, nil
 }
 
-func (d targetDirectory) Resolve(businessLine string, ref *v2.TargetRef) (*target.Target, error) {
+func (d targetDirectory) Resolve(businessLine string, ref *v1.TargetRef) (*target.Target, error) {
 	if d.reg == nil || ref == nil {
 		return nil, target.ErrNotFound
 	}
@@ -90,17 +90,6 @@ func (d targetDirectory) Agents(businessLine, _ string) []capability.AgentInfo {
 		})
 	}
 	return out
-}
-
-func (d targetDirectory) AllowedRealtimeModels(businessLine string, ref *v2.TargetRef) []string {
-	if businessLine == "" || d.reg == nil || ref == nil {
-		return nil
-	}
-	t, err := d.reg.Resolve(businessLine, ref.GetTargetId(), ref.GetVersion())
-	if err != nil {
-		return nil
-	}
-	return slices.Clone(t.AllowedRealtimeModels)
 }
 
 func (d targetDirectory) ExecutionLoop(businessLine, name, version string) (runtime.ExecutionLoop, bool, error) {
@@ -164,11 +153,11 @@ type targetLoopClient struct {
 	client decider.Client
 }
 
-func (c *targetLoopClient) Decide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (c *targetLoopClient) Decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 	return c.client.HandleDecide(ctx, req)
 }
 
-func (c *targetLoopClient) DecideStream(ctx context.Context, req *v2.DecideRequest, onDelta func(decider.DraftDelta)) (*v2.Proposal, error) {
+func (c *targetLoopClient) DecideStream(ctx context.Context, req *v1.DecideRequest, onDelta func(decider.DraftDelta)) (*v1.Proposal, error) {
 	return c.client.HandleDecideStream(ctx, req, onDelta)
 }
 

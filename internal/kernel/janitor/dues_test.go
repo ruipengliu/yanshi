@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
@@ -58,7 +57,7 @@ func TestSweepPromotesDues(t *testing.T) {
 			if tc.fail {
 				q.err = errors.New("promotion failed")
 			}
-			j := e.core.Janitor("j", sandbox.NewFake(), nil, 0)
+			j := e.core.Janitor("j", nil)
 			j.WorkQueue = q
 			j.PromoteBudget = tc.budget
 			err := j.Sweep(context.Background())

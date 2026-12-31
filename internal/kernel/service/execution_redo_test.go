@@ -8,9 +8,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -23,15 +22,15 @@ func TestProposalConflictAfterRedo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := model.TextBlocks("原问题")
+	input := testTextBlocks("原问题")
 	if err := s.Store.Commit(ctx, st,
-		&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "first", InputId: "input", Input: input}}},
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "first", ExecEpoch: 1, BizVersion: "v1"}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "first", InputId: "input", Input: input}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "first", ExecEpoch: 1, BizVersion: "v1"}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: "first", ProposalId: "p1", ExecEpoch: 1, StateRev: 1, ConsumedSeq: st.Seq + 2,
-			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 		}}},
-		&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "second", InputId: "redo", RedoOf: "first", Input: input}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "second", InputId: "redo", RedoOf: "first", Input: input}}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +39,7 @@ func TestProposalConflictAfterRedo(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumed := baseProposal().ConsumedSeq
-	var want []*v2.Event
+	var want []*v1.Event
 	for _, fact := range req.NewFacts {
 		if fact.Seq > consumed {
 			want = append(want, fact)
@@ -49,11 +48,11 @@ func TestProposalConflictAfterRedo(t *testing.T) {
 	if len(want) != 1 || want[0].GetInputAccepted().GetExecId() != "second" {
 		t.Fatalf("重答后决策事实错误: %v", want)
 	}
-	hidden := &v2.SupersededFactRange{FromSeq: consumed + 1, ThroughSeq: st.Seq - 1}
+	hidden := &v1.SupersededFactRange{FromSeq: consumed + 1, ThroughSeq: st.Seq - 1}
 	if len(req.SupersededFacts) != 1 || !proto.Equal(req.SupersededFacts[0], hidden) {
 		t.Fatalf("重答区间错误: %v", req.SupersededFacts)
 	}
-	server := httptest.NewServer(orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, got *v2.DecideRequest) (*v2.Proposal, error) {
+	server := httptest.NewServer(orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, got *v1.DecideRequest) (*v1.Proposal, error) {
 		if !proto.Equal(got, req) {
 			t.Error("决策视图在 HTTP 往返中发生变化")
 		}
@@ -70,9 +69,9 @@ func TestProposalConflictAfterRedo(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := baseProposal()
 			if name == "terminal" {
-				p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+				p.Control.Kind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 			} else {
-				p.Intents = []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT}}
+				p.Intents = []*v1.EffectIntent{{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT}}
 			}
 			res, err := s.SubmitProposal(ctx, sid, p, nil)
 			if !errors.Is(err, service.ErrConflict) || res.GetRejectionCode() != "unconsumed_facts" ||

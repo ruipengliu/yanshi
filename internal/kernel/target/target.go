@@ -53,13 +53,6 @@ type DeciderEndpoint struct {
 	Streaming         bool              `yaml:"streaming,omitempty"`
 }
 
-// CallEndpoint 描述可选的跨进程实时通话编排端点（PrepareCall）。
-type CallEndpoint struct {
-	PrepareURL string            `yaml:"prepare_url"`
-	Headers    map[string]string `yaml:"headers,omitempty"`
-	Timeout    time.Duration     `yaml:"timeout,omitempty"`
-}
-
 // DelegationBounds 是委托调用的硬安全与资源上界。
 type DelegationBounds struct {
 	Timeout         time.Duration `yaml:"timeout,omitempty"`
@@ -76,9 +69,6 @@ type Target struct {
 	Default                bool             `yaml:"default,omitempty"`
 	Retired                bool             `yaml:"retired,omitempty"`
 	Decider                DeciderEndpoint  `yaml:"decider"`
-	Call                   *CallEndpoint    `yaml:"call,omitempty"`
-	AllowedModels          []string         `yaml:"allowed_models,omitempty"`
-	AllowedRealtimeModels  []string         `yaml:"allowed_realtime_models,omitempty"`
 	Capabilities           []string         `yaml:"capabilities,omitempty"`
 	MaxRevisions           uint64           `yaml:"max_revisions,omitempty"`
 	CallBudgetLimit        *int64           `yaml:"call_budget_limit,omitempty"`
@@ -89,7 +79,6 @@ type Target struct {
 const (
 	DefaultMaxRevisions     uint64 = 64
 	DefaultDeciderTimeout          = 60 * time.Second
-	DefaultCallTimeout             = 10 * time.Second
 	DefaultDelegationDepth         = 2
 	DefaultDelegationFanout        = 4
 	DefaultDelegationTTL           = time.Hour
@@ -103,13 +92,6 @@ func (t *Target) Clone() *Target {
 	}
 	cp := *t
 	cp.Decider.Headers = maps.Clone(t.Decider.Headers)
-	if t.Call != nil {
-		c := *t.Call
-		c.Headers = maps.Clone(t.Call.Headers)
-		cp.Call = &c
-	}
-	cp.AllowedModels = slices.Clone(t.AllowedModels)
-	cp.AllowedRealtimeModels = slices.Clone(t.AllowedRealtimeModels)
 	cp.Capabilities = slices.Clone(t.Capabilities)
 	cp.RequiredMandatoryKinds = slices.Clone(t.RequiredMandatoryKinds)
 	if t.CallBudgetLimit != nil {
@@ -144,23 +126,6 @@ func (t *Target) NormalizeAndValidate() error {
 	if t.Decider.Timeout == 0 {
 		t.Decider.Timeout = DefaultDeciderTimeout
 	}
-	if t.Call != nil {
-		if t.Call.PrepareURL == "" {
-			return fmt.Errorf("%w: call.prepare_url is required when call is configured", ErrInvalid)
-		}
-		if err := validateHTTPURL(t.Call.PrepareURL); err != nil {
-			return fmt.Errorf("%w: call.prepare_url: %w", ErrInvalid, err)
-		}
-		if t.Call.Timeout < 0 {
-			return fmt.Errorf("%w: negative call.timeout", ErrInvalid)
-		}
-		if t.Call.Timeout == 0 {
-			t.Call.Timeout = DefaultCallTimeout
-		}
-		if len(t.AllowedRealtimeModels) == 0 {
-			return fmt.Errorf("%w: call requires at least one allowed_realtime_models entry", ErrInvalid)
-		}
-	}
 	if t.MaxRevisions == 0 {
 		t.MaxRevisions = DefaultMaxRevisions
 	}
@@ -182,7 +147,7 @@ func (t *Target) NormalizeAndValidate() error {
 	if t.Delegation.BackgroundAfter == 0 {
 		t.Delegation.BackgroundAfter = DefaultBackgroundAfter
 	}
-	for _, list := range [][]string{t.AllowedModels, t.AllowedRealtimeModels, t.Capabilities, t.RequiredMandatoryKinds} {
+	for _, list := range [][]string{t.Capabilities, t.RequiredMandatoryKinds} {
 		for _, item := range list {
 			if strings.TrimSpace(item) == "" {
 				return fmt.Errorf("%w: empty item in allowlist", ErrInvalid)

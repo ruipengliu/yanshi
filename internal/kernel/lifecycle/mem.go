@@ -8,18 +8,14 @@ import (
 
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
-
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 )
 
 // MemIndex 是 Index 的进程内实现。
 type MemIndex struct {
-	// Locator 只校验唯一目标，装配层已选定本存储。
-	Locator *shard.Locator
-	mu      sync.Mutex
-	m       map[string]*Session
+	mu sync.Mutex
+	m  map[string]*Session
 }
 
 func NewMemIndex() *MemIndex { return &MemIndex{m: map[string]*Session{}} }
@@ -195,13 +191,6 @@ func (x *MemIndex) Delete(_ context.Context, endUser, id string) error {
 }
 
 func (x *MemIndex) LookupSession(_ context.Context, id string) (*Session, error) {
-	locator := shard.DefaultLocator()
-	if x.Locator != nil {
-		locator = *x.Locator
-	}
-	if _, err := locator.Locate(shard.Target{Kind: shard.SessionIndex, Key: id}); err != nil {
-		return nil, err
-	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	s := x.m[id]

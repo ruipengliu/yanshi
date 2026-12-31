@@ -7,14 +7,10 @@ import (
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 // MemMeta 是 MetaStore 的进程内实现。
 type MemMeta struct {
-	// Locator 只校验唯一目标，装配层已选定本存储。
-	Locator  *shard.Locator
 	OnChange func(sessionID string)
 	mu       sync.Mutex
 	m        map[string]*Meta
@@ -152,13 +148,6 @@ func (s *MemMeta) Delete(_ context.Context, sessionID, id string) error {
 }
 
 func (s *MemMeta) Lookup(_ context.Context, id string) (*Meta, error) {
-	locator := shard.DefaultLocator()
-	if s.Locator != nil {
-		locator = *s.Locator
-	}
-	if _, err := locator.Locate(shard.Target{Kind: shard.Object, Key: id}); err != nil {
-		return nil, err
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, ok := s.m[id]

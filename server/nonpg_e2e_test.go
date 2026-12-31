@@ -21,43 +21,53 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storagetest"
 )
 
+func allocLoopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
 // TestExternalNonPGDriverFullEndToEnd proves a completely non-PG, zero-internal
 // StorageProvider (plus custom EventBus and LiveBus) can register via
-// server.Registry and drive migrate, outbox rotate-epoch, reshard, and live
-// HTTP serving + /readyz health toggling + session creation end-to-end.
+// server.Registry and drive migrate, outbox rotate-epoch, and live HTTP
+// serving + /readyz health toggling + session creation end-to-end.
 func TestExternalNonPGDriverFullEndToEnd(t *testing.T) {
 	reg := server.NewRegistry()
 	builtins.RegisterAll(reg)
 
 	fakeDB := storagetest.NewFakeProvider()
-	reg.MustRegisterStorage("company-db", server.StrategyMeta{
+	reg.MustRegisterStorage("custom-db", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: true, SupportsSharding: true}, nil
+			return spi.Capabilities{Durable: true}, nil
 		},
 	}, fakeDB)
 
 	customEventBusUsed := false
-	reg.MustRegisterEventBus("company-mq", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ eventbus.OpenOptions) (eventbus.Bus, error) {
+	reg.MustRegisterEventBus("custom-mq", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ eventbus.OpenOptions) (eventbus.Bus, error) {
 		customEventBusUsed = true
 		return eventbus.NewMemBus(), nil
 	})
 
 	customLiveBusUsed := false
-	reg.MustRegisterLiveBus("company-live", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, opts livebus.BuildOptions) (livebus.BuildResult, error) {
+	reg.MustRegisterLiveBus("custom-live", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, opts livebus.BuildOptions) (livebus.BuildResult, error) {
 		customLiveBusUsed = true
 		return livebus.BuildResult{Bus: opts.Local}, nil
 	})
 
-	// Register a company-cloud-dev profile using our non-PG driver & custom buses.
 	profile := builtins.LocalProfile()
-	profile.Name = "company-cloud-dev"
-	profile.Defaults.Profile = "company-cloud-dev"
-	profile.Defaults.Strategies.Storage = server.StrategySpec{Provider: "company-db"}
-	profile.Defaults.Strategies.EventBus = server.StrategySpec{Provider: "company-mq"}
-	profile.Defaults.Strategies.LiveBus = server.StrategySpec{Provider: "company-live"}
+	profile.Name = "custom-dev"
+	profile.Defaults.Profile = "custom-dev"
+	profile.Defaults.Strategies.Storage = server.StrategySpec{Provider: "custom-db"}
+	profile.Defaults.Strategies.EventBus = server.StrategySpec{Provider: "custom-mq"}
+	profile.Defaults.Strategies.LiveBus = server.StrategySpec{Provider: "custom-live"}
 	reg.MustRegisterProfile(profile)
 
-	cfg, err := server.LoadConfigBytes(nil, "company-cloud-dev", nil, reg)
+	cfg, err := server.LoadConfigBytes(nil, "custom-dev", nil, reg)
 	if err != nil {
 		t.Fatalf("LoadConfigBytes: %v", err)
 	}
@@ -82,7 +92,7 @@ decider:
 	app := server.NewApp(reg)
 	app.SetOutput(&out, io.Discard)
 
-	// 1. Migrate runs through company-db without PostgreSQL.
+	// 1. Migrate runs through custom-db without PostgreSQL.
 	if err := app.MigrateConfig(t.Context(), cfg); err != nil {
 		t.Fatalf("MigrateConfig: %v", err)
 	}
@@ -90,7 +100,7 @@ decider:
 		t.Fatalf("unexpected migrate result: runs=%d out=%q", fakeDB.MigrationsRun, out.String())
 	}
 
-	// 2. Outbox RotateEpoch runs through company-db without PostgreSQL.
+	// 2. Outbox RotateEpoch runs through custom-db without PostgreSQL.
 	out.Reset()
 	if err := app.RotateOutboxEpoch(t.Context(), cfg, true, &out); err != nil {
 		t.Fatalf("RotateOutboxEpoch: %v", err)
@@ -99,26 +109,8 @@ decider:
 		t.Fatalf("unexpected rotate result: count=%d out=%q", fakeDB.EpochRotations, out.String())
 	}
 
-	// 3. Reshard runs through company-db without PostgreSQL.
-	out.Reset()
-	if err := app.Reshard(t.Context(), []string{
-		"-profile", "company-cloud-dev",
-		"-from-shard", "0", "-to-shard", "1",
-		"-slots", "0-7", "-target-shard", "1", "-dry-run",
-	}); err != nil {
-		t.Fatalf("Reshard: %v", err)
-	}
-	if fakeDB.ReshardMoves != 1 || !strings.Contains(out.String(), `"move_id": "fake-move-1"`) {
-		t.Fatalf("unexpected reshard result: moves=%d out=%q", fakeDB.ReshardMoves, out.String())
-	}
-
-	// 4. ServeConfig boots full Yanshi HTTP gateway + worker on company-db.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	// 3. ServeConfig boots full Yanshi HTTP gateway + worker on custom-db.
+	addr := allocLoopbackAddr(t)
 	cfg.Runtime.Addr = addr
 
 	serveCtx, cancelServe := context.WithCancel(t.Context())
@@ -143,7 +135,7 @@ decider:
 	}
 	if !ready {
 		cancelServe()
-		t.Fatalf("server with non-PG company-db never became ready (err=%v)", <-serveDone)
+		t.Fatalf("server with non-PG custom-db never became ready (err=%v)", <-serveDone)
 	}
 	if !customEventBusUsed || !customLiveBusUsed {
 		cancelServe()
@@ -167,9 +159,9 @@ decider:
 	}
 	fakeDB.ForceUnhealthy.Store(false)
 
-	// Create a real session through the gateway HTTP API and verify it persists in company-db.
+	// Create a real session through the v1 gateway HTTP API and verify it persists in custom-db.
 	reqBody := `{"business_line":"dev","end_user":"u-nonpg","target_id":"assistant","target_version":"1"}`
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/v2/sessions", strings.NewReader(reqBody))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/v1/sessions", strings.NewReader(reqBody))
 	if err != nil {
 		cancelServe()
 		<-serveDone
@@ -181,21 +173,15 @@ decider:
 	if err != nil {
 		cancelServe()
 		<-serveDone
-		t.Fatalf("POST /v2/sessions: %v", err)
+		t.Fatalf("POST /v1/sessions: %v", err)
 	}
 	bodyBytes, _ := io.ReadAll(createResp.Body)
 	_ = createResp.Body.Close()
 	if createResp.StatusCode != http.StatusOK && createResp.StatusCode != http.StatusCreated {
 		cancelServe()
 		<-serveDone
-		t.Fatalf("POST /v2/sessions status = %d body=%s", createResp.StatusCode, string(bodyBytes))
+		t.Fatalf("POST /v1/sessions status = %d body=%s", createResp.StatusCode, string(bodyBytes))
 	}
-	if !strings.Contains(string(bodyBytes), `"session_id"`) && !strings.Contains(string(bodyBytes), `"sessionId"`) {
-		cancelServe()
-		<-serveDone
-		t.Fatalf("unexpected POST /v2/sessions response: %s", string(bodyBytes))
-	}
-	// Extract session ID and verify events were actually committed into the non-PG driver.
 	var created struct {
 		SessionID string `json:"session_id"`
 		CamelID   string `json:"sessionId"`
@@ -208,7 +194,7 @@ decider:
 	if sid == "" || fakeDB.LastBackend == nil || fakeDB.LastBackend.EventCount(sid) < 1 {
 		cancelServe()
 		<-serveDone
-		t.Fatalf("expected session events persisted in company-db, sid=%q count=%d body=%s", sid, fakeDB.LastBackend.EventCount(sid), string(bodyBytes))
+		t.Fatalf("expected session events persisted in custom-db, sid=%q count=%d body=%s", sid, fakeDB.LastBackend.EventCount(sid), string(bodyBytes))
 	}
 
 	cancelServe()

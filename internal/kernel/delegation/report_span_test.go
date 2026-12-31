@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
@@ -61,13 +61,13 @@ func TestDelegatorWriteSpanOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := store.Commit(ctx, &session.State{SessionID: sid},
-				&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-					BusinessLine: "bl", EndUser: "u1", Target: &v2.TargetRef{TargetId: "a", Version: "1"},
+				&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+					BusinessLine: "bl", EndUser: "u1", Target: &v1.TargetRef{TargetId: "a", Version: "1"},
 				}}},
-				&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+				&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 					ExecId: execID, BizVersion: "1", ExecEpoch: 1,
 				}}},
-				&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+				&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 					EffectId: effID, AdapterId: effect.ChildExecutionAdapterID, CapabilityVersion: "1",
 					DeliveryNo: 1, DispatchEpoch: uint64(row.DispatchEpoch + 1), ParamsSha256: hash, Recipient: "child",
 				}}},

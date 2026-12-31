@@ -24,7 +24,6 @@ import (
 )
 
 var (
-	shardIdentityRE   = regexp.MustCompile(`(?is)CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+public\.shard_identity\s*\(.*?\);\s*`)
 	concurrentlyRE    = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY\b`)
 	validSchemaNameRE = regexp.MustCompile(`^t_[0-9a-f]+$`)
 
@@ -126,11 +125,10 @@ func loadFastBootstrapSQL() (string, error) {
 		var buf strings.Builder
 		var versions []string
 		var migSum int64
-		buf.WriteString("BEGIN;\nCREATE TABLE schema_migrations (version int PRIMARY KEY);\n")
+		buf.WriteString("BEGIN;\nCREATE TABLE schema_migrations (version int PRIMARY KEY, min_compatible_version int NOT NULL DEFAULT 0);\n")
 		for _, m := range plan {
 			v, f := m.Version, m.Name
-			sql := shardIdentityRE.ReplaceAllString(m.SQL, "")
-			sql = concurrentlyRE.ReplaceAllString(sql, "CREATE ${1}INDEX")
+			sql := concurrentlyRE.ReplaceAllString(m.SQL, "CREATE ${1}INDEX")
 			sql = strings.TrimSpace(sql)
 			buf.WriteString("\n-- ")
 			buf.WriteString(f)
@@ -262,14 +260,11 @@ BEGIN
 		RAISE EXCEPTION 'schema migrations mismatch';
 	END IF;
 
-	-- 回收时先复位围栏，避免清理数据时命中上一用例的封写状态。
-	EXECUTE format('UPDATE %%I.slot_fences SET state = '''', target_shard = 0, generation = 0,
-		peer_id = NULL, move_id = NULL, incoming_id = NULL, move_size = NULL, bound = false, slot_id = gen_random_uuid() WHERE state <> '''' OR generation <> 0 OR bound', s);
 	FOR r IN
 		SELECT c.oid, c.relname
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = s AND c.relkind = 'r' AND c.relname NOT IN ('schema_migrations', 'outbox_stream', 'slot_fences')
+		WHERE n.nspname = s AND c.relkind = 'r' AND c.relname NOT IN ('schema_migrations', 'outbox_stream')
 	LOOP
 		EXECUTE format('SELECT EXISTS (SELECT 1 FROM %%I.%%I LIMIT 1)', s, r.relname) INTO has_rows;
 		IF has_rows THEN
@@ -489,7 +484,7 @@ func recycleOrDropDB(rootAdmin *pgxpool.Pool, db pooledDB) {
 	if err := admin.QueryRow(ctx, `
 		SELECT count(*) FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname <> 'shard_identity'`).Scan(&publicTables); err != nil || publicTables != 0 {
+		WHERE n.nspname = 'public' AND c.relkind = 'r'`).Scan(&publicTables); err != nil || publicTables != 0 {
 		dropPooledDB(rootAdmin, db)
 		return
 	}
@@ -504,10 +499,6 @@ func recycleOrDropDB(rootAdmin *pgxpool.Pool, db pooledDB) {
 		SELECT count(*) FROM pg_stat_activity
 		WHERE datname = current_database() AND pid <> pg_backend_pid()
 		  AND (state <> 'idle' OR backend_xid IS NOT NULL)`).Scan(&activeConns); err != nil || activeConns != 0 {
-		dropPooledDB(rootAdmin, db)
-		return
-	}
-	if _, err := admin.Exec(ctx, `DELETE FROM public.shard_identity`); err != nil {
 		dropPooledDB(rootAdmin, db)
 		return
 	}

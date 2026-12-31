@@ -8,7 +8,6 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type proposals struct{ backend }
@@ -49,34 +48,7 @@ func (p proposals) GetProposalReceipt(ctx context.Context, sid, id string) (effe
 	if !validPGText(sid, id) {
 		return effect.ProposalReceipt{}, effect.ErrNotFound
 	}
-	slot := pg.SessionSlotArg(sid)
-	if slot < 0 {
-		return scanProposal(ctx, r, sid, id)
-	}
-	var batch pgx.Batch
-	var fenced bool
-	out := effect.ProposalReceipt{SessionID: sid, ProposalID: id}
-	var scanErr error
-	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&fenced)
-	})
-	batch.Queue(proposalSelect, sid, id).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(&out.ProposalDigest, &out.AcceptedSeq, &out.ResultJSON, &out.CreatedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			scanErr = effect.ErrNotFound
-			return nil
-		}
-		out.CreatedAt = out.CreatedAt.UTC()
-		scanErr = err
-		return err
-	})
-	if err := r.SendBatch(ctx, &batch).Close(); err != nil {
-		return effect.ProposalReceipt{}, err
-	}
-	if fenced {
-		return effect.ProposalReceipt{}, shard.ErrSlotFenced
-	}
-	return out, scanErr
+	return scanProposal(ctx, r, sid, id)
 }
 
 func scanStoredProposal(row pgx.Row, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {

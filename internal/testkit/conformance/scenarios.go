@@ -7,22 +7,22 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
+
+func textBlocks(text string) []*v1.ContentBlock {
+	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: text}}}}
+}
 
 func (h *harness) testNegotiate(ctx context.Context) error {
 	neg, err := h.negotiate(ctx, nil, http.StatusOK)
@@ -32,7 +32,7 @@ func (h *harness) testNegotiate(ctx context.Context) error {
 	if neg.GetRejectionCode() != "" {
 		return mismatch("negotiation rejected")
 	}
-	if neg.GetProtocolMajor() != 2 || neg.GetGuaranteeTier() != orchestrator.TierL0Mediated {
+	if neg.GetProtocolMajor() != decider.ProtocolMajor || neg.GetGuaranteeTier() != decider.TierL0Mediated {
 		return mismatch("invalid protocol major or guarantee tier")
 	}
 	return nil
@@ -49,10 +49,10 @@ func (h *harness) testMandatoryConstraintReject(ctx context.Context) error {
 	return nil
 }
 
-func (h *harness) negotiate(ctx context.Context, mandatory []string, want int) (*v2.NegotiateResponse, error) {
-	raw, err := protojson.Marshal(&v2.NegotiateRequest{
-		ProtocolMajor:           2,
-		GuaranteeTier:           orchestrator.TierL0Mediated,
+func (h *harness) negotiate(ctx context.Context, mandatory []string, want int) (*v1.NegotiateResponse, error) {
+	raw, err := protojson.Marshal(&v1.NegotiateRequest{
+		ProtocolMajor:           decider.ProtocolMajor,
+		GuaranteeTier:           decider.TierL0Mediated,
 		SupportedMandatoryKinds: mandatory,
 	})
 	if err != nil {
@@ -76,7 +76,7 @@ func (h *harness) negotiate(ctx context.Context, mandatory []string, want int) (
 	if err != nil {
 		return nil, err
 	}
-	var neg v2.NegotiateResponse
+	var neg v1.NegotiateResponse
 	if len(body) > maxResponse || protojson.Unmarshal(body, &neg) != nil {
 		return nil, mismatch("invalid or oversized NegotiateResponse")
 	}
@@ -95,7 +95,7 @@ func (h *harness) createAndRun(ctx context.Context, sid, inputID, text string) (
 			return nil, "", err
 		}
 	}
-	sub, err := h.svc.SubmitWithID(ctx, sid, inputID, model.TextBlocks(text))
+	sub, err := h.svc.SubmitWithID(ctx, sid, inputID, textBlocks(text))
 	if err != nil {
 		return nil, sid, err
 	}
@@ -141,7 +141,7 @@ func (h *harness) testIdempotentDecideReplay(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sub, err := h.svc.SubmitWithID(ctx, sid, "conf-replay-1", model.TextBlocks("replay check"))
+	sub, err := h.svc.SubmitWithID(ctx, sid, "conf-replay-1", textBlocks("replay check"))
 	if err != nil {
 		return err
 	}
@@ -150,8 +150,8 @@ func (h *harness) testIdempotentDecideReplay(ctx context.Context) error {
 		return err
 	}
 	execEpoch := uint64(1)
-	if err := h.svc.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: execEpoch},
+	if err := h.svc.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: execEpoch},
 	}}); err != nil {
 		return err
 	}
@@ -162,19 +162,17 @@ func (h *harness) testIdempotentDecideReplay(ctx context.Context) error {
 	return h.checkDecideReplay(ctx, reqMsg)
 }
 
-func (h *harness) checkDecideReplay(ctx context.Context, req *v2.DecideRequest) error {
+func (h *harness) checkDecideReplay(ctx context.Context, req *v1.DecideRequest) error {
 	client := decider.Client{
 		URL: h.deciderURL, HTTP: h.httpClient,
 		Profile: decider.StandardProfile(decider.TierL0Mediated),
 	}
-	var first *v2.Proposal
+	var first *v1.Proposal
 	for i := range 2 {
-		// 与 Worker 一样接受 NDJSON 和 JSON，草稿增量不参与提案比较。
 		prop, err := client.HandleDecideStream(ctx, req, func(decider.DraftDelta) {})
 		if err != nil {
 			return fmt.Errorf("decide attempt %d: %w", i+1, err)
 		}
-		// 与提交时的提案摘要一致：只规范化非空参数，保留意图及等待列表的顺序。
 		for j, intent := range prop.GetIntents() {
 			if len(intent.GetParamsJson()) == 0 {
 				continue
@@ -223,7 +221,7 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sub, err := h.svc.SubmitWithID(ctx, sid, "conf-snap-1", model.TextBlocks("snapshot check"))
+	sub, err := h.svc.SubmitWithID(ctx, sid, "conf-snap-1", textBlocks("snapshot check"))
 	if err != nil {
 		return err
 	}
@@ -231,21 +229,21 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := h.svc.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1},
+	if err := h.svc.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1},
 	}}); err != nil {
 		return err
 	}
 	seedSnap := []byte(`{"step":1,"cursor":"alpha"}`)
 	seedVer := "conf-snap-v1"
-	if _, err := h.svc.SubmitProposal(ctx, sid, &v2.Proposal{
+	if _, err := h.svc.SubmitProposal(ctx, sid, &v1.Proposal{
 		ProposalId:       "prop-snap-seed",
 		ExecId:           sub.ExecID,
 		ExecEpoch:        1,
 		ExpectedStateRev: 0,
 		ConsumedSeq:      st.Seq,
-		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Barrier:          v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		NewExactSnapshot: seedSnap,
 		BizStateVersion:  seedVer,
 	}, nil); err != nil {
@@ -267,7 +265,6 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 		HTTP:    h.httpClient,
 		Profile: decider.StandardProfile(decider.TierL0Mediated),
 	}
-	// 无状态 echo Decider 可直接返回 DONE；有状态 Decider 若返回 CONTINUE 并更新 exact_snapshot，继续校验下一轮透传。
 	for step := range 4 {
 		prop, err := client.HandleDecideStream(ctx, req, func(decider.DraftDelta) {})
 		if err != nil {
@@ -282,10 +279,10 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if prop.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
+		if prop.GetControl().GetKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
 			return nil
 		}
-		if prop.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
+		if prop.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 			return nil
 		}
 		req, err = h.svc.BuildDecideRequest(ctx, st, sub.ExecID)
@@ -299,7 +296,7 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 	return mismatch("stateful exact_snapshot continuation did not terminate within 4 steps")
 }
 
-func (h *harness) testStepTokenModelGate(ctx context.Context) error {
+func (h *harness) testStepTokenSnapshotGate(ctx context.Context) error {
 	sid, err := h.svc.Create(ctx, service.CreateRequest{
 		BusinessLine: conformanceBusinessLine,
 		EndUser:      conformanceEndUser,
@@ -308,7 +305,7 @@ func (h *harness) testStepTokenModelGate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	sub, err := h.svc.SubmitWithID(ctx, sid, "conf-tok-1", model.TextBlocks("token probe"))
+	sub, err := h.svc.SubmitWithID(ctx, sid, "conf-tok-1", textBlocks("token probe"))
 	if err != nil {
 		return err
 	}
@@ -316,14 +313,14 @@ func (h *harness) testStepTokenModelGate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := h.svc.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1},
+	if err := h.svc.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1},
 	}}); err != nil {
 		return err
 	}
 	now := h.clk.Now()
 	tok, err := h.keys.SignStepToken(conformanceBusinessLine, auth.StepTokenBinding{
-		Audience:     service.ExecutionModelAudience,
+		Audience:     service.ExecutionStepAudience,
 		BusinessLine: conformanceBusinessLine,
 		EndUser:      conformanceEndUser,
 		SessionID:    sid,
@@ -333,34 +330,37 @@ func (h *harness) testStepTokenModelGate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	endpoint := h.srv.URL + modelapi.ModelBasePath + "/chat/completions"
-	payload, _ := json.Marshal(map[string]any{
-		"model":    "echo/any",
-		"messages": []map[string]string{{"role": "user", "content": "gate-check"}},
-	})
-	call := func(bearer string) (int, string, error) {
+	endpoint := h.srv.URL + "/v1/snapshots"
+	payload := []byte(`{"state":"gate-check"}`)
+	post := func(bearer string) (int, []byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
-			return 0, "", err
+			return 0, nil, err
 		}
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Authorization", "Bearer "+bearer)
 		resp, err := h.httpClient.Do(req)
 		if err != nil {
-			return 0, "", err
+			return 0, nil, err
 		}
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return resp.StatusCode, string(b), nil
+		return resp.StatusCode, b, nil
 	}
-	code, body, err := call(tok)
+	code, body, err := post(tok)
 	if err != nil {
 		return err
 	}
-	if code != http.StatusOK || !strings.Contains(body, "echo: gate-check") {
-		return mismatch(fmt.Sprintf("valid step_token failed model gate: HTTP %d", code))
+	if code != http.StatusCreated && code != http.StatusOK {
+		return mismatch(fmt.Sprintf("valid step_token failed snapshot gate: HTTP %d", code))
 	}
-	badCode, _, err := call(tok + "tampered")
+	var uploaded struct {
+		URI string `json:"uri"`
+	}
+	if err := json.Unmarshal(body, &uploaded); err != nil || uploaded.URI == "" {
+		return mismatch("snapshot gate response missing uri")
+	}
+	badCode, _, err := post(tok + "tampered")
 	if err != nil {
 		return err
 	}

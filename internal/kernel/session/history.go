@@ -7,29 +7,29 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 )
 
 // 只有单纯的可信来源可以折叠。带工件、强制约束或外部来源的输出保留原始
 // 授权上下文，包含尚未识别的约束。需要正文的调用方按固定水位读取原日志。
-func (s *State) recordOutput(e *v2.Event) {
+func (s *State) recordOutput(e *v1.Event) {
 	t := historyEventTaint(e)
 	provenance := t.Provenance
-	t.Provenance = v2.Provenance_PROVENANCE_UNSPECIFIED
+	t.Provenance = v1.Provenance_PROVENANCE_UNSPECIFIED
 	if !isEmptyTaint(t) || len(EventArtifactRefs(e)) > 0 || hasDisclosureConstraint(policy.TaintContext{Provenance: provenance}) {
 		s.ContextFacts = append(s.ContextFacts, e)
 		return
 	}
 	previous := s.compactedDisclosure.GetProvenance()
-	if provenance == previous || provenance == v2.Provenance_PROVENANCE_UNSPECIFIED {
+	if provenance == previous || provenance == v1.Provenance_PROVENANCE_UNSPECIFIED {
 		return
 	}
 	combined := policy.Merge(policy.TaintContext{Provenance: previous}, policy.TaintContext{Provenance: provenance}).Provenance
 	if combined != previous {
 		if s.compactedDisclosure == nil {
-			s.compactedDisclosure = &v2.EventEnvelope{}
+			s.compactedDisclosure = &v1.EventEnvelope{}
 		} else {
 			s.compactedDisclosure = proto.CloneOf(s.compactedDisclosure)
 		}
@@ -39,9 +39,9 @@ func (s *State) recordOutput(e *v2.Event) {
 
 func (tr EffectTrack) archiveDisclosure() bool {
 	return tr.disclosureSeq != 0 && tr.OutcomeSeq > tr.disclosureSeq &&
-		(tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED ||
-			tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED ||
-			tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW)
+		(tr.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED ||
+			tr.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED ||
+			tr.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW)
 }
 
 // EffectDisclosure 沿提案位置读取已结算效果的披露证据。位置只用于定位，

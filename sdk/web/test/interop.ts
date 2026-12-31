@@ -1,16 +1,16 @@
 // End-to-end interoperability test run by internal/testkit/e2e TestWebSDK:
 //
-//   YANSHI_URL=ws://.../v2/connect YANSHI_TOKEN=... YANSHI_OTHER_TOKEN=... node dist/test/interop.js
+//   YANSHI_URL=ws://.../v1/connect YANSHI_TOKEN=... YANSHI_OTHER_TOKEN=... node dist/test/interop.js
 //
-// Uses e2e's scriptedV2Decider:
+// Uses e2e's scriptedV1Decider:
 //   - "stream <n>" emits n NDJSON deltas then commits outputDelivered ("streamed")
-//   - "ask <question>" opens a v2 EFFECT_KIND_INTERACTION
+//   - "ask <question>" opens a v1 EFFECT_KIND_INTERACTION
 // Prints "ok" and exits 0 on success.
 
 import assert from "node:assert/strict";
 import { Client, RequestError, newInputId, text, type SessionHandler } from "../src/client.js";
-import type { Event } from "../src/gen/yanshi/v2/event_pb.js";
-import type { LiveDelta, Presence } from "../src/gen/yanshi/v2/node_pb.js";
+import type { Event } from "../src/gen/yanshi/v1/event_pb.js";
+import type { LiveDelta } from "../src/gen/yanshi/v1/node_pb.js";
 import { Draft, PendingTracker, replyText, type PendingItem } from "../src/view.js";
 
 const url = process.env.YANSHI_URL!;
@@ -21,7 +21,6 @@ class View implements SessionHandler {
   events: Event[] = [];
   draft = new Draft();
   tracker: PendingTracker;
-  presence: Presence | undefined;
   ended = "";
   longestDraft = "";
   firstDelta: LiveDelta | undefined;
@@ -44,9 +43,6 @@ class View implements SessionHandler {
     this.firstDelta ??= d;
     this.draft.onDelta(d);
     if (this.draft.text.length > this.longestDraft.length) this.longestDraft = this.draft.text;
-  }
-  onPresence(p: Presence): void {
-    this.presence = p;
   }
   onEnded(reason: string): void {
     this.ended = reason;
@@ -89,7 +85,6 @@ async function main(): Promise<void> {
 
   const onA = new View(sid);
   a.subscribe(sid, 0n, onA);
-  a.setActivity(sid, true);
 
   // Live streaming: B joins mid-stream, receives a snapshot, and converges to the exact same draft.
   const exec = await a.submitText(sid, "stream 30");
@@ -108,9 +103,6 @@ async function main(): Promise<void> {
   const seqB = onB.events.map((e) => e.seq);
   for (let i = 1; i < seqA.length; i++) assert.ok(seqA[i]! > seqA[i - 1]!);
   assert.deepEqual(seqB, seqA);
-
-  // Presence: B sees A focusing the session.
-  await until("presence", () => onB.presence?.viewers.some((v) => v.deviceId === "web-a" && v.focused) === true);
 
   // Opaque interaction: execution opens an interaction; B responds and both views clear it.
   await a.submitText(sid, "ask Choose contract?", { uiContext: { screen: "Contracts" } });
@@ -136,30 +128,6 @@ async function main(): Promise<void> {
   assert.equal(again.execId, first.execId);
   await until("dedup delivery", () => onA.deliveredCount() === 3);
   assert.equal(onA.events.filter((e) => e.payload.case === "inputAccepted").length, inputsBefore + 1);
-
-  // Full-duplex Call against e2e's scripted fake voice provider.
-  const utter = (s: string) => {
-    const buf = new Uint8Array(640);
-    buf.set(new TextEncoder().encode("utt:" + s));
-    return buf;
-  };
-  const heard = { audio: 0, texts: [] as string[], tasks: [] as string[], ended: "" };
-  const call = await a.startCall(sid, {
-    onAudio: (pcm) => (heard.audio += pcm.length),
-    onText: (t) => t.final && heard.texts.push(`${t.role}:${t.text}`),
-    onTask: (t) => heard.tasks.push(t.status),
-    onEnded: (r) => (heard.ended = r),
-  });
-  assert.equal(call.outputSampleRate, 24000);
-  call.sendAudio(utter("你好"));
-  await until("call reply", () => heard.texts.includes("assistant:你说：你好") && heard.audio > 0);
-  call.sendAudio(utter("task stream 2"));
-  await until("call task completed", () => heard.tasks.includes("completed"));
-  call.hangup();
-  await until("call ended", () => heard.ended === "hangup");
-  await until("B sees the call transcript", () =>
-    onB.events.some((e) => e.payload.case === "callTranscript" && e.payload.value.text === "你好"),
-  );
 
   // Foreign user isolation: session appears nonexistent.
   const other = await connect("web-other", otherToken);

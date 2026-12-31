@@ -12,7 +12,7 @@ import (
 
 func (w *World) newJanitor() *janitor.Janitor {
 	w.nextJ++
-	j := w.core.Janitor(fmt.Sprintf("j%d", w.nextJ), w.provider, nil, 0)
+	j := w.core.Janitor(fmt.Sprintf("j%d", w.nextJ), nil)
 	j.BeforeStage = func(context.Context, string) {
 		if w.faults && w.crash != nil && w.chance(0.1) {
 			w.crash()
@@ -119,16 +119,40 @@ func (w *World) checkDeleted(checkAll bool) error {
 		if !checkAll && w.verifiedDeleted[sid] {
 			continue
 		}
-		for _, part := range w.stores.Shards() {
-			if err := w.checkDeletedShard(ctx, part, sid, false); err != nil {
-				return err
-			}
+		if err := w.checkDeletedStore(ctx, sid); err != nil {
+			return err
 		}
 		w.Stats.DeletedSessionVersionsChecked++
 		if !w.verifiedDeleted[sid] {
 			w.verifiedDeleted[sid] = true
 			w.Stats.DeletionsCompleted++
 		}
+	}
+	return nil
+}
+
+func (w *World) checkDeletedStore(ctx context.Context, sid string) error {
+	if err := checkDeletedData(ctx, w.stores.Log, w.stores.Snapshots, sid); err != nil {
+		return err
+	}
+	if _, err := w.stores.Index.LookupSession(ctx, sid); !errors.Is(err, lifecycle.ErrNotFound) {
+		return fmt.Errorf("invariant: deleted session %s retains index entry: %w", sid, err)
+	}
+	if err := w.checkDeletedEffects(ctx, sid); err != nil {
+		return err
+	}
+	if artifacts, err := w.artifacts.List(ctx, sid); err != nil || len(artifacts) != 0 {
+		return fmt.Errorf("invariant: deleted session %s retains %d artifacts: %w", sid, len(artifacts), err)
+	}
+	return nil
+}
+
+func (w *World) checkDeletedEffects(ctx context.Context, sid string) error {
+	if has, err := w.stores.Effects.HasSession(ctx, sid); err != nil || has {
+		return fmt.Errorf("invariant: deleted session %s retains effects: %v, %w", sid, has, err)
+	}
+	if has, err := w.stores.ProposalReceipts.HasSession(ctx, sid); err != nil || has {
+		return fmt.Errorf("invariant: deleted session %s retains proposal receipts: %v, %w", sid, has, err)
 	}
 	return nil
 }

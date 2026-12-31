@@ -9,19 +9,18 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func inputStatusService(t *testing.T) (*service.Service, *clock.Fake, string) {
 	t.Helper()
-	s, clk, sid := scheduleService(t, "UTC")
+	s, clk, sid := scheduleService(t)
 	s.InputAcceptances = inputindex.NewMem()
 	return s, clk, sid
 }
@@ -29,7 +28,7 @@ func inputStatusService(t *testing.T) (*service.Service, *clock.Fake, string) {
 func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
 	s, _, sid := inputStatusService(t)
 	ctx := t.Context()
-	first, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("开始"))
+	first, err := s.SubmitWithID(ctx, sid, "old", testTextBlocks("开始"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +36,7 @@ func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := range 65 {
-		sub, err := s.SubmitWithID(ctx, sid, fmt.Sprint(i), model.TextBlocks("继续"))
+		sub, err := s.SubmitWithID(ctx, sid, fmt.Sprint(i), testTextBlocks("继续"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,20 +53,20 @@ func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
 		got.AcceptanceKind != "requested" || got.AcceptedSeq != 2 || got.EventID == "" || got.AsOfSeq != st.Seq {
 		t.Fatalf("old input status: %+v, %v", got, err)
 	}
-	retry, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("再次提交"))
+	retry, err := s.SubmitWithID(ctx, sid, "old", testTextBlocks("再次提交"))
 	if err != nil || retry == nil || !retry.Duplicate || retry.ExecID != first.ExecID {
 		t.Fatalf("old input retry: %+v, %v", retry, err)
 	}
 	// 模拟旧写入者以前在滑窗外再次接受过同键。新服务重放它，并保留公开多接受冲突。
-	e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
-		ExecId: "historically-repeated", InputId: "old", Input: model.TextBlocks("历史重复提交"),
+	e := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+		ExecId: "historically-repeated", InputId: "old", Input: testTextBlocks("历史重复提交"),
 	}}}
 	if err := s.Store.Commit(ctx, st, e); err != nil {
 		t.Fatal(err)
 	}
 	for _, retry := range []func() error{
 		func() error { _, err := s.InputStatus(ctx, sid, "old"); return err },
-		func() error { _, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("再次提交")); return err },
+		func() error { _, err := s.SubmitWithID(ctx, sid, "old", testTextBlocks("再次提交")); return err },
 		func() error { _, err := s.Redo(ctx, sid, "old", "anything"); return err },
 	} {
 		var reason *service.ReasonError
@@ -79,15 +78,15 @@ func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
 
 func TestDelegatedInputReceipt(t *testing.T) {
 	ctx := t.Context()
-	s, _, parent := scheduleService(t, "UTC")
+	s, _, parent := scheduleService(t)
 	const effectID = "delegate-call"
 	sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a",
-		Parent: &v2.ParentRef{SessionId: parent, ExecId: "parent-exec", EffectId: effectID},
+		Parent: &v1.ParentRef{SessionId: parent, ExecId: "parent-exec", EffectId: effectID},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	input := model.TextBlocks("继续")
+	input := testTextBlocks("继续")
 	first, err := s.Submit(ctx, sid, input)
 	if err != nil {
 		t.Fatal(err)
@@ -140,16 +139,16 @@ func TestInputStatusPlatformIDs(t *testing.T) {
 	}
 	checkMissing(sid, session.ScheduleInputID("tick", due))
 	child, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a",
-		Parent: &v2.ParentRef{SessionId: sid, ExecId: "parent-exec", EffectId: "delegation-call"}})
+		Parent: &v1.ParentRef{SessionId: sid, ExecId: "parent-exec", EffectId: "delegation-call"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	delegationID := session.DelegatedInputID("delegation-call")
-	if _, err := s.SubmitDelegated(ctx, child, delegationID, model.TextBlocks("委托"), nil); err != nil {
+	if _, err := s.SubmitDelegated(ctx, child, delegationID, testTextBlocks("委托"), nil); err != nil {
 		t.Fatal(err)
 	}
 	checkMissing(child, delegationID)
-	if _, err := s.SubmitWithID(ctx, sid, delegationID, model.TextBlocks("普通插话")); err != nil {
+	if _, err := s.SubmitWithID(ctx, sid, delegationID, testTextBlocks("普通插话")); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := s.InputStatus(ctx, sid, delegationID); err != nil || !got.Found || got.AcceptanceKind != "steered" {
@@ -162,7 +161,7 @@ type inputStatusReadHook struct {
 	afterRead func(after uint64, limit int)
 }
 
-func (l inputStatusReadHook) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l inputStatusReadHook) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	events, err := l.Log.Read(ctx, sid, after, limit)
 	l.afterRead(after, limit)
 	return events, err
@@ -193,7 +192,7 @@ func (s inputIndexDeleteError) DeleteSession(ctx context.Context, sid string) er
 func TestInputStatusWithdrawsBackfillOnRecheckFailure(t *testing.T) {
 	ctx := t.Context()
 	s, _, sid := inputStatusService(t)
-	if _, err := s.SubmitWithID(ctx, sid, "input", model.TextBlocks("开始")); err != nil {
+	if _, err := s.SubmitWithID(ctx, sid, "input", testTextBlocks("开始")); err != nil {
 		t.Fatal(err)
 	}
 	recheckErr, cleanupErr := errors.New("tombstone unavailable"), errors.New("cleanup response lost")
@@ -242,8 +241,8 @@ func TestInputStatusReadRaces(t *testing.T) {
 					}
 					return
 				}
-				e := &v2.Event{Id: "late", Time: timestamppb.New(clk.Now()), Payload: &v2.Event_InputAccepted{
-					InputAccepted: &v2.InputAccepted{ExecId: "late-exec", InputId: "late", Input: model.TextBlocks("新输入")}}}
+				e := &v1.Event{Id: "late", Time: timestamppb.New(clk.Now()), Payload: &v1.Event_InputAccepted{
+					InputAccepted: &v1.InputAccepted{ExecId: "late-exec", InputId: "late", Input: testTextBlocks("新输入")}}}
 				if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), st.Seq, nil, e); err != nil {
 					t.Fatal(err)
 				}
@@ -272,7 +271,7 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 		t.Run(finish, func(t *testing.T) {
 			s, _, sid := inputStatusService(t)
 			ctx := t.Context()
-			sub, err := s.SubmitWithID(ctx, sid, "start", model.TextBlocks("开始"))
+			sub, err := s.SubmitWithID(ctx, sid, "start", testTextBlocks("开始"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -281,30 +280,30 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			commit := func(events ...*v2.Event) {
+			commit := func(events ...*v1.Event) {
 				t.Helper()
 				if err := s.Store.Commit(ctx, st, events...); err != nil {
 					t.Fatal(err)
 				}
 			}
-			started := func(epoch uint64) *v2.Event {
-				return &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+			started := func(epoch uint64) *v1.Event {
+				return &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 					ExecId: execID, ExecEpoch: epoch, BizVersion: "v1",
 				}}}
 			}
-			dispatched := func(id string) *v2.Event {
-				return &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+			dispatched := func(id string) *v1.Event {
+				return &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 					EffectId: id, AdapterId: "adapter", CapabilityVersion: "1",
 				}}}
 			}
-			evidence := func(id string, ok bool) *v2.Event {
-				outcome := v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
+			evidence := func(id string, ok bool) *v1.Event {
+				outcome := v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
 				if !ok {
-					outcome = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+					outcome = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
 				}
-				return &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+				return &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId: id, FactId: "fact-" + id, OutcomeKnowledge: outcome,
-					CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
+					CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 				}}}
 			}
 			check := func(id string, want service.InputCallEvidence, status session.ExecutionStatus, epoch uint64) {
@@ -326,9 +325,9 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 				started(1),
 				dispatched("bad"), evidence("bad", false),
 				dispatched("pending"),
-				&v2.Event{Payload: &v2.Event_ExecutionSuspended{ExecutionSuspended: &v2.ExecutionSuspended{ExecId: execID, ExecEpoch: 1, Reason: "waiting"}}},
+				&v1.Event{Payload: &v1.Event_ExecutionSuspended{ExecutionSuspended: &v1.ExecutionSuspended{ExecId: execID, ExecEpoch: 1, Reason: "waiting"}}},
 			)
-			steer, err := s.SubmitWithID(ctx, sid, "steer", model.TextBlocks("插话"))
+			steer, err := s.SubmitWithID(ctx, sid, "steer", testTextBlocks("插话"))
 			if err != nil || !steer.Steered {
 				t.Fatalf("steer: %+v, %v", steer, err)
 			}
@@ -345,17 +344,17 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 			if finish == "finish" {
 				commit(
 					evidence("pending", true),
-					&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+					&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 						ExecId: execID, ProposalId: "done", ExecEpoch: 2, StateRev: 1, ConsumedSeq: st.Seq + 1,
-						ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 					}}},
 				)
 				calls.WritesWithoutResult = 0
 				check("steer", calls, session.ExecutionDone, 2)
 			} else {
-				commit(&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+				commit(&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: execID, ProposalId: "fail", ExecEpoch: 2, StateRev: 1, ConsumedSeq: st.Seq,
-					ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "err",
+					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "err",
 				}}})
 				check("start", calls, session.ExecutionFailed, 2)
 			}
@@ -363,7 +362,7 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 	}
 }
 
-func referenceInputStatus(t *testing.T, events []*v2.Event, inputID string) service.InputStatus {
+func referenceInputStatus(t *testing.T, events []*v1.Event, inputID string) service.InputStatus {
 	t.Helper()
 	st, err := session.Reduce(events)
 	if err != nil {
@@ -393,13 +392,13 @@ func referenceInputStatus(t *testing.T, events []*v2.Event, inputID string) serv
 	return out
 }
 
-func referenceInputEvidence(events []*v2.Event) service.InputAcceptanceEvidence {
+func referenceInputEvidence(events []*v1.Event) service.InputAcceptanceEvidence {
 	var out service.InputAcceptanceEvidence
 	pending := map[string]struct{}{}
 	var epoch uint64
 	for _, e := range events {
 		switch p := e.GetPayload().(type) {
-		case *v2.Event_ExecutionStarted:
+		case *v1.Event_ExecutionStarted:
 			ep := p.ExecutionStarted.GetExecEpoch()
 			if epoch > 0 && ep > epoch {
 				out.AttemptsWithoutPriorSuspend++
@@ -408,16 +407,16 @@ func referenceInputEvidence(events []*v2.Event) service.InputAcceptanceEvidence 
 				}
 			}
 			epoch = ep
-		case *v2.Event_EffectDispatched:
+		case *v1.Event_EffectDispatched:
 			pending[p.EffectDispatched.GetEffectId()] = struct{}{}
 			out.Calls.WritesWithoutResult = len(pending)
-		case *v2.Event_EffectEvidenceRecorded:
+		case *v1.Event_EffectEvidenceRecorded:
 			m := p.EffectEvidenceRecorded
 			if _, ok := pending[m.GetEffectId()]; ok {
 				switch m.GetOutcomeKnowledge() {
-				case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+				case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
 					delete(pending, m.GetEffectId())
-				case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+				case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 					delete(pending, m.GetEffectId())
 					out.Calls.WritesWithError++
 				}
@@ -431,14 +430,14 @@ func referenceInputEvidence(events []*v2.Event) service.InputAcceptanceEvidence 
 func TestInputStatusLongHistory(t *testing.T) {
 	s, _, sid := inputStatusService(t)
 	ctx := t.Context()
-	first, err := s.SubmitWithID(ctx, sid, "first", model.TextBlocks("开始"))
+	first, err := s.SubmitWithID(ctx, sid, "first", testTextBlocks("开始"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
 		t.Fatal(err)
 	}
-	next, err := s.SubmitWithID(ctx, sid, "next", model.TextBlocks("继续"))
+	next, err := s.SubmitWithID(ctx, sid, "next", testTextBlocks("继续"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,9 +445,9 @@ func TestInputStatusLongHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := make([]*v2.Event, 5001)
+	events := make([]*v1.Event, 5001)
 	for i := range events {
-		events[i] = &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: next.ExecID, Steered: true}}}
+		events[i] = &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: next.ExecID, Steered: true}}}
 	}
 	if err := s.Store.Commit(ctx, st, events...); err != nil {
 		t.Fatal(err)

@@ -45,9 +45,6 @@ func (x *ExecutionIndex) put(exec *Execution, effects EffectIndex, seq uint64) {
 			}
 		}
 	}
-	if exec.FirstResultSeq == 0 && (exec.Status == ExecutionFailed || (exec.Status == ExecutionDone && !work.pending && !work.failed)) {
-		exec.FirstResultSeq = seq
-	}
 	old, _ := x.set(exec.ExecID, exec)
 	x.indexRecord(exec, old)
 	if old != nil && old.Status == ExecutionDone {

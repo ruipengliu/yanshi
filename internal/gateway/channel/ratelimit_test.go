@@ -3,11 +3,11 @@ package channel_test
 import (
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestHandlerAllowRequestHook(t *testing.T) {
-	h, _, sid := setup(t)
+	h, sid := setup(t)
 	allowed := false
 	h.AllowRequest = func(bl, eu string) bool {
 		if bl != "bl" || eu != "u" {
@@ -19,14 +19,14 @@ func TestHandlerAllowRequestHook(t *testing.T) {
 	conn := h.Open(t.Context(), me, out.send)
 	defer conn.Close()
 
-	req := &v2.NodeMessage{Msg: &v2.NodeMessage_Request{Request: &v2.ClientRequest{
+	req := &v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{
 		RequestId: "req-1",
-		Op:        &v2.ClientRequest_Interrupt{Interrupt: &v2.InterruptExecution{SessionId: sid, ExecId: "exec-1"}},
+		Op:        &v1.ClientRequest_Interrupt{Interrupt: &v1.InterruptExecution{SessionId: sid, ExecId: "exec-1"}},
 	}}}
 	if !conn.Handle(req) {
 		t.Fatal("Handle returned false for NodeMessage_Request")
 	}
-	if !out.find(func(m *v2.GatewayMessage) bool {
+	if !out.find(func(m *v1.GatewayMessage) bool {
 		resp := m.GetResponse()
 		return resp.GetRequestId() == "req-1" && resp.GetError().GetCode() == "rate_limited"
 	}) {

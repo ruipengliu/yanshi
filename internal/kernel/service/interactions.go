@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -54,7 +54,7 @@ func (s *Service) backfillInteractions(ctx context.Context, index interaction.St
 	return nil
 }
 
-func readInteractionEvent(ctx context.Context, log eventlog.Log, sid string, seq uint64) (*v2.Event, error) {
+func readInteractionEvent(ctx context.Context, log eventlog.Log, sid string, seq uint64) (*v1.Event, error) {
 	events, err := log.Read(ctx, sid, seq-1, 1)
 	if err != nil {
 		return nil, err

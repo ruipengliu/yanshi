@@ -1,4 +1,4 @@
-"""Zero-dependency HTTP control-plane client for Yanshi v2."""
+"""Zero-dependency HTTP control-plane client for Yanshi v1."""
 
 from __future__ import annotations
 
@@ -47,11 +47,11 @@ def _with_query(path: str, params: dict[str, Any]) -> str:
 def _session_path(session_id: str) -> str:
     if not session_id or not session_id.strip():
         raise ValueError("session_id is required")
-    return f"/v2/sessions/{urllib.parse.quote(session_id, safe='')}"
+    return f"/v1/sessions/{urllib.parse.quote(session_id, safe='')}"
 
 
 class KernelClient:
-    """HTTP client targeting the Yanshi v2 control-plane gateway.
+    """HTTP client targeting the Yanshi v1 control-plane gateway.
 
     All requests reject HTTP redirects so bearer tokens never leave the configured origin.
     Response bodies are bounded by ``max_body_bytes`` (default 8 MiB).
@@ -140,7 +140,7 @@ class KernelClient:
     # --- Targets ---
 
     def list_targets(self, business_line: str = "") -> list[dict[str, Any]]:
-        doc = self._request_json("GET", _with_query("/v2/targets", {"business_line": business_line}))
+        doc = self._request_json("GET", _with_query("/v1/targets", {"business_line": business_line}))
         targets = doc.get("targets") if isinstance(doc, dict) else None
         if not isinstance(targets, list):
             raise KernelTransportError("invalid targets response")
@@ -159,7 +159,6 @@ class KernelClient:
         business_line: str = "",
         end_user: str = "",
         idempotency_key: str = "",
-        time_zone: str = "",
         hidden_from_list: bool = False,
     ) -> str:
         payload: dict[str, Any] = {"target_id": target_id}
@@ -171,11 +170,9 @@ class KernelClient:
             payload["end_user"] = end_user
         if idempotency_key:
             payload["idempotency_key"] = idempotency_key
-        if time_zone:
-            payload["time_zone"] = time_zone
         if hidden_from_list:
             payload["hidden_from_list"] = True
-        doc = self._request_json("POST", "/v2/sessions", body=payload, statuses=(200, 201))
+        doc = self._request_json("POST", "/v1/sessions", body=payload, statuses=(200, 201))
         sid = doc.get("session_id") if isinstance(doc, dict) else None
         if not isinstance(sid, str) or not sid.strip():
             raise KernelTransportError("invalid create_session response")
@@ -203,7 +200,7 @@ class KernelClient:
         order: str = "",
     ) -> dict[str, Any]:
         path = _with_query(
-            "/v2/sessions",
+            "/v1/sessions",
             {
                 "business_line": business_line,
                 "end_user": end_user,
@@ -318,7 +315,7 @@ class KernelClient:
         last_event_id: str = "",
         event_view: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
-        """Stream SSE frames from ``GET /v2/sessions/{id}/stream``."""
+        """Stream SSE frames from ``GET /v1/sessions/{id}/stream``."""
         path = _with_query(
             f"{_session_path(session_id)}/stream",
             {
@@ -456,30 +453,19 @@ class KernelClient:
     async def acancel_effect(self, session_id: str, effect_id: str) -> None:
         await asyncio.to_thread(self.cancel_effect, session_id, effect_id)
 
-    # --- Schedules ---
+    # --- Schedules (one-shot UTC WakeAt) ---
 
     def create_schedule(
         self,
         session_id: str,
         *,
         input_text: str,
+        due_at: str,
         schedule_id: str = "",
-        at: str = "",
-        rrule: str = "",
-        time_zone: str = "",
-        until: str = "",
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"input": input_text}
+        payload: dict[str, Any] = {"input": input_text, "due_at": due_at}
         if schedule_id:
             payload["schedule_id"] = schedule_id
-        if at:
-            payload["at"] = at
-        if rrule:
-            payload["rrule"] = rrule
-        if time_zone:
-            payload["time_zone"] = time_zone
-        if until:
-            payload["until"] = until
         doc = self._request_json("POST", f"{_session_path(session_id)}/schedules", body=payload, statuses=(201,))
         if not isinstance(doc, dict) or not doc.get("schedule_id"):
             raise KernelTransportError("invalid create_schedule response")
@@ -507,168 +493,10 @@ class KernelClient:
     async def acancel_schedule(self, session_id: str, schedule_id: str) -> None:
         await asyncio.to_thread(self.cancel_schedule, session_id, schedule_id)
 
-    # --- Grants, Consents, Tiers, Quota, Usage, Revocations, Erasure ---
-
-    def create_grant(
-        self,
-        *,
-        business_line: str,
-        end_user: str,
-        to_line: str,
-        scopes: list[str],
-        expires_at: str | None = None,
-    ) -> dict[str, Any]:
-        doc = self._request_json(
-            "POST",
-            "/v2/grants",
-            body={
-                "business_line": business_line,
-                "end_user": end_user,
-                "to_line": to_line,
-                "scopes": list(scopes),
-                "expires_at": expires_at,
-            },
-            statuses=(201,),
-        )
-        if not isinstance(doc, dict) or not doc.get("id"):
-            raise KernelTransportError("invalid create_grant response")
-        return doc
-
-    async def acreate_grant(self, **kwargs: Any) -> dict[str, Any]:
-        return await asyncio.to_thread(self.create_grant, **kwargs)
-
-    def list_grants(self, business_line: str = "", end_user: str = "") -> list[dict[str, Any]]:
-        path = _with_query("/v2/grants", {"business_line": business_line, "end_user": end_user})
-        doc = self._request_json("GET", path)
-        grants = doc.get("grants") if isinstance(doc, dict) else None
-        if not isinstance(grants, list):
-            raise KernelTransportError("invalid list_grants response")
-        return grants
-
-    async def alist_grants(self, business_line: str = "", end_user: str = "") -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self.list_grants, business_line, end_user)
-
-    def revoke_grant(self, grant_id: str, *, business_line: str = "", end_user: str = "") -> None:
-        path = _with_query(
-            f"/v2/grants/{urllib.parse.quote(grant_id, safe='')}",
-            {"business_line": business_line, "end_user": end_user},
-        )
-        self._request_json("DELETE", path, statuses=(204,), expect_json=False)
-
-    async def arevoke_grant(self, grant_id: str, *, business_line: str = "", end_user: str = "") -> None:
-        await asyncio.to_thread(self.revoke_grant, grant_id, business_line=business_line, end_user=end_user)
-
-    def put_consent(self, business_line: str, end_user: str, kind: str) -> dict[str, Any]:
-        path = _with_query(
-            f"/v2/end_users/{urllib.parse.quote(end_user, safe='')}/consents/{urllib.parse.quote(kind, safe='')}",
-            {"business_line": business_line},
-        )
-        doc = self._request_json("PUT", path)
-        if not isinstance(doc, dict) or doc.get("kind") != kind or not doc.get("granted_at"):
-            raise KernelTransportError("invalid put_consent response")
-        return doc
-
-    async def aput_consent(self, business_line: str, end_user: str, kind: str) -> dict[str, Any]:
-        return await asyncio.to_thread(self.put_consent, business_line, end_user, kind)
-
-    def delete_consent(self, business_line: str, end_user: str, kind: str) -> dict[str, Any]:
-        path = _with_query(
-            f"/v2/end_users/{urllib.parse.quote(end_user, safe='')}/consents/{urllib.parse.quote(kind, safe='')}",
-            {"business_line": business_line},
-        )
-        doc = self._request_json("DELETE", path)
-        if not isinstance(doc, dict) or doc.get("kind") != kind or doc.get("granted_at") is not None:
-            raise KernelTransportError("invalid delete_consent response")
-        return doc
-
-    async def adelete_consent(self, business_line: str, end_user: str, kind: str) -> dict[str, Any]:
-        return await asyncio.to_thread(self.delete_consent, business_line, end_user, kind)
-
-    def put_tier(self, business_line: str, end_user: str, tier: str) -> dict[str, Any]:
-        path = f"/v2/end_users/{urllib.parse.quote(end_user, safe='')}/tier"
-        return dict(self._request_json("PUT", path, body={"business_line": business_line, "tier": tier}))
-
-    async def aput_tier(self, business_line: str, end_user: str, tier: str) -> dict[str, Any]:
-        return await asyncio.to_thread(self.put_tier, business_line, end_user, tier)
-
-    def delete_tier(self, business_line: str, end_user: str) -> dict[str, Any]:
-        path = _with_query(f"/v2/end_users/{urllib.parse.quote(end_user, safe='')}/tier", {"business_line": business_line})
-        return dict(self._request_json("DELETE", path))
-
-    async def adelete_tier(self, business_line: str, end_user: str) -> dict[str, Any]:
-        return await asyncio.to_thread(self.delete_tier, business_line, end_user)
-
-    def get_quota(self, business_line: str = "", end_user: str = "") -> list[dict[str, Any]]:
-        path = _with_query("/v2/quota", {"business_line": business_line, "end_user": end_user})
-        doc = self._request_json("GET", path)
-        periods = doc.get("periods") if isinstance(doc, dict) else None
-        if not isinstance(periods, list):
-            raise KernelTransportError("invalid get_quota response")
-        return periods
-
-    async def aget_quota(self, business_line: str = "", end_user: str = "") -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self.get_quota, business_line, end_user)
-
-    def get_usage(
-        self,
-        *,
-        business_line: str = "",
-        end_user: str = "",
-        from_date: str = "",
-        to_date: str = "",
-        group_by: str = "",
-    ) -> dict[str, Any]:
-        path = _with_query(
-            "/v2/usage",
-            {
-                "business_line": business_line,
-                "end_user": end_user,
-                "from": from_date,
-                "to": to_date,
-                "group_by": group_by,
-            },
-        )
-        doc = self._request_json("GET", path)
-        if not isinstance(doc, dict) or not isinstance(doc.get("rows"), list):
-            raise KernelTransportError("invalid get_usage response")
-        return doc
-
-    async def aget_usage(self, **kwargs: Any) -> dict[str, Any]:
-        return await asyncio.to_thread(self.get_usage, **kwargs)
-
-    def revoke_source(
-        self,
-        *,
-        end_user: str,
-        kind: str,
-        source_id: str,
-        min_valid_epoch: int,
-        business_line: str = "",
-        session_id: str = "",
-        reason: str = "",
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "end_user": end_user,
-            "kind": kind,
-            "id": source_id,
-            "min_valid_epoch": int(min_valid_epoch),
-        }
-        if business_line:
-            payload["business_line"] = business_line
-        if session_id:
-            payload["session_id"] = session_id
-        if reason:
-            payload["reason"] = reason
-        doc = self._request_json("POST", "/v2/revocations", body=payload)
-        if not isinstance(doc, dict) or not doc.get("kind") or not doc.get("id"):
-            raise KernelTransportError("invalid revoke_source response")
-        return doc
-
-    async def arevoke_source(self, **kwargs: Any) -> dict[str, Any]:
-        return await asyncio.to_thread(self.revoke_source, **kwargs)
+    # --- Erasure ---
 
     def delete_end_user(self, business_line: str, end_user: str) -> str:
-        path = _with_query(f"/v2/end_users/{urllib.parse.quote(end_user, safe='')}", {"business_line": business_line})
+        path = _with_query(f"/v1/end_users/{urllib.parse.quote(end_user, safe='')}", {"business_line": business_line})
         doc = self._request_json("DELETE", path, statuses=(202,))
         req_id = doc.get("request_id") if isinstance(doc, dict) else None
         if not isinstance(req_id, str) or not req_id.strip():
@@ -679,7 +507,7 @@ class KernelClient:
         return await asyncio.to_thread(self.delete_end_user, business_line, end_user)
 
     def get_deletion(self, business_line: str, request_id: str) -> dict[str, Any]:
-        path = _with_query(f"/v2/deletions/{urllib.parse.quote(request_id, safe='')}", {"business_line": business_line})
+        path = _with_query(f"/v1/deletions/{urllib.parse.quote(request_id, safe='')}", {"business_line": business_line})
         doc = self._request_json("GET", path)
         if (
             not isinstance(doc, dict)

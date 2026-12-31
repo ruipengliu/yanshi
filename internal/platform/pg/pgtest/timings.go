@@ -105,8 +105,6 @@ func operation(sql string) string {
 		return "projection"
 	case strings.Contains(sql, "pg_is_in_recovery()"):
 		return "writer_check"
-	case strings.Contains(sql, "FROM slot_fences"):
-		return "fence_check"
 	}
 	return "other"
 }

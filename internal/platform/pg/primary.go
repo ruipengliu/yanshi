@@ -10,9 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// CheckNotificationPools 在迁移前核对 LISTEN 直连和业务连接。地址可能经过
-// 事务池，同名的克隆库也可能有相同的数据。用一次性的库内事务锁确认两条
-// 路径在检查时确实通往同一个可写主库，不需要任何业务表或管理员权限。
+// CheckNotificationPools 在迁移前核对 LISTEN 直连和业务连接。
 func CheckNotificationPools(ctx context.Context, sql, direct *pgxpool.Pool) error {
 	if direct.Stat().MaxConns() < 2 {
 		return errors.New("pg: LISTEN and notification delivery require at least two connections")
@@ -58,25 +56,20 @@ func checkNotificationConnection(ctx context.Context, sql *pgxpool.Pool, conn *p
 	return schema, nil
 }
 
-// WithAuthority 要求 LISTEN 与投递使用的物理连接在工作前证明与业务连接同库。
-// 分片部署另传入已绑定的身份检查器。须在 Run 前设置。
-func (n *Notifier) WithAuthority(sql *pgxpool.Pool, accept func(DatabaseID) bool) *Notifier {
-	n.authority, n.accept = sql, accept
+// WithAuthority 要求 LISTEN 与投递使用的物理连接在工作前证明与业务连接同库。须在 Run 前设置。
+func (n *Notifier) WithAuthority(sql *pgxpool.Pool) *Notifier {
+	n.authority = sql
 	return n
 }
 
 type notificationTarget struct {
 	schema string
-	shard  DatabaseID
 }
 
 func (n *Notifier) verifyConnection(ctx context.Context, conn *pgx.Conn) (notificationTarget, error) {
 	var target notificationTarget
-	if n.authority == nil && n.accept == nil {
-		return target, nil
-	}
 	if n.authority == nil {
-		return target, errors.New("pg: missing SQL authority")
+		return target, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -89,12 +82,5 @@ func (n *Notifier) verifyConnection(ctx context.Context, conn *pgx.Conn) (notifi
 		return target, errors.New("pg: unverified notification schema")
 	}
 	target.schema = schema
-	if n.accept != nil {
-		id, current, err := DatabaseIdentity(ctx, conn)
-		if err != nil || current != schema || id.Instance == "" || !n.accept(id) {
-			return target, errors.New("pg: unverified notification shard")
-		}
-		target.shard = id
-	}
 	return target, nil
 }

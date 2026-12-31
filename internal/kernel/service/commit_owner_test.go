@@ -10,15 +10,15 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
-// 外部审核和定时披露在会话写锁之外执行。注销无需等待各会话的异步清理。
+// 外部策略与定时披露在会话写锁之外执行。注销无需等待各会话的异步清理。
 func TestCommitRechecksOwnerAfterDecision(t *testing.T) {
 	for _, kind := range []string{"input", "fire", "skip"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			s, clk, sid := scheduleService(t, "UTC")
+			s, clk, sid := scheduleService(t)
 			s.Deletions = lifecycle.NewMemDeletions()
 			s.Store.Deletions = s.Deletions
 			deleted := false
@@ -42,19 +42,22 @@ func TestCommitRechecksOwnerAfterDecision(t *testing.T) {
 			}
 			before := st.Seq
 			if kind == "input" {
-				s.Moderator = outputReview(erase)
-				result, err := s.SubmitWithID(ctx, sid, "private", model.TextBlocks("private"))
+				s.Policy = &policy.Evaluator{External: outputReview(func() bool {
+					erase()
+					return true
+				})}
+				result, err := s.SubmitWithID(ctx, sid, "private", testTextBlocks("private"))
 				if result != nil || !errors.Is(err, service.ErrNotFound) {
 					t.Errorf("input exposed receipt=%t err=%v", result != nil, err)
 				}
 			} else {
-				s.Policy = &policy.Evaluator{Clock: clk, Hooks: []policy.RiskHook{prepareRisk(func(policy.DisclosureRequest) policy.DisclosureDecision {
+				s.Policy = &policy.Evaluator{Clock: clk, External: preparePolicy(func(spipolicy.Request) spipolicy.Decision {
 					erase()
 					if kind == "skip" {
-						return policy.DisclosureDecision{Decision: policy.Deny}
+						return spipolicy.Decision{Allow: false}
 					}
-					return policy.DisclosureDecision{Decision: policy.Allow}
-				})}}
+					return spipolicy.Decision{Allow: true}
+				})}
 				if err := s.FireSchedule(ctx, st, "one"); !errors.Is(err, session.ErrGone) {
 					t.Errorf("schedule err=%v", err)
 				}

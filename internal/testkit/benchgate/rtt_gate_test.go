@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
@@ -25,7 +25,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -104,19 +103,19 @@ func checkWorkerTurnRTTBudget(t *testing.T) {
 		mux := http.NewServeMux()
 		mux.Handle("POST /negotiate", prof.HTTPHandler())
 		mux.HandleFunc("POST /decide", func(w http.ResponseWriter, r *http.Request) {
-			var req v2.DecideRequest
+			var req v1.DecideRequest
 			if err := protojson.Unmarshal(mustReadAll(t, r), &req); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			prop := &v2.Proposal{
+			prop := &v1.Proposal{
 				ProposalId:       "gate-prop-" + req.GetExecId(),
 				ExecId:           req.GetExecId(),
 				ExecEpoch:        req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq:      req.GetFactsThrough(),
-				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+				Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}
 			if withOutput {
 				params := []byte(`{"text":"hello gate"}`)
@@ -125,15 +124,15 @@ func checkWorkerTurnRTTBudget(t *testing.T) {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
 				}
-				prop.Intents = []*v2.EffectIntent{{
+				prop.Intents = []*v1.EffectIntent{{
 					IntentId:          "reply-1",
-					Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+					Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
 					CapabilityId:      "output",
 					CapabilityVersion: "v1",
 					Recipient:         "user",
 					Resource:          "output://user/reply-1",
 					ParamsJson:        params,
-					SafetyProjection: &v2.SafetyProjection{
+					SafetyProjection: &v1.SafetyProjection{
 						Recipient:     "user",
 						PayloadSha256: hash,
 						Texts:         []string{"hello gate"},
@@ -157,7 +156,7 @@ func checkWorkerTurnRTTBudget(t *testing.T) {
 			BusinessLine: "biz",
 			ID:           "companion",
 			Version:      "1",
-			Decider:      target.DeciderEndpoint{URL: "http://v2.decider.test", GuaranteeTier: decider.TierL0Mediated},
+			Decider:      target.DeciderEndpoint{URL: "http://v1.decider.test", GuaranteeTier: decider.TierL0Mediated},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -173,7 +172,7 @@ func checkWorkerTurnRTTBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := core.Service.Submit(ctx, sid, model.TextBlocks("hello")); err != nil {
+		if _, err := core.Service.Submit(ctx, sid, textBlocks("hello")); err != nil {
 			t.Fatal(err)
 		}
 		evCh := notifier.Channel(pg.TopicEvents, sid)

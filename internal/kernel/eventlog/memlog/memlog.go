@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
@@ -29,7 +29,7 @@ type Log struct {
 }
 
 type stream struct {
-	events []*v2.Event
+	events []*v1.Event
 	// changed 在每次追加后关闭并替换，用于唤醒 Wait。
 	changed chan struct{}
 }
@@ -72,7 +72,7 @@ func (l *Log) CoversDeletions(d lifecycle.Deletions) bool {
 	return d == l.deletions
 }
 
-func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	sessionID := scope.SessionID
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -108,7 +108,7 @@ func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uin
 		for i, e := range events {
 			e.SessionId = sessionID
 			e.Seq = expectedSeq + uint64(i) + 1
-			s.events = append(s.events, proto.Clone(e).(*v2.Event))
+			s.events = append(s.events, proto.Clone(e).(*v1.Event))
 		}
 		if len(events) > 0 {
 			close(s.changed)
@@ -132,7 +132,7 @@ type waking struct {
 
 func (w waking) CoversDeletions(d lifecycle.Deletions) bool { return w.l.CoversDeletions(d) }
 
-func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	sessionID := scope.SessionID
 	if err := wake.Validate(); err != nil {
 		return 0, err
@@ -152,7 +152,7 @@ func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, exp
 	return head, err
 }
 
-func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
-	return append([]*v2.Event(nil), out...), nil
+	return append([]*v1.Event(nil), out...), nil
 }
 
 func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64, error) {

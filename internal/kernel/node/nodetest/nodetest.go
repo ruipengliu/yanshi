@@ -14,7 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
@@ -22,7 +22,7 @@ import (
 func info(id, user, label string) node.Info {
 	return node.Info{
 		NodeID: id, Scope: node.Scope{BusinessLine: "bl", EndUser: user}, Label: label, Kind: "desktop",
-		Capabilities: []*v2.CapabilitySpec{{Name: "read_file", Idempotent: true, Risk: v2.Risk_RISK_LOW}},
+		Capabilities: []*v1.CapabilitySpec{{Name: "read_file", Idempotent: true, Risk: v1.Risk_RISK_LOW}},
 	}
 }
 
@@ -35,7 +35,7 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 	t.Run("RegisterAndGet", func(t *testing.T) {
 		d := setup(t)
 		entry := info("n1", "u", "My MacBook")
-		entry.DispatchSelection = &v2.DispatchSelection{Version: 1, KeysetSha256: "fp", KeysetGeneration: 2}
+		entry.DispatchSelection = &v1.DispatchSelection{Version: 1, KeysetSha256: "fp", KeysetGeneration: 2}
 		label, _, err := d.Register(ctx, entry)
 		if err != nil || label != "my-macbook" {
 			t.Fatalf("register = %q, %v", label, err)
@@ -207,22 +207,22 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 }
 
 // ControlledCall 构造仅供投递和存储测试的受控调用。
-func ControlledCall(no uint64) *v2.ControlledInvoke {
-	return &v2.ControlledInvoke{CallId: "call", Dispatch: &v2.ControlledDispatch{
+func ControlledCall(no uint64) *v1.DispatchInvoke {
+	return &v1.DispatchInvoke{CallId: "call", Dispatch: &v1.ControlledDispatch{
 		ProtocolVersion: 1,
-		Request:         &v2.DispatchRequest{EffectId: "e", DeliveryNo: no, DispatchEpoch: 1, CapabilityId: "send", CapabilityVersion: "1", ParamsSha256: strings.Repeat("a", 64), Deadline: timestamppb.New(time.Unix(2000000000, 0))},
-		Command: &v2.BoundCommand{SessionId: "s", ExecId: "r", BusinessLine: "bl", EndUser: "u", AdapterId: "node", ReceiverId: "pc", Recipient: "pc", Resource: "target", Operation: "send", CanonicalizerVersion: "1", PolicyVersion: "p", ProjectionSha256: strings.Repeat("b", 64),
-			Payload: &v2.BoundCommand_Json{Json: &v2.JsonCommand{ParamsJson: []byte("{}"), SafetyProjection: &v2.SafetyProjection{}}}},
-		Authorization: &v2.Authorization{ExecutionProof: "proof", Approval: &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}},
+		Request:         &v1.DispatchRequest{EffectId: "e", DeliveryNo: no, DispatchEpoch: 1, CapabilityId: "send", CapabilityVersion: "1", ParamsSha256: strings.Repeat("a", 64), Deadline: timestamppb.New(time.Unix(2000000000, 0))},
+		Command: &v1.BoundCommand{SessionId: "s", ExecId: "r", BusinessLine: "bl", EndUser: "u", AdapterId: "node", ReceiverId: "pc", Recipient: "pc", Resource: "target", Operation: "send", CanonicalizerVersion: "1", PolicyVersion: "p", ProjectionSha256: strings.Repeat("b", 64),
+			Payload: &v1.BoundCommand_Json{Json: &v1.JsonCommand{ParamsJson: []byte("{}"), SafetyProjection: &v1.SafetyProjection{}}}},
+		Authorization: &v1.Authorization{ExecutionProof: "proof", Approval: &v1.Authorization_Exempt{Exempt: &v1.ExemptExecution{}}},
 	}}
 }
 
 func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 	ctx := context.Background()
-	inv := func(id string) *v2.Invoke {
-		return &v2.Invoke{SessionId: "ses_v1_000_000_s", ExecId: "r", CallId: id, Capability: "read_file"}
+	inv := func(id string) *v1.DispatchInvoke {
+		return &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s", ExecId: "r", CallId: id, Capability: "read_file"}
 	}
-	ids := func(items []*v2.Invoke) []string {
+	ids := func(items []*v1.DispatchInvoke) []string {
 		var out []string
 		for _, i := range items {
 			out = append(out, i.GetCallId())
@@ -232,13 +232,13 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 
 	t.Run("Controlled", func(t *testing.T) {
 		in := newInbox(t)
-		put := func(ci *v2.ControlledInvoke) error {
-			return in.PutItem(ctx, "u", "pc", &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: ci}})
+		put := func(ci *v1.DispatchInvoke) error {
+			return in.PutItem(ctx, "u", "pc", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: ci}})
 		}
 		check := func(no, version uint64) {
 			t.Helper()
 			items, v, err := in.PendingItems(ctx, "u", "pc")
-			if err != nil || v != version || len(items) != 1 || !proto.Equal(items[0].GetControlledInvoke(), ControlledCall(no)) {
+			if err != nil || v != version || len(items) != 1 || !proto.Equal(items[0].GetInvoke(), ControlledCall(no)) {
 				t.Fatalf("pending=%v v=%d err=%v", items, v, err)
 			}
 		}
@@ -251,10 +251,10 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 			}
 		}
 		check(2, 2)
-		for _, change := range []func(*v2.ControlledDispatch){
-			func(d *v2.ControlledDispatch) { d.Request.ParamsSha256 = strings.Repeat("c", 64) },
-			func(d *v2.ControlledDispatch) { d.Command.ProjectionSha256 = strings.Repeat("d", 64) },
-			func(d *v2.ControlledDispatch) { d.Request.EffectId = "other"; d.Request.DispatchEpoch++ },
+		for _, change := range []func(*v1.ControlledDispatch){
+			func(d *v1.ControlledDispatch) { d.Request.ParamsSha256 = strings.Repeat("c", 64) },
+			func(d *v1.ControlledDispatch) { d.Command.ProjectionSha256 = strings.Repeat("d", 64) },
+			func(d *v1.ControlledDispatch) { d.Request.EffectId = "other"; d.Request.DispatchEpoch++ },
 		} {
 			ci := ControlledCall(2)
 			change(ci.Dispatch)
@@ -277,7 +277,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		if err := put(ControlledCall(3)); err != nil {
 			t.Fatal(err)
 		}
-		if items, v, err := in.PendingItems(ctx, "u", "pc"); err != nil || v != 3 || len(items) != 1 || !proto.Equal(items[0].GetControlledInvoke(), next) {
+		if items, v, err := in.PendingItems(ctx, "u", "pc"); err != nil || v != 3 || len(items) != 1 || !proto.Equal(items[0].GetInvoke(), next) {
 			t.Fatal(items, v, err)
 		}
 		if err := in.RemoveSession(ctx, "u", "s"); err != nil {
@@ -335,7 +335,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 			if err := in.Put(ctx, user, "n", inv("a")); err != nil {
 				t.Fatal(err)
 			}
-			if err := in.Put(ctx, user, "n", &v2.Invoke{SessionId: "ses_v1_000_000_keep", CallId: "b"}); err != nil {
+			if err := in.Put(ctx, user, "n", &v1.DispatchInvoke{SessionId: "ses_v1_000_000_keep", CallId: "b"}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -398,7 +398,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 
 	t.Run("PutExtendsDeadline", func(t *testing.T) {
 		in := newInbox(t)
-		at := func(sec int64) *v2.Invoke {
+		at := func(sec int64) *v1.DispatchInvoke {
 			i := inv("a")
 			i.Deadline = timestamppb.New(time.Unix(sec, 0))
 			return i
@@ -439,7 +439,9 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 
 	t.Run("RemoveSessionAcrossNodes", func(t *testing.T) {
 		b := newInbox(t)
-		put := func(nodeID, sid, call string) { _ = b.Put(ctx, "u", nodeID, &v2.Invoke{SessionId: sid, CallId: call}) }
+		put := func(nodeID, sid, call string) {
+			_ = b.Put(ctx, "u", nodeID, &v1.DispatchInvoke{SessionId: sid, CallId: call})
+		}
 		put("n1", "ses_v1_000_000_s1", "c1")
 		put("n1", "ses_v1_000_000_s2", "c2")
 		put("n2", "ses_v1_000_000_s1", "c3")
@@ -501,7 +503,7 @@ func RunDeletion(t *testing.T, setup func(t *testing.T, c clock.Clock) (node.Dir
 		if _, _, err := d.Register(ctx, other); err != nil {
 			t.Fatal(err)
 		}
-		inv := &v2.Invoke{SessionId: "ses_v1_000_000_s", CallId: "call"}
+		inv := &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s", CallId: "call"}
 		if err := in.Put(ctx, scope.EndUser, id, inv); err != nil {
 			t.Fatal(err)
 		}

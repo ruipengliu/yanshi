@@ -1,4 +1,4 @@
-// Internal subscription tracking and binary wire helpers for the Yanshi v2 client.
+// Internal subscription tracking and binary wire helpers for the Yanshi v1 client.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
@@ -7,7 +7,7 @@ import {
   type ClientResponse,
   type GatewayMessage,
   type NodeMessage,
-} from "./gen/yanshi/v2/node_pb.js";
+} from "./gen/yanshi/v1/node_pb.js";
 import type { SessionHandler } from "./types.js";
 
 export interface Subscriber {
@@ -16,16 +16,9 @@ export interface Subscriber {
   handler: SessionHandler;
 }
 
-/**
- * Subscription state for a single session on this connection. At most one primary
- * subscriber (from `subscribe`) and any number of observers (from `_observe`) coexist;
- * the gateway holds a single subscription starting at the earliest `afterSeq`.
- */
 export interface Subscription {
   primary?: Subscriber;
   observers: Set<Subscriber>;
-  /** Latest foreground focus flag reported by the primary subscriber (re-sent on reconnect; typing is transient). */
-  focused: boolean;
 }
 
 export function members(sub: Subscription): Subscriber[] {
@@ -45,10 +38,6 @@ export interface Pending {
 
 export function subscribeMsg(sessionId: string, afterSeq: bigint): NodeMessage {
   return create(NodeMessageSchema, { msg: { case: "subscribe", value: { sessionId, afterSeq } } });
-}
-
-export function activityMsg(sessionId: string, focused: boolean, typing: boolean): NodeMessage {
-  return create(NodeMessageSchema, { msg: { case: "activity", value: { sessionId, focused, typing } } });
 }
 
 export function encode(m: NodeMessage): Uint8Array {

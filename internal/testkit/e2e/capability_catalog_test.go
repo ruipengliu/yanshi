@@ -2,24 +2,20 @@ package e2e
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
-	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type staticAgents []capability.AgentInfo
@@ -46,7 +42,7 @@ func TestNodeListCached(t *testing.T) {
 	register := func(id, label string) {
 		t.Helper()
 		if _, _, err := dir.Register(ctx, node.Info{NodeID: id, Scope: scope, Label: label, Kind: "phone",
-			Capabilities: []*v2.CapabilitySpec{{Name: "read_file", Risk: v2.Risk_RISK_LOW, InputSchemaJson: `{"type":"object"}`}}}); err != nil {
+			Capabilities: []*v1.CapabilitySpec{{Name: "read_file", Risk: v1.Risk_RISK_LOW, ParamsSchemaJson: []byte(`{"type":"object"}`)}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -86,7 +82,7 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 		Decider: target.DeciderEndpoint{URL: "http://decider.test"}, Capabilities: []string{"device:*"}}
 	targets, err := target.NewRegistry(tgt)
 	executionMust(t, err)
-	for _, risk := range []v2.Risk{v2.Risk_RISK_UNSPECIFIED, v2.Risk(99)} {
+	for _, risk := range []v1.Risk{v1.Risk_RISK_UNSPECIFIED, v1.Risk(99)} {
 		t.Run(risk.String(), func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -94,12 +90,12 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 			// 历史登记不会经过新连接的 Hello 校验。
 			_, _, err := stores.Dir.Register(ctx, node.Info{NodeID: "n", Label: "pc",
 				Scope:        node.Scope{BusinessLine: "bl", EndUser: "u"},
-				Capabilities: []*v2.CapabilitySpec{{Name: "send", Risk: risk}}})
+				Capabilities: []*v1.CapabilitySpec{{Name: "send", Risk: risk}}})
 			executionMust(t, err)
 			core := wiring.New(stores, wiring.Options{Clock: clk, Targets: targets})
 			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: tgt.ID})
 			executionMust(t, err)
-			sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("send"))
+			sub, err := core.Service.Submit(ctx, sid, textBlocks("send"))
 			executionMust(t, err)
 			seedRunningExecution(t, core, sid, sub.ExecID)
 			st, err := core.Service.Load(ctx, sid)
@@ -109,18 +105,18 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 			if len(caps) != 1 || caps[0].GetCapabilityId() != "pc__send" {
 				t.Fatalf("unexpected capabilities: %v", caps)
 			}
-			intent := makeBoundIntent(t, "send", v2.EffectKind_EFFECT_KIND_CAPABILITY, "pc__send",
+			intent := makeBoundIntent(t, "send", v1.EffectKind_EFFECT_KIND_CAPABILITY, "pc__send",
 				caps[0].GetCapabilityVersion(), "n", "node://n/send", map[string]any{})
 			p, err := core.ResolveEffect(ctx, st, intent)
 			executionMust(t, err)
 			if p.AdapterID != effect.NodeAdapterID || p.AllowWithoutApproval {
 				t.Errorf("adapter = %q, AllowWithoutApproval = %v", p.AdapterID, p.AllowWithoutApproval)
 			}
-			prop, err := core.Service.SubmitProposal(ctx, sid, &v2.Proposal{
+			prop, err := core.Service.SubmitProposal(ctx, sid, &v1.Proposal{
 				ProposalId: "p", ExecId: sub.ExecID, ExecEpoch: 1, ConsumedSeq: st.Seq,
-				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
-				Intents: []*v2.EffectIntent{intent},
+				Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
+				Intents: []*v1.EffectIntent{intent},
 			}, nil)
 			executionMust(t, err)
 			row, err := stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: prop.GetEffectIdsByIntent()["send"]})
@@ -132,26 +128,25 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 	}
 }
 
-// 设备与沙箱即使低风险、幂等，也不能把声明转换为只读证据。
+// 设备即使低风险、幂等，也不能把声明转换为只读证据。
 func TestRoutedToolsHaveNoReadOnlyEvidence(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	dir := node.NewMemDirectory(clk)
 	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
-	spec := &v2.CapabilitySpec{Name: "read_file", Idempotent: true, Risk: v2.Risk_RISK_LOW, InputSchemaJson: `{"type":"object"}`}
-	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "phone", Kind: "phone", Capabilities: []*v2.CapabilitySpec{spec}}); err != nil {
+	spec := &v1.CapabilitySpec{Name: "read_file", Idempotent: true, Risk: v1.Risk_RISK_LOW, ParamsSchemaJson: []byte(`{"type":"object"}`)}
+	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "phone", Kind: "phone", Capabilities: []*v1.CapabilitySpec{spec}}); err != nil {
 		t.Fatal(err)
 	}
 	cat := &capability.Catalog{
-		Local:   capability.NewRegistry(capability.ClockNow(clk)),
-		Nodes:   dir,
-		Sandbox: &capability.SandboxTools{Specs: []*v2.CapabilitySpec{spec}, NodeID: func(string) string { return "sbx_s" }},
+		Local: capability.NewRegistry(capability.ClockNow(clk)),
+		Nodes: dir,
 	}
-	tools, err := cat.Tools(ctx, capability.Target{Scope: scope, SessionID: "ses_v1_000_000_s"}, []string{"clock_now", "device:*", "sandbox:*"})
+	tools, err := cat.Tools(ctx, capability.Target{Scope: scope, SessionID: "ses_v1_000_000_s"}, []string{"clock_now", "device:*"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools) != 3 {
+	if len(tools) != 2 {
 		t.Fatalf("tools = %v", tools)
 	}
 	for _, tool := range tools {
@@ -161,40 +156,35 @@ func TestRoutedToolsHaveNoReadOnlyEvidence(t *testing.T) {
 	}
 }
 
-// Catalog 与 MCP 的工具名会写进 Event，来源推导也必须能识别这些名称。
+// Catalog 工具名会写进 Event，来源推导也必须能识别这些名称。
 func TestToolNamesAndProvenance(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Unix(0, 0))
 	dir := node.NewMemDirectory(clk)
 	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
-	spec := &v2.CapabilitySpec{Name: "read_file", Risk: v2.Risk_RISK_LOW}
-	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "phone", Capabilities: []*v2.CapabilitySpec{spec}}); err != nil {
+	spec := &v1.CapabilitySpec{Name: "read_file", Risk: v1.Risk_RISK_LOW}
+	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "phone", Capabilities: []*v1.CapabilitySpec{spec}}); err != nil {
 		t.Fatal(err)
 	}
 	cat := capability.Catalog{
-		Local:   capability.NewRegistry(capability.ClockNow(clk)),
-		Nodes:   dir,
-		Sandbox: &capability.SandboxTools{Specs: []*v2.CapabilitySpec{spec}, NodeID: sandbox.NodeID},
-		Agents:  staticAgents{{Name: "helper"}},
+		Local:  capability.NewRegistry(capability.ClockNow(clk)),
+		Nodes:  dir,
+		Agents: staticAgents{{Name: "helper"}},
 	}
 	tools, err := cat.Tools(ctx, capability.Target{Scope: scope, SessionID: "ses_v1_000_000_s"},
-		[]string{"device:*", "sandbox:*", "agent:*", "clock_now"})
+		[]string{"device:*", "agent:*", "clock_now"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	longMCP := "mcp_crm__" + strings.Repeat("long_name_", 4) + "long_nam_14e9fc"
 	want := map[string]struct {
 		from       session.Provenance
 		delegation bool
 	}{
-		"phone__read_file":   {from: session.FromExternal},
-		"sandbox__read_file": {from: session.FromExternal},
-		"agent__helper":      {from: session.FromExternal, delegation: true},
-		"mcp_crm__Lookup":    {from: session.FromExternal},
-		longMCP:              {from: session.FromExternal},
-		"clock_now":          {},
+		"phone__read_file": {from: session.FromExternal},
+		"agent__helper":    {from: session.FromExternal, delegation: true},
+		"clock_now":        {},
 	}
-	names := []string{mcpcap.ToolName("crm", "Lookup"), mcpcap.ToolName("crm", strings.Repeat("long.name.", 8))}
+	var names []string
 	for _, tool := range tools {
 		names = append(names, tool.Spec.Name)
 	}

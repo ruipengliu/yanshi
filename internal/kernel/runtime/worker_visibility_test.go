@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -88,7 +88,7 @@ type beforeEpoch struct {
 	change func()
 }
 
-func (b beforeEpoch) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, *v2.ExecutionCallBudget, error) {
+func (b beforeEpoch) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, *v1.ExecutionCallBudget, error) {
 	b.change()
 	return b.fakeExecService.ExecutionRoot(ctx, st, id)
 }
@@ -159,7 +159,7 @@ func TestWorkerReleasesOnlyConfirmedGoneWork(t *testing.T) {
 			if _, err := f.w.Step(ctx); err != nil {
 				t.Fatal(err)
 			}
-			f.w.cfg.ExecutionService = fakeExecService{build: func(ctx context.Context, _ *session.State, _ string) (*v2.DecideRequest, error) {
+			f.w.cfg.ExecutionService = fakeExecService{build: func(ctx context.Context, _ *session.State, _ string) (*v1.DecideRequest, error) {
 				switch phase {
 				case "deleted":
 					if _, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "erase"}); err != nil {

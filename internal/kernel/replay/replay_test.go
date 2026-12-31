@@ -7,14 +7,13 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/replay"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type readSource struct {
@@ -32,12 +31,12 @@ func (s *readSource) Access(context.Context, replay.Cut) (replay.SkipReason, err
 	return "", nil
 }
 
-func (s *readSource) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (s *readSource) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	s.reads++
 	return s.Log.Read(ctx, sid, after, limit)
 }
 
-func replayFixture(t *testing.T) (*readSource, replay.Cut, *v2.SessionSnapshot) {
+func replayFixture(t *testing.T) (*readSource, replay.Cut, *v1.SessionSnapshot) {
 	t.Helper()
 	gen := ids.Sequential("replay")
 	sid, err := gen.Session("user")
@@ -47,10 +46,10 @@ func replayFixture(t *testing.T) (*readSource, replay.Cut, *v2.SessionSnapshot) 
 	store := &session.Store{Log: memlog.New(), Clock: clock.NewFake(time.Unix(1700000000, 0)), IDs: gen}
 	st := &session.State{SessionID: sid}
 	err = store.Commit(t.Context(), st,
-		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "t", Version: "v1"}}}},
-		&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "run", InputId: "input", Input: model.TextBlocks("private")}}},
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "run", BizVersion: "v1", ExecEpoch: 1, WorkerId: "test"}}},
-		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{ExecId: "run", ExecEpoch: 1, ProposalId: "p", StateRev: 1, ConsumedSeq: 2, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}},
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "t", Version: "v1"}}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "run", InputId: "input", Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "private"}}}}}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "run", BizVersion: "v1", ExecEpoch: 1, WorkerId: "test"}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: "run", ExecEpoch: 1, ProposalId: "p", StateRev: 1, ConsumedSeq: 2, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +59,7 @@ func replayFixture(t *testing.T) (*readSource, replay.Cut, *v2.SessionSnapshot) 
 		t.Fatal(err)
 	}
 	cut := replay.Cut{SessionID: sid, ThroughSeq: online.Seq}
-	if err := store.Commit(t.Context(), st, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}}); err != nil {
+	if err := store.Commit(t.Context(), st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}}); err != nil {
 		t.Fatal(err)
 	}
 	return &readSource{Log: store.Log}, cut, online.Snapshot()
@@ -106,7 +105,7 @@ func TestObserveRevocationAtCompletion(t *testing.T) {
 	source, cut, _ := replayFixture(t)
 	source.after, source.skip = 3, replay.Deleted
 	called := false
-	skip, err := replay.Observe(t.Context(), source, cut, func(st *session.State, facts []*v2.Event) error {
+	skip, err := replay.Observe(t.Context(), source, cut, func(st *session.State, facts []*v1.Event) error {
 		called = true
 		if st.Seq != cut.ThroughSeq || uint64(len(facts)) != cut.ThroughSeq {
 			t.Fatal("observer read beyond cutoff")

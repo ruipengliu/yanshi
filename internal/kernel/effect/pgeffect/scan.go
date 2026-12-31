@@ -123,7 +123,6 @@ func validPGText(values ...string) bool {
 
 const reconcileDueSQL = `FROM effects
 		WHERE dispatch_stage='dispatch_started' AND next_reconcile_at <= $1
-			AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=yanshi_session_slot(effects.session_id) AND f.state<>'')
 			AND (reconcile_lease_until IS NULL OR reconcile_lease_until <= $1)
 		ORDER BY next_reconcile_at, session_id COLLATE "C", effect_id COLLATE "C"`
 
@@ -162,13 +161,11 @@ func (b backend) ReconcileStats(ctx context.Context) (effect.ReconcileStats, err
 	var out effect.ReconcileStats
 	var oldest *time.Time
 	err := b.pool.QueryRow(ctx, `SELECT p.pending,
-		(SELECT count(*) FROM effects WHERE dispatch_stage='dispatch_started' AND outcome_knowledge='unknown'
-			AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=yanshi_session_slot(effects.session_id) AND f.state<>'')),
+		(SELECT count(*) FROM effects WHERE dispatch_stage='dispatch_started' AND outcome_knowledge='unknown'),
 		p.oldest
 		FROM (SELECT count(*) AS pending, min(dispatched_at) AS oldest
 			FROM effects
-			WHERE dispatch_stage='dispatch_started' AND next_reconcile_at IS NOT NULL
-				AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=yanshi_session_slot(effects.session_id) AND f.state<>'')) p`).Scan(&out.Pending, &out.Unknown, &oldest)
+			WHERE dispatch_stage='dispatch_started' AND next_reconcile_at IS NOT NULL) p`).Scan(&out.Pending, &out.Unknown, &oldest)
 	if oldest != nil {
 		out.Oldest = *oldest
 	}

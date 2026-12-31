@@ -1,6 +1,6 @@
 // checkaffected 根据 git diff 与 Go 包反向依赖自动选择合入 main 前所需的最小完整验证集：
 //   - 纯文档或元信息变更只跑 docrefs；
-//   - 未触及存储、沙箱、e2e 或 sim 时免启容器、免跑 internal/testkit/sim；
+//   - 未触及存储、e2e 或 sim 时免启容器、免跑 internal/testkit/sim；
 //   - 需要容器且原本未运行时，检查结束后自动执行 docker compose down（设 KEEP_DEPS=1 保留）；
 //   - 触及 go.mod、go.sum、docker-compose.yml 或无法归类文件时回退为完整检查。
 package main
@@ -20,10 +20,9 @@ import (
 )
 
 const (
-	defaultPGDSN  = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable" //nolint:gosec // G101: local docker-compose dev database DSN
-	defaultS3Addr = "127.0.0.1:58333"
-	simPGRegex    = "^Test(EffectsPostgresMatchesMemory|EffectsShardedMatchesMemory|PostgresMatchesMemory|ShardedPostgresMatchesMemory)$"
-	simDetRegex   = "^Test(Simulation|EffectsSimulation|ScheduleSimulation)IsDeterministic$"
+	defaultPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable" //nolint:gosec // G101: local docker-compose dev database DSN
+	simPGRegex   = "^Test(EffectsPostgresMatchesMemory|PostgresMatchesMemory)$"
+	simDetRegex  = "^Test(Simulation|EffectsSimulation|ScheduleSimulation)IsDeterministic$"
 )
 
 type pkgInfo struct {
@@ -35,22 +34,19 @@ type pkgInfo struct {
 }
 
 type plan struct {
-	docsOnly          bool
-	fullCheck         bool
-	needLintGo        bool
-	needBufLint       bool
-	needWeb           bool
-	needPython        bool
-	needObservability bool
-	needSim           bool
-	simPGOnly         bool
-	e2eFull           bool
-	e2eWebOnly        bool
-	needPG            bool
-	needS3            bool
-	needDocker        bool
-	needNode          bool
-	racePkgs          []string
+	docsOnly    bool
+	fullCheck   bool
+	needLintGo  bool
+	needBufLint bool
+	needWeb     bool
+	needPython  bool
+	needSim     bool
+	simPGOnly   bool
+	e2eFull     bool
+	e2eWebOnly  bool
+	needPG      bool
+	needNode    bool
+	racePkgs    []string
 }
 
 func main() {

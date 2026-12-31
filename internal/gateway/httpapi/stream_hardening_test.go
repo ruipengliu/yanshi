@@ -110,14 +110,14 @@ func TestDeadlineReaderRefreshesOnChunk(t *testing.T) {
 	_ = dr.Close()
 }
 
-func TestOutboxV2WaitMSLongPoll(t *testing.T) {
+func TestOutboxWaitMSLongPoll(t *testing.T) {
 	store := memoutbox.New()
 	srv := &Server{
 		Outbox:        store,
 		OutboxWait:    200 * time.Millisecond,
 		OutboxRecheck: 25 * time.Millisecond,
 	}
-	req := outbox.Request{BusinessLine: "demo", Shard: 0, Limit: 10, Kinds: []outbox.Kind{outbox.OutputDelivered}}
+	req := outbox.Request{BusinessLine: "demo", Limit: 10, Kinds: []outbox.Kind{outbox.OutputDelivered}}
 	req, err := req.Normalize()
 	if err != nil {
 		t.Fatal(err)
@@ -131,15 +131,15 @@ func TestOutboxV2WaitMSLongPoll(t *testing.T) {
 	}
 
 	// wait_ms 被 OutboxWait 封顶。
-	r := httptest.NewRequest(http.MethodGet, "/v2/outbox/partitions/h/events?wait_ms=999999999", nil)
+	r := httptest.NewRequest(http.MethodGet, "/v1/outbox/partitions/h/events?wait_ms=999999999", nil)
 	if w, err := srv.parseOutboxWait(r); err != nil || w != 200*time.Millisecond {
 		t.Fatalf("capped wait = %v err=%v", w, err)
 	}
-	rOverflow := httptest.NewRequest(http.MethodGet, "/v2/outbox/partitions/h/events?wait_ms=99999999999999999999", nil)
+	rOverflow := httptest.NewRequest(http.MethodGet, "/v1/outbox/partitions/h/events?wait_ms=99999999999999999999", nil)
 	if _, err := srv.parseOutboxWait(rOverflow); err == nil {
 		t.Fatal("expected error for overflowing wait_ms")
 	}
-	rBad := httptest.NewRequest(http.MethodGet, "/v2/outbox/partitions/h/events?wait_ms=-1", nil)
+	rBad := httptest.NewRequest(http.MethodGet, "/v1/outbox/partitions/h/events?wait_ms=-1", nil)
 	if _, err := srv.parseOutboxWait(rBad); err == nil {
 		t.Fatal("expected error for negative wait_ms")
 	}

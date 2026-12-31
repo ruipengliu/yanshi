@@ -5,7 +5,7 @@ import (
 	"errors"
 	"sync"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -33,7 +33,7 @@ type shared struct {
 // follower 是一个订阅者在共享流上的位置：读者把新事件成批送到 batches；缓冲已满时丢弃这一批、通知 lagged，
 // 订阅者自己从日志补读（慢订阅者不拖慢其他订阅者，也不丢事件）。
 type follower struct {
-	batches chan []*v2.Event
+	batches chan []*v1.Event
 	lagged  chan struct{}
 }
 
@@ -41,7 +41,7 @@ const followerBuffer = 64
 
 // join 加入 Session 的共享流，此后读到的新事件都送到返回的 follower。没有读者时以 after 为起点创建一个。
 func (h *Hub) join(id string, after uint64) (*follower, func()) {
-	f := &follower{batches: make(chan []*v2.Event, followerBuffer), lagged: make(chan struct{}, 1)}
+	f := &follower{batches: make(chan []*v1.Event, followerBuffer), lagged: make(chan struct{}, 1)}
 	h.mu.Lock()
 	if h.sessions == nil {
 		h.sessions = map[string]*shared{}
@@ -89,7 +89,7 @@ func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
 	backoff := waitRetryMin
 	for ctx.Err() == nil {
 		head, err := h.Log.Wait(ctx, id, pos)
-		var events []*v2.Event
+		var events []*v1.Event
 		if err == nil && head > pos && ctx.Err() == nil {
 			events, err = eventlog.ReadAll(ctx, h.Log, id, pos)
 		}
@@ -110,7 +110,7 @@ func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
 	}
 }
 
-func (sh *shared) publish(events []*v2.Event) {
+func (sh *shared) publish(events []*v1.Event) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	for f := range sh.subs {

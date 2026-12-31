@@ -3,24 +3,18 @@ package wiring_test
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 func activeProjection(t *testing.T, stores wiring.Stores) (*wiring.Kernel, *session.State) {
@@ -37,10 +31,10 @@ func activeProjectionFor(t *testing.T, stores wiring.Stores, sid, user string) (
 	k := wiring.New(stores, wiring.Options{Clock: clock.Real{}, IDs: ids.Sequential})
 	st := &session.State{SessionID: sid}
 	if err := k.Store.Commit(t.Context(), st,
-		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
-			BusinessLine: "biz", EndUser: user, Target: &v2.TargetRef{TargetId: "t", Version: "1"},
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "biz", EndUser: user, Target: &v1.TargetRef{TargetId: "t", Version: "1"},
 		}}},
-		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: "exec", ExecEpoch: 1, BizVersion: "v1",
 		}}}); err != nil {
 		t.Fatal(err)
@@ -53,7 +47,7 @@ func activeProjectionFor(t *testing.T, stores wiring.Stores, sid, user string) (
 }
 
 func TestDecisionRechecksAuthorityAfterProjectionLoad(t *testing.T) {
-	for _, change := range []string{"external_tombstone", "separate_authority", "end_user", "user_fenced", "fenced", "missing_slot"} {
+	for _, change := range []string{"external_tombstone", "separate_authority", "end_user"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			pool, n := pgtest.Fresh(t)
@@ -62,14 +56,10 @@ func TestDecisionRechecksAuthorityAfterProjectionLoad(t *testing.T) {
 				t.Fatal(err)
 			}
 			sid := st.SessionID
-			want := session.ErrGone
 			var err error
 			switch change {
 			case "end_user":
 				_, err = k.Service.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "u", RequestID: "remove", RequestedAt: time.Now()})
-			case "user_fenced":
-				err = pg.SetSlotFences(ctx, pool, []int{shard.Hash("u")}, shard.SlotFenced, 1)
-				want = shard.ErrSlotFenced
 			case "external_tombstone":
 				// 模拟另一进程已提交删除，不依赖本进程计数器或异步通知的到达顺序。
 				_, err = pool.Exec(ctx, `INSERT INTO session_tombstones
@@ -80,18 +70,12 @@ func TestDecisionRechecksAuthorityAfterProjectionLoad(t *testing.T) {
 				_, err = k.Service.Deletions.Mark(ctx, &lifecycle.Tombstone{
 					SessionID: sid, BusinessLine: "biz", Reason: "erasure", RequestedAt: time.Now(),
 				})
-			case "fenced":
-				err = pg.SetSlotFences(ctx, pool, []int{pg.SessionSlotArg(sid)}, shard.SlotFenced, 1)
-				want = shard.ErrSlotFenced
-			case "missing_slot":
-				_, err = pool.Exec(ctx, "DELETE FROM slot_fences WHERE slot=$1", pg.SessionSlotArg(sid))
-				want = shard.ErrSlotFenced
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if req, err := k.Service.BuildDecideRequest(ctx, st, "exec"); req != nil || !errors.Is(err, want) {
-				t.Fatalf("request built=%t, err=%v, want no request and %v", req != nil, err, want)
+			if req, err := k.Service.BuildDecideRequest(ctx, st, "exec"); req != nil || !errors.Is(err, session.ErrGone) {
+				t.Fatalf("request built=%t, err=%v, want no request and %v", req != nil, err, session.ErrGone)
 			}
 		})
 	}
@@ -125,14 +109,6 @@ func TestLoadChecksMatchingAuthority(t *testing.T) {
 			t.Fatalf("base %d err %v, expected full replay", base, err)
 		}
 	})
-	t.Run("missing_slot_with_snapshot", func(t *testing.T) {
-		if _, err := pool.Exec(ctx, "DELETE FROM slot_fences WHERE slot=$1", pg.SessionSlotArg(sid)); err != nil {
-			t.Fatal(err)
-		}
-		if got, err := k.Service.Load(ctx, sid); got != nil || !errors.Is(err, shard.ErrSlotFenced) {
-			t.Fatalf("loaded=%t error=%v, want fenced", got != nil, err)
-		}
-	})
 }
 
 func TestLoadHidesSessionsDuringEndUserDeletion(t *testing.T) {
@@ -153,82 +129,6 @@ func TestLoadHidesSessionsDuringEndUserDeletion(t *testing.T) {
 	}
 }
 
-func TestVisibilityChecksOwnerAcrossShards(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	loc := splitLocator(t)
-	parts := map[int]wiring.Stores{}
-	for id := range 2 {
-		pool, n := pgtest.FreshDatabase(t)
-		// 非归属槽位明确封写，去错库读不到记录不能被解释为允许交付。
-		if err := pg.BindShardSlots(ctx, pool, loc, id); err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		parts[id] = pgwiring.PostgresShard(pool, n, clock.Real{}, loc, id)
-	}
-	t.Cleanup(cancel)
-	var offline atomic.Bool
-	stores, err := wiring.Sharded(ctx, loc, parts, wiring.ShardOptions{Available: func(_ context.Context, id int) error {
-		if id == 1 && offline.Load() {
-			return shard.ErrUnavailable
-		}
-		return nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	user := userIn(loc, 1)
-	scope := lifecycle.Scope{SessionID: keysIn(t, loc, 0, user), BusinessLine: "biz", EndUser: user}
-	var head uint64
-	check := func(gone bool, want error) {
-		t.Helper()
-		blocked, err := lifecycle.Blocked(ctx, stores.Deletions, scope)
-		if blocked != gone || !errors.Is(err, want) {
-			t.Fatalf("feed blocked=%v err=%v want %v %v", blocked, err, gone, want)
-		}
-		rows, blocked, err := summary.ListLive(ctx, stores.Summaries, stores.Deletions, stores.Log, scope, head)
-		if len(rows) > 0 || blocked != gone || !errors.Is(err, want) {
-			t.Fatalf("summary blocked=%v err=%v want %v %v", blocked, err, gone, want)
-		}
-	}
-	check(false, nil)
-	k, st := activeProjectionFor(t, stores, scope.SessionID, user)
-	// 当前用户在另一库，正常时不能让会话库对非归属槽位进行本地校验。
-	first := projectionProposal(st)
-	if _, _, err := k.Service.SubmitProposalWithState(ctx, st, first, nil); err != nil {
-		t.Fatal(err)
-	}
-	head = st.Seq
-	second := projectionProposal(st)
-	second.ExpectedStateRev = 1
-	second.ProposalId = "second"
-	expectReject := func(want error) {
-		t.Helper()
-		seq := st.Seq
-		for _, p := range []*v2.Proposal{first, second} {
-			result, write, err := k.Service.SubmitProposalWithState(ctx, st, p, nil)
-			if result != nil || write != nil || !errors.Is(err, want) || seq != st.Seq {
-				t.Fatalf("proposal=%s result=%v events=%d err=%v want=%v", p.ProposalId, result != nil, len(write.Events()), err, want)
-			}
-		}
-	}
-	offline.Store(true)
-	expectReject(shard.ErrUnavailable)
-	check(false, shard.ErrUnavailable)
-	offline.Store(false)
-	if _, err := parts[1].Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: user, RequestID: "remove", RequestedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	check(true, nil)
-	expectReject(session.ErrGone)
-	scope.BusinessLine = "other"
-	check(false, nil)
-	if _, err := parts[0].Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: scope.SessionID, BusinessLine: "other", Reason: "user", RequestedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	check(true, nil)
-}
-
 // 工作者可能尚未收到其他进程提交的中断或接管。旧快照不足以签发决策请求。
 func TestDecisionRejectsSupersededProjection(t *testing.T) {
 	for _, backend := range []string{"memory", "postgres"} {
@@ -241,14 +141,14 @@ func TestDecisionRejectsSupersededProjection(t *testing.T) {
 					stores = pgwiring.Postgres(pool, n, clock.Real{})
 				}
 				k, st := activeProjection(t, stores)
-				e := &v2.Event{Id: "newer"}
+				e := &v1.Event{Id: "newer"}
 				switch change {
 				case "new_epoch":
-					e.Payload = &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 2, BizVersion: "v1"}}
+					e.Payload = &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 2, BizVersion: "v1"}}
 				case "interrupted":
-					e.Payload = &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec"}}
+					e.Payload = &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec"}}
 				case "closed":
-					e.Payload = &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}
+					e.Payload = &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}
 				}
 				if _, err := stores.Log.Append(ctx, lifecycle.SessionOnly(st.SessionID), st.Seq, nil, e); err != nil {
 					t.Fatal(err)
@@ -273,7 +173,7 @@ func TestDecisionRechecksAfterDisclosure(t *testing.T) {
 			if change == "input" {
 				want = service.ErrConflict
 			}
-			opts := service.DecideOptions{CheckDisclosure: func(r *v2.DecideRequest) error {
+			opts := service.DecideOptions{CheckDisclosure: func(r *v1.DecideRequest) error {
 				calls++
 				if r.GetStepToken() != "" || r.GetFactsThrough() != st.Seq {
 					t.Fatal("authorization occurred after token issuance or at wrong version")
@@ -281,7 +181,7 @@ func TestDecisionRechecksAfterDisclosure(t *testing.T) {
 				var err error
 				switch change {
 				case "input":
-					_, err = k.Store.Log.Append(ctx, lifecycle.SessionOnly(st.SessionID), st.Seq, nil, &v2.Event{Id: "new", Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", InputId: "new"}}})
+					_, err = k.Store.Log.Append(ctx, lifecycle.SessionOnly(st.SessionID), st.Seq, nil, &v1.Event{Id: "new", Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", InputId: "new"}}})
 				case "session":
 					_, err = k.Service.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: st.SessionID, BusinessLine: "biz", Reason: "erase", RequestedAt: time.Now()})
 				case "owner":
@@ -297,11 +197,11 @@ func TestDecisionRechecksAfterDisclosure(t *testing.T) {
 	}
 }
 
-func projectionProposal(st *session.State) *v2.Proposal {
-	return &v2.Proposal{
+func projectionProposal(st *session.State) *v1.Proposal {
+	return &v1.Proposal{
 		ProposalId: "test", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: st.Seq,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("fixture"),
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("fixture"),
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
 }
 
@@ -356,150 +256,8 @@ func TestProposalRechecksAccessInsideTransaction(t *testing.T) {
 	}
 }
 
-func foreignOwnerProjection(t *testing.T, backend string) (*wiring.Kernel, *session.State, *atomic.Bool, func()) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	loc := splitLocator(t)
-	parts := map[int]wiring.Stores{}
-	for id := range 2 {
-		if backend == "memory" {
-			parts[id] = wiring.Memory(clock.Real{})
-			continue
-		}
-		pool, n := pgtest.FreshDatabase(t)
-		if err := pg.BindShardSlots(ctx, pool, loc, id); err != nil {
-			t.Fatal(err)
-		}
-		parts[id] = pgwiring.PostgresShard(pool, n, clock.Real{}, loc, id)
-	}
-	var offline atomic.Bool
-	stores, err := wiring.Sharded(ctx, loc, parts, wiring.ShardOptions{Available: func(_ context.Context, id int) error {
-		if id == 1 && offline.Load() {
-			return shard.ErrUnavailable
-		}
-		return nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	user := userIn(loc, 1)
-	k, st := activeProjectionFor(t, stores, keysIn(t, loc, 0, user), user)
-	remove := func() {
-		if _, err := parts[1].Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
-			BusinessLine: "biz", EndUser: user, RequestID: "remove", RequestedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return k, st, &offline, remove
-}
-
-// 分片事务只能保证本地原子性。用户注销若发生在本地提交后，不能把成功回执或新投影交给调用者。
-func TestProposalBracketsForeignOwner(t *testing.T) {
-	for _, backend := range []string{"memory", "postgres"} {
-		for _, phase := range []string{"before", "after", "offline"} {
-			t.Run(backend+"/"+phase, func(t *testing.T) {
-				ctx := t.Context()
-				k, st, offline, remove := foreignOwnerProjection(t, backend)
-				before := st.Seq
-				start := k.Service.ExecutionTransaction
-				k.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-					if phase == "before" {
-						remove()
-					}
-					err := start(ctx, scope, fn)
-					if phase == "after" {
-						remove()
-					}
-					if phase == "offline" {
-						offline.Store(true)
-					}
-					return err
-				}
-				p := projectionProposal(st)
-				resp, write, err := k.Service.SubmitProposalWithState(ctx, st, p, nil)
-				want := session.ErrGone
-				if phase == "offline" {
-					want = shard.ErrUnavailable
-				}
-				if !errors.Is(err, want) || resp != nil || write != nil || st.Seq != before {
-					t.Errorf("response=%t events=%d changed=%t err=%v want=%v", resp != nil, len(write.Events()), st.Seq != before, err, want)
-				}
-				offline.Store(false)
-				stored, err := k.Store.Load(ctx, st.SessionID)
-				if err != nil || (stored.Seq > before) != (phase != "before") {
-					t.Fatalf("unexpected local commit, err=%v", err)
-				}
-				if phase != "offline" {
-					k.Service.ExecutionTransaction = start
-					if resp, write, err := k.Service.SubmitProposalWithState(ctx, st, p, nil); !errors.Is(err, session.ErrGone) || resp != nil || write != nil {
-						t.Fatalf("exposed receipt on replay, err=%v", err)
-					}
-				}
-			})
-		}
-	}
-}
-
-func TestWorkerChecksForeignOwnerBeforeTakeover(t *testing.T) {
-	for _, backend := range []string{"memory", "postgres"} {
-		for _, phase := range []string{"offline", "deleted", "live"} {
-			t.Run(backend+"/"+phase, func(t *testing.T) {
-				ctx := t.Context()
-				k, st, offline, remove := foreignOwnerProjection(t, backend)
-				k.Store.SnapshotEvery = 1
-				q := k.Stores.Queue
-				if err := q.Enqueue(ctx, st.SessionID, st.WorkClass()); err != nil {
-					t.Fatal(err)
-				}
-				if phase == "deleted" {
-					remove()
-				}
-				offline.Store(phase == "offline")
-				w := runtime.New(k.WorkerConfig("claim", workqueue.Pool{}, nil))
-				_, err := w.Step(ctx)
-				if phase == "offline" {
-					if !errors.Is(err, shard.ErrUnavailable) {
-						t.Errorf("owner inaccessible: %v", err)
-					}
-					if err := w.Stop(ctx); err != nil {
-						t.Fatal(err)
-					}
-					offline.Store(false)
-					if lease, err := q.Claim(ctx, "retry", time.Minute, workqueue.Pool{}); err != nil || lease.SessionID != st.SessionID {
-						t.Fatalf("not reclaimable: %v", err)
-					}
-				} else if err != nil {
-					t.Fatal(err)
-				}
-				if phase == "deleted" {
-					if has, err := q.(workqueue.Inspector).Contains(ctx, st.SessionID); err != nil || has {
-						t.Errorf("deleted work remains=%t err=%v", has, err)
-					}
-				}
-				events, err := k.Store.Log.Read(ctx, st.SessionID, st.Seq, 0)
-				if err != nil {
-					t.Fatal(err)
-				}
-				snap, err := k.Store.Snapshots.Get(ctx, st.SessionID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if phase == "live" {
-					if len(events) != 1 || events[0].GetExecutionStarted().GetExecEpoch() != 2 || snap == nil {
-						t.Errorf("takeover events=%d snapshot=%v", len(events), snap != nil)
-					}
-				} else if len(events) != 0 || snap != nil {
-					t.Errorf("forbidden takeover events=%d snapshot=%v", len(events), snap != nil)
-				}
-			})
-		}
-	}
-}
-
 func TestProjectionDoesNotTrustIndexOwner(t *testing.T) {
-	for _, mode := range []string{"different_user", "different_line", "different_pool", "fenced", "deleted"} {
+	for _, mode := range []string{"different_user", "different_line", "different_pool", "deleted"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			pool, n := pgtest.Fresh(t)
@@ -523,17 +281,11 @@ func TestProjectionDoesNotTrustIndexOwner(t *testing.T) {
 				other, notify := pgtest.Fresh(t)
 				deletions = pgwiring.Postgres(other, notify, clock.Real{}).Deletions
 			}
-			want := session.ErrGone
-			if mode == "fenced" {
-				if err := pg.SetSlotFences(ctx, pool, []int{shard.Hash("u")}, shard.SlotFenced, 1); err != nil {
-					t.Fatal(err)
-				}
-				want = shard.ErrSlotFenced
-			} else if _, err := deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "u", RequestID: "erase", RequestedAt: time.Now()}); err != nil {
+			if _, err := deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "u", RequestID: "erase", RequestedAt: time.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			if got, err := k.Store.LoadLive(ctx, st.SessionID, deletions); !errors.Is(err, want) || got != nil {
-				t.Fatalf("projection=%v err=%v want=%v", got != nil, err, want)
+			if got, err := k.Store.LoadLive(ctx, st.SessionID, deletions); !errors.Is(err, session.ErrGone) || got != nil {
+				t.Fatalf("projection=%v err=%v want=%v", got != nil, err, session.ErrGone)
 			}
 		})
 	}

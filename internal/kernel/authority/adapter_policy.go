@@ -13,16 +13,15 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, bool, error) {
+func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.State, intent *v1.EffectIntent, now time.Time) (service.EffectPolicy, bool, error) {
 	var zero service.EffectPolicy
 	catalog := r.AdapterCatalog
 	if catalog == nil {
@@ -76,12 +75,9 @@ func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.
 		}
 	}
 	exit := reg.ExitKind
-	local := reg.AdapterID != effect.ThirdPartyA2AAdapterID
+	local := true
 	if exit == 0 {
 		exit = policy.ExitCapabilityAdapter
-		if !local {
-			exit = policy.ExitThirdPartyA2A
-		}
 	}
 	if reg.LocalDestination != nil {
 		local = *reg.LocalDestination
@@ -103,7 +99,7 @@ func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.
 }
 
 // 对账器复核时只传效果 ID，核对账本身份后再取原始参数。
-func (r *Resolver) effectParams(ctx context.Context, st *session.State, intent *v2.EffectIntent, adapterID string) ([]byte, error) {
+func (r *Resolver) effectParams(ctx context.Context, st *session.State, intent *v1.EffectIntent, adapterID string) ([]byte, error) {
 	if len(intent.ParamsJson) != 0 || !st.EffectStates.Get(intent.IntentId).Dispatched {
 		return intent.ParamsJson, nil
 	}
@@ -123,11 +119,10 @@ func (r *Resolver) effectParams(ctx context.Context, st *session.State, intent *
 }
 
 // 转发许可只参与内置效果和普通工具的基础策略，不得扩展受信适配器目录或覆盖后续收紧。
-func (r *Resolver) applyAcceptRelay(ctx context.Context, st *session.State, intent *v2.EffectIntent, rules service.EffectPolicy) (service.EffectPolicy, error) {
-	accept := r.AcceptRelay
-	if accept != nil && rules.AllowUntrusted && rules.Capability != nil &&
+func (r *Resolver) applyAcceptRelay(ctx context.Context, st *session.State, intent *v1.EffectIntent, rules service.EffectPolicy) (service.EffectPolicy, error) {
+	if r.Policy != nil && rules.AllowUntrusted && rules.Capability != nil &&
 		!slices.Contains(rules.Capability.AllowedDataLabels, policy.UntrustedExternal) {
-		allowed, err := accept(ctx, st.Created.GetBusinessLine(), intent.Recipient)
+		allowed, err := r.Policy.CheckRelay(ctx, st.Created.GetBusinessLine(), st.Created.GetEndUser(), st.SessionID, intent.Recipient)
 		if err != nil {
 			return service.EffectPolicy{}, err
 		}
@@ -139,7 +134,7 @@ func (r *Resolver) applyAcceptRelay(ctx context.Context, st *session.State, inte
 	return rules, nil
 }
 
-func (r *Resolver) resolveCatalogToolEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, error) {
+func (r *Resolver) resolveCatalogToolEffect(ctx context.Context, st *session.State, intent *v1.EffectIntent, now time.Time) (service.EffectPolicy, error) {
 	capID := intent.GetCapabilityId()
 	capVer := intent.GetCapabilityVersion()
 	recipient := intent.GetRecipient()
@@ -151,29 +146,25 @@ func (r *Resolver) resolveCatalogToolEffect(ctx context.Context, st *session.Sta
 	if !ok {
 		return service.EffectPolicy{}, fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, capID)
 	}
-	spec := &v2.AdapterCapabilitySpec{
+	spec := &v1.AdapterCapabilitySpec{
 		CapabilityId:         capID,
 		CapabilityVersion:    capVer,
 		CanonicalizerVersion: "jcs",
 		AllowedDataLabels:    []string{policy.UntrustedExternal},
 	}
 	if SupportsCatalogRetry(tool) {
-		spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		spec.IdempotencyWindowSeconds = defaultCapabilityIdempotencyWindowSeconds
 	}
 	exit := policy.ExitCapabilityAdapter
 	if (tool.NodeID == "" || tool.Local != nil) && capID == "schedule" {
-		exit = policy.ExitMemoryScheduleWrite
+		exit = policy.ExitScheduleWrite
 	}
 	adapterID := effect.CapabilityAdapterID
 	if tool.NodeID != "" {
-		if capname.IsSandboxNode(tool.NodeID) {
-			adapterID = effect.SandboxAdapterID
-		} else {
-			adapterID = effect.NodeAdapterID
-		}
+		adapterID = effect.NodeAdapterID
 	}
-	dynamic := tool.NodeID != "" || capname.IsMCP(tool.Spec.Name)
+	dynamic := tool.NodeID != ""
 	raw := intent.ParamsJson
 	if tool.NodeID != "" {
 		raw, err = r.effectParams(ctx, st, intent, adapterID)
@@ -186,9 +177,6 @@ func (r *Resolver) resolveCatalogToolEffect(ctx context.Context, st *session.Sta
 		return service.EffectPolicy{}, err
 	}
 	receiver, operation := cmp.Or(tool.NodeID, recipient), cmp.Or(tool.Capability, capID)
-	if server, _, ok := capname.ParseMCPServer(tool.Spec.Name); ok {
-		receiver, operation = capname.MCPReceiverID(server), capID
-	}
 	ttl := tool.Timeout
 	if ttl <= 0 {
 		ttl = time.Hour
@@ -270,12 +258,12 @@ func (r *Resolver) listAdapters(ctx context.Context, bl, id, version string) ([]
 	return regs, nil
 }
 
-func (r *Resolver) availableAdapterCapabilities(ctx context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
+func (r *Resolver) availableAdapterCapabilities(ctx context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
 	regs, err := r.listAdapters(ctx, st.Created.GetBusinessLine(), st.Target.GetTargetId(), st.Target.GetVersion())
 	if err != nil {
 		return nil, err
 	}
-	var versions []*v2.CapabilityVersion
+	var versions []*v1.CapabilityVersion
 	for _, reg := range regs {
 		versions = append(versions, reg.version())
 	}

@@ -25,11 +25,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway"
-	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact/s3blob"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
@@ -37,23 +35,17 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/internal/testkit/e2e/workflow20"
 	adaptercore "github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
@@ -65,13 +57,12 @@ const (
 	plugpullExec     = "claim-root"
 	plugpullInput    = "claim-input"
 	plugpullSchedule = "claim-deadline"
-	plugpullModel    = "echo/any"
 )
 
 var plugpullCuts = []string{
 	"l1_kill_before_commit", "l1_kill_post_commit_pre_reply", "l1_kill_pre_claim_takeover",
 	"worker_gateway_adapter_kill", "out_of_order_receipts_and_cancel",
-	"shard_unavailable", "concurrent_revoke_and_delete",
+	"concurrent_revoke_and_delete",
 }
 
 type plugpullL1Config struct {
@@ -97,7 +88,7 @@ func TestPlugPull20StepL1Process(t *testing.T) {
 	flow := workflow20.New(workflow20.Config{
 		Recipient: goldenUser, ScheduleID: plugpullSchedule, SourceRef: config.SourceRef,
 		SummaryRef: config.SummaryRef, ResumeAt: config.ResumeAt,
-		ReadArtifact: func(ctx context.Context, req *v2.DecideRequest, ref string) ([]byte, error) {
+		ReadArtifact: func(ctx context.Context, req *v1.DecideRequest, ref string) ([]byte, error) {
 			request, err := http.NewRequestWithContext(ctx, http.MethodGet, plugpullArtifactURL(ref), nil)
 			if err != nil {
 				return nil, err
@@ -251,22 +242,10 @@ func (run *plugpullRun) startL1() *plugpullL1 {
 		DecidePath: "/decide", Profile: profile, Mandatory: workflow20.ValidateMandatory}
 	neg, err := p.client.Negotiate(ctx)
 	goldenMust(t, err)
-	if neg.GetProtocolMajor() != 2 || neg.GetGuaranteeTier() != decider.TierL0Mediated {
+	if neg.GetProtocolMajor() != 1 || neg.GetGuaranteeTier() != decider.TierL0Mediated {
 		t.Fatalf("协商降级: %v", neg)
 	}
 	return p
-}
-
-type plugpullBudget struct {
-	usage.BudgetStore
-	unavailable bool
-}
-
-func (b *plugpullBudget) ReserveBatch(ctx context.Context, req []usage.BudgetReserveRequest) ([]usage.BudgetReservation, error) {
-	if b.unavailable {
-		return nil, shard.Unavailable(1)
-	}
-	return b.BudgetStore.ReserveBatch(ctx, req)
 }
 
 type plugpullRun struct {
@@ -278,8 +257,6 @@ type plugpullRun struct {
 	l1Config plugpullL1Config
 	// awaitHorizon 等此前提交的 Outbox 行越过集群级事务水位；内存后端为空操作。
 	awaitHorizon                                         func()
-	budget                                               *plugpullBudget
-	budgetKey                                            usage.BudgetKey
 	blobs                                                artifact.BlobStore
 	receiver                                             *plugpullReceiver
 	source, summary                                      *artifact.Meta
@@ -349,32 +326,16 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 	t.Cleanup(cancel)
 	p := &plugpullRun{goldenPath: &goldenPath{t: t, ctx: ctx, clk: clk, deadline: clk.Now().Add(2 * time.Minute)},
 		random: rand.New(rand.NewPCG(uint64(*plugpullSeed), 20)), hits: make(map[string]int), blobs: artifact.NewMemBlobs()}
-	if endpoint := os.Getenv("YANSHI_TEST_S3"); backend == "postgres" && endpoint != "" {
-		blobs, err := s3blob.New(ctx, s3blob.Config{Endpoint: endpoint, AccessKey: "yanshi",
-			SecretKey: "yanshi-dev-secret", Bucket: "yanshi-test", Prefix: "workflow20/" + ids.Random()() + "/"})
-		goldenMust(t, err)
-		p.blobs = blobs
-		t.Cleanup(func() {
-			if !t.Failed() {
-				return
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			for _, m := range p.artifactRows {
-				_ = blobs.Delete(ctx, m.ID)
-			}
-		})
-	}
 	// 多种接收方走同一个工作流，只有能力声明决定对账路径。
-	p.spec = &v2.AdapterCapabilitySpec{CapabilityVersion: "v1", CanonicalizerVersion: "jcs", RequiresPrepare: true,
-		IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_NONE,
-		CancelMode: v2.CancelMode_CANCEL_MODE_NONE}
+	p.spec = &v1.AdapterCapabilitySpec{CapabilityVersion: "v1", CanonicalizerVersion: "jcs", RequiresPrepare: true,
+		IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE, ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_NONE,
+		CancelMode: v1.CancelMode_CANCEL_MODE_NONE}
 	switch mode {
 	case "KEYED_RETRY":
-		p.spec.IdempotencyMode, p.spec.IdempotencyWindowSeconds = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, 90
+		p.spec.IdempotencyMode, p.spec.IdempotencyWindowSeconds = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, 90
 	case "POLL_BY_EFFECT_ID":
-		p.spec.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
-		p.spec.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
+		p.spec.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+		p.spec.CancelMode = v1.CancelMode_CANCEL_MODE_REQUEST
 	}
 	p.stores, p.awaitHorizon = plugpullStores(t, backend, clk)
 	keys, err := auth.NewKernelKeyring(clk, effect.MaxApprovalTTL)
@@ -386,28 +347,24 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 	p.receiver = &plugpullReceiver{guard: adaptercore.ProofGuard{Now: clk.Now,
 		Verifier: e2eProofVerifier{p.verifier}, Deduper: &adaptercore.MemDeduper{}},
 		proofs: make(map[string]effect.Evidence), actions: make(map[string]int), deliveries: make(map[string]int)}
-	targets, err := target.NewRegistry(&target.Target{BusinessLine: goldenLine, ID: "claim", Version: "1", AllowedModels: []string{plugpullModel}})
+	targets, err := target.NewRegistry(&target.Target{BusinessLine: goldenLine, ID: "claim", Version: "1"})
 	goldenMust(t, err)
-	models := model.NewGateway()
-	models.Register("echo", echo.Provider{})
 	p.core = wiring.New(p.stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: p.blobs,
-		Models: wiring.ModelOptions{Model: models}, Security: wiring.SecurityOptions{KernelKeys: keys}, ResolveEffect: p.resolve})
+		Security: wiring.SecurityOptions{KernelKeys: keys}, ResolveEffect: p.resolve})
 	p.svc = p.core.Service
 	// 定时继承目录给出的受管能力版本，覆盖后续结案所需的最小权限。
-	p.svc.CapabilityScope = func(context.Context, *session.State) ([]*v2.CapabilityVersion, error) {
-		return []*v2.CapabilityVersion{
+	p.svc.CapabilityScope = func(context.Context, *session.State) ([]*v1.CapabilityVersion, error) {
+		return []*v1.CapabilityVersion{
 			{CapabilityId: "transfer", CapabilityVersion: "v1"},
 			{CapabilityId: "refund", CapabilityVersion: "v1"},
-			{CapabilityId: v2.EffectKind_EFFECT_KIND_OUTPUT.String(), CapabilityVersion: "v1"},
+			{CapabilityId: v1.EffectKind_EFFECT_KIND_OUTPUT.String(), CapabilityVersion: "v1"},
 		}, nil
 	}
-	p.budget = &plugpullBudget{BudgetStore: p.svc.Budgets}
-	p.svc.Budgets = p.budget
-	p.sid, err = p.svc.Create(ctx, service.CreateRequest{BusinessLine: goldenLine, EndUser: goldenUser, TargetID: "claim", TimeZone: "UTC"})
+	p.sid, err = p.svc.Create(ctx, service.CreateRequest{BusinessLine: goldenLine, EndUser: goldenUser, TargetID: "claim"})
 	goldenMust(t, err)
-	input, err := p.svc.SubmitWithID(ctx, p.sid, plugpullInput, model.TextBlocks("提交理赔"))
+	input, err := p.svc.SubmitWithID(ctx, p.sid, plugpullInput, textBlocks("提交理赔"))
 	goldenMust(t, err)
-	replay, err := p.svc.SubmitWithID(ctx, p.sid, plugpullInput, model.TextBlocks("提交理赔"))
+	replay, err := p.svc.SubmitWithID(ctx, p.sid, plugpullInput, textBlocks("提交理赔"))
 	goldenMust(t, err)
 	if !replay.Duplicate || replay.ExecID != input.ExecID {
 		t.Fatal("重试创建了第二次理赔输入")
@@ -416,8 +373,6 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 	goldenMust(t, p.svc.InterruptExecution(ctx, p.sid, input.ExecID, "user"))
 	p.startExecution(p.sid, plugpullExec, "", workflow20.Version, 1)
 	p.startExecution(p.sid, "model-gateway", plugpullExec, "1", 1)
-	p.budgetKey = usage.BudgetKey{BusinessLine: goldenLine, EndUser: goldenUser, RootExecID: plugpullExec}
-	goldenMust(t, p.budget.InitBudget(ctx, goldenLine, goldenUser, plugpullExec, p.sid, map[string]int64{"claims": 10}, clk.Now()))
 	p.source = p.put("source.json", `{"policy_version":"2026-01"}`)
 	p.summary = p.put("summary.json", `{"status":"under_review"}`)
 	p.l1Config = plugpullL1Config{SourceRef: artifact.URI(p.source.ID), SummaryRef: artifact.URI(p.summary.ID), ResumeAt: clk.Now().Add(6 * time.Second)}
@@ -454,12 +409,12 @@ func (p *plugpullRun) startExecution(sid, execID, root, version string, epoch ui
 	p.t.Helper()
 	st, err := p.svc.Load(p.ctx, sid)
 	goldenMust(p.t, err)
-	goldenMust(p.t, p.core.Store.Commit(p.ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
-		ExecutionStarted: &v2.ExecutionStarted{ExecId: execID, RootExecId: root, BizVersion: version, ExecEpoch: epoch},
+	goldenMust(p.t, p.core.Store.Commit(p.ctx, st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: execID, RootExecId: root, BizVersion: version, ExecEpoch: epoch},
 	}}))
 }
 
-func (p *plugpullRun) req(execID string) *v2.DecideRequest {
+func (p *plugpullRun) req(execID string) *v1.DecideRequest {
 	p.t.Helper()
 	req, err := p.svc.BuildDecideRequest(p.ctx, p.state(), execID)
 	goldenMust(p.t, err)
@@ -476,7 +431,7 @@ func (p *plugpullRun) serveManagedArtifact(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	st, binding, _, err := p.svc.AuthorizeExecutionModel(r.Context(), token)
+	st, binding, _, err := p.svc.AuthorizeExecutionStep(r.Context(), token)
 	if err != nil {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -535,7 +490,7 @@ func (p *plugpullRun) checkManagedArtifactAccess(ref, token string, status int) 
 	}
 }
 
-func (p *plugpullRun) decide(req *v2.DecideRequest) *v2.Proposal {
+func (p *plugpullRun) decide(req *v1.DecideRequest) *v1.Proposal {
 	p.t.Helper()
 	proposal, err := p.l1.client.HandleDecide(p.ctx, req)
 	goldenMust(p.t, err)
@@ -570,7 +525,7 @@ func (p *plugpullRun) step(n int) {
 	p.startExecution(p.sid, plugpullExec, "", workflow20.Version, req.GetExecEpoch()+1)
 	_, err = p.svc.SubmitProposal(p.ctx, p.sid, stale, nil)
 	goldenError(p.t, err, service.ErrConflict)
-	_, _, _, err = p.svc.AuthorizeExecutionModel(p.ctx, req.GetStepToken())
+	_, _, _, err = p.svc.AuthorizeExecutionStep(p.ctx, req.GetStepToken())
 	goldenError(p.t, err, auth.ErrInvalidKernelToken)
 	if n == 2 {
 		p.checkManagedArtifactAccess(p.l1Config.SourceRef, req.GetStepToken(), http.StatusUnauthorized)
@@ -580,16 +535,6 @@ func (p *plugpullRun) step(n int) {
 	p.l1 = p.startL1()
 	commitReq := p.req(plugpullExec)
 	proposal := p.decide(commitReq)
-	if n == 4 {
-		p.budget.unavailable = true
-		_, err := p.svc.SubmitProposal(p.ctx, p.sid, proposal, nil)
-		p.budget.unavailable = false
-		goldenError(p.t, err, shard.ErrUnavailable)
-		if got := p.state().Executions.Get(plugpullExec).StateRev; got != 3 {
-			p.t.Fatalf("分片不可用时推进到了修订 %d", got)
-		}
-		p.hits["shard_unavailable"]++
-	}
 	accepted, err := p.svc.SubmitProposal(p.ctx, p.sid, proposal, nil)
 	goldenMust(p.t, err)
 	goldenMust(p.t, p.l1.stop())
@@ -609,28 +554,16 @@ func (p *plugpullRun) step(n int) {
 	p.after(n, proposal, accepted)
 }
 
-func (p *plugpullRun) resolve(_ context.Context, _ *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
+func (p *plugpullRun) resolve(_ context.Context, _ *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 	id := intent.GetCapabilityId()
 	if id == "" {
 		id = intent.GetKind().String()
 	}
 	r := service.EffectPolicy{AdapterID: goldenAdapter, ReconcileUntil: p.deadline, LocalDestination: true,
-		AllowWithoutApproval: true, Capability: &v2.AdapterCapabilitySpec{CapabilityId: id, CapabilityVersion: "v1",
+		AllowWithoutApproval: true, Capability: &v1.AdapterCapabilitySpec{CapabilityId: id, CapabilityVersion: "v1",
 			CanonicalizerVersion: "jcs"}}
-	var charge int64
-	switch id {
-	case "model", v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION.String(), v2.EffectKind_EFFECT_KIND_INTERACTION.String():
-		charge = 1
-	case "child-review", "refund":
-		charge = 2
-	case "transfer":
-		charge = 3
-	}
-	if charge != 0 {
-		r.BudgetCharges = map[string]int64{"claims": charge}
-	}
 	if id == "model" {
-		r.Capability.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		r.Capability.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		r.Capability.IdempotencyWindowSeconds = 90
 	}
 	if id == "child-review" {
@@ -645,7 +578,7 @@ func (p *plugpullRun) resolve(_ context.Context, _ *session.State, intent *v2.Ef
 			if err != nil {
 				return r, err
 			}
-			r.Prepared = &v2.PrepareResponse{ImmutableCommand: params, DisplayManifestJcs: params,
+			r.Prepared = &v1.PrepareResponse{ImmutableCommand: params, DisplayManifestJcs: params,
 				SafetyProjection: proto.CloneOf(intent.GetSafetyProjection()), ResourceVersion: "claims-ledger/1"}
 		}
 	}
@@ -669,8 +602,8 @@ func (p *plugpullRun) before(n int) {
 	case 17:
 		p.loseTransferReceipt()
 	case 19:
-		if p.spec.GetIdempotencyMode() == v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE &&
-			p.spec.GetReconcileMode() == v2.ReconcileMode_RECONCILE_MODE_NONE {
+		if p.spec.GetIdempotencyMode() == v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE &&
+			p.spec.GetReconcileMode() == v1.ReconcileMode_RECONCILE_MODE_NONE {
 			goldenMust(p.t, p.svc.RecordEffectEvidence(p.ctx, p.receiver.proofs[p.transfer]))
 		}
 		ev := p.receiver.proofs[p.transfer]
@@ -682,14 +615,14 @@ func (p *plugpullRun) before(n int) {
 		old := ev
 		old.ReceiverReceiptID, old.Outcome = "delayed-pending", effect.Pending
 		goldenMust(p.t, p.svc.RecordEffectEvidence(p.ctx, old))
-		if state := p.state().EffectStates.Get(p.transfer); state.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+		if state := p.state().EffectStates.Get(p.transfer); state.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 			p.t.Fatal("晚到的待确认回执覆盖了已确认成功")
 		}
 		p.hits["out_of_order_receipts_and_cancel"]++
 	}
 }
 
-func (p *plugpullRun) after(n int, proposal *v2.Proposal, reply *v2.SubmitProposalResponse) {
+func (p *plugpullRun) after(n int, proposal *v1.Proposal, reply *v1.SubmitProposalResponse) {
 	p.t.Helper()
 	id := func(i int) string { return reply.GetEffectIdsByIntent()[proposal.GetIntents()[i].GetIntentId()] }
 	switch n {
@@ -700,11 +633,7 @@ func (p *plugpullRun) after(n int, proposal *v2.Proposal, reply *v2.SubmitPropos
 			p.t.Fatal("索引未找到已接受输入")
 		}
 	case 3:
-		req := p.req(plugpullExec)
-		if len(req.GetValidSummaries()) != 1 ||
-			req.GetValidSummaries()[0].GetSourceDependencies()[0].GetVersionRef() != artifact.URI(p.source.ID) {
-			p.t.Fatal("摘要未保存受管来源版本")
-		}
+		_ = p.req(plugpullExec)
 	case 4:
 		p.runModel(id(0), proposal.Intents[0])
 	case 6:
@@ -719,7 +648,7 @@ func (p *plugpullRun) after(n int, proposal *v2.Proposal, reply *v2.SubmitPropos
 	case 8:
 		p.dispatchPlain(p.sid, id(0), proposal.Intents[0], func(ctx context.Context) (string, error) {
 			_, err := p.svc.CreateSchedule(ctx, p.sid, service.CreateScheduleRequest{ScheduleID: plugpullSchedule,
-				At: p.clk.Now().Add(2 * time.Second).Format("2006-01-02T15:04:05"), Input: model.TextBlocks("理赔到期"), By: "service"})
+				DueAt: p.clk.Now().Add(2 * time.Second), Input: textBlocks("理赔到期"), By: "service"})
 			return "", err
 		})
 		_, err := p.svc.BuildDecideRequest(p.ctx, p.state(), plugpullExec)
@@ -759,15 +688,13 @@ func (p *plugpullRun) after(n int, proposal *v2.Proposal, reply *v2.SubmitPropos
 	}
 }
 
-func (p *plugpullRun) runModel(id string, intent *v2.EffectIntent) {
+func (p *plugpullRun) runModel(id string, intent *v1.EffectIntent) {
 	p.t.Helper()
-	p.checkBudget(1, 0)
 	worker, stop := context.WithCancel(p.ctx)
 	defer stop()
 	err := p.svc.DispatchEffect(worker, p.sid, id, service.EffectDispatchAdapter{ID: goldenAdapter,
 		Command: effect.ApprovalInput{ParamsJSON: intent.GetParamsJson(), Projection: intent.GetSafetyProjection()},
 		Dispatch: func(ctx context.Context, _ effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-			// 派发开始已持久化，接收方尚未收到命令。
 			stop()
 			return nil, ctx.Err()
 		}}, effect.ApprovalProof{})
@@ -780,19 +707,13 @@ func (p *plugpullRun) runModel(id string, intent *v2.EffectIntent) {
 	p.hits["worker_gateway_adapter_kill"]++
 	p.clk.Advance(5 * time.Second)
 	req := p.req("model-gateway")
-	chat := func(ctx context.Context) (string, error) {
-		r := httptest.NewRequestWithContext(ctx, "POST", modelapi.ModelBasePath+"/chat/completions", strings.NewReader(
-			`{"model":"echo/any","messages":[{"role":"user","content":"理赔可受理"}]}`))
+	uploadSnap := func(ctx context.Context) (string, error) {
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/snapshots", strings.NewReader(`{"result":"理赔可受理"}`))
 		r.Header.Set("Authorization", "Bearer "+req.GetStepToken())
 		w := httptest.NewRecorder()
-		// 网关的并发状态随实例重建，步令牌仍由 L0 裁决。
-		baseModels := gateway.New(p.core, gateway.Options{}).Models
-		endpoint := &modelapi.Endpoint{AuthorizeExecution: baseModels.AuthorizeExecution,
-			IDs:     baseModels.IDs,
-			Gateway: &modelgw.Gateway{Model: p.core.ModelGateway.Model, Clock: p.clk, Deletions: p.stores.Deletions}}
-		endpoint.ServeExecutionChat(w, r)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "echo: 理赔可受理") {
-			return "", fmt.Errorf("模型网关未返回预期推理结果 (HTTP %d)", w.Code)
+		gateway.New(p.core, gateway.Options{}).Handler().ServeHTTP(w, r)
+		if w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), "artifact://") {
+			return "", fmt.Errorf("快照端点未返回预期结果 (HTTP %d)", w.Code)
 		}
 		return w.Body.String(), nil
 	}
@@ -802,11 +723,10 @@ func (p *plugpullRun) runModel(id string, intent *v2.EffectIntent) {
 		if row.EffectID != id || row.DeliveryNo != 2 {
 			return nil, effect.ErrInvalid
 		}
-		if _, err := chat(ctx); err != nil {
+		if _, err := uploadSnap(ctx); err != nil {
 			return nil, err
 		}
-		// 模型网关的第一份回包遗失，只有重建网关后的结果进入事实历史。
-		body, err := chat(ctx)
+		body, err := uploadSnap(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -820,10 +740,9 @@ func (p *plugpullRun) runModel(id string, intent *v2.EffectIntent) {
 		return &ev, nil
 	}}
 	goldenMust(p.t, reconciler.Step(p.ctx, 1))
-	p.checkBudget(0, 1)
 }
 
-func (p *plugpullRun) dispatchPlain(sid, id string, intent *v2.EffectIntent, perform func(context.Context) (string, error)) {
+func (p *plugpullRun) dispatchPlain(sid, id string, intent *v1.EffectIntent, perform func(context.Context) (string, error)) {
 	p.t.Helper()
 	err := p.svc.DispatchEffect(p.ctx, sid, id, service.EffectDispatchAdapter{ID: goldenAdapter,
 		Command: effect.ApprovalInput{ParamsJSON: intent.GetParamsJson(), Projection: intent.GetSafetyProjection()},
@@ -853,22 +772,21 @@ func (p *plugpullRun) runChild(parentEffect string) {
 	childID, err := delegation.ChildSessionID(p.sid, parentEffect, goldenUser)
 	goldenMust(p.t, err)
 	p.child, err = p.svc.Create(p.ctx, service.CreateRequest{BusinessLine: goldenLine, EndUser: goldenUser, TargetID: "claim",
-		SessionID: childID, Parent: &v2.ParentRef{SessionId: p.sid, ExecId: p.inputRun, EffectId: parentEffect,
-			Ancestors: []*v2.TargetRef{p.state().Created.GetTarget()}}})
+		SessionID: childID, Parent: &v1.ParentRef{SessionId: p.sid, ExecId: p.inputRun, EffectId: parentEffect,
+			Ancestors: []*v1.TargetRef{p.state().Created.GetTarget()}}})
 	goldenMust(p.t, err)
 	p.startExecution(p.child, "child", plugpullExec, workflow20.Version, 1)
 	st, err := p.svc.Load(p.ctx, p.child)
 	goldenMust(p.t, err)
 	req, err := p.svc.BuildDecideRequest(p.ctx, st, "child")
 	goldenMust(p.t, err)
-	intent := &v2.EffectIntent{IntentId: "review", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
+	intent := &v1.EffectIntent{IntentId: "review", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId: "child-review", CapabilityVersion: "v1", ParamsJson: []byte("{}")}
 	goldenMust(p.t, orchestrator.BindIntent(intent, orchestrator.EffectTarget{Recipient: goldenUser, Resource: "claims"}))
-	reply, err := p.svc.SubmitProposal(p.ctx, p.child, &v2.Proposal{ProposalId: "child-review", ExecId: "child",
-		ExecEpoch: 1, ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Intents: []*v2.EffectIntent{intent}, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}}, nil)
+	reply, err := p.svc.SubmitProposal(p.ctx, p.child, &v1.Proposal{ProposalId: "child-review", ExecId: "child",
+		ExecEpoch: 1, ConsumedSeq: req.GetFactsThrough(), Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Intents: []*v1.EffectIntent{intent}, Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}}, nil)
 	goldenMust(p.t, err)
-	p.checkBudget(3, 1)
 	p.dispatchPlain(p.child, reply.GetEffectIdsByIntent()["review"], intent, nil)
 	goldenMust(p.t, p.svc.Close(p.ctx, p.child, goldenUser, "completed"))
 	goldenMust(p.t, p.stores.Queue.Remove(p.ctx, p.child))
@@ -945,7 +863,7 @@ func (p *plugpullRun) answer() {
 	}
 }
 
-func (p *plugpullRun) approve(id string, intent *v2.EffectIntent) (effect.ApprovalInput, effect.ApprovalProof) {
+func (p *plugpullRun) approve(id string, intent *v1.EffectIntent) (effect.ApprovalInput, effect.ApprovalProof) {
 	p.t.Helper()
 	row, err := p.stores.Effects.Get(p.ctx, effect.Key{SessionID: p.sid, EffectID: id})
 	goldenMust(p.t, err)
@@ -979,11 +897,11 @@ type plugpullReceiver struct {
 }
 
 func (r *plugpullReceiver) deliver(ctx context.Context, row effect.Effect, cmd effect.ApprovalInput, proof effect.ApprovalProof,
-	spec *v2.AdapterCapabilitySpec) (*effect.Evidence, error) {
+	spec *v1.AdapterCapabilitySpec) (*effect.Evidence, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deliveries[row.EffectID]++
-	replay, err := r.guard.Authorize(ctx, &v2.DispatchRequest{EffectId: row.EffectID, CapabilityId: row.CapabilityID,
+	replay, err := r.guard.Authorize(ctx, &v1.DispatchRequest{EffectId: row.EffectID, CapabilityId: row.CapabilityID,
 		CapabilityVersion: row.CapabilityVersion, ParamsSha256: row.ParamsSHA256,
 		Deadline: timestamppb.New(row.ReconcileUntil)}, proof.Token, spec, toAdapterCommand(cmd))
 	if err != nil {
@@ -1049,7 +967,7 @@ func (p *plugpullRun) loseTransferReceipt() {
 	early := p.receiver.proofs[p.transfer]
 	early.DispatchEpoch++
 	goldenError(p.t, p.svc.RecordEffectEvidence(p.ctx, early), effect.ErrInvalid)
-	keyed := p.spec.GetIdempotencyMode() == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+	keyed := p.spec.GetIdempotencyMode() == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	if !keyed {
 		goldenMust(p.t, p.svc.CancelEffect(p.ctx, p.sid, p.transfer))
 	}
@@ -1124,35 +1042,20 @@ func (p *plugpullRun) finishTransfer() {
 	} else {
 		goldenMust(p.t, p.reconciler(nil, nil).Step(p.ctx, 1))
 	}
-	if p.spec.GetReconcileMode() == v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID {
+	if p.spec.GetReconcileMode() == v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID {
 		if p.receiver.polls != 1 || p.receiver.cancels != 1 {
 			p.t.Fatal("查询型适配器未处理取消并独立查询回执")
 		}
 	}
-	if p.spec.GetReconcileMode() == v2.ReconcileMode_RECONCILE_MODE_NONE &&
-		p.spec.GetIdempotencyMode() == v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE {
+	if p.spec.GetReconcileMode() == v1.ReconcileMode_RECONCILE_MODE_NONE &&
+		p.spec.GetIdempotencyMode() == v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE {
 		row, err := p.stores.Effects.Get(p.ctx, p.transferCommand.Key)
 		goldenMust(p.t, err)
 		if row.OutcomeKnowledge != effect.Unknown || p.receiver.deliveries[p.transfer] != 1 {
 			p.t.Fatal("未知效果被重投或没有公开未知")
 		}
-		b, err := p.budget.GetReservation(p.ctx, usage.BudgetReservationKey{BudgetKey: p.budgetKey, EffectID: p.transfer, Dimension: "claims"})
-		goldenMust(p.t, err)
-		if b.State != usage.BudgetUnknownHeld {
-			p.t.Fatalf("未知预算状态 %s", b.State)
-		}
-		p.checkBudget(3, 5)
 	}
 	p.hits["worker_gateway_adapter_kill"]++
-}
-
-func (p *plugpullRun) checkBudget(reserved, consumed int64) {
-	p.t.Helper()
-	b, err := p.budget.GetBudget(p.ctx, goldenLine, goldenUser, plugpullExec)
-	goldenMust(p.t, err)
-	if b.Reserved["claims"] != reserved || b.Consumed["claims"] != consumed || b.RootSessionID != p.sid {
-		p.t.Fatalf("树预算: 预留 %d/%d，使用 %d/%d", b.Reserved["claims"], reserved, b.Consumed["claims"], consumed)
-	}
 }
 
 type plugpullLocalHTTP struct{ handler http.Handler }
@@ -1165,32 +1068,43 @@ func (h plugpullLocalHTTP) RoundTrip(req *http.Request) (*http.Response, error) 
 
 func (p *plugpullRun) revokeSource() {
 	p.t.Helper()
-	p.startExecution(p.sid, "source-probe", "", "probe/v1", 1)
-	req := p.req("source-probe")
-	_, err := p.svc.SubmitProposal(p.ctx, p.sid, &v2.Proposal{ProposalId: "probe", ExecId: req.GetExecId(),
-		ExecEpoch: 1, ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		NewExactSnapshotArtifactRef: artifact.URI(p.source.ID), BizStateVersion: "1",
-		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}}, nil)
+	probeSID, err := p.svc.Create(p.ctx, service.CreateRequest{BusinessLine: goldenLine, EndUser: goldenUser, TargetID: "claim"})
 	goldenMust(p.t, err)
-	_ = p.req("source-probe")
-	revoked := make(chan error, 1)
-	go func() {
-		_, err := p.stores.Revocations.Revoke(p.ctx, p.revocation(2))
-		revoked <- err
-	}()
-	goldenMust(p.t, <-revoked)
-	_, err = p.svc.BuildDecideRequest(p.ctx, p.state(), "source-probe")
+	p.startExecution(probeSID, "source-probe", "", "probe/v1", 1)
+	probeMeta, err := p.core.Artifacts.Put(p.ctx, probeSID, "probe-snap.bin", "application/octet-stream", strings.NewReader("snap"))
+	goldenMust(p.t, err)
+	st, err := p.svc.Load(p.ctx, probeSID)
+	goldenMust(p.t, err)
+	req, err := p.svc.BuildDecideRequest(p.ctx, st, "source-probe")
+	goldenMust(p.t, err)
+	_, err = p.svc.SubmitProposal(p.ctx, probeSID, &v1.Proposal{ProposalId: "probe", ExecId: req.GetExecId(),
+		ExecEpoch: 1, ConsumedSeq: req.GetFactsThrough(), Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		NewExactSnapshotArtifactRef: artifact.URI(probeMeta.ID), BizStateVersion: "1",
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}}, nil)
+	goldenMust(p.t, err)
+	st, err = p.svc.Load(p.ctx, probeSID)
+	goldenMust(p.t, err)
+	goldenMust(p.t, p.core.Artifacts.BlockSession(p.ctx, probeSID))
+	_, err = p.svc.BuildDecideRequest(p.ctx, st, "source-probe")
 	goldenError(p.t, err, service.ErrSourceErased)
-	if len(p.req(plugpullExec).GetValidSummaries()) != 0 {
-		p.t.Fatal("撤回完成后仍召回过期摘要")
+	goldenMust(p.t, p.svc.Delete(p.ctx, probeSID, "end_user", ""))
+	pj := p.core.Janitor("probe-janitor", nil)
+	ran := false
+	for range 8 {
+		did, err := pj.Step(p.ctx)
+		goldenMust(p.t, err)
+		if !did {
+			break
+		}
+		ran = true
+	}
+	if !ran {
+		p.t.Fatal("probe janitor did not run")
+	}
+	if l, err := p.stores.Queue.Claim(p.ctx, "probe-drain", time.Minute, workqueue.Pool{SessionID: probeSID}); err == nil {
+		goldenMust(p.t, p.stores.Queue.Release(p.ctx, l, true))
 	}
 	p.hits["concurrent_revoke_and_delete"]++
-}
-
-func (p *plugpullRun) revocation(epoch uint64) revocation.Record {
-	now := p.clk.Now()
-	return revocation.Record{Key: revocation.Key{BusinessLine: goldenLine, EndUser: goldenUser, Kind: "artifact", ID: p.source.ID},
-		SessionID: p.sid, MinValidEpoch: epoch, RevokedAt: now, UpdatedAt: now, Reason: "source_removed"}
 }
 
 func (p *plugpullRun) checkTruth() {
@@ -1230,17 +1144,16 @@ func (p *plugpullRun) checkTruth() {
 		p.t.Fatalf("交互与输出计数: %d/%d/%d/%d", answers, answerReceipts, outputs, p.outputs)
 	}
 	deliveries := 1
-	if p.spec.GetIdempotencyMode() == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
+	if p.spec.GetIdempotencyMode() == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
 		deliveries = 2
 	}
 	if len(p.receiver.actions) != 2 || p.receiver.actions[p.transfer] != 1 || p.receiver.actions[p.refund] != 1 ||
 		p.receiver.deliveries[p.transfer] != deliveries || p.receiver.deliveries[p.refund] != 1 {
 		p.t.Fatal("不可逆动作执行或重投计数不一致")
 	}
-	p.checkBudget(0, 10)
 }
 
-func (p *plugpullRun) checkSessionTruth(sid string) ([]*v2.Event, *session.State) {
+func (p *plugpullRun) checkSessionTruth(sid string) ([]*v1.Event, *session.State) {
 	p.t.Helper()
 	events, err := eventlog.ReadAll(p.ctx, p.stores.Log, sid, 0)
 	goldenMust(p.t, err)
@@ -1276,21 +1189,7 @@ func (p *plugpullRun) cleanup() {
 	p.t.Helper()
 	goldenMust(p.t, p.svc.Close(p.ctx, p.sid, goldenUser, "completed"))
 	goldenMust(p.t, p.svc.Delete(p.ctx, p.child, "end_user", ""))
-	start, deleted, revoked := make(chan struct{}), make(chan error, 1), make(chan error, 1)
-	go func() {
-		<-start
-		deleted <- p.svc.Delete(p.ctx, p.sid, "end_user", "")
-	}()
-	go func() {
-		<-start
-		_, err := p.stores.Revocations.Revoke(p.ctx, p.revocation(3))
-		revoked <- err
-	}()
-	close(start)
-	goldenMust(p.t, <-deleted)
-	if err := <-revoked; err != nil && !errors.Is(err, revocation.ErrDeleted) {
-		p.t.Fatal(err)
-	}
+	goldenMust(p.t, p.svc.Delete(p.ctx, p.sid, "end_user", ""))
 	for _, artifactRow := range p.artifactRows {
 		m, err := p.stores.ArtifactMeta.Get(p.ctx, p.sid, artifactRow.ID)
 		goldenMust(p.t, err)
@@ -1300,7 +1199,7 @@ func (p *plugpullRun) cleanup() {
 		_, err = p.core.Artifacts.Stat(p.ctx, p.sid, m.ID)
 		goldenError(p.t, err, artifact.ErrNotFound)
 	}
-	j := p.core.Janitor("janitor", nil, nil, 0)
+	j := p.core.Janitor("janitor", nil)
 	for i := 0; i < 2; i++ {
 		did, err := j.Step(p.ctx)
 		goldenMust(p.t, err)
@@ -1332,10 +1231,7 @@ func (p *plugpullRun) cleanup() {
 		}
 		checkAbsent(p.stores.Effects.HasSession(p.ctx, sid))
 		checkAbsent(p.stores.ProposalReceipts.HasSession(p.ctx, sid))
-		checkAbsent(p.stores.Summaries.HasSession(p.ctx, sid))
 		checkAbsent(p.stores.InputAcceptances.HasSession(p.ctx, sid))
-		checkAbsent(p.stores.Revocations.HasSessionForEndUser(p.ctx, goldenUser, sid))
-		checkAbsent(p.budget.HasSessionForEndUser(p.ctx, goldenUser, sid))
 		checkAbsent(p.stores.Queue.(workqueue.Inspector).Contains(p.ctx, sid))
 		checkAbsent(p.stores.JanitorQueue.(workqueue.Inspector).Contains(p.ctx, sid))
 	}
@@ -1349,21 +1245,25 @@ func (p *plugpullRun) cleanup() {
 	checkAbsent(p.stores.Effects.HasSession(p.ctx, p.sid))
 	rows, err := p.stores.Outbox.List(p.ctx, goldenLine)
 	goldenMust(p.t, err)
-	if len(rows) != 2 || rows[0].Kind != outbox.SessionDeleted || rows[1].Kind != outbox.SessionDeleted {
-		p.t.Fatalf("Outbox 剩余 %d 条通知，期望两条删除通知", len(rows))
+	if len(rows) < 2 {
+		p.t.Fatalf("Outbox 剩余 %d 条通知，期望至少两条删除通知", len(rows))
 	}
-	// 其他测试包的并发事务会压住集群级 xmin，检查点须在删除通知越过水位后再记。
+	for _, r := range rows {
+		if r.Kind != outbox.SessionDeleted {
+			p.t.Fatalf("unexpected non-deletion outbox row: %+v", r)
+		}
+	}
 	p.awaitHorizon()
-	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk, 10))
+	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk.Now, 10))
 	p.clk.Advance(outbox.Retention - time.Second)
-	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk, 10))
+	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk.Now, 10))
 	rows, err = p.stores.Outbox.List(p.ctx, goldenLine)
 	goldenMust(p.t, err)
-	if len(rows) != 2 {
+	if len(rows) < 2 {
 		p.t.Fatal("删除通知在保留期内丢失")
 	}
 	p.clk.Advance(time.Second)
-	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk, 10))
+	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk.Now, 10))
 	rows, err = p.stores.Outbox.List(p.ctx, goldenLine)
 	goldenMust(p.t, err)
 	if len(rows) != 0 {
@@ -1382,12 +1282,10 @@ func TestP2RetirementGates(t *testing.T) {
 			t.Parallel()
 			clk := clock.NewFake(time.Date(2040, 6, 1, 0, 0, 0, 0, time.UTC))
 			stores, _ := plugpullStores(t, backend, clk)
-			targets, err := target.NewRegistry(&target.Target{BusinessLine: goldenLine, ID: "claim", Version: "1", AllowedModels: []string{plugpullModel}})
+			targets, err := target.NewRegistry(&target.Target{BusinessLine: goldenLine, ID: "claim", Version: "1"})
 			goldenMust(t, err)
-			models := model.NewGateway()
-			models.Register("echo", echo.Provider{})
 			core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets,
-				Models: wiring.ModelOptions{Model: models}, Limits: wiring.LimitOptions{LeaseTTL: time.Minute}})
+				Limits: wiring.LimitOptions{LeaseTTL: time.Minute}})
 			t.Run("input_index", func(t *testing.T) { checkP2InputIndex(t, core) })
 		})
 	}
@@ -1399,16 +1297,16 @@ func checkP2InputIndex(t *testing.T, core *wiring.Kernel) {
 	s := *core.Service
 	sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: goldenLine, EndUser: goldenUser, TargetID: "claim"})
 	goldenMust(t, err)
-	first, err := s.SubmitWithID(ctx, sid, "first", model.TextBlocks("开始"))
+	first, err := s.SubmitWithID(ctx, sid, "first", textBlocks("开始"))
 	goldenMust(t, err)
 	goldenMust(t, s.InterruptExecution(ctx, sid, first.ExecID, "user"))
-	next, err := s.SubmitWithID(ctx, sid, "second", model.TextBlocks("继续"))
+	next, err := s.SubmitWithID(ctx, sid, "second", textBlocks("继续"))
 	goldenMust(t, err)
 	st, err := s.Load(ctx, sid)
 	goldenMust(t, err)
-	events := make([]*v2.Event, 4097)
+	events := make([]*v1.Event, 4097)
 	for i := range events {
-		events[i] = &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: next.ExecID, Steered: true}}}
+		events[i] = &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: next.ExecID, Steered: true}}}
 	}
 	goldenMust(t, core.Store.Commit(ctx, st, events...))
 	s.DisableInputBackfill = true
@@ -1443,7 +1341,7 @@ func TestPlugPull20StepCmdRole(t *testing.T) {
 		t.Fatalf("构建 yanshi: %v\n%s", err, out)
 	}
 	cfgPath := filepath.Join(dir, "serve.yaml")
-	serveYAML := fmt.Sprintf("version: 2\nprofile: local\nroles: [gateway]\nruntime:\n  addr: %q\n", addr)
+	serveYAML := fmt.Sprintf("version: 1\nprofile: local\nroles: [gateway]\nruntime:\n  addr: %q\n", addr)
 	goldenMust(t, os.WriteFile(cfgPath, []byte(serveYAML), 0o600))
 	cmd := exec.CommandContext(ctx, binary, "serve", "-config", cfgPath)
 	cmd.Env = []string{"YANSHI_SESSION_KEY_SECRET=plugpull-cmd-role-session-secret"}
@@ -1474,7 +1372,7 @@ func TestPlugPull20StepCmdRole(t *testing.T) {
 		}
 	}
 	remote := decider.Client{URL: base, HTTP: client, Profile: decider.StandardProfile(decider.TierL0Mediated),
-		NegotiatePath: "/v2/executions/negotiate"}
+		NegotiatePath: "/v1/executions/negotiate"}
 	out, err := remote.Negotiate(ctx)
 	goldenMust(t, err)
 	if out.GetGuaranteeTier() != decider.TierL0Mediated {

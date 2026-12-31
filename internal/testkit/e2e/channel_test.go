@@ -16,28 +16,25 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/kernel/notify"
-	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
-	"github.com/ruipengliu/yanshi/sdk/nodesdk"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	nodesdk "github.com/ruipengliu/yanshi/sdk/go/node"
 )
 
 // recorder 记录一个订阅收到的消息。
 type recorder struct {
 	mu     sync.Mutex
-	events []*v2.Event
-	deltas []*v2.LiveDelta
+	events []*v1.Event
+	deltas []*v1.LiveDelta
 	ended  string
 }
 
-func (r *recorder) OnEvent(e *v2.Event) {
+func (r *recorder) OnEvent(e *v1.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
 }
 
-func (r *recorder) OnDelta(d *v2.LiveDelta) {
+func (r *recorder) OnDelta(d *v1.LiveDelta) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deltas = append(r.deltas, d)
@@ -49,10 +46,10 @@ func (r *recorder) OnEnded(reason string) {
 	r.ended = reason
 }
 
-func (r *recorder) snapshot() ([]*v2.Event, []*v2.LiveDelta, string) {
+func (r *recorder) snapshot() ([]*v1.Event, []*v1.LiveDelta, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]*v2.Event(nil), r.events...), append([]*v2.LiveDelta(nil), r.deltas...), r.ended
+	return append([]*v1.Event(nil), r.events...), append([]*v1.LiveDelta(nil), r.deltas...), r.ended
 }
 
 // completed 报告是否已收到 n 个执行输出终态事件（feed.Public 不暴露 ProposalAccepted）。
@@ -67,7 +64,7 @@ func (r *recorder) completed(n int) bool {
 	return got >= n
 }
 
-func (e *env) connURL() string { return "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v2/connect" }
+func (e *env) connURL() string { return "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/connect" }
 
 // startClient 启动一个只作会话客户端的连接（不登记为 Node）。
 func (e *env) startClient(id string, tokens nodesdk.TokenSource, onConnected func()) *nodesdk.Client {
@@ -155,9 +152,6 @@ func TestDuplexChannelStreamsToEveryDevice(t *testing.T) {
 				t.Fatalf("events should have strictly increasing seq, got seq %d after %d at %d", ev.GetSeq(), prevSeq, i)
 			}
 			prevSeq = ev.GetSeq()
-			if a := ev.GetExecutionStarted(); a != nil && a.GetLiveEndpoint() != "" {
-				t.Fatal("internal live endpoint leaked to a client")
-			}
 		}
 	}
 }
@@ -169,10 +163,10 @@ func TestNodeAndClientShareOneConnection(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	exec := nodesdk.NewExecutor(nodesdk.NewMemLedger(), nodesdk.Capability{
-		Spec: &v2.CapabilitySpec{Name: "write_file", Risk: v2.Risk_RISK_HIGH},
-		Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
+		Spec: &v1.CapabilitySpec{Name: "write_file", Risk: v1.Risk_RISK_HIGH},
+		Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
 			e.writes.Add(1)
-			return model.TextBlocks("written"), nil
+			return textBlocks("written"), nil
 		},
 	})
 	connected := make(chan struct{}, 1)
@@ -268,7 +262,7 @@ func TestChannelTextFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
-	send := func(m *v2.NodeMessage) {
+	send := func(m *v1.NodeMessage) {
 		b, err := protojson.Marshal(m)
 		if err != nil {
 			t.Fatal(err)
@@ -277,7 +271,7 @@ func TestChannelTextFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	read := func() *v2.GatewayMessage {
+	read := func() *v1.GatewayMessage {
 		typ, b, err := ws.Read(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -285,30 +279,26 @@ func TestChannelTextFrames(t *testing.T) {
 		if typ != websocket.MessageText {
 			t.Fatal("reply to a text-frame connection should be a text frame")
 		}
-		m := &v2.GatewayMessage{}
+		m := &v1.GatewayMessage{}
 		if err := protojson.Unmarshal(b, m); err != nil {
 			t.Fatalf("%v: %s", err, b)
 		}
 		return m
 	}
-	send(&v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: &v2.Hello{NodeId: "web-1", Token: mustSign("u"), ClientOnly: true}}})
+	send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{NodeId: "web-1", Token: mustSign("u"), ClientOnly: true}}})
 	if read().GetWelcome() == nil {
 		t.Fatal("expected welcome")
 	}
-	send(&v2.NodeMessage{Msg: &v2.NodeMessage_Request{Request: &v2.ClientRequest{RequestId: "a",
-		Op: &v2.ClientRequest_CreateSession{CreateSession: &v2.CreateSession{TargetId: "dev"}}}}})
+	send(&v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{RequestId: "a",
+		Op: &v1.ClientRequest_CreateSession{CreateSession: &v1.CreateSession{TargetId: "dev"}}}}})
 	resp := read().GetResponse()
 	if resp.GetRequestId() != "a" || resp.GetSessionId() == "" || resp.GetError() != nil {
 		t.Fatalf("create session response = %v", resp)
 	}
-	send(&v2.NodeMessage{Msg: &v2.NodeMessage_Subscribe{Subscribe: &v2.Subscribe{SessionId: resp.GetSessionId()}}})
-	// 在场列表与事件交错到达。
-	var ev *v2.Event
+	send(&v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: resp.GetSessionId()}}})
+	var ev *v1.Event
 	for ev == nil {
 		m := read()
-		if p := m.GetPresence(); p != nil && (len(p.GetViewers()) != 1 || p.GetViewers()[0].GetDeviceId() != "web-1") {
-			t.Fatalf("presence = %v", p)
-		}
 		ev = m.GetEvent()
 	}
 	if ev.GetSessionCreated() == nil {
@@ -316,7 +306,7 @@ func TestChannelTextFrames(t *testing.T) {
 	}
 	// 客户端连接没有登记为 Node。
 	var nodes struct{ Nodes []map[string]any }
-	e.doAs(mustSign("u"), "GET", "/v2/nodes", nil, &nodes)
+	e.doAs(mustSign("u"), "GET", "/v1/nodes", nil, &nodes)
 	if len(nodes.Nodes) != 0 {
 		t.Fatalf("a client-only connection was registered as a node: %v", nodes.Nodes)
 	}
@@ -358,12 +348,12 @@ func TestChannelResumesAfterReconnect(t *testing.T) {
 	var res struct {
 		Events []json.RawMessage `json:"events"`
 	}
-	if code := e.do(http.MethodGet, "/v2/sessions/"+sid+"/events", nil, &res); code != http.StatusOK {
+	if code := e.do(http.MethodGet, "/v1/sessions/"+sid+"/events", nil, &res); code != http.StatusOK {
 		t.Fatalf("GET events status = %d", code)
 	}
 	var wantSeqs []uint64
 	for _, raw := range res.Events {
-		ev := &v2.Event{}
+		ev := &v1.Event{}
 		if err := protojson.Unmarshal(raw, ev); err != nil {
 			t.Fatal(err)
 		}
@@ -374,80 +364,7 @@ func TestChannelResumesAfterReconnect(t *testing.T) {
 	}
 }
 
-// presenceRecorder 额外记录在场列表。
-type presenceRecorder struct {
-	recorder
-	pmu  sync.Mutex
-	last *v2.Presence
-}
-
-func (r *presenceRecorder) OnPresence(p *v2.Presence) {
-	r.pmu.Lock()
-	defer r.pmu.Unlock()
-	r.last = p
-}
-
-// viewers 返回最近一次在场列表的摘要，如 "iphone:focused,typing macbook:"。
-func (r *presenceRecorder) viewers() string {
-	r.pmu.Lock()
-	defer r.pmu.Unlock()
-	var parts []string
-	for _, v := range r.last.GetViewers() {
-		var flags []string
-		if v.GetFocused() {
-			flags = append(flags, "focused")
-		}
-		if v.GetTyping() {
-			flags = append(flags, "typing")
-		}
-		parts = append(parts, v.GetLabel()+":"+strings.Join(flags, ","))
-	}
-	return strings.Join(parts, " ")
-}
-
-// TestPresenceAcrossInstances：两台设备连在共享 PostgreSQL 的两个实例上，各自看到对方是否在看、
-// 是否聚焦、是否正在输入；一台离开后另一台随即看到。
-func TestPresenceAcrossInstances(t *testing.T) {
-	t.Parallel()
-	pool, notifier := pgtest.Fresh(t)
-	shared := sharedStores(pool, notifier)
-	a := &env{t: t, srv: instance(t, shared(), 1, true)}
-	b := &env{t: t, srv: instance(t, shared(), 0, true)}
-	ctx := context.Background()
-
-	phone := a.startClient("iphone", userToken, nil)
-	sid, err := phone.CreateSession(ctx, "dev", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var onPhone presenceRecorder
-	phone.Subscribe(sid, 0, &onPhone)
-	eventually(t, "phone sees itself", 5*time.Second, func() bool { return onPhone.viewers() == "iphone:" })
-
-	mac := b.startClient("macbook", userToken, nil)
-	var onMac presenceRecorder
-	mac.Subscribe(sid, 0, &onMac)
-	eventually(t, "both see both", 5*time.Second, func() bool {
-		return onPhone.viewers() == "iphone: macbook:" && onMac.viewers() == "iphone: macbook:"
-	})
-
-	phone.SetActivity(sid, true, true)
-	eventually(t, "mac sees the phone focused and typing", 5*time.Second, func() bool {
-		return onMac.viewers() == "iphone:focused,typing macbook:"
-	})
-	phone.SetActivity(sid, true, false)
-	eventually(t, "typing stops", 5*time.Second, func() bool { return onMac.viewers() == "iphone:focused macbook:" })
-
-	// 设备对它没有订阅的 Session 报告状态：忽略。
-	phone.SetActivity("ses_other", true, true)
-
-	// 退订：另一台设备随即看到它离开。
-	cancel := mac.Subscribe(sid, 0, &onMac)
-	cancel()
-	eventually(t, "phone sees the mac leave", 5*time.Second, func() bool { return onPhone.viewers() == "iphone:focused" })
-}
-
-func pendingInteractionID(events []*v2.Event) string {
+func pendingInteractionID(events []*v1.Event) string {
 	id := ""
 	for _, ev := range events {
 		if io := ev.GetInteractionOpened(); io != nil {
@@ -506,15 +423,15 @@ func TestRetryAfterLostResponseAppliesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := &v2.SubmitInput{SessionId: sid, Input: model.TextBlocks("hello"), InputId: nodesdk.NewInputID()}
+	in := &v1.SubmitInput{SessionId: sid, Input: textBlocks("hello"), InputId: nodesdk.NewInputID()}
 
 	ws, _, err := websocket.Dial(ctx, e.connURL(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []*v2.NodeMessage{
-		{Msg: &v2.NodeMessage_Hello{Hello: &v2.Hello{NodeId: "flaky", Token: mustSign("u"), ClientOnly: true}}},
-		{Msg: &v2.NodeMessage_Request{Request: &v2.ClientRequest{RequestId: "r", Op: &v2.ClientRequest_Submit{Submit: in}}}},
+	for _, m := range []*v1.NodeMessage{
+		{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{NodeId: "flaky", Token: mustSign("u"), ClientOnly: true}}},
+		{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{RequestId: "r", Op: &v1.ClientRequest_Submit{Submit: in}}}},
 	} {
 		b, _ := protojson.Marshal(m)
 		if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
@@ -543,89 +460,5 @@ func TestRetryAfterLostResponseAppliesOnce(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("input applied %d times", n)
-	}
-}
-
-// recPusher 记录推送。
-type recPusher struct {
-	mu   sync.Mutex
-	msgs []string // "设备/种类"
-}
-
-func (p *recPusher) Push(_ context.Context, d *notify.Device, m notify.Message) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.msgs = append(p.msgs, d.DeviceID+"/"+string(m.Kind))
-	return nil
-}
-
-func (p *recPusher) got() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]string(nil), p.msgs...)
-}
-
-// TestNotifiesWhenNobodyIsWatching：手机登记了推送。它没在看时，待审批推送给它；它把 Session 显示在前台时不推送。
-func TestNotifiesWhenNobodyIsWatching(t *testing.T) {
-	t.Parallel()
-	st := memStores()
-	push := &recPusher{}
-	st.pusher = push
-	e := &env{t: t, srv: instance(t, st, 2, true), disk: map[string][]byte{}}
-	defer e.startNode(nodesdk.NewMemLedger())()
-	ctx := context.Background()
-	connected := make(chan struct{}, 1)
-	phone := nodesdk.NewClient(nodesdk.Config{URL: e.connURL(), NodeID: "iphone", TokenSource: userToken, Label: "iphone", Kind: "phone",
-		PushPlatform: "apns", PushToken: func() string { return "apns-token" }, OnConnected: func(string) { connected <- struct{}{} }})
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() { _ = phone.Run(cctx) }()
-	<-connected
-
-	sid, err := phone.CreateSession(ctx, "dev", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rec recorder
-	phone.Subscribe(sid, 0, &rec)
-	if _, _, err := phone.SubmitText(ctx, sid, "call macbook__write_file"); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "approval pushed to the phone", 5*time.Second, func() bool {
-		return slices.Contains(push.got(), "iphone/approval")
-	})
-	approve := func() {
-		t.Helper()
-		var effID string
-		eventually(t, "approval requested", 5*time.Second, func() bool {
-			events, _, _ := rec.snapshot()
-			effID = ""
-			for _, ev := range events {
-				if a := ev.GetApprovalRequested(); a != nil {
-					effID = a.GetEffectId()
-				}
-				if d := ev.GetApprovalDecided(); d != nil && d.GetEffectId() == effID {
-					effID = ""
-				}
-			}
-			return effID != ""
-		})
-		if err := phone.Decide(ctx, sid, effID, true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	approve()
-	eventually(t, "first execution completes", 5*time.Second, func() bool { return rec.completed(1) })
-
-	// 手机把这个 Session 显示在前台：再次审批不推送。
-	phone.SetActivity(sid, true, false)
-	time.Sleep(100 * time.Millisecond)
-	if _, _, err := phone.SubmitText(ctx, sid, "call macbook__write_file"); err != nil {
-		t.Fatal(err)
-	}
-	approve()
-	eventually(t, "second execution completes", 5*time.Second, func() bool { return rec.completed(2) })
-	if n := len(push.got()); n != 1 {
-		t.Fatalf("pushes %v, want only the first approval", push.got())
 	}
 }

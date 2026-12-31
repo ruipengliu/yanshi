@@ -13,19 +13,19 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 func dialGateway(ctx context.Context, srv *httptest.Server) (*websocket.Conn, *http.Response, error) {
-	return websocket.Dial(ctx, "ws://example.com/v2/connect", &websocket.DialOptions{HTTPClient: srv.Client()})
+	return websocket.Dial(ctx, "ws://example.com/v1/connect", &websocket.DialOptions{HTTPClient: srv.Client()})
 }
 
 func TestHelloRejectsInvalidCapabilityRisk(t *testing.T) {
 	for _, typ := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
-		for _, risk := range []v2.Risk{v2.Risk_RISK_UNSPECIFIED, v2.Risk(99)} {
+		for _, risk := range []v1.Risk{v1.Risk_RISK_UNSPECIFIED, v1.Risk(99)} {
 			t.Run(typ.String()+"/"+risk.String(), func(t *testing.T) {
 				dir, inbox := node.NewMemStores(clock.Real{})
 				g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: inbox, Auth: node.InsecureDevAuth{}}}
@@ -38,13 +38,13 @@ func TestHelloRejectsInvalidCapabilityRisk(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer ws.CloseNow()
-				hello := &v2.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
-					Capabilities: []*v2.CapabilitySpec{{Name: "send", Risk: risk}}}
+				hello := &v1.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
+					Capabilities: []*v1.CapabilitySpec{{Name: "send", Risk: risk}}}
 				marshal := proto.Marshal
 				if typ == websocket.MessageText {
 					marshal = pj.Marshal
 				}
-				data, err := marshal(&v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}})
+				data, err := marshal(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: hello}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -65,9 +65,9 @@ func TestHelloRejectsInvalidCapabilityRisk(t *testing.T) {
 func TestInvokeDeliveryTrace(t *testing.T) {
 	tracer, recorder := tracing.NewRecorder()
 	gw := &Gateway{Hub: &node.Hub{Tracer: tracer}}
-	inv := &v2.Invoke{SessionId: "session", ExecId: "exec", CallId: "call", ArgumentsJson: `{"private":true}`}
+	inv := &v1.DispatchInvoke{SessionId: "session", ExecId: "exec", CallId: "call", ParamsJson: []byte(`{"private":true}`)}
 	for _, sendErr := range []error{nil, context.Canceled} {
-		err := gw.sendInvoke(t.Context(), func(_ context.Context, msg *v2.GatewayMessage) error {
+		err := gw.sendInvoke(t.Context(), func(_ context.Context, msg *v1.GatewayMessage) error {
 			if msg.GetInvoke() != inv {
 				t.Fatal("gateway changed the invocation")
 			}

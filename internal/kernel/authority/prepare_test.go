@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -28,17 +28,17 @@ func TestResolvingPreparedAdapterDoesNotDiscloseParameters(t *testing.T) {
 			Recipient:     "billing-svc",
 			Resource:      "invoice",
 			PolicyVersion: "p1",
-			Risk:          v2.Risk_RISK_HIGH,
+			Risk:          v1.Risk_RISK_HIGH,
 			ApprovalMode:  authority.ApprovalModeAlways,
 			Preparer:      prep,
-			Spec: &v2.AdapterCapabilitySpec{
+			Spec: &v1.AdapterCapabilitySpec{
 				CapabilityId:             "charge",
 				CapabilityVersion:        "1",
 				CanonicalizerVersion:     "jcs",
-				IdempotencyMode:          v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
+				IdempotencyMode:          v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
 				IdempotencyWindowSeconds: 60,
-				ReconcileMode:            v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
-				CancelMode:               v2.CancelMode_CANCEL_MODE_NONE,
+				ReconcileMode:            v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+				CancelMode:               v1.CancelMode_CANCEL_MODE_NONE,
 				RequiresPrepare:          true,
 			},
 		}
@@ -46,8 +46,8 @@ func TestResolvingPreparedAdapterDoesNotDiscloseParameters(t *testing.T) {
 	if _, err := authority.NewStaticAdapterCatalog(base(nil)); !errors.Is(err, authority.ErrInvalidAdapterRegistration) {
 		t.Fatalf("expected error without Preparer, got %v", err)
 	}
-	withParams := base(func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error) {
-		return &v2.PrepareResponse{}, nil
+	withParams := base(func(context.Context, *v1.PrepareRequest) (*v1.PrepareResponse, error) {
+		return &v1.PrepareResponse{}, nil
 	})
 	withParams.ApprovalParams = []string{"amount"}
 	if _, err := authority.NewStaticAdapterCatalog(withParams); !errors.Is(err, authority.ErrInvalidAdapterRegistration) {
@@ -55,7 +55,7 @@ func TestResolvingPreparedAdapterDoesNotDiscloseParameters(t *testing.T) {
 	}
 
 	called := false
-	cat, err := authority.NewStaticAdapterCatalog(base(func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+	cat, err := authority.NewStaticAdapterCatalog(base(func(context.Context, *v1.PrepareRequest) (*v1.PrepareResponse, error) {
 		called = true
 		return nil, errors.New("unexpected prepare during resolution")
 	}))
@@ -71,12 +71,12 @@ func TestResolvingPreparedAdapterDoesNotDiscloseParameters(t *testing.T) {
 	}
 	st := &session.State{
 		SessionID: "ses_v1_000_000_s1",
-		Created:   &v2.SessionCreated{BusinessLine: "bl"},
-		Target:    &v2.TargetRef{TargetId: "tgt", Version: "v1"},
+		Created:   &v1.SessionCreated{BusinessLine: "bl"},
+		Target:    &v1.TargetRef{TargetId: "tgt", Version: "v1"},
 	}
-	intent := &v2.EffectIntent{
+	intent := &v1.EffectIntent{
 		IntentId:          "eff_v1_000_000_e1",
-		Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
+		Kind:              v1.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId:      "charge",
 		CapabilityVersion: "1",
 		Recipient:         "billing-svc",
@@ -97,7 +97,7 @@ func TestResolvingPreparedAdapterDoesNotDiscloseParameters(t *testing.T) {
 
 func TestRequiresPrepareReconcileReconstruction(t *testing.T) {
 	ctx := t.Context()
-	proj := &v2.SafetyProjection{Recipient: "billing-svc", PayloadSha256: "abc", Texts: []string{"charge $10"}}
+	proj := &v1.SafetyProjection{Recipient: "billing-svc", PayloadSha256: "abc", Texts: []string{"charge $10"}}
 	projRaw, err := proto.Marshal(proj)
 	if err != nil {
 		t.Fatal(err)
@@ -106,15 +106,15 @@ func TestRequiresPrepareReconcileReconstruction(t *testing.T) {
 	cat, err := authority.NewStaticAdapterCatalog(authority.AdapterRegistration{
 		AdapterID: "billing", ReceiverID: "billing:main", BusinessLine: "bl",
 		TargetID: "tgt", TargetVersion: "v1", Recipient: "billing-svc", Resource: "invoice",
-		PolicyVersion: "p1", Risk: v2.Risk_RISK_HIGH, ApprovalMode: authority.ApprovalModeAlways,
-		Preparer: func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+		PolicyVersion: "p1", Risk: v1.Risk_RISK_HIGH, ApprovalMode: authority.ApprovalModeAlways,
+		Preparer: func(context.Context, *v1.PrepareRequest) (*v1.PrepareResponse, error) {
 			called = true
 			return nil, errors.New("must not be called on retry recheck")
 		},
-		Spec: &v2.AdapterCapabilitySpec{
+		Spec: &v1.AdapterCapabilitySpec{
 			CapabilityId: "charge", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
-			IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 60,
-			ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, CancelMode: v2.CancelMode_CANCEL_MODE_NONE,
+			IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 60,
+			ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, CancelMode: v1.CancelMode_CANCEL_MODE_NONE,
 			RequiresPrepare: true,
 		},
 	})
@@ -136,11 +136,11 @@ func TestRequiresPrepareReconcileReconstruction(t *testing.T) {
 		},
 	}
 	st := &session.State{
-		SessionID: sid, Created: &v2.SessionCreated{BusinessLine: "bl"},
-		Target: &v2.TargetRef{TargetId: "tgt", Version: "v1"}, EffectStates: session.NewEffectIndex(map[string]session.EffectTrack{eid: {Dispatched: true}}),
+		SessionID: sid, Created: &v1.SessionCreated{BusinessLine: "bl"},
+		Target: &v1.TargetRef{TargetId: "tgt", Version: "v1"}, EffectStates: session.NewEffectIndex(map[string]session.EffectTrack{eid: {Dispatched: true}}),
 	}
-	pol, err := r.ResolveEffect(ctx, st, &v2.EffectIntent{
-		IntentId: eid, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "charge", CapabilityVersion: "1", Recipient: "billing-svc", Resource: "invoice",
+	pol, err := r.ResolveEffect(ctx, st, &v1.EffectIntent{
+		IntentId: eid, Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "charge", CapabilityVersion: "1", Recipient: "billing-svc", Resource: "invoice",
 	})
 	if err != nil {
 		t.Fatal(err)

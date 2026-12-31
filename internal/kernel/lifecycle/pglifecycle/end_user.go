@@ -48,12 +48,16 @@ func (d Deletions) MarkEndUser(ctx context.Context, b *lifecycle.EndUserTombston
 }
 
 func (d Deletions) GetEndUser(ctx context.Context, businessLine, endUser string) (*lifecycle.EndUserTombstone, error) {
-	b, err := pg.UserRow(ctx, d.Pool, endUser, scanEndUser, `SELECT `+endUserColumns+` FROM end_user_tombstones
-        WHERE business_line=$1 AND end_user=$2`, businessLine, endUser)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, lifecycle.ErrNotFound
+	tx, joined, err := pg.Tx(ctx, d.Pool)
+	if err != nil {
+		return nil, err
 	}
-	return b, err
+	query := d.Pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
+	return scanEndUser(query(ctx, `SELECT `+endUserColumns+` FROM end_user_tombstones
+        WHERE business_line=$1 AND end_user=$2`, businessLine, endUser))
 }
 
 func (d Deletions) AddEndUserSessions(ctx context.Context, b *lifecycle.EndUserTombstone, ids []string) error {
@@ -79,7 +83,6 @@ func (d Deletions) PendingEndUsers(ctx context.Context, limit int) ([]*lifecycle
 	line, user, _ := strings.Cut(lifecycle.ScanAfter(ctx), "\x00")
 	rows, err := d.Pool.Query(ctx, `SELECT `+endUserColumns+` FROM end_user_tombstones
 		WHERE sealed AND completed_at IS NULL AND (business_line,end_user) > ($2,$3)
-		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
 		ORDER BY business_line, end_user LIMIT $1`, limit, line, user)
 	if err != nil {
 		return nil, err
@@ -107,7 +110,6 @@ func (d Deletions) PruneEndUsers(ctx context.Context, now time.Time, limit int, 
 	// 离线扫描只列键；逐键事务锁住并复核候选后清理，避免旧候选误删复用 ID 的档位。
 	rows, err := d.Pool.Query(ctx, `SELECT business_line, end_user, request_id FROM end_user_tombstones
 		WHERE completed_at IS NOT NULL AND expires_at <= $1
-		  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
 		ORDER BY expires_at, business_line, end_user LIMIT $2`, now, limit)
 	if err != nil {
 		return err

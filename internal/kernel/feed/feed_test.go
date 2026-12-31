@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -34,9 +34,9 @@ func (l *flakyWait) Wait(ctx context.Context, sid string, after uint64) (uint64,
 	return l.Log.Wait(ctx, sid, after)
 }
 
-type chanSink struct{ events chan *v2.Event }
+type chanSink struct{ events chan *v1.Event }
 
-func (s chanSink) Event(e *v2.Event) error { s.events <- e; return nil }
+func (s chanSink) Event(e *v1.Event) error { s.events <- e; return nil }
 func (chanSink) Delta(live.Delta) error    { return nil }
 func (chanSink) Ping() error               { return nil }
 func (chanSink) Flush() error              { return nil }
@@ -47,13 +47,13 @@ func TestStreamRecoversFromWaitErrors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	log := &flakyWait{Log: memlog.New(), n: 3}
-	ev := func(i int) *v2.Event {
-		return &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r" + string(rune('0'+i))}}}
+	ev := func(i int) *v1.Event {
+		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r" + string(rune('0'+i))}}}
 	}
 	if _, err := log.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s1"), 0, nil, ev(1)); err != nil {
 		t.Fatal(err)
 	}
-	sink := chanSink{events: make(chan *v2.Event, 8)}
+	sink := chanSink{events: make(chan *v1.Event, 8)}
 	stopped := make(chan struct{})
 	go func() {
 		_ = Source{Log: log, Live: live.Discard{}}.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, sink)
@@ -83,18 +83,18 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 	defer cancel()
 	const sid = "ses_v1_000_000_s1"
 	log := &streamCursorLog{Log: memlog.New(), reads: make(chan uint64, 4)}
-	visible := func() *v2.Event {
-		return &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r"}}}
+	visible := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}}
 	}
-	hidden := func() *v2.Event {
-		return &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+	hidden := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
 		}}}
 	}
 	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, visible(), hidden()); err != nil {
 		t.Fatal(err)
 	}
-	sink := chanSink{events: make(chan *v2.Event, 8)}
+	sink := chanSink{events: make(chan *v1.Event, 8)}
 	done := make(chan struct{})
 	var streamErr error
 	go func() {
@@ -138,7 +138,7 @@ type streamCursorLog struct {
 	reads chan uint64
 }
 
-func (l *streamCursorLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l *streamCursorLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	events, err := l.Log.Read(ctx, sid, after, limit)
 	select {
 	case l.reads <- after:
@@ -151,12 +151,12 @@ func (l *streamCursorLog) Read(ctx context.Context, sid string, after uint64, li
 func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	const sid, run, endpoint = "ses_v1_000_000_s1", "r", "http://worker"
+	const sid, run = "ses_v1_000_000_s1", "r"
 	log := &streamCursorLog{Log: memlog.New(), reads: make(chan uint64, 8)}
 	tracer, recorder := tracing.NewRecorder()
 	hub := &Hub{Log: sharedGapLog{Log: log.Log, skip: 3}, Tracer: tracer}
-	bus := followingLive{bufferedLive: bufferedLive{deltas: make(chan live.Delta, 2)}, endpoints: make(chan string, 8)}
-	received := chanSink{events: make(chan *v2.Event, 8)}
+	bus := bufferedLive{deltas: make(chan live.Delta, 2)}
+	received := chanSink{events: make(chan *v1.Event, 8)}
 	deltas := make(chan live.Delta, 2)
 	sink := traceSink{event: received.Event, delta: func(d live.Delta) error {
 		deltas <- d
@@ -171,31 +171,23 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	}()
 	defer func() { cancel(); <-done }()
 
-	checkEndpoint := func(want string) {
-		t.Helper()
-		if got := receiveStreamValue(ctx, t, bus.endpoints); got != want {
-			t.Fatalf("follow endpoint %q, want %q", got, want)
-		}
-	}
-	checkEndpoint("")
 	if got := receiveStreamValue(ctx, t, log.reads); got != 0 {
 		t.Fatalf("initial read after %d, want 0", got)
 	}
 
-	hidden := func() *v2.Event {
-		return &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+	hidden := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExactSnapshot: []byte("private snapshot"),
 		}}}
 	}
-	started := &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
-		ExecId: run, BizVersion: "v1", ExecEpoch: 1, LiveEndpoint: endpoint,
+	started := &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
+		ExecId: run, BizVersion: "v1", ExecEpoch: 1,
 	}}}
 	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, started, hidden()); err != nil {
 		t.Fatal(err)
 	}
-	checkEndpoint(endpoint)
 	if got := receiveStreamValue(ctx, t, received.events); got.GetSeq() != 1 ||
-		got.GetExecutionStarted().GetExecEpoch() != 1 || got.GetExecutionStarted().GetLiveEndpoint() != "" {
+		got.GetExecutionStarted().GetExecEpoch() != 1 {
 		t.Fatalf("unexpected public ExecutionStarted: %v", got)
 	}
 
@@ -206,7 +198,6 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	if got := receiveStreamValue(ctx, t, log.reads); got != 2 {
 		t.Fatalf("gap read after %d, want 2", got)
 	}
-	checkEndpoint(endpoint) // 仅含隐藏事件的补读也推进跟随。
 
 	// 若追踪未推进到 seq 4，补读期间滞留的另一 ExecEpoch 的增量会错误开启 span。
 	bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, AfterSeq: 3}
@@ -217,11 +208,10 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 		}
 	}
 
-	completed := &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}}
+	completed := &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}}
 	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 4, nil, completed); err != nil {
 		t.Fatal(err)
 	}
-	checkEndpoint("")
 	if got := receiveStreamValue(ctx, t, received.events); got.GetSeq() != 5 || got.GetSessionClosed() == nil {
 		t.Fatalf("unexpected public SessionClosed: %v", got)
 	}
@@ -250,7 +240,7 @@ type sharedGapLog struct {
 	skip uint64
 }
 
-func (l sharedGapLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+func (l sharedGapLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	events, err := l.Log.Read(ctx, sid, after, limit)
 	if len(events) > 0 && events[0].GetSeq() == l.skip {
 		events = events[1:]
@@ -287,7 +277,7 @@ func TestStreamEndsWhenSessionDeleted(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		src := Source{Log: memlog.New(), Live: live.Discard{}, Deletions: dels, PingInterval: time.Hour}
-		done <- src.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, chanSink{events: make(chan *v2.Event, 8)})
+		done <- src.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, chanSink{events: make(chan *v1.Event, 8)})
 	}()
 	time.Sleep(20 * time.Millisecond)
 	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: "ses_v1_000_000_s1", BusinessLine: "bl", Reason: "user", RequestedAt: time.Now()}); err != nil {
@@ -329,14 +319,14 @@ func TestLiveStreamTrace(t *testing.T) {
 					case "canceled":
 						cancel()
 					case "done":
-						_, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{
-							SessionClosed: &v2.SessionClosed{},
+						_, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v1.Event{Payload: &v1.Event_SessionClosed{
+							SessionClosed: &v1.SessionClosed{},
 						}})
 						return err
 					}
 					return nil
 				},
-				event: func(*v2.Event) error { cancel(); return nil },
+				event: func(*v1.Event) error { cancel(); return nil },
 			}
 			src := Source{Log: log, Live: bus, Tracer: tracer}
 			st := &session.State{SessionID: sid, Executions: session.NewExecutionIndex(session.Execution{ExecID: run, ExecEpoch: 2, Active: true, Status: session.ExecutionRunning})}
@@ -376,8 +366,8 @@ func (b bufferedLive) Subscribe(string) (<-chan live.Delta, func()) {
 type traceSink struct {
 	chanSink
 	delta func(live.Delta) error
-	event func(*v2.Event) error
+	event func(*v1.Event) error
 }
 
 func (s traceSink) Delta(d live.Delta) error { return s.delta(d) }
-func (s traceSink) Event(e *v2.Event) error  { return s.event(e) }
+func (s traceSink) Event(e *v1.Event) error  { return s.event(e) }

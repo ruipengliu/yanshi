@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -18,7 +18,7 @@ func TestWakingRejectsAnotherDatabase(t *testing.T) {
 	p1, _ := pgtest.FreshDatabase(t)
 	log := pglog.New(p0, n0)
 	queue := pgqueue.New(p1, clock.Real{}, pgqueue.Sessions)
-	if _, err := log.Waking(queue).AppendAndEnqueue(context.Background(), lifecycle.SessionOnly("s"), 0, workqueue.Wake{}, nil, &v2.Event{}); err == nil {
+	if _, err := log.Waking(queue).AppendAndEnqueue(context.Background(), lifecycle.SessionOnly("s"), 0, workqueue.Wake{}, nil, &v1.Event{}); err == nil {
 		t.Fatal("cross-database waking accepted")
 	}
 	if rows, err := log.Read(context.Background(), "s", 0, 10); err != nil || len(rows) != 0 {

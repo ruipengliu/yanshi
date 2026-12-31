@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 )
 
@@ -18,16 +18,16 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 	const sid = "ses_v1_000_000_inputindex"
 	const other = "ses_v1_000_000_other"
 	at := timestamppb.New(time.Unix(1700000000, 0))
-	inEvent := func(execID, inputID string, steered bool) *v2.Event {
-		return &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
+	inEvent := func(execID, inputID string, steered bool) *v1.Event {
+		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
 			ExecId: execID, InputId: inputID, Steered: steered,
 		}}}
 	}
-	events := []*v2.Event{
+	events := []*v1.Event{
 		inEvent("e1", "dup", false),
 		inEvent("e1", "steer", true),
 		inEvent("e1", "steer2", true),
-		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "e1", InputId: "background", Steered: true, FromCall: "remote"}}},
+		{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", InputId: "background", Steered: true, FromCall: "remote"}}},
 		inEvent("e2", "dup", false),
 		inEvent("e2", "later", true),
 	}
@@ -37,7 +37,7 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 
 	t.Run("WatermarkOnly", func(t *testing.T) {
 		s := fresh(t)
-		appendPage := func(after uint64, page ...*v2.Event) {
+		appendPage := func(after uint64, page ...*v1.Event) {
 			t.Helper()
 			if err := s.IndexAppend(ctx, sid, after, page); err != nil {
 				t.Fatal(err)
@@ -56,7 +56,7 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 		appendPage(3, events[3:4]...)
 		check(4, "e1", 1)
 		// 不产生输入回执的通话派生请求仍然切换因果根。
-		appendPage(4, &v2.Event{Time: at, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "e2", FromCall: "voice"}}})
+		appendPage(4, &v1.Event{Time: at, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e2", FromCall: "voice"}}})
 		check(5, "e2", 5)
 		appendPage(5, events[5])
 		rows, err := s.Lookup(ctx, sid, "later", 6)
@@ -78,8 +78,8 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 		}
 		must(s.IndexAppend(ctx, sid, 0, events[:2]))
 		must(s.IndexAppend(ctx, sid, 2, events[2:]))
-		must(s.IndexAppend(ctx, other, 0, []*v2.Event{{SessionId: other, Seq: 1, Time: at, Id: "o1",
-			Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "oe", InputId: "dup"}}}}))
+		must(s.IndexAppend(ctx, other, 0, []*v1.Event{{SessionId: other, Seq: 1, Time: at, Id: "o1",
+			Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "oe", InputId: "dup"}}}}))
 
 		rows, err := s.Lookup(ctx, sid, "dup", uint64(len(events)))
 		if err != nil || len(rows) != 2 || rows[0].AcceptedSeq != 1 || rows[1].AcceptedSeq != 5 {

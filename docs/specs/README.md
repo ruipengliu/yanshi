@@ -7,14 +7,14 @@
 | [EventLogTombstone.tla](EventLogTombstone.tla) | [EventLogTombstone.cfg](EventLogTombstone.cfg) | `internal/kernel/eventlog`、`internal/kernel/lifecycle` | `TypeOK`、`ContiguousMonotonicSeq`、`NonResurrection` |
 | [EffectLifecycle.tla](EffectLifecycle.tla) | [EffectLifecycle.cfg](EffectLifecycle.cfg) | `internal/kernel/effect`、`sdk/go/adapter/controlled_guard.go` | `TypeOK`、`SingleShotAtMostOnceExecution`、`ApprovalBindingSafety`、`MonotonicOutcomeConvergence`（`PROPERTY`） |
 | [OutboxWatermark.tla](OutboxWatermark.tla) | [OutboxWatermark.cfg](OutboxWatermark.cfg) | `internal/kernel/outbox`、`internal/kernel/outbox/pgoutbox` | `TypeOK`、`GaplessOrExplicitCursorExpiry` |
-| [SlotReshardFence.tla](SlotReshardFence.tla) | [SlotReshardFence.cfg](SlotReshardFence.cfg) | `internal/platform/pg/slot_fence.go`、`internal/platform/pg/reshard/ownership.go` | `TypeOK`、`NoLostCommittedWrites`、`NoDeletedRowResurrection`、`SingleOwnerAfterCutover`、`NoPartialVisibility` |
+| [ExecutionBarrier.tla](ExecutionBarrier.tla) | [ExecutionBarrier.cfg](ExecutionBarrier.cfg) | `internal/kernel/transition`、`internal/kernel/service`、`internal/kernel/runtime` | `TypeOK`、`FencedEpochCommit`、`BarrierSafety`、`IdempotentProposalReplay` |
 
 ## 规约要点
 
 - **`EventLogTombstone`**：建模多并发写入者（`Writers = {w1, w2}`）与并发 `MarkSessionTombstone`、`MarkEndUserTombstone`、`JanitorPurge`。`JanitorPurge` 不依赖全知 `~inFlightWrite[s]` 守卫，仅持有单事务级会话咨询锁；对应实现的 `SessionTx` 单 CTE 提交与独立写入后的 `RecheckTombstone` 复查墓碑并撤回物理行，墓碑写入即刻使可见日志为空。
 - **`EffectLifecycle`**：将派发与执行拆分为 `Approve`、`TamperAttempt`、`KernelStartDispatch`、`WorkerCrashAndEpochTakeover`、`AdapterOnlineCheckAndConsume`、`ReceiverExecuteWithJTILedger`、`NetworkDropReceipt`、`ReconcileRetry`、`CancelBeforeDispatch`、`RecordOutcome` 与 `ConflictingLateReceipt`。重投不硬编码 `UNCHANGED executions`，单次副作用上界由在线 `exec_epoch`/投递号消费与接收方持久 `effect_id`/JTI 去重账本共同证明。
 - **`OutboxWatermark`**：建模基于 `xid8` 与 `REPEATABLE READ` 快照下限的无间隙水位流、`StartPrune`/`FinishPrune` 清理与 `RotateEpoch` 世代轮换。模型将 `cursorXID` 上界修正为 `MaxXID + 1`（与排他 `xmin` 水位一致），并在 `.cfg` 中通过 `CONSTRAINT EpochBound` 约束有限检验状态空间。
-- **`SlotReshardFence`**：模拟两阶段槽位交接（`active -> draining -> fenced`）。排空期（`draining`）禁止新建会话（`src[k] = 0`，对应 `events.seq = 1`）与新增租约，允许在途键收尾更新与租约归还，且支持超时回滚 `AbortDrain` 恢复 `active`。迁移时等待事务和租约，先在目标事务内暂存数据，再持久封写源库（`fenced`），最后提交目标库。模型允许任一提交边界中断、从双端封写状态重试以及服务路由延迟刷新。逐行比对、错库重试、反向迁移与数据库锁超时由 [双库测试](../../internal/platform/pg/reshard/handoff_test.go) 验证。
+- **`ExecutionBarrier`**：建模多 Worker 并发租约接管（`exec_epoch` 围栏）、内存决策草稿、外部控制面/非控制面事实并发插入、外部中断、三类 `CommitBarrier`（`STATE_ONLY`/`CONTROL`/`ALL`）与幂等 `proposal_id` 重放，并与 `internal/testkit/sim` 中的轨迹不变量校验一一对应。
 
 ## 本地模型检验
 

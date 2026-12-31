@@ -6,18 +6,16 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 func waitWatchDirty(t *testing.T, w policy.AuthorityWatch, what string) {
@@ -37,7 +35,6 @@ func TestStreamAuthorityWatchMemory(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1000, 0))
 	k := wiring.New(wiring.Memory(clk), wiring.Options{
 		Clock: clk, IDs: ids.Sequential, Blobs: artifact.NewMemBlobs(),
-		Security: wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }},
 	})
 	gen := ids.Sequential("memwatch")
 	sid, err := gen.Session("user")
@@ -55,21 +52,6 @@ func TestStreamAuthorityWatchMemory(t *testing.T) {
 	if w.Poll() {
 		t.Fatal("watch should start clean")
 	}
-	if err := k.Stores.Consents.Put(ctx, "biz", "user", "sensitive", clk.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := k.Stores.Consents.Delete(ctx, "biz", "user", "sensitive"); err != nil {
-		t.Fatal(err)
-	}
-	waitWatchDirty(t, w, "mem consent delete")
-
-	if _, err := k.Stores.Revocations.Revoke(ctx, revocation.Record{
-		Key:       revocation.Key{BusinessLine: "biz", EndUser: "user", Kind: "doc", ID: "d1"},
-		SessionID: sid, MinValidEpoch: 1, RevokedAt: clk.Now(), UpdatedAt: clk.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waitWatchDirty(t, w, "mem source revoke")
 
 	meta, err := k.Artifacts.PutImmutable(ctx, sid, "file", "text/plain", []byte("hi"))
 	if err != nil {
@@ -112,7 +94,6 @@ func TestStreamAuthorityWatchPostgres(t *testing.T) {
 	clk := clock.NewFake(time.Unix(2000, 0))
 	k := wiring.New(pgwiring.Postgres(pool, n, clk), wiring.Options{
 		Clock: clk, IDs: ids.Sequential, Blobs: artifact.NewMemBlobs(),
-		Security: wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }},
 	})
 	gen := ids.Sequential("pgwatch")
 	sid, err := gen.Session("user")
@@ -130,22 +111,6 @@ func TestStreamAuthorityWatchPostgres(t *testing.T) {
 	if w.Poll() {
 		t.Fatal("watch should start clean")
 	}
-
-	if err := k.Stores.Consents.Put(ctx, "biz", "user", "sensitive", clk.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := k.Stores.Consents.Delete(ctx, "biz", "user", "sensitive"); err != nil {
-		t.Fatal(err)
-	}
-	waitWatchDirty(t, w, "pg consent delete")
-
-	if _, err := k.Stores.Revocations.Revoke(ctx, revocation.Record{
-		Key:       revocation.Key{BusinessLine: "biz", EndUser: "user", Kind: "doc", ID: "d1"},
-		SessionID: sid, MinValidEpoch: 1, RevokedAt: clk.Now(), UpdatedAt: clk.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	waitWatchDirty(t, w, "pg source revoke")
 
 	meta, err := k.Artifacts.PutImmutable(ctx, sid, "file", "text/plain", []byte("hi"))
 	if err != nil {
@@ -167,28 +132,18 @@ func TestStreamAuthorityWatchPostgres(t *testing.T) {
 	}
 	waitWatchDirty(t, w, "pg session tombstone")
 
-	// 确保带风控 Hook 时自动回退为不可信（触发逐块复核）。
-	withHook := *k.Service.Policy
-	withHook.Hooks = []policy.RiskHook{noopRiskHook{}}
-	hw := withHook.WatchStream(ctx, req)
+	// 确保带外部策略评估器时自动回退为不可信（触发逐块复核）。
+	withExt := *k.Service.Policy
+	withExt.External = noopExternalPolicy{}
+	hw := withExt.WatchStream(ctx, req)
 	defer hw.Stop()
 	if hw.Trusted {
-		t.Fatal("expected watch with risk hooks to be untrusted")
+		t.Fatal("expected watch with external policy evaluator to be untrusted")
 	}
-
-	// 确保存在记忆来源引用时自动回退为不可信。
-	memReq := req
-	memReq.Sources = []policy.SourceRef{{Kind: "memory", ID: "m1", BusinessLine: "biz"}}
-	mw := k.Service.Policy.WatchStream(ctx, memReq)
-	defer mw.Stop()
-	if mw.Trusted {
-		t.Fatal("expected watch with memory sources to be untrusted")
-	}
-	_ = v2.Provenance_PROVENANCE_UNSPECIFIED
 }
 
-type noopRiskHook struct{}
+type noopExternalPolicy struct{}
 
-func (noopRiskHook) TightenDisclosure(_ context.Context, _ policy.DisclosureRequest, d policy.DisclosureDecision) (policy.DisclosureDecision, error) {
-	return d, nil
+func (noopExternalPolicy) Evaluate(_ context.Context, _ spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+	return base, nil
 }

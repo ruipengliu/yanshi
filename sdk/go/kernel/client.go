@@ -15,7 +15,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // StatusError represents a gateway rejection without exposing the response body.
@@ -43,7 +43,7 @@ type CredentialError struct{ cause error }
 func (e *CredentialError) Error() string { return "kernel credentials unavailable" }
 func (e *CredentialError) Unwrap() error { return e.cause }
 
-// Client is an HTTP client targeting the Yanshi v2 gateway. Redirects are
+// Client is an HTTP client targeting the Yanshi v1 gateway. Redirects are
 // rejected so that credentials and mutations stay on the configured endpoint.
 type Client struct {
 	BaseURL string
@@ -72,7 +72,7 @@ type SessionResponse struct {
 type SubmitInputRequest struct {
 	Text    string
 	InputID string
-	Content []*v2.ContentBlock
+	Content []*v1.ContentBlock
 }
 
 // SubmitInputResponse acknowledges an input, not the completion of its execution.
@@ -83,25 +83,11 @@ type SubmitInputResponse struct {
 }
 
 type TargetSummary struct {
-	BusinessLine          string   `json:"business_line"`
-	ID                    string   `json:"id"`
-	Version               string   `json:"version"`
-	Default               bool     `json:"default,omitempty"`
-	AllowedModels         []string `json:"allowed_models,omitempty"`
-	AllowedRealtimeModels []string `json:"allowed_realtime_models,omitempty"`
-	Capabilities          []string `json:"capabilities,omitempty"`
-	CallSupported         bool     `json:"call_supported"`
-}
-
-type Grant struct {
-	ID        string     `json:"id"`
-	FromLine  string     `json:"from_line"`
-	ToLine    string     `json:"to_line"`
-	EndUser   string     `json:"end_user"`
-	Scopes    []string   `json:"scopes"`
-	CreatedAt time.Time  `json:"created_at"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	BusinessLine string   `json:"business_line"`
+	ID           string   `json:"id"`
+	Version      string   `json:"version"`
+	Default      bool     `json:"default,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -188,7 +174,7 @@ func readJSON(body io.Reader, out any) error {
 }
 
 func (c *Client) ListTargets(ctx context.Context, businessLine string) ([]TargetSummary, error) {
-	path := withScope("/v2/targets", businessLine, "")
+	path := withScope("/v1/targets", businessLine, "")
 	var resp struct {
 		Targets []TargetSummary `json:"targets"`
 	}
@@ -203,7 +189,7 @@ func (c *Client) ListTargets(ctx context.Context, businessLine string) ([]Target
 
 func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (string, error) {
 	var resp SessionResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/v2/sessions", req, &resp, http.StatusCreated, http.StatusOK); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/sessions", req, &resp, http.StatusCreated, http.StatusOK); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(resp.SessionID) == "" {
@@ -213,7 +199,7 @@ func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (s
 }
 
 func sessionPath(sessionID string) string {
-	return "/v2/sessions/" + url.PathEscape(sessionID)
+	return "/v1/sessions/" + url.PathEscape(sessionID)
 }
 
 // SubmitText sends one unkeyed text input. Use SubmitInput to bind retries.
@@ -260,24 +246,6 @@ func (c *Client) DecideApproval(ctx context.Context, sessionID, effectID string,
 	return c.doJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/approvals/"+url.PathEscape(effectID), map[string]bool{"approve": approve}, nil, http.StatusNoContent)
 }
 
-func (c *Client) CreateGrant(ctx context.Context, businessLine, endUser, toLine string, scopes []string, expiresAt *time.Time) (*Grant, error) {
-	var resp Grant
-	err := c.doJSON(ctx, http.MethodPost, "/v2/grants", map[string]any{
-		"business_line": businessLine,
-		"end_user":      endUser,
-		"to_line":       toLine,
-		"scopes":        scopes,
-		"expires_at":    expiresAt,
-	}, &resp, http.StatusCreated)
-	if err != nil {
-		return nil, err
-	}
-	if resp.ID == "" {
-		return nil, ErrInvalidResponse
-	}
-	return &resp, nil
-}
-
 func withScope(path, businessLine, endUser string) string {
 	q := url.Values{}
 	if businessLine != "" {
@@ -292,52 +260,10 @@ func withScope(path, businessLine, endUser string) string {
 	return path + "?" + q.Encode()
 }
 
-func (c *Client) ListGrants(ctx context.Context, businessLine, endUser string) ([]Grant, error) {
-	path := withScope("/v2/grants", businessLine, endUser)
-	var resp struct {
-		Grants []Grant `json:"grants"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
-		return nil, err
-	}
-	if resp.Grants == nil {
-		return nil, ErrInvalidResponse
-	}
-	return resp.Grants, nil
-}
-
-func (c *Client) RevokeGrant(ctx context.Context, businessLine, endUser, grantID string) error {
-	path := withScope("/v2/grants/"+url.PathEscape(grantID), businessLine, endUser)
-	return c.doJSON(ctx, http.MethodDelete, path, nil, nil, http.StatusNoContent)
-}
-
-func (c *Client) setConsent(ctx context.Context, method, businessLine, endUser, kind string) error {
-	path := withScope("/v2/end_users/"+url.PathEscape(endUser)+"/consents/"+url.PathEscape(kind), businessLine, "")
-	var status struct {
-		Kind      string     `json:"kind"`
-		GrantedAt *time.Time `json:"granted_at"`
-	}
-	if err := c.doJSON(ctx, method, path, nil, &status, http.StatusOK); err != nil {
-		return err
-	}
-	if status.Kind == "" || status.Kind != kind || (status.GrantedAt != nil) != (method == http.MethodPut) || status.GrantedAt != nil && status.GrantedAt.IsZero() {
-		return ErrInvalidResponse
-	}
-	return nil
-}
-
-func (c *Client) PutConsent(ctx context.Context, businessLine, endUser, kind string) error {
-	return c.setConsent(ctx, http.MethodPut, businessLine, endUser, kind)
-}
-
-func (c *Client) DeleteConsent(ctx context.Context, businessLine, endUser, kind string) error {
-	return c.setConsent(ctx, http.MethodDelete, businessLine, endUser, kind)
-}
-
 // DeleteEndUser requests erasure and returns a request ID. Acceptance does not
 // imply that all sessions have been erased. Use GetDeletion to check progress.
 func (c *Client) DeleteEndUser(ctx context.Context, businessLine, endUser string) (string, error) {
-	path := withScope("/v2/end_users/"+url.PathEscape(endUser), businessLine, "")
+	path := withScope("/v1/end_users/"+url.PathEscape(endUser), businessLine, "")
 	var resp struct {
 		ID string `json:"request_id"`
 	}
@@ -361,7 +287,7 @@ type DeletionProgress struct {
 
 // GetDeletion checks the request ID and verifies the reported completion counts.
 func (c *Client) GetDeletion(ctx context.Context, businessLine, requestID string) (DeletionProgress, error) {
-	path := withScope("/v2/deletions/"+url.PathEscape(requestID), businessLine, "")
+	path := withScope("/v1/deletions/"+url.PathEscape(requestID), businessLine, "")
 	var reply struct {
 		RequestID string    `json:"request_id"`
 		CreatedAt time.Time `json:"created_at"`

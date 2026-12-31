@@ -13,9 +13,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -88,7 +87,7 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 }
 
 // DeliverOutputWithState 复用已读取的会话投影和效果记录避免多次重载与重复 Get，并返回提交的事件。
-func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State, row effect.Effect) ([]*v2.Event, error) {
+func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State, row effect.Effect) ([]*v1.Event, error) {
 	if s == nil || s.Store == nil || s.Effects == nil || s.ExecutionTransaction == nil {
 		return nil, ErrExecutionConfiguration
 	}
@@ -108,9 +107,9 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 		return nil, nil
 	}
 
-	var proj *v2.SafetyProjection
+	var proj *v1.SafetyProjection
 	if len(row.SafetyProjectionProto) > 0 {
-		proj = &v2.SafetyProjection{}
+		proj = &v1.SafetyProjection{}
 		if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), proj); err != nil {
 			proj = nil
 		}
@@ -136,74 +135,52 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 	}
 
-	// 派发前在事务外执行披露与权威撤回复查（遵守单键分片约束），复用已读取投影与效果行。
+	// 派发前在事务外执行披露与统一外部策略评估（StageOutput），复用已读取投影与效果行。
 	checkedAt, err := s.evaluateEffectDisclosure(ctx, st, row, effect.OutputAdapterID, command, nil)
 	if err != nil {
+		if errors.Is(err, policy.ErrCheckUnavailable) {
+			return nil, err
+		}
 		if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
-			return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
+			return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "policy_denied", nil)
 		}
 		return nil, err
 	}
-
-	// 按已校验的真实交付载荷（而非单独信任 SafetyProjection）组装写前审核请求。
-	modReq, err := s.outputModerationRequest(ctx, st.Created.GetBusinessLine(), sid, proj, payloadTexts, payloadRefs)
-	if err != nil {
-		if errors.Is(err, ErrInvalid) {
+	for _, ref := range append(slices.Clone(payloadRefs), proj.GetArtifactRefs()...) {
+		if ref == "" {
+			continue
+		}
+		if _, err := s.executionArtifact(ctx, sid, ref); err != nil {
+			if errors.Is(err, session.ErrGone) {
+				return nil, err
+			}
 			return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 		}
-		return nil, err
-	}
-	// 写前审核真实交付内容：不可用时返回 ErrUnavailable 供 Worker 退避重投；命中违禁时只拦不改。
-	if s.Moderator != nil {
-		if err := s.checkLiveHead(ctx, st); err != nil {
-			return nil, err
-		}
-	}
-	verdict, merr := moderation.Check(ctx, s.Moderator, modReq)
-	if merr != nil {
-		return nil, merr
-	}
-	if verdict.Block {
-		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "moderation_blocked", verdict.Labels)
 	}
 
-	// 若经过外部内容审核则重新读取会话与账本；未配置审核器时直接复用刚校验过的投影与行，提交事务内仍按 seq 核验。
 	latest := st
-	skipInitialDisclosureRecheck := s.Moderator == nil
-	if s.Moderator != nil {
-		var current effect.Effect
-		latest, current, err = s.loadForEffectCheck(ctx, key, true)
-		if err != nil {
-			return nil, err
-		}
-		if current != row {
-			return nil, ErrConflict
-		}
-	}
-	var budget effectSettlement
-	if isBudgetedEffect(effectID) && s.Budgets != nil {
-		budget.key = executionBudgetKey(st, exec)
-	}
 	for attempt := 0; ; attempt++ {
 		if latest.Created.GetBusinessLine() != st.Created.GetBusinessLine() || latest.Created.GetEndUser() != st.Created.GetEndUser() {
 			return nil, ErrConflict
 		}
-		if !skipInitialDisclosureRecheck || attempt > 0 {
+		if attempt > 0 {
 			checkedAt, err = s.evaluateEffectDisclosure(ctx, latest, row, effect.OutputAdapterID, command, nil)
 			if err != nil {
+				if errors.Is(err, policy.ErrCheckUnavailable) {
+					return nil, err
+				}
 				if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
-					return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
+					return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "policy_denied", nil)
 				}
 				return nil, err
 			}
 		}
-		advanced, committedSt, committedEvents, err := s.commitReviewedOutputWithState(ctx, latest, row, command, checkedAt, &budget)
+		advanced, committedSt, committedEvents, err := s.commitReviewedOutputWithState(ctx, latest, row, command, checkedAt)
 		if err != nil || advanced == nil {
-			settleErr := s.settleCommitted(ctx, &budget, err)
-			if settleErr == nil && committedSt != nil {
+			if err == nil && committedSt != nil {
 				*st = *committedSt
 			}
-			return committedEvents, settleErr
+			return committedEvents, err
 		}
 		// 仅对内容固定的纯文本在本次调用内再试一次。附件需要重新解析元数据，
 		// 或持续有写入时，把重试交还 Worker，避免占住其他会话的时间。
@@ -215,19 +192,18 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 }
 
 // commitReviewedOutputWithState 返回非空 advanced 时没有写入。调用者必须在事务外按新投影重新核对披露权限。
-func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *session.State, row effect.Effect, command effect.ApprovalInput, checkedAt uint64, budget *effectSettlement) (*session.State, *session.State, []*v2.Event, error) {
+func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *session.State, row effect.Effect, command effect.ApprovalInput, checkedAt uint64) (*session.State, *session.State, []*v1.Event, error) {
 	sid, effectID := row.SessionID, row.EffectID
 	var advanced *session.State
 	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		advanced = nil
-		budget.row = effect.Effect{}
 		curExec := st.Executions.Get(row.ExecID)
 		if st.Closed != nil || st.Seq < checkedAt || curExec == nil || executionAborted(curExec.Status) {
 			return session.Decision{}, ErrConflict
 		}
 		track, ok := st.EffectStates.Lookup(effectID)
-		if !ok || track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
-			track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		if !ok || track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
+			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return session.Decision{}, ErrConflict
 		}
 		if st.Seq > checkedAt {
@@ -250,7 +226,6 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 		if err != nil {
 			return session.Decision{}, err
 		}
-		budget.row = sent
 
 		env := executionEnvelope(st, curExec)
 		factID, err := executionID("fact", sid, effectID, receiptID)
@@ -260,10 +235,10 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 		if sent.DeliveryNo < 0 || sent.DispatchEpoch < 0 {
 			return session.Decision{}, effect.ErrInvalid
 		}
-		events := []*v2.Event{
+		events := []*v1.Event{
 			{
 				Envelope: env,
-				Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+				Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 					EffectId: sent.EffectID, AdapterId: sent.AdapterID, CapabilityVersion: sent.CapabilityVersion,
 					DeliveryNo: uint64(sent.DeliveryNo), DispatchEpoch: uint64(sent.DispatchEpoch),
 					ParamsSha256: sent.ParamsSHA256, ApprovalProofId: sent.ApprovalProofID, Recipient: sent.Recipient,
@@ -271,17 +246,17 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 			},
 			{
 				Envelope: env,
-				Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId: effectID, FactId: factID, ReceiverReceiptId: receiptID,
-					DispatchEpoch: uint64(sent.DispatchEpoch), OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-					CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
+					DispatchEpoch: uint64(sent.DispatchEpoch), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+					CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 				}},
 			},
 			{
 				Envelope: env,
-				Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+				Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
 					ExecId: row.ExecID, ProposalId: row.ProposalID, EffectId: effectID,
-					ParamsJson: []byte(row.ParamsJSON), SafetyProjection: command.Projection, SpeechText: extractSpeechText([]byte(row.ParamsJSON)),
+					ParamsJson: []byte(row.ParamsJSON), SafetyProjection: command.Projection,
 				}},
 			},
 		}
@@ -310,8 +285,8 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 			return session.Decision{}, ErrConflict
 		}
 		track, ok := st.EffectStates.Lookup(effectID)
-		if !ok || track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
-			track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		if !ok || track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
+			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return session.Decision{}, ErrConflict
 		}
 		row, err := stores.Effects.RequestCancel(ctx, key)
@@ -348,49 +323,32 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 			}
 			cancelled = append(cancelled, id)
 		}
-		var events []*v2.Event
+		var events []*v1.Event
 		for _, id := range cancelled {
-			events = append(events, &v2.Event{Envelope: env, Payload: &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: id, Reason: reason}}})
+			events = append(events, &v1.Event{Envelope: env, Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}}})
 		}
 		if exec.Active || exec.Status == session.ExecutionDone {
-			events = append(events, &v2.Event{
+			events = append(events, &v1.Event{
 				Envelope: env,
-				Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+				Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId:      exec.ExecID,
 					ExecEpoch:   exec.ExecEpoch,
 					ProposalId:  "sys:" + reason + ":" + exec.ExecID + ":" + strconv.FormatUint(exec.StateRev, 10),
 					StateRev:    exec.StateRev + 1,
 					ConsumedSeq: exec.ConsumedSeq,
-					ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
+					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
 					FailureCode: reason,
 				}},
 			})
 		}
 		if adapter == effect.OutputAdapterID {
-			events = append(events, &v2.Event{Envelope: env, Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+			events = append(events, &v1.Event{Envelope: env, Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
 				ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: proposalID, EffectId: effectID, Reason: reason, Labels: labels,
 			}}})
 		}
 		return session.Decision{Events: events}, nil
 	})
-	if err == nil {
-		// 复用取消重放路径补做跨分片释放。
-		for _, id := range cancelled {
-			if isBudgetedEffect(id) {
-				err = errors.Join(err, s.CancelEffect(context.WithoutCancel(ctx), sid, id))
-			}
-		}
-	}
 	return err
-}
-
-func extractSpeechText(paramsJSON []byte) string {
-	var body map[string]json.RawMessage
-	var speech string
-	if json.Unmarshal(paramsJSON, &body) != nil || json.Unmarshal(body["speech_text"], &speech) != nil {
-		return ""
-	}
-	return speech
 }
 
 func extractOutputDeliverable(paramsJSON []byte) (texts []string, refs []string, ok bool) {
@@ -441,7 +399,7 @@ func collectOutputValues(v any, texts *[]string, refs *[]string) {
 	}
 }
 
-func safetyProjectionCoversDeliverable(proj *v2.SafetyProjection, payloadTexts, payloadRefs []string) bool {
+func safetyProjectionCoversDeliverable(proj *v1.SafetyProjection, payloadTexts, payloadRefs []string) bool {
 	if proj == nil {
 		return false
 	}
@@ -465,44 +423,4 @@ func safetyProjectionCoversDeliverable(proj *v2.SafetyProjection, payloadTexts, 
 		}
 	}
 	return true
-}
-
-func (s *Service) outputModerationRequest(ctx context.Context, bl, sid string, proj *v2.SafetyProjection, payloadTexts, payloadRefs []string) (moderation.Request, error) {
-	seen := make(map[string]bool, len(payloadTexts)+len(proj.GetTexts()))
-	texts := make([]string, 0, len(payloadTexts)+len(proj.GetTexts()))
-	addText := func(t string) {
-		if t == "" || seen[t] {
-			return
-		}
-		seen[t] = true
-		texts = append(texts, t)
-	}
-	for _, t := range payloadTexts {
-		addText(t)
-	}
-	for _, t := range proj.GetTexts() {
-		addText(t)
-	}
-	req := moderation.ForOutput(bl, sid, strings.Join(texts, "\n"))
-	refSeen := make(map[string]bool, len(payloadRefs)+len(proj.GetArtifactRefs()))
-	for _, ref := range append(slices.Clone(payloadRefs), proj.GetArtifactRefs()...) {
-		if ref == "" || refSeen[ref] {
-			continue
-		}
-		refSeen[ref] = true
-		meta, err := s.executionArtifact(ctx, sid, ref)
-		if err != nil {
-			if errors.Is(err, session.ErrGone) {
-				return moderation.Request{}, err
-			}
-			return moderation.Request{}, ErrInvalid
-		}
-		switch {
-		case strings.HasPrefix(meta.MimeType, "image/"):
-			req.Images = append(req.Images, moderation.Image{ArtifactID: meta.ID, MimeType: meta.MimeType})
-		case strings.HasPrefix(meta.MimeType, "audio/"):
-			req.Audio = append(req.Audio, moderation.Audio{ArtifactID: meta.ID, MimeType: meta.MimeType})
-		}
-	}
-	return req, nil
 }

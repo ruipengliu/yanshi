@@ -1,18 +1,11 @@
-// Shared types, errors, and content helpers for the Yanshi v2 client SDK.
+// Shared types, errors, and content helpers for the Yanshi v1 client SDK.
 
-import { create, type MessageInitShape } from "@bufbuild/protobuf";
-import type { ContentBlock, Event } from "./gen/yanshi/v2/event_pb.js";
-import { ContentBlockSchema } from "./gen/yanshi/v2/event_pb.js";
-import {
-  type ClientRequestSchema,
-  type LiveDelta,
-  type Presence,
-  StreamFeaturesSchema,
-  type StreamCancelled,
-  type StreamFeatures,
-} from "./gen/yanshi/v2/node_pb.js";
+import type { MessageInitShape } from "@bufbuild/protobuf";
+import type { ContentBlock, Event } from "./gen/yanshi/v1/event_pb.js";
+import { ContentBlockSchema } from "./gen/yanshi/v1/event_pb.js";
+import { type ClientRequestSchema, type LiveDelta, type StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
 
-export const VERSION = "0.2.0";
+export const VERSION = "0.1.0";
 
 /** Minimal WebSocket subset supported by browsers and Node.js 22+. */
 export interface WebSocketLike {
@@ -28,9 +21,9 @@ export interface WebSocketLike {
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
 export interface ClientConfig {
-  /** Gateway WebSocket URL, e.g. wss://example.com/v2/connect. */
+  /** Gateway WebSocket URL, e.g. wss://example.com/v1/connect. */
   url: string;
-  /** Persistent device ID (Hello.node_id) preserved across reloads for presence and notifications. */
+  /** Persistent device ID (Hello.node_id) preserved across reloads. */
   deviceId: string;
   /**
    * Returns a nonempty business-line-issued end-user token on each connection
@@ -46,14 +39,6 @@ export interface ClientConfig {
   /** Device kind, e.g. "browser". */
   kind?: string;
   hostApp?: string;
-  /**
-   * Push channel and device token (e.g. Web Push). When set, registers this device for notifications.
-   * `pushToken` is invoked on each connect attempt; returning an empty string skips registration.
-   */
-  pushPlatform?: string;
-  pushToken?: () => string | Promise<string>;
-  /** Enable when the host player can report actual consumed source sample watermarks. */
-  renderedSampleAck?: boolean;
   /** Custom WebSocket factory; defaults to the global WebSocket. */
   webSocket?: WebSocketFactory;
   /** Invoked after each successful handshake with the gateway-assigned label. */
@@ -76,8 +61,6 @@ export interface SessionHandler {
   onDelta?(d: LiveDelta): void;
   /** Text stream cancellation signal; forwarded to Draft to clear matching generations. */
   onStreamCancelled?(cancel: StreamCancelled): void;
-  /** Connected viewers for this session: emitted on subscribe and on every change. */
-  onPresence?(p: Presence): void;
   /** Gateway closed the subscription: "not_found", "deleted", "limit", or "error". */
   onEnded?(reason: string): void;
 }
@@ -87,7 +70,6 @@ export class RequestError extends Error {
   constructor(
     readonly code: string,
     message: string,
-    /** Reset timestamp when `code` is "quota_exceeded". */
     readonly retryAt?: Date,
   ) {
     super(`${code}: ${message}`);
@@ -130,14 +112,23 @@ export interface SubmitResult {
 export type ContentBlockInit = MessageInitShape<typeof ContentBlockSchema>;
 export type ClientRequestInit = MessageInitShape<typeof ClientRequestSchema>;
 
+export interface StructuredContextInit {
+  /** Schema URI identifying the structure of data (<= 256 chars). */
+  schemaUri?: string;
+  /** Media type of data (defaults to "application/json", <= 128 chars). */
+  mediaType?: string;
+  /** Structured context payload (<= 16384 bytes once encoded). */
+  data: Uint8Array | string | Record<string, unknown>;
+}
+
 export interface UIContextInit {
-  /** Screen name in the host application (<= 100 chars). */
+  /** Screen name in the host application. */
   screen?: string;
-  /** Business object or URI associated with the screen (<= 500 chars). */
+  /** Business object or URI associated with the screen. */
   ref?: string;
-  /** Currently selected text (<= 2000 chars). */
+  /** Currently selected text. */
   selection?: string;
-  /** Relevant visible screen content (<= 8000 chars). */
+  /** Relevant visible screen content. */
   content?: string;
 }
 
@@ -147,11 +138,33 @@ export function text(s: string): ContentBlockInit {
 }
 
 /**
- * Creates a UI context content block submitted alongside user input.
- * At most one UI context block is allowed per input and cannot be the sole block.
+ * Creates a domain-neutral structured context block submitted alongside user input.
+ * At most one structured context block is allowed per input and cannot be the sole block.
+ */
+export function structuredContext(c: StructuredContextInit): ContentBlockInit {
+  const bytes =
+    c.data instanceof Uint8Array ? c.data : new TextEncoder().encode(typeof c.data === "string" ? c.data : JSON.stringify(c.data));
+  return {
+    kind: {
+      case: "context",
+      value: {
+        schemaUri: c.schemaUri ?? "",
+        mediaType: c.mediaType ?? "application/json",
+        data: bytes,
+      },
+    },
+  };
+}
+
+/**
+ * Convenience helper encoding UI screen context into a domain-neutral StructuredContext block.
  */
 export function uiContext(c: UIContextInit): ContentBlockInit {
-  return { kind: { case: "uiContext", value: c } };
+  return structuredContext({
+    schemaUri: "yanshi://context/ui/v1",
+    mediaType: "application/json",
+    data: c as Record<string, unknown>,
+  });
 }
 
 /** Generates a random client-side input ID. */
@@ -164,13 +177,4 @@ export function newInputId(): string {
 /** Concatenates all plain text from a list of content blocks. */
 export function textOf(blocks: readonly ContentBlock[]): string {
   return blocks.map((b) => (b.kind.case === "text" ? b.kind.value.text : "")).join("");
-}
-
-export function intersectStreamFeatures(offer?: StreamFeatures, accepted?: StreamFeatures): StreamFeatures | undefined {
-  if (!offer?.version || !accepted?.version) return undefined;
-  return create(StreamFeaturesSchema, {
-    version: Math.min(offer.version, accepted.version),
-    receivedAck: offer.receivedAck && accepted.receivedAck,
-    renderedSampleAck: offer.renderedSampleAck && accepted.renderedSampleAck,
-  });
 }

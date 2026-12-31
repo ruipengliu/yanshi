@@ -124,7 +124,7 @@ func TestSimulationWithFaults(t *testing.T) {
 		"Executions", "ProposalsAccepted", "LocalCapabilities", "Interactions", "InteractionResponses",
 		"Delegations", "Closes", "Deletions", "DeletionsCompleted", "DeletedSessionVersionsChecked",
 		"StoreFaults", "WakeFaults", "UncertainRetries", "DeciderFaults", "Crashes",
-		"GracefulStops", "Handoffs", "DuplicateInputs", "PresenceWrites",
+		"GracefulStops", "Handoffs", "DuplicateInputs",
 		"CreateRepliesLost", "CreateReplays", "CreateDeletionRaces", "CreateEndUserDeletionRaces",
 		"OutboxReads", "OutboxConsumed", "OutboxSessionClosed", "OutboxSessionDeleted",
 	)

@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -89,7 +89,7 @@ func (s *Server) executionProposal(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, service.ErrInvalid)
 		return
 	}
-	p, err := v2.DecodeProposalJSON(body, s.ExecutionMandatory)
+	p, err := v1.DecodeProposalJSON(body, s.ExecutionMandatory)
 	if err != nil || p.GetExecId() != r.PathValue("exec_id") {
 		s.fail(w, service.ErrInvalid)
 		return
@@ -117,4 +117,4 @@ func (s *Server) executionJSON(w http.ResponseWriter, status int, data proto.Mes
 	_, _ = w.Write(body)
 }
 
-type decideRequest func(context.Context, *session.State, string) (*v2.DecideRequest, error)
+type decideRequest func(context.Context, *session.State, string) (*v1.DecideRequest, error)

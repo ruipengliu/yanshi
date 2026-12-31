@@ -12,7 +12,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 只有显式接受 NDJSON 的客户端才接收草稿。通配符、无效权重和相似的媒体类型不启用流。
@@ -63,12 +63,12 @@ func (d *draftWriter) SendDelta(text, reasoning string) error {
 	case len(text) > d.remaining || len(reasoning) > d.remaining-len(text):
 		d.err = errResponseLimit
 	default:
-		d.err = d.write(&v2.DecideStreamLine{Line: &v2.DecideStreamLine_Delta{Delta: &v2.DraftDelta{Text: text, Reasoning: reasoning}}})
+		d.err = d.write(&v1.DecideStreamLine{Line: &v1.DecideStreamLine_Delta{Delta: &v1.DraftDelta{Text: text, Reasoning: reasoning}}})
 	}
 	return d.err
 }
 
-func (d *draftWriter) write(frame *v2.DecideStreamLine) error {
+func (d *draftWriter) write(frame *v1.DecideStreamLine) error {
 	if err := d.ctx.Err(); err != nil {
 		return err
 	}
@@ -99,7 +99,7 @@ func (d *draftWriter) write(frame *v2.DecideStreamLine) error {
 	return err
 }
 
-func (d *draftWriter) invoke(decide StreamingDeciderFunc, req *v2.DecideRequest) (*v2.Proposal, error) {
+func (d *draftWriter) invoke(decide StreamingDeciderFunc, req *v1.DecideRequest) (*v1.Proposal, error) {
 	defer func() {
 		d.mu.Lock()
 		d.closed = true

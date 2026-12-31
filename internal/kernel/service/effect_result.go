@@ -12,14 +12,13 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 )
 
 const (
-	// EffectResultMediaType 标识经受控 Session Artifact 保存的效果结果体（v2.EffectResultBody 的 protojson）。
+	// EffectResultMediaType 标识经受控 Session Artifact 保存的效果结果体（v1.EffectResultBody 的 protojson）。
 	EffectResultMediaType = "application/vnd.yanshi.effect-result+json"
 	// MaxInlineEffectResultBytes 是 DecideRequest.effect_results 单条内联结果的体积上限。
 	MaxInlineEffectResultBytes = 32 << 10
@@ -29,7 +28,7 @@ const (
 
 // StoreEffectResultArtifact 将能力、端侧节点或子执行的完整结果体写入 Session 作用域的不可变工件，
 // 绝不将结果正文内联进不可变事件日志；写入前后复查删除墓碑。
-func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID string, deliveryNo int64, body *v2.EffectResultBody) (ref, sha256Hex, mediaType string, err error) {
+func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID string, deliveryNo int64, body *v1.EffectResultBody) (ref, sha256Hex, mediaType string, err error) {
 	if s == nil {
 		return "", "", "", ErrExecutionConfiguration
 	}
@@ -76,12 +75,11 @@ func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID s
 	return artifact.URI(meta.ID), meta.SHA256, EffectResultMediaType, nil
 }
 
-func (s *Service) populateEffectResultViews(ctx context.Context, st *session.State, facts []*v2.Event) ([]*v2.EffectResultView, error) {
+func (s *Service) populateEffectResultViews(ctx context.Context, st *session.State, facts []*v1.Event) ([]*v1.EffectResultView, error) {
 	if s == nil || st == nil || st.Created == nil || len(facts) == 0 {
 		return nil, nil
 	}
-	bl, eu := st.Created.GetBusinessLine(), st.Created.GetEndUser()
-	var views []*v2.EffectResultView
+	var views []*v1.EffectResultView
 	var usedBytes int64
 	for _, fact := range facts {
 		if err := ctx.Err(); err != nil {
@@ -92,7 +90,7 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 			continue
 		}
 		// 证据撤回、缺失或无效时保留引用，存储和核验故障交由调用方处理。
-		view := &v2.EffectResultView{
+		view := &v1.EffectResultView{
 			InlineOmitted:     true,
 			EffectId:          ev.GetEffectId(),
 			EvidenceRef:       ev.GetEvidenceRef(),
@@ -103,12 +101,6 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 		id, ok := artifact.ParseURI(view.EvidenceRef)
 		if !ok || s.Artifacts == nil {
 			continue
-		}
-		if err := summary.CheckSources(ctx, s.RevocationChecker, bl, eu, []summary.SourceVersion{{Kind: "artifact", ID: id}}); err != nil {
-			if errors.Is(err, summary.ErrRevoked) {
-				continue
-			}
-			return nil, err
 		}
 		limit := min(int64(MaxInlineEffectResultBytes), int64(MaxTotalInlineEffectResultBytes)-usedBytes)
 		var rc io.ReadCloser
@@ -163,7 +155,7 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 		if view.EvidenceSha256 != "" && hex.EncodeToString(sum[:]) != view.EvidenceSha256 {
 			continue
 		}
-		body := &v2.EffectResultBody{}
+		body := &v1.EffectResultBody{}
 		if protojson.Unmarshal(raw, body) != nil {
 			continue
 		}

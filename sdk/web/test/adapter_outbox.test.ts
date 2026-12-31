@@ -495,7 +495,7 @@ test("HttpExecutionChecker and ProofGuard normalize protojson uint64 strings and
     executionProof: "tok",
   };
   const makeChecker = (body: unknown) =>
-    new HttpExecutionChecker("https://yanshi.example/v2/internal/effects/check-execution", "svc-tok", async () => {
+    new HttpExecutionChecker("https://yanshi.example/v1/internal/effects/check-execution", "svc-tok", async () => {
       return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
     });
 

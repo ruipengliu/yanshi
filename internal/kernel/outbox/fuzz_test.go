@@ -26,11 +26,11 @@ func FuzzTokenCodecAndCursor(f *testing.F) {
 		f.Fatal(err)
 	}
 	st := outbox.NewStreamState()
-	req, err := (outbox.Request{BusinessLine: "bl", Shard: 0, Limit: 50}).Normalize()
+	req, err := (outbox.Request{BusinessLine: "bl", Limit: 50}).Normalize()
 	if err != nil {
 		f.Fatal(err)
 	}
-	handle := codec.Handle(req.BusinessLine, req.Shard)
+	handle := codec.Handle(req.BusinessLine, 0)
 	validCursor := st.Encode(req, outbox.Position{XID: 10, ID: 2})
 	validToken := codec.Seal(handle, req, validCursor)
 
@@ -57,12 +57,12 @@ func FuzzTokenCodecAndCursor(f *testing.F) {
 			}
 			// 合法密文不得在篡改后的业务线或句柄下解开。
 			if altLine != "" && altLine != req.BusinessLine {
-				altReq, normErr := (outbox.Request{BusinessLine: altLine, Shard: req.Shard, Kinds: req.Kinds, Limit: req.Limit}).Normalize()
+				altReq, normErr := (outbox.Request{BusinessLine: altLine, Kinds: req.Kinds, Limit: req.Limit}).Normalize()
 				if normErr == nil {
 					if _, openErr := codec.Open(handle, altReq, token); openErr == nil {
 						t.Fatalf("TokenCodec.Open accepted token under different business line %q", altLine)
 					}
-					altHandle := codec.Handle(altLine, req.Shard)
+					altHandle := codec.Handle(altLine, 0)
 					if altHandle != handle {
 						if _, openErr := codec.Open(altHandle, req, token); openErr == nil {
 							t.Fatalf("TokenCodec.Open accepted token under different handle")
@@ -74,7 +74,6 @@ func FuzzTokenCodecAndCursor(f *testing.F) {
 
 		checkReq := outbox.Request{
 			BusinessLine: req.BusinessLine,
-			Shard:        req.Shard,
 			Kinds:        req.Kinds,
 			Limit:        req.Limit,
 			After:        cursorStr,
@@ -84,7 +83,6 @@ func FuzzTokenCodecAndCursor(f *testing.F) {
 		if altLine != "" && altLine != req.BusinessLine {
 			if _, err := st.Start(outbox.Request{
 				BusinessLine: altLine,
-				Shard:        req.Shard,
 				Kinds:        req.Kinds,
 				Limit:        req.Limit,
 				After:        validCursor,

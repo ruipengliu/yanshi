@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
@@ -61,9 +61,9 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		}{{"bl", "", false}, {"", "owner", false}, {"bl", "owner", true}, {"", "", true}} {
 			sid := fmt.Sprintf("ses_v1_000_000_incomplete%d", i)
 			scope := lifecycle.Scope{SessionID: sid, BusinessLine: tc.line, EndUser: tc.user}
-			var batch []*v2.Event
+			var batch []*v1.Event
 			if !tc.empty {
-				batch = []*v2.Event{ev("bad")}
+				batch = []*v1.Event{ev("bad")}
 			}
 			if _, err := s.Waking.AppendAndEnqueue(ctx, scope, 0, unbounded, nil, batch...); err == nil {
 				t.Errorf("accepted incomplete waking append %d", i)
@@ -221,7 +221,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 	t.Run("ConflictLeavesQueueUnchanged", func(t *testing.T) {
 		_, s := setup(t)
 		const sid, id = "ses_v1_000_000_s", "interaction"
-		open := &v2.Event{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
+		open := &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
 			ExecId: "exec", InteractionId: id, Version: 1,
 		}}}
 		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, open); err != nil {
@@ -232,8 +232,8 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 			t.Fatalf("opening was not indexed: %+v, %v", before, err)
 		}
 		for _, expected := range []uint64{0, 2} {
-			response := &v2.Event{Payload: &v2.Event_InteractionResponded{
-				InteractionResponded: &v2.InteractionResponded{InteractionId: id, ResponseId: "rejected"},
+			response := &v1.Event{Payload: &v1.Event_InteractionResponded{
+				InteractionResponded: &v1.InteractionResponded{InteractionId: id, ResponseId: "rejected"},
 			}}
 			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), expected, unbounded, nil, response); !errors.Is(err, eventlog.ErrConflict) {
 				t.Fatalf("expected %d: err = %v", expected, err)
@@ -273,7 +273,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		if err := s.Interactions.DeleteSession(ctx, sid); err != nil {
 			t.Fatal(err)
 		}
-		redo := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
+		redo := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
 			ExecId: "new", RedoOf: "old", InputId: "redo",
 		}}}
 		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, redo); !errors.Is(err, interaction.ErrNotReady) {
@@ -356,7 +356,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				_, s := setup(t)
-				appendEvents := func(seq uint64, events ...*v2.Event) {
+				appendEvents := func(seq uint64, events ...*v1.Event) {
 					t.Helper()
 					if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), seq, unbounded, nil, events...); err != nil {
 						t.Fatal(err)

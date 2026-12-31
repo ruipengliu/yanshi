@@ -11,7 +11,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/spi/livebus"
 )
@@ -303,26 +302,4 @@ type Discard struct{}
 func (Discard) Publish(Delta) {}
 func (Discard) Subscribe(string) (<-chan Delta, func()) {
 	return make(chan Delta), func() {}
-}
-
-// Endpoint 从 current 出发，按 events 推进"当前执行进程"：开始 Execution 时切换到它的进程，
-// 挂起或终态时清空。
-func Endpoint(current string, events []*v2.Event) string {
-	for _, e := range events {
-		switch p := e.GetPayload().(type) {
-		case *v2.Event_ExecutionStarted:
-			current = p.ExecutionStarted.GetLiveEndpoint()
-		case *v2.Event_ProposalAccepted:
-			switch p.ProposalAccepted.GetControlKind() {
-			case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
-				v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-				v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
-				v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
-				current = ""
-			}
-		case *v2.Event_ExecutionSuspended, *v2.Event_ExecutionInterrupted, *v2.Event_SessionClosed:
-			current = ""
-		}
-	}
-	return current
 }
