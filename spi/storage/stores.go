@@ -21,16 +21,26 @@ type CoreStores struct {
 	Queue        WorkQueue
 	Deletions    DeletionStore
 	Outbox       OutboxStore
-	Effects      EffectStore
+	Effects      EffectBackend
+	Proposals    ProposalStore
 	SessionTx    SessionTxManager
 	Index        SessionIndex
 	ArtifactMeta ArtifactMetaStore
 
-	// Optional derived indexes, caches, and role queues:
+	// Optional device-node, derived index, cache, and role stores:
+	Nodes        NodeDirectory         // optional; enables device node registration & discovery
+	Inbox        NodeInbox             // optional; enables durable device node invocation inbox
 	InputIndex   InputIndexStore       // optional; enables durable GET /v1/sessions/{id}/inputs
 	Interactions InteractionIndexStore // optional; enables durable interaction response indexing
 	Snapshots    SnapshotStore         // optional projection cache; EventLog replay is used when nil
 	JanitorQueue WorkQueue             // optional; required when RoleJanitor runs in production
+	Archives     ArchiveStore          // optional; enables sealed cold log compaction & hydration
+}
+
+// DeletionGuard is optionally implemented by an EventLog that checks or
+// serializes against deletion tombstones within the same storage boundary.
+type DeletionGuard interface {
+	CoversDeletions(DeletionStore) bool
 }
 
 // EventLog is the append-only per-session event log contract.
@@ -169,11 +179,13 @@ type WorkQueue interface {
 
 // TxStores exposes the stores bound to an active single-session atomic transaction.
 type TxStores struct {
-	Log          EventLog
-	Waking       WakingLog
-	Effects      EffectStore
-	Deletions    DeletionStore
-	Interactions InteractionIndexStore
+	Log           EventLog
+	Waking        WakingLog
+	Effects       EffectBackend
+	Proposals     ProposalStore
+	Deletions     DeletionStore
+	Interactions  InteractionIndexStore
+	DeletionGuard DeletionGuard
 }
 
 // SessionTxManager serializes concurrent execution commits for the same session,

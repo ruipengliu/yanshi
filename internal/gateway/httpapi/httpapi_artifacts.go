@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 )
 
@@ -32,25 +35,22 @@ func (s *Server) artifact(w http.ResponseWriter, r *http.Request) (*artifact.Met
 	return m, true
 }
 
-type artifactView struct {
-	ID        string    `json:"id"`
-	URI       string    `json:"uri"`
-	SessionID string    `json:"session_id"`
-	Name      string    `json:"name"`
-	MimeType  string    `json:"mime_type"`
-	Size      int64     `json:"size"`
-	SHA256    string    `json:"sha256"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-func viewArtifact(m *artifact.Meta) artifactView {
-	return artifactView{ID: m.ID, URI: artifact.URI(m.ID), SessionID: m.SessionID, Name: m.Name,
-		MimeType: m.MimeType, Size: m.Size, SHA256: m.SHA256, CreatedAt: m.CreatedAt}
+func viewArtifact(m *artifact.Meta) *v1.ArtifactMetaView {
+	return &v1.ArtifactMetaView{
+		Id:        m.ID,
+		Uri:       artifact.URI(m.ID),
+		SessionId: m.SessionID,
+		Name:      m.Name,
+		MimeType:  m.MimeType,
+		Size:      m.Size,
+		Sha256:    m.SHA256,
+		CreatedAt: timestamppb.New(m.CreatedAt),
+	}
 }
 
 func (s *Server) artifacts(w http.ResponseWriter) bool {
 	if s.Artifacts == nil {
-		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "artifacts are not configured", Code: codeNotImplemented})
+		writeJSON(w, http.StatusNotImplemented, newErrorResponse("artifacts are not configured", codeNotImplemented, ""))
 		return false
 	}
 	return true
@@ -131,11 +131,11 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := []artifactView{}
+	out := make([]*v1.ArtifactMetaView, 0, len(list))
 	for _, m := range list {
 		out = append(out, viewArtifact(m))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"artifacts": out})
+	writeJSON(w, http.StatusOK, &v1.ListArtifactsResponse{Artifacts: out})
 }
 
 func (s *Server) artifactMeta(w http.ResponseWriter, r *http.Request) {

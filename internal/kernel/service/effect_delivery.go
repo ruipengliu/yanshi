@@ -235,7 +235,7 @@ func (s *Service) CancelExpiredApproval(ctx context.Context, key effect.Key) err
 		if err != nil {
 			return err
 		}
-		if err := row.CheckApprovalLifetime(st.Created.GetBusinessLine(), s.KernelKeys, s.Store.Clock.Now()); !errors.Is(err, auth.ErrApprovalExpired) {
+		if err := effect.CheckApprovalLifetime(row, st.Created.GetBusinessLine(), s.KernelKeys, s.Store.Clock.Now()); !errors.Is(err, auth.ErrApprovalExpired) {
 			if err != nil {
 				return err
 			}
@@ -431,7 +431,7 @@ func (s *Service) recheckDeliveryWithState(ctx context.Context, known *session.S
 			return nil, err
 		}
 		if sent.ApprovalProofID != "" {
-			if err := sent.CheckDispatchApproval(st.Created.GetBusinessLine(), s.KernelKeys); err != nil {
+			if err := effect.CheckDispatchApproval(sent, st.Created.GetBusinessLine(), s.KernelKeys); err != nil {
 				return nil, err
 			}
 		}
@@ -467,7 +467,7 @@ func (s *Service) CheckEffectBeforePoll(ctx context.Context, key effect.Key) err
 	if err != nil || row.ApprovalProofID == "" {
 		return err
 	}
-	return row.CheckDispatchApproval(st.Created.GetBusinessLine(), s.KernelKeys)
+	return effect.CheckDispatchApproval(row, st.Created.GetBusinessLine(), s.KernelKeys)
 }
 
 func (s *Service) checkRetryDisclosure(ctx context.Context, key effect.Key) (*session.State, effect.Effect, error) {

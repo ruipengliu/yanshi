@@ -4,7 +4,7 @@ export YANSHI_TEST_PG ?= postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode
 # TypeScript SDK 与真实网关的互通测试（internal/testkit/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go test test-race test-pgqueue test-sim sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
+.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go test test-race test-pgqueue test-sim test-examples sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -48,10 +48,11 @@ deps-up:
 deps-down:
 	docker compose down
 
-# Go、TypeScript 消息类型与 Python 严格解码表。TypeScript 插件随 sdk/web 的开发依赖安装。
+# Go、TypeScript 消息类型、Python 严格解码表与 OpenAPI 3.1 规范。TypeScript 插件随 sdk/web 的开发依赖安装。
 gen: web-deps
 	PATH=$(GOBIN):$$PATH buf generate
 	go run ./scripts/loopwire
+	go run ./scripts/openapigen
 
 lint-go: check-docs
 	test -z "$$(gofmt -l api spi server internal cmd sdk scripts)" || (gofmt -l api spi server internal cmd sdk scripts; exit 1)
@@ -123,6 +124,13 @@ web-deps:
 # TypeScript SDK：类型检查、单元测试与互通测试脚本构建。
 web: web-deps
 	cd sdk/web && pnpm test
+
+# 校验所有渐进式示例（Python、Go、TypeScript 端侧节点与 selfhost 预检）。
+test-examples: web-deps
+	cd sdk/web && pnpm build
+	cd sdk/python && uv run pytest -v ../../examples/01-minimal-python-agent/test_example.py
+	go test -race -v ./examples/02-controlled-approval-go/... ./examples/04-selfhost-compose/...
+	node --test examples/03-device-node-ts/node.test.mjs
 
 # 更多种子的确定性模拟测试，含 PostgreSQL 差分测试。
 SIM_SEEDS ?= 2000

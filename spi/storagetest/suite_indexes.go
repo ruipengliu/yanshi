@@ -227,54 +227,84 @@ func testDeletionLifecycle(t *testing.T, factory Factory) {
 	}
 }
 
-func testEffectLedgerBlobs(t *testing.T, factory Factory) {
+func testNodeDirectoryAndInbox(t *testing.T, factory Factory) {
 	h, core := openHarness(t, factory)
-	ledger, ok := core.Effects.(storage.EffectLedgerStore)
-	if !ok {
-		t.Skip("backend does not implement EffectLedgerStore")
+	if core.Nodes == nil || core.Inbox == nil {
+		t.Skip("backend does not provide NodeDirectory/NodeInbox")
 	}
 	ctx := t.Context()
-	now := h.now()
-	sid := h.sessionID("effblob")
-	eid := h.childID("eff", sid, "e1")
+	scope := storage.NodeScope{BusinessLine: "acme", EndUser: "alice"}
 
-	blob := storage.EffectBlob{
-		SessionID:       sid,
-		EffectID:        eid,
-		Outcome:         "pending",
-		NextReconcileAt: now.Add(-time.Second),
-		StateJSON:       []byte(`{"stage":"ready"}`),
-	}
-	if err := ledger.InsertEffectBlob(ctx, blob); err != nil {
-		t.Fatalf("InsertEffectBlob: %v", err)
-	}
-	if err := ledger.InsertEffectBlob(ctx, blob); !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("duplicate InsertEffectBlob = %v, want ErrConflict", err)
-	}
-	updated, err := ledger.UpdateEffectBlob(ctx, sid, eid, func(b *storage.EffectBlob) error {
-		b.StateJSON = []byte(`{"stage":"dispatch_started"}`)
-		b.Receipts = map[string][]byte{"rcpt-1": []byte(`{"ok":true}`)}
-		return nil
+	label1, gen1, err := core.Nodes.Register(ctx, storage.NodeInfo{
+		NodeID:  "node-1",
+		Scope:   scope,
+		Label:   "laptop",
+		Kind:    "desktop",
+		HostApp: "cli",
+		Capabilities: []*v1.CapabilitySpec{
+			{Name: "clipboard.read", Description: "read clipboard"},
+		},
 	})
-	if err != nil || string(updated.StateJSON) != `{"stage":"dispatch_started"}` || len(updated.Receipts) != 1 {
-		t.Fatalf("UpdateEffectBlob = (%+v, %v)", updated, err)
+	if err != nil || label1 != "laptop" || gen1 == 0 {
+		t.Fatalf("Register node-1 = (%q, %d, %v)", label1, gen1, err)
 	}
-	claimed, err := ledger.ClaimDueEffects(ctx, now, now.Add(time.Minute), 10)
-	if err != nil || len(claimed) != 1 || claimed[0].EffectID != eid {
-		t.Fatalf("ClaimDueEffects = (%+v, %v)", claimed, err)
+	label2, gen2, err := core.Nodes.Register(ctx, storage.NodeInfo{
+		NodeID: "node-2",
+		Scope:  scope,
+		Label:  "laptop",
+	})
+	if err != nil || label2 == label1 || gen2 == 0 {
+		t.Fatalf("Register duplicate label node-2 = (%q, %d, %v)", label2, gen2, err)
 	}
-	// Already leased: immediate second claim must return empty.
-	claimed2, err := ledger.ClaimDueEffects(ctx, now, now.Add(time.Minute), 10)
-	if err != nil || len(claimed2) != 0 {
-		t.Fatalf("second ClaimDueEffects during lease = (%d, %v), want 0", len(claimed2), err)
+
+	// Re-register node-1 with newer generation; stale SetOffline(gen1) must be ignored.
+	_, gen1New, err := core.Nodes.Register(ctx, storage.NodeInfo{NodeID: "node-1", Scope: scope, Label: "laptop"})
+	if err != nil || gen1New <= gen1 {
+		t.Fatalf("re-Register node-1 = (%d, %v)", gen1New, err)
 	}
-	if has, err := ledger.HasEffectSession(ctx, sid); err != nil || !has {
-		t.Fatalf("HasEffectSession = (%v, %v), want (true, nil)", has, err)
+	if err := core.Nodes.SetOffline(ctx, scope.EndUser, "node-1", gen1); err != nil {
+		t.Fatalf("stale SetOffline: %v", err)
 	}
-	if err := ledger.DeleteSession(ctx, sid); err != nil {
-		t.Fatalf("DeleteSession: %v", err)
+	info, err := core.Nodes.Get(ctx, scope.EndUser, "node-1")
+	if err != nil || !info.Online {
+		t.Fatalf("expected node-1 still online after stale SetOffline, got (%+v, %v)", info, err)
 	}
-	if has, err := ledger.HasEffectSession(ctx, sid); err != nil || has {
-		t.Fatalf("HasEffectSession after delete = (%v, %v), want (false, nil)", has, err)
+	if err := core.Nodes.SetOffline(ctx, scope.EndUser, "node-1", gen1New); err != nil {
+		t.Fatalf("current SetOffline: %v", err)
+	}
+	info, err = core.Nodes.Get(ctx, scope.EndUser, "node-1")
+	if err != nil || info.Online {
+		t.Fatalf("expected node-1 offline, got (%+v, %v)", info, err)
+	}
+
+	list, err := core.Nodes.List(ctx, scope)
+	if err != nil || len(list) != 2 {
+		t.Fatalf("List = (%d, %v), want 2", len(list), err)
+	}
+
+	// Inbox put, pending, remove, and session cleanup.
+	sid := h.sessionID("nodeinbox")
+	inv := &v1.DispatchInvoke{CallId: "call-1", SessionId: sid, ExecId: "exec-1", Capability: "clipboard.read"}
+	if err := core.Inbox.Put(ctx, scope.EndUser, "node-1", inv); err != nil {
+		t.Fatalf("Inbox.Put: %v", err)
+	}
+	items, ver, err := core.Inbox.PendingItems(ctx, scope.EndUser, "node-1")
+	if err != nil || len(items) != 1 || ver == 0 {
+		t.Fatalf("PendingItems = (%d, %d, %v)", len(items), ver, err)
+	}
+	if err := core.Inbox.RemoveSession(ctx, scope.EndUser, sid); err != nil {
+		t.Fatalf("RemoveSession: %v", err)
+	}
+	items, _, err = core.Inbox.PendingItems(ctx, scope.EndUser, "node-1")
+	if err != nil || len(items) != 0 {
+		t.Fatalf("PendingItems after RemoveSession = (%d, %v)", len(items), err)
+	}
+
+	deleted, err := core.Nodes.DeleteScope(ctx, scope)
+	if err != nil || len(deleted) != 2 {
+		t.Fatalf("DeleteScope = (%v, %v), want 2 nodes", deleted, err)
+	}
+	if _, err := core.Nodes.Get(ctx, scope.EndUser, "node-1"); !errors.Is(err, storage.ErrNodeNotFound) {
+		t.Fatalf("Get after DeleteScope = %v, want ErrNodeNotFound", err)
 	}
 }

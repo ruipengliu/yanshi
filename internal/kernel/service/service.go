@@ -176,8 +176,8 @@ func (s *Service) checkLiveHead(ctx context.Context, st *session.State) error {
 	if s == nil || s.Store == nil || s.Store.Log == nil {
 		return ErrExecutionConfiguration
 	}
-	if err := s.checkSessionAccess(ctx, st); err != nil {
-		return err
+	if !hasSessionAccess(ctx, st) {
+		return ErrNotFound
 	}
 	deleted, err := eventlog.CheckLiveHead(ctx, s.Store.Log, s.Deletions, st.LifecycleScope(), st.Seq)
 	if err != nil {

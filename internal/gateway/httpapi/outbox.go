@@ -36,13 +36,13 @@ var outboxErrors = []errorRule{
 
 func (s *Server) outboxError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errOutboxPartition) {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: errOutboxPartition.Error(), Code: codeNotFound, Reason: reasonOutboxUnknownPartition})
+		writeJSON(w, http.StatusNotFound, newErrorResponse(errOutboxPartition.Error(), codeNotFound, reasonOutboxUnknownPartition))
 		return
 	}
 	status, body := classifyError(err, outboxErrors)
 	if status == http.StatusInternalServerError {
 		w.Header().Set("Retry-After", "1")
-		status, body = http.StatusServiceUnavailable, errorResponse{Error: "outbox_unavailable", Code: codeOutboxUnavailable}
+		status, body = http.StatusServiceUnavailable, newErrorResponse("outbox_unavailable", codeOutboxUnavailable, "")
 	}
 	writeJSON(w, status, body)
 }
@@ -346,7 +346,7 @@ func (s *Server) recoverOutbox(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case sid != "" && errors.Is(err, errOutboxDeleted):
-			writeJSON(w, http.StatusNotFound, errorResponse{Error: service.ErrNotFound.Error(), Code: codeNotFound, Reason: reasonOutboxSessionMissing})
+			writeJSON(w, http.StatusNotFound, newErrorResponse(service.ErrNotFound.Error(), codeNotFound, reasonOutboxSessionMissing))
 		case errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrInvalid):
 			s.fail(w, err)
 		default:

@@ -113,9 +113,7 @@ type ProjectionDelta struct {
 
 // DeletionGuard 由能在读取时核对墓碑，或在写入时与墓碑串行化的存储实现。
 // 必须覆盖传入的删除记录。同类型但不同连接池不能相互代替。
-type DeletionGuard interface {
-	CoversDeletions(lifecycle.Deletions) bool
-}
+type DeletionGuard = storage.DeletionGuard
 
 // Visibility 仅对这次读取生效。Live 只包含本次在同一存储核实的身份，
 // 读者必须与重放后会话的实际归属逐项比对。空值表示仍需独立检查。

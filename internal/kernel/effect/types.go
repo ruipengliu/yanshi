@@ -44,13 +44,13 @@ const (
 	SandboxAdapterID        = "sandbox"
 )
 
-type DispatchStage string
+type DispatchStage = storage.EffectDispatchStage
 
 const (
-	Planned          DispatchStage = "planned"
-	AwaitingApproval DispatchStage = "awaiting_approval"
-	Ready            DispatchStage = "ready"
-	DispatchStarted  DispatchStage = "dispatch_started"
+	Planned          = storage.EffectPlanned
+	AwaitingApproval = storage.EffectAwaitingApproval
+	Ready            = storage.EffectReady
+	DispatchStarted  = storage.EffectDispatchStarted
 )
 
 // DispatchPlan 是派发准备阶段的输入事实，可用于固定水位重放。
@@ -80,73 +80,33 @@ func ApproveDispatchStage(stage DispatchStage) (DispatchStage, error) {
 	return Ready, nil
 }
 
-type OutcomeKnowledge string
+type OutcomeKnowledge = storage.EffectOutcomeKnowledge
 
 const (
-	Pending          OutcomeKnowledge = "pending"
-	Succeeded        OutcomeKnowledge = "succeeded"
-	FailedConfirmed  OutcomeKnowledge = "failed_confirmed"
-	Unknown          OutcomeKnowledge = "unknown"
-	ConflictedReview OutcomeKnowledge = "conflicted_review"
+	Pending          = storage.EffectPending
+	Succeeded        = storage.EffectSucceeded
+	FailedConfirmed  = storage.EffectFailedConfirmed
+	Unknown          = storage.EffectUnknown
+	ConflictedReview = storage.EffectConflictedReview
 )
 
-func (o OutcomeKnowledge) terminal() bool {
-	return o == Succeeded || o == FailedConfirmed || o == ConflictedReview
-}
-
-type CancelDisposition string
+type CancelDisposition = storage.EffectCancelDisposition
 
 const (
-	CancelNone               CancelDisposition = "none"
-	CancelRequested          CancelDisposition = "cancel_requested"
-	CancelledBeforeDispatch  CancelDisposition = "cancelled_before_dispatch"
-	CancellationAcknowledged CancelDisposition = "cancellation_acknowledged"
+	CancelNone               = storage.EffectCancelNone
+	CancelRequested          = storage.EffectCancelRequested
+	CancelledBeforeDispatch  = storage.EffectCancelledBeforeDispatch
+	CancellationAcknowledged = storage.EffectCancellationAcknowledged
 )
 
-type Key struct {
-	SessionID string
-	EffectID  string
-}
+type Key = storage.Key
 
 func NewKey(gen ids.Generator, sessionID string) (Key, error) {
 	id, err := gen.ForSession("eff", sessionID)
 	return Key{SessionID: sessionID, EffectID: id}, err
 }
 
-type Effect struct {
-	Key
-	ExecID, AdapterID, CapabilityID, CapabilityVersion string
-	IdempotencyMode                                    v1.IdempotencyMode
-	IdempotencyWindowSeconds                           uint32
-	ReconcileMode                                      v1.ReconcileMode
-	CancelMode                                         v1.CancelMode
-	DispatchStage                                      DispatchStage
-	OutcomeKnowledge                                   OutcomeKnowledge
-	CancelDisposition                                  CancelDisposition
-	ParamsSHA256, ProjectionSHA256, ApprovalProofID    string
-	ApprovalProofToken, ApprovalApprover               string
-	ApprovalRevocationEpoch                            uint64
-	ApprovalConsumed                                   bool
-	DeliveryNo, DispatchEpoch                          int64
-	Recipient, Resource, CompensationOf                string
-	TargetEffectID                                     string
-	NextReconcileAt, ReconcileUntil                    time.Time
-	LastRetryClaim                                     int64
-	ReconcileClaim                                     int64
-	ReconcileLeaseUntil                                time.Time
-	AcceptsLateEvidence                                bool
-	DispatchedAt, UpdatedAt, CreatedAt                 time.Time
-	ProposalID                                         string
-	ParamsJSON                                         string
-	SafetyProjectionProto                              string
-	AuthorizationEpoch                                 uint64
-	ExecutionProofID                                   string
-	ExecutionProofExpiresAt                            time.Time
-	ConsumedDeliveryNo                                 int64
-	// 与 SafetyProjectionProto 一样，以字符串保留原始字节，使账本行可比较。
-	PreparedCommand, DisplayManifestJCS string
-	ResourceVersion                     string
-}
+type Effect = storage.Effect
 
 func sameSlot(sid, id string) bool {
 	return sid != "" && id != ""
@@ -157,7 +117,7 @@ func validDigest(s string) bool {
 	return len(s) == 64 && err == nil
 }
 
-func (e Effect) validateNew(now time.Time) error {
+func validateNewEffect(e Effect, now time.Time) error {
 	if e.SessionID == "" || e.EffectID == "" || e.ExecID == "" || e.AdapterID == "" ||
 		e.CapabilityID == "" || e.CapabilityVersion == "" || e.Recipient == "" || e.Resource == "" ||
 		!validDigest(e.ParamsSHA256) || !validDigest(e.ProjectionSHA256) || !e.ReconcileUntil.After(now) {
@@ -180,23 +140,13 @@ func (e Effect) validateNew(now time.Time) error {
 	}
 }
 
-func (e Effect) canRetry(now time.Time) bool {
+func canRetryEffect(e Effect, now time.Time) bool {
 	return e.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY &&
 		e.CancelDisposition == CancelNone && e.OutcomeKnowledge == Pending &&
 		now.Before(e.RetryDeadline())
 }
 
-// RetryDeadline 是重投请求可被接收方执行的最后边界。接收方应在开始执行前复查。
-func (e Effect) RetryDeadline() time.Time {
-	return minTime(e.ReconcileUntil, e.DispatchedAt.Add(time.Duration(e.IdempotencyWindowSeconds)*time.Second))
-}
-
-type ProposalReceipt struct {
-	SessionID, ProposalID, ProposalDigest string
-	AcceptedSeq                           int64
-	ResultJSON                            json.RawMessage
-	CreatedAt                             time.Time
-}
+type ProposalReceipt = storage.ProposalReceipt
 
 // Evidence 由已认证的适配器入口构造。取消证明须先由该入口验证。
 type Evidence struct {
@@ -214,13 +164,7 @@ type Evidence struct {
 }
 
 // Receipt 只保存已核对归属的证据。AfterClose 属于接收时上下文，可以在重复回执之间改变。
-type Receipt struct {
-	DispatchEpoch  int64
-	Outcome        OutcomeKnowledge
-	Cancel         CancelDisposition
-	EvidenceRef    string
-	MetadataSHA256 string
-}
+type Receipt = storage.EffectReceipt
 
 // 标签按集合比较。元数据只保存用于判等的摘要，避免在回执表复制用户标签。
 // 缺少全部元数据时保留空串，使本地输出的原子写入与通用转移路径一致。

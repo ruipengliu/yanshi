@@ -91,11 +91,11 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := map[string]any{"exec_id": res.ExecID, "steered": res.Steered}
-	if res.Duplicate {
-		out["duplicate"] = true
-	}
-	writeJSON(w, http.StatusAccepted, out)
+	writeJSON(w, http.StatusAccepted, &v1.SubmitInputResponse{
+		ExecId:    res.ExecID,
+		Steered:   res.Steered,
+		Duplicate: res.Duplicate,
+	})
 }
 
 func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {

@@ -173,8 +173,9 @@ func TestExecutionV2OutboxOutputBlockedReasons(t *testing.T) {
 		})
 		executionMust(t, err)
 
+		var denyOutput atomic.Bool
 		extPol := extPolicyFunc(func(_ context.Context, req spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
-			if req.Stage == spipolicy.StageOutput {
+			if req.Stage == spipolicy.StageOutput && denyOutput.Load() {
 				return spipolicy.Decision{Allow: false, Reason: "pii"}, nil
 			}
 			return base, nil
@@ -205,6 +206,7 @@ func TestExecutionV2OutboxOutputBlockedReasons(t *testing.T) {
 		}, nil)
 		executionMust(t, err)
 
+		denyOutput.Store(true)
 		st, err = core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
 		effectID := st.Executions.Get(sub.ExecID).EffectIDs[0]

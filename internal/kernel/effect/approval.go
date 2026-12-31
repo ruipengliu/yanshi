@@ -259,7 +259,7 @@ func tokenBinding(t ApprovalTarget, b ApprovalBinding) auth.ApprovalProofBinding
 
 // CheckApprovalLifetime 只检查账本中已批准的摘要与凭证，供未派发时恢复到期取消。
 // 不访问可能已撤回的原文或工件，也不返回可用于派发的 VerifiedApproval。
-func (e Effect) CheckApprovalLifetime(domain string, keys *auth.KernelKeyring, now time.Time) error {
+func CheckApprovalLifetime(e Effect, domain string, keys *auth.KernelKeyring, now time.Time) error {
 	if e.ApprovalProofID == "" || e.DispatchStage != Ready || e.DeliveryNo != 0 {
 		return ErrInvalid
 	}
@@ -268,19 +268,19 @@ func (e Effect) CheckApprovalLifetime(domain string, keys *auth.KernelKeyring, n
 	if !e.UpdatedAt.IsZero() && !now.Before(e.UpdatedAt.Add(MaxApprovalTTL)) {
 		return auth.ErrApprovalExpired
 	}
-	return e.verifyStoredApproval(domain, keys)
+	return verifyStoredApproval(e, domain, keys)
 }
 
 // CheckDispatchApproval 核查首投凭证，只能用于报告已派发动作的审批状态。
 // 首投后 UpdatedAt 还会变化，不能用它推断到期时间。真正重投仍需 VerifyDispatch。
-func (e Effect) CheckDispatchApproval(domain string, keys *auth.KernelKeyring) error {
+func CheckDispatchApproval(e Effect, domain string, keys *auth.KernelKeyring) error {
 	if e.ApprovalProofID == "" || e.DispatchStage != DispatchStarted || e.DeliveryNo <= 0 {
 		return ErrInvalid
 	}
-	return e.verifyStoredApproval(domain, keys)
+	return verifyStoredApproval(e, domain, keys)
 }
 
-func (e Effect) verifyStoredApproval(domain string, keys *auth.KernelKeyring) error {
+func verifyStoredApproval(e Effect, domain string, keys *auth.KernelKeyring) error {
 	if keys == nil {
 		return ErrInvalid
 	}

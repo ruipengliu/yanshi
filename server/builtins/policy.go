@@ -28,7 +28,7 @@ func httpPolicyFactory(_ context.Context, raw spi.RawConfig, _ spipolicy.BuildOp
 	}
 	tokEnv := strings.TrimSpace(cfg.TokenEnv)
 	if tokEnv == "" {
-		tokEnv = "YANSHI_POLICY_TOKEN"
+		tokEnv = "YANSHI_POLICY_TOKEN" //nolint:gosec // G101: environment variable name, not a secret
 	}
 	client, err := httpadapter.NewPolicyClient(strings.TrimSpace(cfg.URL), os.Getenv(tokEnv), timeout, nil)
 	if err != nil {

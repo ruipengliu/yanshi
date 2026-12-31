@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import {
+  CancelSchema,
+  DispatchInvokeSchema,
+  ForgetSessionSchema,
+  GatewayMessageSchema,
+  MemoryNodeLedger,
+  NodeAgent,
+  NodeMessageSchema,
+  Risk,
+  WelcomeSchema,
+  type GatewayMessage,
+  type NodeMessage,
+} from "../src/index.js";
+
+class FakeWebSocket extends EventTarget {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  CONNECTING = 0;
+  OPEN = 1;
+  CLOSING = 2;
+  CLOSED = 3;
+  readyState = 0;
+  binaryType = "arraybuffer";
+  sent: NodeMessage[] = [];
+  onSend?: (m: NodeMessage) => void;
+
+  constructor(public readonly url: string) {
+    super();
+    queueMicrotask(() => {
+      this.readyState = this.OPEN;
+      this.dispatchEvent(new Event("open"));
+    });
+  }
+
+  send(data: Uint8Array): void {
+    const msg = fromBinary(NodeMessageSchema, data);
+    this.sent.push(msg);
+    this.onSend?.(msg);
+  }
+
+  deliver(gm: GatewayMessage): void {
+    const bytes = toBinary(GatewayMessageSchema, gm);
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    this.dispatchEvent(new MessageEvent("message", { data: buf }));
+  }
+
+  close(): void {
+    if (this.readyState === this.CLOSED) return;
+    this.readyState = this.CLOSED;
+    this.dispatchEvent(new Event("close"));
+  }
+}
+
+test("MemoryNodeLedger dedupes, forgets by session, and prunes old entries", () => {
+  const ledger = new MemoryNodeLedger();
+  const c1 = ledger.claimStarted("call-1", { state: "started", sessionId: "s1", updatedAtMs: 100, firstStartedAtMs: 100 });
+  assert.equal(c1.claimed, true);
+  ledger.completeStarted("call-1", { state: "done", sessionId: "s1", updatedAtMs: 120 });
+  const c2 = ledger.claimStarted("call-1", { state: "started", sessionId: "s1", updatedAtMs: 130 });
+  assert.equal(c2.claimed, false);
+  assert.equal(c2.existing?.state, "done");
+
+  ledger.put("call-2", { state: "done", sessionId: "s2", updatedAtMs: 500 });
+  ledger.forget("s1");
+  assert.equal(ledger.get("call-1"), undefined);
+  assert.ok(ledger.get("call-2"));
+
+  ledger.prune(600);
+  assert.equal(ledger.get("call-2"), undefined);
+});
+
+test("NodeAgent executes capabilities with call_id dedup, cancel, and forget_session", async () => {
+  let activeWs!: FakeWebSocket;
+  class WiredWS extends FakeWebSocket {
+    constructor(url: string) {
+      super(url);
+      activeWs = this;
+    }
+  }
+
+  let execCount = 0;
+  let cancelObserved = false;
+  let releaseSlow!: () => void;
+  const slowStarted = new Promise<void>((r) => {
+    releaseSlow = r;
+  });
+
+  const ledger = new MemoryNodeLedger();
+  const agent = new NodeAgent({
+    url: "ws://example.invalid/v1/connect",
+    nodeId: "ts-node-1",
+    businessLine: "demo",
+    endUser: "alice",
+    ledger,
+    webSocket: WiredWS as unknown as typeof WebSocket,
+  });
+
+  agent.register({
+    name: "echo",
+    description: "Echo input",
+    idempotent: true,
+    risk: Risk.LOW,
+    handler: (paramsJson) => {
+      execCount++;
+      return `echo:${paramsJson}`;
+    },
+  });
+
+  agent.register({
+    name: "slow",
+    handler: async (_paramsJson, ctx) => {
+      releaseSlow();
+      await new Promise<void>((resolve) => {
+        ctx.signal.addEventListener(
+          "abort",
+          () => {
+            cancelObserved = true;
+            resolve();
+          },
+          { once: true },
+        );
+      });
+      return "done";
+    },
+  });
+
+  const gotMsg = (pred: (m: NodeMessage) => boolean): Promise<NodeMessage> =>
+    new Promise((resolve) => {
+      const prev = activeWs.onSend;
+      activeWs.onSend = (m) => {
+        prev?.(m);
+        if (pred(m)) resolve(m);
+      };
+    });
+
+  agent.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(activeWs.sent[0]?.msg.case, "hello");
+  assert.equal(activeWs.sent[0]?.msg.value.capabilities.length, 2);
+
+  activeWs.deliver(
+    create(GatewayMessageSchema, { msg: { case: "welcome", value: create(WelcomeSchema, { nodeId: "ts-node-1", label: "mac" }) } }),
+  );
+  await agent.waitConnected();
+
+  // First invoke + duplicate redelivery -> handler executes once, both return InvokeResult.
+  const firstResult = gotMsg((m) => m.msg.case === "result" && m.msg.value.callId === "c1");
+  const invokeMsg = create(GatewayMessageSchema, {
+    msg: {
+      case: "invoke",
+      value: create(DispatchInvokeSchema, {
+        callId: "c1",
+        sessionId: "sess-1",
+        execId: "exec-1",
+        capability: "echo",
+        paramsJson: new TextEncoder().encode(`{"msg":"hi"}`),
+      }),
+    },
+  });
+  activeWs.deliver(invokeMsg);
+  const res1 = await firstResult;
+  assert.equal(res1.msg.case, "result");
+  assert.equal(execCount, 1);
+
+  const replayResult = gotMsg((m) => m.msg.case === "result" && m.msg.value.callId === "c1");
+  activeWs.deliver(invokeMsg);
+  await replayResult;
+  assert.equal(execCount, 1);
+
+  // Cancel aborts in-flight handler.
+  activeWs.deliver(
+    create(GatewayMessageSchema, {
+      msg: {
+        case: "invoke",
+        value: create(DispatchInvokeSchema, { callId: "c-slow", sessionId: "sess-1", execId: "exec-1", capability: "slow" }),
+      },
+    }),
+  );
+  await slowStarted;
+  activeWs.deliver(create(GatewayMessageSchema, { msg: { case: "cancel", value: create(CancelSchema, { callId: "c-slow" }) } }));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(cancelObserved, true);
+
+  // ForgetSession purges ledger and replies with ForgetSessionAck.
+  assert.ok(ledger.get("c1"));
+  const forgetAck = gotMsg((m) => m.msg.case === "forgetAck");
+  activeWs.deliver(
+    create(GatewayMessageSchema, {
+      msg: { case: "forgetSession", value: create(ForgetSessionSchema, { callId: "f1", sessionId: "sess-1" }) },
+    }),
+  );
+  const ack = await forgetAck;
+  assert.equal(ack.msg.case, "forgetAck");
+  assert.equal(ack.msg.value.callId, "f1");
+  assert.equal(ledger.get("c1"), undefined);
+
+  agent.close();
+});

@@ -1,0 +1,247 @@
+syntax = "proto3";
+
+// 控制面 HTTP/JSON API 契约的单一事实源；OpenAPI 3.1 文档与多语言客户端类型均由此生成。
+package yanshi.v1;
+
+import "google/protobuf/timestamp.proto";
+import "yanshi/v1/event.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1";
+
+// 标准 HTTP 错误响应体。
+message ErrorResponse {
+  string error = 1;
+  string code = 2;
+  string reason = 3;
+}
+
+// POST /v1/sessions
+message CreateSessionRequest {
+  string business_line = 1;
+  string end_user = 2;
+  string target_id = 3;
+  string target_version = 4;
+  google.protobuf.Timestamp delete_at = 5;
+  string idempotency_key = 6;
+  bool hidden_from_list = 7;
+}
+
+message CreateSessionResponse {
+  string session_id = 1;
+}
+
+// GET /v1/sessions/{id}
+message SessionTargetView {
+  string target_id = 1;
+  string version = 2;
+}
+
+message WaitingView {
+  string kind = 1;
+  string effect_id = 2;
+  string summary = 3;
+  google.protobuf.Timestamp deadline = 4;
+}
+
+message ExecutionView {
+  string exec_id = 1;
+  string status = 2;
+  uint64 state_rev = 3;
+  uint64 exec_epoch = 4;
+  bool active = 5;
+  WaitingView waiting = 6;
+  repeated WaitingView waiting_all = 7;
+  string failure_code = 8;
+}
+
+message ParentView {
+  string session_id = 1;
+  string exec_id = 2;
+  string effect_id = 3;
+}
+
+message GetSessionResponse {
+  string session_id = 1;
+  uint64 seq = 2;
+  string business_line = 3;
+  string end_user = 4;
+  SessionTargetView target = 5;
+  repeated ExecutionView executions = 6;
+  bool closed = 7;
+  ParentView parent = 8;
+}
+
+// GET /v1/sessions
+message SessionSummary {
+  string session_id = 1;
+  string end_user = 2;
+  string target_id = 3;
+  google.protobuf.Timestamp created_at = 4;
+  google.protobuf.Timestamp last_input_at = 5;
+  google.protobuf.Timestamp closed_at = 6;
+}
+
+message ListSessionsResponse {
+  repeated SessionSummary sessions = 1;
+  string next_cursor = 2;
+}
+
+// POST /v1/sessions/{id}/close
+message CloseSessionRequest {
+  string reason = 1;
+}
+
+// POST /v1/sessions/{id}/inputs
+message SubmitInputRequest {
+  string text = 1;
+  repeated ContentBlock content = 2;
+  string input_id = 3;
+  bool redo = 4;
+  string expected_exec_id = 5;
+}
+
+message SubmitInputResponse {
+  string exec_id = 1;
+  bool steered = 2;
+  bool duplicate = 3;
+}
+
+// GET /v1/sessions/{id}/inputs?input_id=...
+message InputCallEvidence {
+  uint32 writes_without_result = 1;
+  uint32 writes_with_error = 2;
+  uint32 writes_backgrounded = 3;
+  uint32 resumes_with_pending_writes = 4;
+}
+
+message InputAcceptanceEvidence {
+  uint32 attempts_without_prior_suspend = 1;
+  InputCallEvidence calls = 2;
+}
+
+message InputStatusResponse {
+  bool found = 1;
+  uint64 as_of_seq = 2;
+  string input_id = 3;
+  string exec_id = 4;
+  string event_id = 5;
+  uint64 accepted_seq = 6;
+  string acceptance_kind = 7;
+  string exec_status = 8;
+  uint64 exec_epoch = 9;
+  InputCallEvidence calls = 10;
+  InputAcceptanceEvidence since_acceptance = 11;
+}
+
+// GET /v1/sessions/{id}/events
+message ListEventsResponse {
+  repeated Event events = 1;
+  uint64 next_after = 2;
+}
+
+// POST /v1/sessions/{id}/approvals/{effect_id}
+message DecideApprovalRequest {
+  bool approve = 1;
+  string by = 2;
+}
+
+// POST /v1/sessions/{id}/interactions/{interaction_id}/responses
+message RespondInteractionRequest {
+  uint64 version = 1;
+  string response_id = 2;
+  bytes response = 3;
+  string response_ref = 4;
+  string response_sha256 = 5;
+  repeated string data_labels = 6;
+}
+
+message RespondInteractionResponse {
+  string interaction_id = 1;
+  string response_id = 2;
+  string response_sha256 = 3;
+  string response_ref = 4;
+}
+
+// POST /v1/sessions/{id}/schedules & GET /v1/sessions/{id}/schedules
+message CreateScheduleRequest {
+  string schedule_id = 1;
+  string input = 2;
+  google.protobuf.Timestamp due_at = 3;
+}
+
+message ScheduleView {
+  string schedule_id = 1;
+  string input = 2;
+  google.protobuf.Timestamp due_at = 3;
+  google.protobuf.Timestamp next_due = 4;
+  string by = 5;
+}
+
+message ListSchedulesResponse {
+  repeated ScheduleView schedules = 1;
+}
+
+// GET /v1/nodes
+message NodeView {
+  string node_id = 1;
+  string label = 2;
+  string kind = 3;
+  string host_app = 4;
+  bool online = 5;
+  repeated string capabilities = 6;
+}
+
+message ListNodesResponse {
+  repeated NodeView nodes = 1;
+}
+
+// GET /v1/targets
+message TargetView {
+  string business_line = 1;
+  string id = 2;
+  string version = 3;
+  bool default = 4;
+  repeated string capabilities = 5;
+  uint64 max_revisions = 6;
+}
+
+message ListTargetsResponse {
+  repeated TargetView targets = 1;
+}
+
+// POST /v1/sessions/{id}/artifacts, GET /v1/sessions/{id}/artifacts, GET /v1/artifacts/{id}/meta
+message ArtifactMetaView {
+  string id = 1;
+  string uri = 2;
+  string session_id = 3;
+  string name = 4;
+  string mime_type = 5;
+  int64 size = 6;
+  string sha256 = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message ListArtifactsResponse {
+  repeated ArtifactMetaView artifacts = 1;
+}
+
+// DELETE /v1/end_users/{id}
+message DeleteEndUserResponse {
+  string request_id = 1;
+}
+
+// GET /v1/sessions/{id}/deletion
+message SessionDeletionResponse {
+  string reason = 1;
+  google.protobuf.Timestamp requested_at = 2;
+  google.protobuf.Timestamp completed_at = 3;
+}
+
+// GET /v1/deletions/{id}
+message DeletionRequestResponse {
+  string request_id = 1;
+  google.protobuf.Timestamp created_at = 2;
+  uint32 sessions = 3;
+  uint32 completed = 4;
+  bool done = 5;
+}

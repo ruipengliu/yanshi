@@ -66,7 +66,7 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("ArtifactMetaAndBlocking", func(t *testing.T) { testArtifactMeta(t, factory) })
 	t.Run("SnapshotCacheMonotonicity", func(t *testing.T) { testSnapshotCache(t, factory) })
 	t.Run("DeletionLifecycleAndEndUser", func(t *testing.T) { testDeletionLifecycle(t, factory) })
-	t.Run("EffectLedgerBlobs", func(t *testing.T) { testEffectLedgerBlobs(t, factory) })
+	t.Run("NodeDirectoryAndInbox", func(t *testing.T) { testNodeDirectoryAndInbox(t, factory) })
 }
 
 func (h Harness) now() time.Time {
@@ -324,27 +324,41 @@ func testSessionTx(t *testing.T, factory Factory) {
 	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u1")); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
-	if err := core.Effects.CreateEffect(ctx, storage.EffectRecord{
-		SessionID:         sid,
-		EffectID:          effID,
-		ExecID:            "exec_1",
-		AdapterID:         "output",
-		CapabilityID:      "output",
-		CapabilityVersion: "1",
-		Recipient:         "u1",
-		Resource:          "reply",
-		DispatchStage:     "ready",
-		ParamsSHA256:      strings.Repeat("a", 64),
-		ProjectionSHA256:  strings.Repeat("b", 64),
-		ReconcileUntil:    h.now().Add(time.Hour),
-		PayloadJSON:       "{}",
-	}); err != nil {
-		t.Fatalf("CreateEffect: %v", err)
+	key := storage.Key{SessionID: sid, EffectID: effID}
+	now := h.now().UTC().Truncate(time.Microsecond)
+	baseEffect := storage.Effect{
+		Key:                   key,
+		ExecID:                "exec_1",
+		AdapterID:             "output",
+		CapabilityID:          "output",
+		CapabilityVersion:     "1",
+		Recipient:             "u1",
+		Resource:              "reply",
+		DispatchStage:         storage.EffectReady,
+		OutcomeKnowledge:      storage.EffectPending,
+		CancelDisposition:     storage.EffectCancelNone,
+		ParamsSHA256:          strings.Repeat("a", 64),
+		ProjectionSHA256:      strings.Repeat("b", 64),
+		AuthorizationEpoch:    1,
+		ReconcileUntil:        now.Add(time.Hour),
+		CreatedAt:             now,
+		UpdatedAt:             now,
+		ParamsJSON:            "{}",
+		SafetyProjectionProto: "projection",
+	}
+	if err := core.Effects.Insert(ctx, baseEffect); err != nil {
+		t.Fatalf("Effects.Insert: %v", err)
 	}
 
 	// 1. Atomic rollback: update effect then fail append with stale seq=0.
 	err := core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
-		if err := tx.Effects.UpdateEffectStage(txCtx, sid, effID, "dispatch_started"); err != nil {
+		if _, err := tx.Effects.Update(txCtx, key, func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+			e.DispatchStage = storage.EffectDispatchStarted
+			e.DeliveryNo = 1
+			e.DispatchEpoch = 1
+			e.DispatchedAt = now
+			return nil
+		}); err != nil {
 			return err
 		}
 		_, err := tx.Log.Append(txCtx, scope, 0, nil, outputEvent(effID))
@@ -353,17 +367,23 @@ func testSessionTx(t *testing.T, factory Factory) {
 	if !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("stale tx err = %v, want ErrConflict", err)
 	}
-	afterRollback, err := core.Effects.GetEffect(ctx, sid, effID)
+	afterRollback, err := core.Effects.Get(ctx, key)
 	if err != nil {
-		t.Fatalf("GetEffect after rollback: %v", err)
+		t.Fatalf("Effects.Get after rollback: %v", err)
 	}
-	if afterRollback.DispatchStage != "ready" {
+	if afterRollback.DispatchStage != storage.EffectReady {
 		t.Fatalf("rollback leaked effect mutation: stage=%q, want ready", afterRollback.DispatchStage)
 	}
 
 	// 2. Atomic commit succeeds on matching seq=1.
 	err = core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
-		if err := tx.Effects.UpdateEffectStage(txCtx, sid, effID, "dispatch_started"); err != nil {
+		if _, err := tx.Effects.Update(txCtx, key, func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+			e.DispatchStage = storage.EffectDispatchStarted
+			e.DeliveryNo = 1
+			e.DispatchEpoch = 1
+			e.DispatchedAt = now
+			return nil
+		}); err != nil {
 			return err
 		}
 		_, err := tx.Log.Append(txCtx, scope, 1, nil, outputEvent(effID))
@@ -401,49 +421,129 @@ func testSessionTx(t *testing.T, factory Factory) {
 func testEffectsAndProposals(t *testing.T, factory Factory) {
 	h, core := openHarness(t, factory)
 	ctx := t.Context()
+	now := h.now().UTC().Truncate(time.Microsecond)
 	sid := h.sessionID("eff")
 	effID := h.childID("eff", sid, "e1")
 	propID := h.childID("prp", sid, "p1")
+	key := storage.Key{SessionID: sid, EffectID: effID}
 
-	if err := core.Effects.CreateEffect(ctx, storage.EffectRecord{
-		SessionID:         sid,
-		EffectID:          effID,
-		ExecID:            "exec_1",
-		AdapterID:         "capability",
-		CapabilityID:      "cap.send",
-		CapabilityVersion: "1",
-		Recipient:         "rcpt",
-		Resource:          "res",
-		DispatchStage:     "ready",
-		ParamsSHA256:      strings.Repeat("a", 64),
-		ProjectionSHA256:  strings.Repeat("b", 64),
-		ReconcileUntil:    h.now().Add(time.Hour),
-		PayloadJSON:       `{"k":"v"}`,
+	row := storage.Effect{
+		Key:                   key,
+		ExecID:                "exec_1",
+		AdapterID:             "capability",
+		CapabilityID:          "cap.send",
+		CapabilityVersion:     "1",
+		Recipient:             "rcpt",
+		Resource:              "res",
+		DispatchStage:         storage.EffectReady,
+		OutcomeKnowledge:      storage.EffectPending,
+		CancelDisposition:     storage.EffectCancelNone,
+		ParamsSHA256:          strings.Repeat("a", 64),
+		ProjectionSHA256:      strings.Repeat("b", 64),
+		AuthorizationEpoch:    1,
+		ReconcileUntil:        now.Add(time.Hour),
+		CreatedAt:             now,
+		UpdatedAt:             now,
+		ParamsJSON:            `{"k":"v"}`,
+		SafetyProjectionProto: "projection",
+	}
+	if err := core.Effects.Insert(ctx, row); err != nil {
+		t.Fatalf("Effects.Insert: %v", err)
+	}
+	if err := core.Effects.Insert(ctx, row); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("duplicate Effects.Insert = %v, want ErrConflict", err)
+	}
+	got, err := core.Effects.Get(ctx, key)
+	if err != nil || got.EffectID != effID || got.DispatchStage != storage.EffectReady {
+		t.Fatalf("Effects.Get = (%+v, %v)", got, err)
+	}
+
+	// Update to dispatch_started with due reconcile and deduplicated receipt insertion.
+	rcpt := storage.EffectReceipt{
+		DispatchEpoch: 1,
+		Outcome:       storage.EffectPending,
+		Cancel:        storage.EffectCancelNone,
+		EvidenceRef:   "ev://1",
+	}
+	updated, err := core.Effects.Update(ctx, key, func(e *storage.Effect, put storage.PutEffectReceipt) error {
+		e.DispatchStage = storage.EffectDispatchStarted
+		e.DispatchEpoch = 1
+		e.DeliveryNo = 1
+		e.DispatchedAt = now
+		e.NextReconcileAt = now.Add(-time.Second)
+		ins, perr := put("rcpt-1", rcpt, now)
+		if perr != nil || !ins {
+			return fmt.Errorf("first put receipt: ins=%v err=%w", ins, perr)
+		}
+		return nil
+	})
+	if err != nil || updated.DispatchStage != storage.EffectDispatchStarted {
+		t.Fatalf("Effects.Update = (%+v, %v)", updated, err)
+	}
+	if _, err := core.Effects.Update(ctx, key, func(_ *storage.Effect, put storage.PutEffectReceipt) error {
+		ins, perr := put("rcpt-1", rcpt, now)
+		if perr != nil || ins {
+			return fmt.Errorf("idempotent replay receipt: ins=%v err=%w", ins, perr)
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("CreateEffect: %v", err)
+		t.Fatalf("idempotent receipt replay Update = %v", err)
 	}
-	got, err := core.Effects.GetEffect(ctx, sid, effID)
-	if err != nil || got.EffectID != effID || got.DispatchStage != "ready" {
-		t.Fatalf("GetEffect = (%+v, %v)", got, err)
+	if _, err := core.Effects.Update(ctx, key, func(_ *storage.Effect, put storage.PutEffectReceipt) error {
+		conflicting := rcpt
+		conflicting.Outcome = storage.EffectSucceeded
+		_, err := put("rcpt-1", conflicting, now)
+		return err
+	}); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("conflicting receipt put = %v, want ErrConflict", err)
 	}
-	if err := core.Effects.RecordProposal(ctx, storage.ProposalRecord{
+
+	if dueKey, _, err := core.Effects.PeekDue(ctx, now); err != nil || dueKey != key {
+		t.Fatalf("PeekDue = (%+v, %v), want %+v", dueKey, err, key)
+	}
+	claimed, err := core.Effects.Claim(ctx, now, now.Add(time.Minute), 10)
+	if err != nil || len(claimed) != 1 || claimed[0].Key != key {
+		t.Fatalf("Claim = (%+v, %v)", claimed, err)
+	}
+	claimed2, err := core.Effects.Claim(ctx, now, now.Add(time.Minute), 10)
+	if err != nil || len(claimed2) != 0 {
+		t.Fatalf("second Claim during lease = (%d, %v), want 0", len(claimed2), err)
+	}
+	if stats, err := core.Effects.ReconcileStats(ctx); err != nil || stats.Pending < 1 {
+		t.Fatalf("ReconcileStats = (%+v, %v)", stats, err)
+	}
+
+	if _, err := core.Proposals.PutProposalReceipt(ctx, storage.ProposalReceipt{
 		SessionID:      sid,
 		ProposalID:     propID,
 		ProposalDigest: strings.Repeat("d", 64),
 		AcceptedSeq:    2,
 		ResultJSON:     []byte(`{"ok":true}`),
+		CreatedAt:      now,
 	}); err != nil {
-		t.Fatalf("RecordProposal: %v", err)
+		t.Fatalf("PutProposalReceipt: %v", err)
 	}
-	prop, err := core.Effects.GetProposal(ctx, sid, propID)
+	prop, err := core.Proposals.GetProposalReceipt(ctx, sid, propID)
 	if err != nil || prop.ProposalID != propID || prop.AcceptedSeq != 2 {
-		t.Fatalf("GetProposal = (%+v, %v)", prop, err)
+		t.Fatalf("GetProposalReceipt = (%+v, %v)", prop, err)
+	}
+	if has, err := core.Effects.HasSession(ctx, sid); err != nil || !has {
+		t.Fatalf("Effects.HasSession = (%v, %v)", has, err)
+	}
+	if has, err := core.Proposals.HasSession(ctx, sid); err != nil || !has {
+		t.Fatalf("Proposals.HasSession = (%v, %v)", has, err)
 	}
 	if err := core.Effects.DeleteSession(ctx, sid); err != nil {
-		t.Fatalf("DeleteSession: %v", err)
+		t.Fatalf("Effects.DeleteSession: %v", err)
 	}
-	if _, err := core.Effects.GetEffect(ctx, sid, effID); !errors.Is(err, storage.ErrNotFound) {
-		t.Fatalf("GetEffect after DeleteSession = %v, want ErrNotFound", err)
+	if err := core.Proposals.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("Proposals.DeleteSession: %v", err)
+	}
+	if _, err := core.Effects.Get(ctx, key); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("Effects.Get after DeleteSession = %v, want ErrNotFound", err)
+	}
+	if has, err := core.Effects.HasSession(ctx, sid); err != nil || has {
+		t.Fatalf("Effects.HasSession after delete = (%v, %v)", has, err)
 	}
 }
 

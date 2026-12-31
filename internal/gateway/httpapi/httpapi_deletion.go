@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 )
@@ -51,7 +54,7 @@ func (s *Server) deleteEndUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"request_id": id})
+	writeJSON(w, http.StatusAccepted, &v1.DeleteEndUserResponse{RequestId: id})
 }
 
 // sessionDeletion 只读 Tombstone：Session 日志已清除时仍可按业务线查进度。
@@ -61,7 +64,7 @@ func (s *Server) sessionDeletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Service.Deletions == nil {
-		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "deletion is not configured", Code: codeNotImplemented})
+		writeJSON(w, http.StatusNotImplemented, newErrorResponse("deletion is not configured", codeNotImplemented, ""))
 		return
 	}
 	tomb, err := s.Service.Deletions.Get(r.Context(), r.PathValue("id"))
@@ -75,9 +78,12 @@ func (s *Server) sessionDeletion(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := map[string]any{"reason": tomb.Reason, "requested_at": tomb.RequestedAt}
+	out := &v1.SessionDeletionResponse{
+		Reason:      tomb.Reason,
+		RequestedAt: timestamppb.New(tomb.RequestedAt),
+	}
 	if !tomb.CompletedAt.IsZero() {
-		out["completed_at"] = tomb.CompletedAt
+		out.CompletedAt = timestamppb.New(tomb.CompletedAt)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -88,7 +94,7 @@ func (s *Server) deletion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Service.Deletions == nil {
-		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "deletion is not configured", Code: codeNotImplemented})
+		writeJSON(w, http.StatusNotImplemented, newErrorResponse("deletion is not configured", codeNotImplemented, ""))
 		return
 	}
 	req, err := s.Service.DeletionRequest(r.Context(), bl, r.PathValue("id"))
@@ -99,8 +105,11 @@ func (s *Server) deletion(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"request_id": req.ID, "created_at": req.CreatedAt, "sessions": req.Sessions, "completed": req.Completed,
-		"done": req.Completed == req.Sessions,
+	writeJSON(w, http.StatusOK, &v1.DeletionRequestResponse{
+		RequestId: req.ID,
+		CreatedAt: timestamppb.New(req.CreatedAt),
+		Sessions:  clampUint32(req.Sessions),
+		Completed: clampUint32(req.Completed),
+		Done:      req.Completed == req.Sessions,
 	})
 }

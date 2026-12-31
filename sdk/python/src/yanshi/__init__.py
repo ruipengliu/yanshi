@@ -29,7 +29,10 @@ from .adapter import (
     compute_data_labels_sha256,
     compute_digest_binding,
 )
-from .adapter_http import AdapterApp
+try:
+    from .adapter_http import AdapterApp
+except ImportError:  # pragma: no cover - optional ASGI server dependency
+    AdapterApp = None  # type: ignore[assignment,misc]
 from .artifacts import (
     ArtifactClient,
     ArtifactDownload,
@@ -43,8 +46,22 @@ from .client import (
     KernelStatusError,
     KernelTransportError,
 )
-from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
+try:
+    from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
+except ImportError:  # pragma: no cover - optional ASGI server dependency
+    DecideContext = DeciderApp = DraftStream = ProposalBuilder = None  # type: ignore[assignment,misc]
 from .jcs import canonicalize_json
+from .node import (
+    DEFAULT_NODE_LEDGER_RETENTION_SECONDS,
+    NODE_SDK_VERSION,
+    MemoryNodeLedger,
+    NodeClient,
+    NodeControlledConfig,
+    NodeFailedConfirmedError,
+    NodeInvocationContext,
+    NodeLedger,
+    NodeLedgerRecord,
+)
 from .outbox import (
     AsyncOutboxClient,
     AsyncOutboxConsumer,
@@ -58,6 +75,10 @@ from .outbox import (
     OutboxPartitionError,
     OutboxRecovery,
 )
+try:
+    from .simple import SimpleAgent, latest_user_text
+except ImportError:  # pragma: no cover - optional ASGI server dependency
+    SimpleAgent = latest_user_text = None  # type: ignore[assignment,misc]
 from .snapshots import SnapshotClient, SnapshotError
 from .tools import (
     ToolSpec,
@@ -71,6 +92,8 @@ from .tools import (
 from .wire import decode_message, load_json
 
 __all__ = [
+    "DEFAULT_NODE_LEDGER_RETENTION_SECONDS",
+    "NODE_SDK_VERSION",
     "AdapterApp",
     "AdapterAuthError",
     "ApprovalExpiredError",
@@ -98,7 +121,14 @@ __all__ = [
     "KernelStatusError",
     "KernelTransportError",
     "MemoryCheckpointStore",
+    "MemoryNodeLedger",
     "MemoryReceiptDeduper",
+    "NodeClient",
+    "NodeControlledConfig",
+    "NodeFailedConfirmedError",
+    "NodeInvocationContext",
+    "NodeLedger",
+    "NodeLedgerRecord",
     "OutboxClient",
     "OutboxConsumer",
     "OutboxDeletedError",
@@ -111,6 +141,7 @@ __all__ = [
     "ProposalBuilder",
     "ReceiptDeduper",
     "ReplayConflictError",
+    "SimpleAgent",
     "SnapshotClient",
     "SnapshotError",
     "TokenLifetime",
@@ -123,6 +154,7 @@ __all__ = [
     "decode_message",
     "interaction_intent",
     "jcs_sha256",
+    "latest_user_text",
     "load_json",
     "output_intent",
     "tool",

@@ -116,7 +116,7 @@ func (c compositeAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effec
 	if err := c.kernel.Service.RecheckEffectRetry(ctx, e); err != nil {
 		return nil, retryAuthorizationError(err)
 	}
-	if err := e.CheckRetryHandoff(c.kernel.Store.Clock.Now()); err != nil {
+	if err := effect.CheckRetryHandoff(e, c.kernel.Store.Clock.Now()); err != nil {
 		return nil, err
 	}
 	if r.send != nil {

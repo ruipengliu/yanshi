@@ -13,69 +13,20 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-var ErrNotFound = errors.New("node: not found")
+var ErrNotFound = storage.ErrNodeNotFound
 
 // Scope 是 Node 可见性边界：只有同一 BusinessLine、同一 EndUser 的 Session 能使用该 Node。
-type Scope struct {
-	BusinessLine string
-	EndUser      string
-}
+type Scope = storage.NodeScope
 
-type Info struct {
-	DispatchSelection *v1.DispatchSelection
-	NodeID            string
-	Scope             Scope
-	Label             string
-	Kind              string
-	HostApp           string
-	Capabilities      []*v1.CapabilitySpec
-	Online            bool
-	LastSeen          time.Time
-}
+type Info = storage.NodeInfo
 
-func (i *Info) Capability(name string) *v1.CapabilitySpec {
-	for _, c := range i.Capabilities {
-		if c.GetName() == name {
-			return c
-		}
-	}
-	return nil
-}
-
-type Directory interface {
-	// Register 记录 Node 及其能力声明并标记在线，返回最终标签与连接代数。
-	// 键为 (EndUser, NodeID)，不含业务线；同一键不能改换 Scope（业务线仍是授权边界）。
-	Register(ctx context.Context, info Info) (label string, gen uint64, err error)
-	// SetOffline 仅当 gen 仍是该 Node 最新连接代数时标记离线，避免旧连接的断开覆盖新连接。
-	SetOffline(ctx context.Context, endUser, nodeID string, gen uint64) error
-	Get(ctx context.Context, endUser, nodeID string) (*Info, error)
-	// List 返回 Scope 内全部 Node（含离线），按标签排序。
-	List(ctx context.Context, scope Scope) ([]*Info, error)
-	// DeleteScope 删除 Scope 内全部 Node 的登记（EndUser 注销），返回被删除的 Node ID。
-	DeleteScope(ctx context.Context, scope Scope) ([]string, error)
-}
+type Directory = storage.NodeDirectory
 
 // Inbox 按 (EndUser, Node ID) 保存待投递的 Invocation 与版本；EndUser 来自认证连接或 Session 投影。
-type Inbox interface {
-	// 同一 call_id 禁止切换协议。PendingItems 按加入顺序返回完整快照与版本号。
-	PutItem(ctx context.Context, endUser, nodeID string, item *v1.InboxItem) error
-	PendingItems(ctx context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error)
-	// Put 按 call_id 幂等地加入。已有同一调用时保留原位，只在新的截止时间更晚时换成新的（Extends）：调用转入后台时
-	// 以延长的截止时间重新派发，过时的派发不会把截止时间改回去。
-	Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error
-	Remove(ctx context.Context, endUser, nodeID, callID string) error
-	// RemoveAndDropEmptyVersion 撤回失去所有者的调用，若 Inbox 已空则清除其版本。
-	RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error
-	// RemoveSession 撤回该 EndUser 下属于 Session 的调用；endUser 为空仅用于 Janitor 的离线恢复：
-	// 扫描恢复 EndUser 后逐键删除，不能把跨用户删除放进同一事务。
-	RemoveSession(ctx context.Context, endUser, sessionID string) error
-	// Pending 只支持全裸调用快照，包含受控项时返回 ErrUnsupportedPayload。
-	Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error)
-	// Wait 阻塞直到收到变化通知、发现版本号已变化或 ctx 结束。
-	Wait(ctx context.Context, endUser, nodeID string, version uint64) error
-}
+type Inbox = storage.NodeInbox
 
 // Extends 报告 next 是否延长了 cur 的截止时间（同一调用的再次派发，见 Inbox.Put）。
 func Extends(cur, next *v1.DispatchInvoke) bool {
@@ -143,8 +94,8 @@ func SanitizeLabel(s string) string {
 }
 
 var (
-	ErrConflict           = errors.New("node: conflicting inbox item")
-	ErrUnsupportedPayload = errors.New("node: unsupported inbox payload version")
+	ErrConflict           = storage.ErrNodeConflict
+	ErrUnsupportedPayload = storage.ErrNodeUnsupportedPayload
 )
 
 // InboxItemMeta 提取收件箱条目的存储键。

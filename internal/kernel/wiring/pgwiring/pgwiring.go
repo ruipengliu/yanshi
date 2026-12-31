@@ -12,19 +12,71 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node/pgnode"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/pgsnapshot"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
+
+type pgSessionTx struct {
+	pool         *pgxpool.Pool
+	log          *pglog.Log
+	logView      storage.EventLog
+	waking       storage.WakingLog
+	effects      storage.EffectBackend
+	proposals    storage.ProposalStore
+	deletions    lifecycle.Deletions
+	interactions interaction.Store
+}
+
+func (m pgSessionTx) WithLogOverride(log storage.EventLog, waking storage.WakingLog) storage.SessionTxManager {
+	if log != nil {
+		m.logView = log
+	}
+	if waking != nil {
+		m.waking = waking
+	}
+	return m
+}
+
+func (m pgSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, tx storage.TxStores) error) error {
+	sid := scope.SessionID
+	return pg.BeginSessionTx(ctx, m.pool, sid, func(txCtx context.Context, _ pgx.Tx) error {
+		var guard storage.DeletionGuard
+		if m.log.UsesPool(m.pool) && m.log.CoversDeletions(m.deletions) {
+			guard = m.log
+		}
+		logView := m.logView
+		if logView == nil {
+			logView = m.log
+		}
+		err := fn(txCtx, storage.TxStores{
+			Log:           logView,
+			Waking:        m.waking,
+			Effects:       m.effects,
+			Proposals:     m.proposals,
+			Deletions:     m.deletions,
+			Interactions:  m.interactions,
+			DeletionGuard: guard,
+		})
+		if err != nil {
+			return err
+		}
+		state := pg.SessionState(txCtx, m.pool)
+		if guard != nil && state != nil && state.LiveSessions[sid] {
+			return nil
+		}
+		return wiring.CheckTombstone(txCtx, m.deletions, sid)
+	})
+}
 
 // Postgres 返回单库纯 L0 PostgreSQL 存储集合。
 func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) wiring.Stores {
@@ -38,59 +90,38 @@ func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) wiring.Stores
 	waking := l.Waking(q)
 	interactions := l.InteractionIndex()
 
-	execTxFactory := func(base *session.Store) service.ExecutionTransaction {
-		if pool == nil {
-			return nil
-		}
-		return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-			sid := scope.SessionID
-			store := *base.TransactionView()
-			store.Log, store.Waking, store.Deletions = l, waking, d
-			if base.Snapshots != nil {
-				store.Snapshots = snapshots
-			} else {
-				store.Snapshots = nil
-			}
-			exec := service.ExecutionStores{
-				Store:        &store,
-				Proposals:    proposals,
-				Effects:      effects,
-				Interactions: interactions,
-			}
-			return pg.BeginSessionTx(ctx, pool, sid, func(txCtx context.Context, _ pgx.Tx) error {
-				if l.UsesPool(pool) && l.CoversDeletions(d) {
-					exec.DeletionGuard = l
-				}
-				if err := fn(txCtx, exec); err != nil {
-					return err
-				}
-				state := pg.SessionState(txCtx, pool)
-				if exec.DeletionGuard != nil && state != nil && state.LiveSessions[sid] {
-					return nil
-				}
-				return wiring.CheckTombstone(txCtx, d, sid)
-			})
+	var sessionTx storage.SessionTxManager
+	if pool != nil {
+		sessionTx = pgSessionTx{
+			pool:         pool,
+			log:          l,
+			waking:       waking,
+			effects:      effects.Backend(),
+			proposals:    proposals.Backend(),
+			deletions:    d,
+			interactions: interactions,
 		}
 	}
 
 	return wiring.Stores{
-		EventBus:           pg.NewEventBus(n),
-		IsUnavailable:      pg.IsUnavailable,
-		ExecutionTxFactory: execTxFactory,
-		InputAcceptances:   inputs,
-		Interactions:       interactions,
-		Outbox:             o,
-		Log:                l,
-		Queue:              q,
-		Waking:             waking,
-		Dir:                pgnode.NewDirectory(pool, n, clk),
-		Inbox:              pgnode.NewInbox(pool, n),
-		ArtifactMeta:       pgartifact.Meta{Pool: pool, Notifier: n},
-		Index:              pglifecycle.Index{Pool: pool},
-		Deletions:          d,
-		Effects:            effects,
-		ProposalReceipts:   proposals,
-		JanitorQueue:       pgqueue.New(pool, clk, pgqueue.Janitor).WithNotifier(n),
-		Snapshots:          snapshots,
+		EventBus:         pg.NewEventBus(n),
+		IsUnavailable:    pg.IsUnavailable,
+		SessionTx:        sessionTx,
+		InputAcceptances: inputs,
+		Interactions:     interactions,
+		Outbox:           o,
+		Log:              l,
+		Queue:            q,
+		Waking:           waking,
+		Dir:              pgnode.NewDirectory(pool, n, clk),
+		Inbox:            pgnode.NewInbox(pool, n),
+		ArtifactMeta:     pgartifact.Meta{Pool: pool, Notifier: n},
+		Index:            pglifecycle.Index{Pool: pool},
+		Deletions:        d,
+		Effects:          effects,
+		ProposalReceipts: proposals,
+		JanitorQueue:     pgqueue.New(pool, clk, pgqueue.Janitor).WithNotifier(n),
+		Snapshots:        snapshots,
+		Archives:         l,
 	}
 }

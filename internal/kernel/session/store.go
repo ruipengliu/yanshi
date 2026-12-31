@@ -20,6 +20,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/spi/blob"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // Store 是读写 Session 日志的唯一入口：写入前用投影校验，写入后同步本地投影。
@@ -42,6 +44,9 @@ type Store struct {
 	Interactions interaction.Store
 	// Waking 是与 Log 同一存储的原子"追加并入队"，供 CommitAndWake 使用；为 nil 时 CommitAndWake 报错。
 	Waking eventlog.WakingLog
+	// Archives 与 Blobs 非空时启用封存冷归档与透明历史回放（Fail-Closed SHA-256 校验）。
+	Archives storage.ArchiveStore
+	Blobs    blob.Store
 	// 仅事务视图可绑定路由层已核验的异库用户，不能把凭据沿用到其它会话。
 	remoteOwner lifecycle.Scope
 }

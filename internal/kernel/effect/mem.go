@@ -240,12 +240,12 @@ func (m *memEffects) Update(ctx context.Context, key Key, f func(*Effect, PutRec
 	return e, nil
 }
 
-func (e *Effect) reconcileDue(now time.Time) bool {
+func effectReconcileDue(e Effect, now time.Time) bool {
 	return e.DispatchStage == DispatchStarted && !e.NextReconcileAt.IsZero() &&
 		!now.Before(e.NextReconcileAt) && !now.Before(e.ReconcileLeaseUntil)
 }
 
-func (e *Effect) reconcileOrder() ReconcileOrder {
+func effectReconcileOrder(e Effect) ReconcileOrder {
 	return ReconcileOrder{key: e.Key, at: e.NextReconcileAt}
 }
 
@@ -260,8 +260,8 @@ func (m *memEffects) PeekDue(ctx context.Context, now time.Time) (Key, time.Time
 	}
 	var first ReconcileOrder
 	for _, e := range m.effects {
-		if e.reconcileDue(now) && (first.at.IsZero() || e.reconcileOrder().Compare(first) < 0) {
-			first = e.reconcileOrder()
+		if effectReconcileDue(e, now) && (first.at.IsZero() || effectReconcileOrder(e).Compare(first) < 0) {
+			first = effectReconcileOrder(e)
 		}
 	}
 	if first.at.IsZero() {
@@ -281,12 +281,12 @@ func (m *memEffects) Claim(ctx context.Context, now, until time.Time, limit int)
 	}
 	var rows []Effect
 	for _, e := range m.effects {
-		if e.reconcileDue(now) {
+		if effectReconcileDue(e, now) {
 			rows = append(rows, e)
 		}
 	}
 	slices.SortFunc(rows, func(a, b Effect) int {
-		return a.reconcileOrder().Compare(b.reconcileOrder())
+		return effectReconcileOrder(a).Compare(effectReconcileOrder(b))
 	})
 	rows = rows[:min(limit, len(rows))]
 	for i := range rows {

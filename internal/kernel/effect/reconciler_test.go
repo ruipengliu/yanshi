@@ -474,15 +474,15 @@ func TestRetryHandoffDeadline(t *testing.T) {
 		ReconcileLeaseUntil: now.Add(time.Minute), ReconcileUntil: now.Add(2 * time.Minute),
 		IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 30, DispatchedAt: now,
 		CancelDisposition: effect.CancelNone, OutcomeKnowledge: effect.Pending}
-	must(t, sent.CheckRetryHandoff(now.Add(30*time.Second-time.Nanosecond)))
-	if err := sent.CheckRetryHandoff(now.Add(30 * time.Second)); !errors.Is(err, effect.ErrTransition) {
+	must(t, effect.CheckRetryHandoff(sent, now.Add(30*time.Second-time.Nanosecond)))
+	if err := effect.CheckRetryHandoff(sent, now.Add(30*time.Second)); !errors.Is(err, effect.ErrTransition) {
 		t.Fatalf("at retry deadline: %v", err)
 	}
-	if err := sent.CheckRetryHandoff(sent.ReconcileLeaseUntil); !errors.Is(err, effect.ErrClaimLost) {
+	if err := effect.CheckRetryHandoff(sent, sent.ReconcileLeaseUntil); !errors.Is(err, effect.ErrClaimLost) {
 		t.Fatalf("at lease deadline: %v", err)
 	}
 	sent.LastRetryClaim--
-	if err := sent.CheckRetryHandoff(now); !errors.Is(err, effect.ErrTransition) {
+	if err := effect.CheckRetryHandoff(sent, now); !errors.Is(err, effect.ErrTransition) {
 		t.Fatalf("wrong claim: %v", err)
 	}
 }

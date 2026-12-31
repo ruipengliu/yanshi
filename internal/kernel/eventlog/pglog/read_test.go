@@ -52,7 +52,7 @@ func TestReadRetainsEventBytes(t *testing.T) {
 	}
 }
 
-// TestReadRejectsLegacySchemaVersion 验证读到存量 schema_version=1 行时 Fail-closed，避免将 v1 字节误解码为 v1.Event。
+// TestReadRejectsLegacySchemaVersion 验证读到非当前纯 v1 schema_version 行时 Fail-closed，避免误解码不兼容事件字节。
 func TestReadRejectsLegacySchemaVersion(t *testing.T) {
 	ctx := t.Context()
 	pool, n := pgtest.Fresh(t)
@@ -61,7 +61,7 @@ func TestReadRejectsLegacySchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO events (session_id, seq, data, schema_version) VALUES ($1, 1, $2, 1)`, "legacy", raw); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO events (session_id, seq, data, schema_version) VALUES ($1, 1, $2, 99)`, "legacy", raw); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := log.Read(ctx, "legacy", 0, 10); !errors.Is(err, pglog.ErrUnsupportedEventSchema) {

@@ -130,13 +130,10 @@ func (b *postgresBackend) Close() error {
 	return nil
 }
 
-func (b *postgresBackend) Health() storage.HealthChecker { return b }
-func (b *postgresBackend) EventBus() eventbus.Bus        { return b.stores.EventBus }
-func (b *postgresBackend) IsUnavailable(err error) bool  { return pg.IsUnavailable(err) }
-func (b *postgresBackend) NativeStores() wiring.Stores   { return b.stores }
-func (b *postgresBackend) CoreStores() storage.CoreStores {
-	return wrapCoreStores(b.stores, b.clk)
-}
+func (b *postgresBackend) Health() storage.HealthChecker  { return b }
+func (b *postgresBackend) EventBus() eventbus.Bus         { return b.stores.EventBus }
+func (b *postgresBackend) IsUnavailable(err error) bool   { return pg.IsUnavailable(err) }
+func (b *postgresBackend) CoreStores() storage.CoreStores { return b.stores.CoreStores() }
 
 func (b *postgresBackend) CheckHealth(ctx context.Context, _ map[spi.Role]bool) storage.HealthReport {
 	if b.pool == nil {

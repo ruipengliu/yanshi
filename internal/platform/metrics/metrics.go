@@ -116,6 +116,7 @@ var (
 	CallToolRecoveryErrors   = counter("call_tool_recovery_errors_total", "Worker 恢复通话工具事实后的暂缓次数。reason = moderation | quota | error。", "reason")
 	CallToolCallbacksDropped = counter("call_tool_callbacks_dropped_total", "未归属的通话工具回调。reason = cancel_pending | multiple_responses。", "reason")
 	CallOutputAudioDropped   = counter("call_output_audio_dropped_frames_total", "未送达写口的下行音频片数。reason = unattributed | invalid_pcm。", "reason")
+	TraceExportDropped       = counter("trace_export_dropped_total", "异步追踪导出队列已满或失败时丢弃的 Span 数量。", "reason")
 )
 
 var (

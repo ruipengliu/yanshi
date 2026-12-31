@@ -39,8 +39,7 @@ func (a *App) Init(args []string) error {
 		return errors.New("invalid -business-line")
 	}
 	root := filepath.Clean(*dir)
-	files := map[string]string{
-		"yanshi.yaml": fmt.Sprintf(`# Yanshi YAML v1 最小声明式配置（通过 -profile / -roles 可覆盖入口设置）
+	yanshiYAML := fmt.Sprintf(`# Yanshi YAML v1 最小声明式配置（通过 -profile / -roles 可覆盖入口设置）
 version: 1
 profile: %s
 roles: [gateway, worker, janitor]
@@ -76,7 +75,83 @@ strategies:
     provider: none
     config:
       audience: "yanshi"
-`, profName),
+`, profName)
+	if profName == "selfhost" {
+		yanshiYAML = `# Yanshi YAML v1 自托管生产声明式配置（运行前先执行 yanshi migrate -config yanshi.yaml）
+version: 1
+profile: selfhost
+production: true
+roles: [gateway, worker, janitor]
+
+runtime:
+  addr: ":8080"
+  metrics_addr: ":9090"
+  drain_timeout: "30s"
+  lease_ttl: "15s"
+  workers:
+    count: 8
+    pool: "mixed"
+
+sources:
+  default_provider: file
+  targets:
+    provider: file
+    config:
+      dirs: ["targets"]
+      extensions: [".yaml", ".yml"]
+      watch: sighup
+  businesslines:
+    provider: file
+    config:
+      dir: "businesslines"
+      extensions: [".yaml", ".yml"]
+
+strategies:
+  storage:
+    provider: postgres
+    config:
+      dsn: "${YANSHI_PG_DSN}"
+      listen_dsn: "${YANSHI_PG_LISTEN_DSN}"
+      migrate_on_start: false
+  eventbus:
+    provider: pg-listen
+  livebus:
+    provider: pg-live
+    config:
+      dsn: "${YANSHI_PG_DSN}"
+      listen_dsn: "${YANSHI_PG_LISTEN_DSN}"
+  blob:
+    provider: s3
+    config:
+      endpoint: "${YANSHI_S3_ENDPOINT}"
+      region: "${YANSHI_S3_REGION}"
+      bucket: "${YANSHI_S3_BUCKET}"
+      prefix: "yanshi"
+      access_key_env: "YANSHI_S3_ACCESS_KEY_ID"
+      secret_key_env: "YANSHI_S3_SECRET_ACCESS_KEY"
+  auth:
+    provider: jwt
+    config:
+      audience: "yanshi"
+  kms:
+    provider: pem-files
+    config:
+      step_dir: "keys/step"
+      approval_dir: "keys/approval"
+      execution_dir: "keys/execution"
+  secrets:
+    provider: file-env
+  observability:
+    logging:
+      provider: slog-json
+    tracing:
+      provider: noop
+    metrics:
+      provider: prometheus-http
+`
+	}
+	files := map[string]string{
+		"yanshi.yaml": yanshiYAML,
 		filepath.Join("targets", "starter.yaml"): fmt.Sprintf(`targets:
   - business_line: %s
     id: starter

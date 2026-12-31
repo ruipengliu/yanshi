@@ -102,7 +102,7 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 	if err != nil {
 		return err
 	}
-	if err := current.checkClaim(e.ReconcileClaim, r.Clock.Now()); err != nil {
+	if err := checkClaim(current, e.ReconcileClaim, r.Clock.Now()); err != nil {
 		return err
 	}
 	e = current
@@ -111,7 +111,7 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 		return err
 	}
 	now := r.Clock.Now()
-	if err := e.checkClaim(e.ReconcileClaim, now); err != nil {
+	if err := checkClaim(e, e.ReconcileClaim, now); err != nil {
 		return err
 	}
 	if !now.Before(e.ReconcileUntil) {
@@ -120,7 +120,7 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 	// 先处理取消，再查已有回执，最后才为确实需要的重投申请许可。
 	// 查询已经执行的事实不依赖再次执行的权限。
 	cancel := status.Open && e.CancelDisposition == CancelRequested && e.CancelMode == v1.CancelMode_CANCEL_MODE_REQUEST
-	checkBeforePoll := status.Open && e.canRetry(now) && e.canPoll(true) && r.CheckBeforePoll != nil
+	checkBeforePoll := status.Open && canRetryEffect(e, now) && canPollEffect(e, true) && r.CheckBeforePoll != nil
 	var checkErr error
 	if cancel {
 		result, err := r.call(ctx, e, status, e.ReconcileUntil, r.Adapter.Cancel, true, tracing.EffectReconcileAttempt)
@@ -141,7 +141,7 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 		}
 	}
 
-	if e.canPoll(status.Open) {
+	if canPollEffect(e, status.Open) {
 		result, err := r.call(ctx, e, status, e.ReconcileUntil, r.Adapter.Reconcile, false, tracing.EffectReconcileAttempt)
 		switch result {
 		case stopClaim:
@@ -152,7 +152,7 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 			// 仅成功的空答可继续检查重投资格。查询失败和未决回执都在上面返回。
 		}
 	}
-	if checkErr != nil || !status.Open || !e.canRetry(r.Clock.Now()) || (r.AuthorizeDispatch == nil && e.ApprovalProofID != "") {
+	if checkErr != nil || !status.Open || !canRetryEffect(e, r.Clock.Now()) || (r.AuthorizeDispatch == nil && e.ApprovalProofID != "") {
 		return errors.Join(checkErr, r.reschedule(ctx, e, status))
 	}
 	return r.redeliver(ctx, e)
@@ -175,7 +175,7 @@ func (r Reconciler) redeliver(ctx context.Context, e Effect) error {
 	if err != nil {
 		return errors.Join(authErr, err)
 	}
-	if authErr != nil || !status.Open || !e.canRetry(r.Clock.Now()) {
+	if authErr != nil || !status.Open || !canRetryEffect(e, r.Clock.Now()) {
 		return errors.Join(authErr, r.reschedule(ctx, e, status))
 	}
 	sent, err := r.Effects.MarkDispatchStarted(ctx, e.Key, Dispatch{Claim: e.ReconcileClaim, Proof: proof})
@@ -197,7 +197,7 @@ func (r Reconciler) redeliver(ctx context.Context, e Effect) error {
 
 func (r Reconciler) reschedule(ctx context.Context, e Effect, status SessionStatus) error {
 	var next time.Time
-	if e.canPoll(status.Open) {
+	if canPollEffect(e, status.Open) {
 		next = r.Clock.Now().Add(reconcileBackoff(e.ReconcileClaim))
 	}
 	return r.finish(ctx, e, next, !status.Open)
@@ -218,7 +218,7 @@ func dispatchRejected(err error) bool {
 	return errors.Is(err, auth.ErrInvalidKernelToken) || errors.Is(err, ErrTransition) || errors.Is(err, ErrInvalid)
 }
 
-func (e Effect) canPoll(open bool) bool {
+func canPollEffect(e Effect, open bool) bool {
 	return e.ReconcileMode == v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID && (open || e.AcceptsLateEvidence)
 }
 
@@ -228,7 +228,7 @@ func (r Reconciler) dispatch(ctx context.Context, e Effect, status SessionStatus
 		return callErr
 	}
 	next := r.Clock.Now().Add(reconcileBackoff(e.ReconcileClaim))
-	if !e.canPoll(true) {
+	if !canPollEffect(e, true) {
 		next = minTime(next, e.RetryDeadline())
 	}
 	return errors.Join(callErr, r.finish(ctx, e, next, false))
@@ -302,13 +302,13 @@ func (r Reconciler) call(ctx context.Context, e Effect, status SessionStatus, de
 		if err = r.RecordEvidence(ctx, evCopy); err == nil {
 			updated, err = r.Effects.Get(ctx, e.Key)
 			// 该入口会吸收重复证据，只通知可观察到的状态变化。
-			notify = (updated.OutcomeKnowledge != e.OutcomeKnowledge && updated.OutcomeKnowledge.terminal()) ||
+			notify = (updated.OutcomeKnowledge != e.OutcomeKnowledge && updated.OutcomeKnowledge.Terminal()) ||
 				updated.CancelDisposition != e.CancelDisposition
 		}
 	} else {
 		var inserted bool
 		updated, inserted, err = r.Effects.RecordEvidence(ctx, evCopy)
-		notify = inserted && (updated.OutcomeKnowledge.terminal() || updated.CancelDisposition != e.CancelDisposition)
+		notify = inserted && (updated.OutcomeKnowledge.Terminal() || updated.CancelDisposition != e.CancelDisposition)
 	}
 	if err != nil {
 		return stopClaim, errors.Join(callErr, err)
@@ -316,7 +316,7 @@ func (r Reconciler) call(ctx context.Context, e Effect, status SessionStatus, de
 	if notify {
 		r.OnOutcome(context.WithoutCancel(ctx), updated, !status.Open)
 	}
-	if updated.OutcomeKnowledge.terminal() {
+	if updated.OutcomeKnowledge.Terminal() {
 		return stopClaim, callErr
 	}
 	return waitForEvidence, callErr

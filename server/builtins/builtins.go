@@ -15,10 +15,14 @@ import (
 // DevPGDSN is the default local PostgreSQL DSN used by docker-compose.
 const DevPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable" //nolint:gosec // G101: local dev compose default
 
-// RegisterAll registers the default "local" Profile, the "file" config source,
-// and all minimal built-in reference strategies into reg.
+// SelfhostProfileName is the built-in production self-hosting profile preset.
+const SelfhostProfileName = "selfhost"
+
+// RegisterAll registers the default "local" and "selfhost" Profiles, the "file"
+// config source, and all minimal built-in reference strategies into reg.
 func RegisterAll(reg *server.Registry) {
 	reg.MustRegisterProfile(LocalProfile())
+	reg.MustRegisterProfile(SelfhostProfile())
 	reg.MustRegisterConfigSource("file", FileSourceFactory)
 	registerBuiltinStrategies(reg)
 }
@@ -63,6 +67,51 @@ func LocalProfile() server.Profile {
 	}
 }
 
+// SelfhostProfile returns the built-in production self-hosting preset backed by
+// PostgreSQL, S3-compatible object storage, pg-live streaming, JWT auth, and PEM KMS.
+func SelfhostProfile() server.Profile {
+	return server.Profile{
+		Name:        SelfhostProfileName,
+		Description: "Production self-hosted runtime with PostgreSQL, S3-compatible blob storage, pg-live, JWT auth, and PEM KMS",
+		Defaults: server.Config{
+			Version:    server.SchemaVersion,
+			Profile:    SelfhostProfileName,
+			Production: server.BoolPtr(true),
+			Roles:      []string{"all"},
+			Runtime: server.RuntimeConfig{
+				Addr:         ":8080",
+				MetricsAddr:  ":9090",
+				DrainTimeout: "30s",
+				LeaseTTL:     "15s",
+				Workers: server.WorkersConfig{
+					Count: server.IntPtr(8),
+					Pool:  "mixed",
+				},
+			},
+			Strategies: server.StrategiesConfig{
+				Storage: server.StrategySpec{
+					Provider: "postgres",
+					Config:   server.RawYAMLFromValue(PostgresStorageConfig{MigrateOnStart: server.BoolPtr(false)}),
+				},
+				EventBus:  server.StrategySpec{Provider: "pg-listen"},
+				LiveBus:   server.StrategySpec{Provider: "pg-live"},
+				Blob:      server.StrategySpec{Provider: "s3"},
+				Auth:      server.StrategySpec{Provider: "jwt", Config: server.RawYAMLFromValue(AuthConfig{Audience: "yanshi"})},
+				KMS:       server.StrategySpec{Provider: "pem-files"},
+				Secrets:   server.StrategySpec{Provider: "file-env"},
+				Policy:    server.StrategySpec{Provider: "none"},
+				Admission: server.StrategySpec{Provider: "queue"},
+				RateLimit: server.StrategySpec{Provider: "memory"},
+				Observability: server.ObservabilityConfig{
+					Logging: server.StrategySpec{Provider: "slog-json"},
+					Tracing: server.StrategySpec{Provider: "noop"},
+					Metrics: server.StrategySpec{Provider: "prometheus-http"},
+				},
+			},
+		},
+	}
+}
+
 // --- Built-in Strategy Config Structs ---
 
 type PostgresStorageConfig struct {
@@ -72,8 +121,36 @@ type PostgresStorageConfig struct {
 	MigrateOnStart *bool  `yaml:"migrate_on_start"`
 }
 
+type PGLiveBusConfig struct {
+	DSN       string `yaml:"dsn"`
+	ListenDSN string `yaml:"listen_dsn"`
+	Shards    int    `yaml:"shards"`
+}
+
 type FSBlobConfig struct {
 	Dir string `yaml:"dir"`
+}
+
+type S3BlobConfig struct {
+	Endpoint        string `yaml:"endpoint"`
+	Region          string `yaml:"region"`
+	Bucket          string `yaml:"bucket"`
+	Prefix          string `yaml:"prefix"`
+	PathStyle       *bool  `yaml:"path_style"`
+	Timeout         string `yaml:"timeout"`
+	AccessKeyEnv    string `yaml:"access_key_env"`
+	SecretKeyEnv    string `yaml:"secret_key_env"`
+	SessionTokenEnv string `yaml:"session_token_env"`
+}
+
+type OTLPTracingConfig struct {
+	Endpoint      string `yaml:"endpoint"`
+	ServiceName   string `yaml:"service_name"`
+	TokenEnv      string `yaml:"token_env"`
+	Timeout       string `yaml:"timeout"`
+	BatchSize     int    `yaml:"batch_size"`
+	FlushInterval string `yaml:"flush_interval"`
+	QueueSize     int    `yaml:"queue_size"`
 }
 
 type AuthConfig struct {
@@ -143,10 +220,22 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	reg.MustRegisterEventBus("memory", server.StrategyMeta{}, memoryEventBusFactory)
 	reg.MustRegisterEventBus("pg-listen", server.StrategyMeta{}, pgListenEventBusFactory)
 
-	// LiveBus: memory
+	// LiveBus: memory & pg-live (cross-instance PostgreSQL LISTEN/NOTIFY)
 	reg.MustRegisterLiveBus("memory", server.StrategyMeta{}, memoryLiveBusFactory)
+	reg.MustRegisterLiveBus("pg-live", server.StrategyMeta{
+		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
+			var cfg PGLiveBusConfig
+			if err := raw.Decode(&cfg); err != nil {
+				return err
+			}
+			if cfg.Shards < 0 {
+				return errors.New("pg-live shards must be non-negative")
+			}
+			return nil
+		},
+	}, pgLiveBusFactory)
 
-	// Blob: fs (local filesystem only; production object stores register via spi/blob)
+	// Blob: fs (local filesystem) & s3 (zero-SDK S3-compatible object store)
 	reg.MustRegisterBlob("fs", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: false, EncryptedTransit: false}, nil
@@ -156,6 +245,51 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			return raw.Decode(&cfg)
 		},
 	}, fsBlobFactory)
+	reg.MustRegisterBlob("s3", server.StrategyMeta{
+		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
+			var cfg S3BlobConfig
+			if err := raw.Decode(&cfg); err != nil {
+				return spi.Capabilities{}, err
+			}
+			u, err := url.Parse(strings.TrimSpace(cfg.Endpoint))
+			encrypted := err == nil && u.Scheme == "https"
+			return spi.Capabilities{Durable: true, EncryptedTransit: encrypted}, nil
+		},
+		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
+			var cfg S3BlobConfig
+			if err := raw.Decode(&cfg); err != nil {
+				return err
+			}
+			if _, err := server.ParseDuration(cfg.Timeout, 0); err != nil {
+				return err
+			}
+			u, err := url.Parse(strings.TrimSpace(cfg.Endpoint))
+			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+				return errors.New("blob s3 requires a valid http(s) endpoint")
+			}
+			if u.RawQuery != "" || u.Fragment != "" {
+				return errors.New("blob s3 endpoint must not contain query or fragment")
+			}
+			if strings.TrimSpace(cfg.Bucket) == "" {
+				return errors.New("blob s3 requires bucket")
+			}
+			if prod && u.Scheme != "https" {
+				return errors.New("production blob s3 requires https endpoint")
+			}
+			accessEnv := strings.TrimSpace(cfg.AccessKeyEnv)
+			if accessEnv == "" {
+				accessEnv = "YANSHI_S3_ACCESS_KEY_ID"
+			}
+			secretEnv := strings.TrimSpace(cfg.SecretKeyEnv)
+			if secretEnv == "" {
+				secretEnv = "YANSHI_S3_SECRET_ACCESS_KEY" //nolint:gosec // G101: environment variable name, not a secret
+			}
+			if prod && (strings.TrimSpace(os.Getenv(accessEnv)) == "" || strings.TrimSpace(os.Getenv(secretEnv)) == "") {
+				return errors.New("production blob s3 requires access and secret key environment variables")
+			}
+			return nil
+		},
+	}, s3BlobFactory)
 
 	// Auth: none & jwt (built-in runtime path; custom SSO registers via RegisterAuth)
 	reg.MustRegisterStrategy(server.DomainAuth, server.StrategyMeta{
@@ -234,7 +368,7 @@ func registerBuiltinStrategies(reg *server.Registry) {
 				}
 				tokEnv := strings.TrimSpace(cfg.TokenEnv)
 				if tokEnv == "" {
-					tokEnv = "YANSHI_POLICY_TOKEN"
+					tokEnv = "YANSHI_POLICY_TOKEN" //nolint:gosec // G101: environment variable name, not a secret
 				}
 				if strings.TrimSpace(os.Getenv(tokEnv)) == "" {
 					return errors.New("production policy http requires bearer token env")
@@ -285,9 +419,34 @@ func registerBuiltinStrategies(reg *server.Registry) {
 		},
 	}, memoryRateLimitFactory)
 
-	// Observability: slog-text, slog-json, noop tracing, prometheus-http metrics
+	// Observability: slog-text, slog-json, noop/otlp-http tracing, prometheus-http metrics
 	reg.MustRegisterLogging("slog-text", server.StrategyMeta{}, slogTextFactory)
 	reg.MustRegisterLogging("slog-json", server.StrategyMeta{}, slogJSONFactory)
 	reg.MustRegisterTracing("noop", server.StrategyMeta{}, noopTracingFactory)
+	reg.MustRegisterTracing("otlp-http", server.StrategyMeta{
+		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
+			var cfg OTLPTracingConfig
+			if err := raw.Decode(&cfg); err != nil {
+				return err
+			}
+			if _, err := server.ParseDuration(cfg.Timeout, 0); err != nil {
+				return err
+			}
+			if _, err := server.ParseDuration(cfg.FlushInterval, 0); err != nil {
+				return err
+			}
+			if cfg.BatchSize < 0 || cfg.QueueSize < 0 {
+				return errors.New("otlp-http batch_size and queue_size must be non-negative")
+			}
+			u, err := url.Parse(strings.TrimSpace(cfg.Endpoint))
+			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+				return errors.New("otlp-http requires a valid http(s) endpoint")
+			}
+			if prod && u.Scheme != "https" {
+				return errors.New("production otlp-http requires https endpoint")
+			}
+			return nil
+		},
+	}, otlpHTTPTracingFactory)
 	reg.MustRegisterMetrics("prometheus-http", server.StrategyMeta{}, prometheusMetricsFactory)
 }

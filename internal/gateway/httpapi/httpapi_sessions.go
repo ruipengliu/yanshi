@@ -9,6 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -87,25 +90,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	if replay {
 		status = http.StatusOK
 	}
-	writeJSON(w, status, map[string]string{"session_id": id})
-}
-
-type waitingView struct {
-	Kind     string    `json:"kind"`
-	EffectID string    `json:"effect_id,omitempty"`
-	Summary  string    `json:"summary,omitempty"`
-	Deadline time.Time `json:"deadline"`
-}
-
-type executionView struct {
-	ExecID      string         `json:"exec_id"`
-	Status      string         `json:"status"`
-	StateRev    uint64         `json:"state_rev,string"`
-	ExecEpoch   uint64         `json:"exec_epoch,string"`
-	Active      bool           `json:"active"`
-	Waiting     *waitingView   `json:"waiting,omitempty"`
-	WaitingAll  []*waitingView `json:"waiting_all,omitempty"`
-	FailureCode string         `json:"failure_code,omitempty"`
+	writeJSON(w, status, &v1.CreateSessionResponse{SessionId: id})
 }
 
 func (s *Server) get(w http.ResponseWriter, r *http.Request) {
@@ -113,14 +98,14 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pendingByExec := map[string][]*waitingView{}
+	pendingByExec := map[string][]*v1.WaitingView{}
 	for _, tr := range st.EffectStates.All {
 		if a := tr.Approval; a != nil && tr.Decision == nil {
-			pendingByExec[a.GetExecId()] = append(pendingByExec[a.GetExecId()], &waitingView{
+			pendingByExec[a.GetExecId()] = append(pendingByExec[a.GetExecId()], &v1.WaitingView{
 				Kind:     "approval",
-				EffectID: a.GetEffectId(),
+				EffectId: a.GetEffectId(),
 				Summary:  a.GetSummary(),
-				Deadline: a.GetDeadline().AsTime(),
+				Deadline: a.GetDeadline(),
 			})
 		}
 	}
@@ -131,10 +116,10 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(ordered, func(a, b *session.Execution) int {
 		return cmp.Or(cmp.Compare(a.StartSeq, b.StartSeq), strings.Compare(a.ExecID, b.ExecID))
 	})
-	executions := make([]executionView, 0, len(ordered))
+	executions := make([]*v1.ExecutionView, 0, len(ordered))
 	for _, ex := range ordered {
-		ev := executionView{
-			ExecID:      ex.ExecID,
+		ev := &v1.ExecutionView{
+			ExecId:      ex.ExecID,
 			Status:      string(ex.Status),
 			StateRev:    ex.StateRev,
 			ExecEpoch:   ex.ExecEpoch,
@@ -142,50 +127,43 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 			FailureCode: ex.FailureCode,
 		}
 		if pending := pendingByExec[ex.ExecID]; len(pending) > 0 {
-			slices.SortFunc(pending, func(a, b *waitingView) int { return strings.Compare(a.EffectID, b.EffectID) })
+			slices.SortFunc(pending, func(a, b *v1.WaitingView) int { return strings.Compare(a.GetEffectId(), b.GetEffectId()) })
 			ev.Waiting = pending[0]
 			ev.WaitingAll = pending
 		}
 		executions = append(executions, ev)
 	}
-	res := map[string]any{
-		"session_id":    st.SessionID,
-		"seq":           st.Seq,
-		"business_line": st.Created.GetBusinessLine(),
-		"end_user":      st.Created.GetEndUser(),
-		"target":        map[string]string{"target_id": st.Target.GetTargetId(), "version": st.Target.GetVersion()},
-		"executions":    executions,
-		"closed":        st.Closed != nil,
-		"parent":        parentView(st),
-	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, &v1.GetSessionResponse{
+		SessionId:    st.SessionID,
+		Seq:          st.Seq,
+		BusinessLine: st.Created.GetBusinessLine(),
+		EndUser:      st.Created.GetEndUser(),
+		Target: &v1.SessionTargetView{
+			TargetId: st.Target.GetTargetId(),
+			Version:  st.Target.GetVersion(),
+		},
+		Executions: executions,
+		Closed:     st.Closed != nil,
+		Parent:     parentView(st),
+	})
 }
 
 // parentView 是委托派生的子 Session 的来处：客户端据此折叠展示。不是子 Session 时为 nil。
-func parentView(st *session.State) map[string]string {
+func parentView(st *session.State) *v1.ParentView {
 	p := st.Created.GetParent()
 	if p == nil {
 		return nil
 	}
-	return map[string]string{
-		"session_id": p.GetSessionId(),
-		"exec_id":    p.GetExecId(),
-		"effect_id":  p.GetEffectId(),
+	return &v1.ParentView{
+		SessionId: p.GetSessionId(),
+		ExecId:    p.GetExecId(),
+		EffectId:  p.GetEffectId(),
 	}
-}
-
-type sessionSummary struct {
-	SessionID   string     `json:"session_id"`
-	EndUser     string     `json:"end_user"`
-	TargetID    string     `json:"target_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	LastInputAt time.Time  `json:"last_input_at"`
-	ClosedAt    *time.Time `json:"closed_at,omitempty"`
 }
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	if s.Service.Index == nil {
-		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "session index is not configured", Code: codeNotImplemented})
+		writeJSON(w, http.StatusNotImplemented, newErrorResponse("session index is not configured", codeNotImplemented, ""))
 		return
 	}
 	q := r.URL.Query()
@@ -227,21 +205,21 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))
 		return
 	}
-	out := []sessionSummary{}
+	out := make([]*v1.SessionSummary, 0, len(page))
 	for _, x := range page {
-		v := sessionSummary{
-			SessionID:   x.ID,
+		v := &v1.SessionSummary{
+			SessionId:   x.ID,
 			EndUser:     x.EndUser,
-			TargetID:    x.TargetID,
-			CreatedAt:   x.CreatedAt,
-			LastInputAt: x.LastInputAt,
+			TargetId:    x.TargetID,
+			CreatedAt:   timestamppb.New(x.CreatedAt),
+			LastInputAt: timestamppb.New(x.LastInputAt),
 		}
 		if !x.ClosedAt.IsZero() {
-			v.ClosedAt = &x.ClosedAt
+			v.ClosedAt = timestamppb.New(x.ClosedAt)
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": out, "next_cursor": next})
+	writeJSON(w, http.StatusOK, &v1.ListSessionsResponse{Sessions: out, NextCursor: next})
 }
 
 func (s *Server) close(w http.ResponseWriter, r *http.Request) {

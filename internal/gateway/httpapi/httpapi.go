@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -293,6 +295,15 @@ func claim(p auth.Principal, businessLine, endUser string) (string, string, erro
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	if pm, ok := v.(proto.Message); ok {
+		raw, err := marshalControlJSON(pm)
+		if err == nil {
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(code)
+			_, _ = w.Write(raw) //nolint:gosec // G705: application/json serialized by marshalControlJSON
+			return
+		}
+	}
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
 }

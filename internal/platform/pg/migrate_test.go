@@ -2,6 +2,7 @@ package pg_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -239,7 +240,7 @@ func TestMigrationHistoryRequiresKnownPrefix(t *testing.T) {
 		statement string
 	}{
 		{"future", "INSERT INTO schema_migrations (version) VALUES (2147483647)"},
-		{"gap", "DELETE FROM schema_migrations WHERE version=2"},
+		{"gap", "DELETE FROM schema_migrations WHERE version=1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, _ := pgtest.Fresh(t)
@@ -303,8 +304,9 @@ func TestExpandContractForwardCompatiblePending(t *testing.T) {
 		oldFS[m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
 		newFS[m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
 	}
-	expandName := "migrations/0010_expand_rolling.sql"
-	expandSQL := "-- yanshi:min-compatible-version=9\nCREATE TABLE expand_rolling_test (id int PRIMARY KEY);\n"
+	expandVer := maxBase + 1
+	expandName := fmt.Sprintf("migrations/%04d_expand_rolling.sql", expandVer)
+	expandSQL := fmt.Sprintf("-- yanshi:min-compatible-version=%d\nCREATE TABLE expand_rolling_test (id int PRIMARY KEY);\n", maxBase)
 	newFS[expandName] = &fstest.MapFile{Data: []byte(expandSQL)}
 
 	if err := pg.MigrateFS(ctx, pool, newFS); err != nil {
@@ -320,8 +322,9 @@ func TestExpandContractForwardCompatiblePending(t *testing.T) {
 	}
 
 	// 3. 当后续应用 Contract 迁移（未声明或声明 min-compatible-version > maxBase）时，旧进程立即 Fail-Closed。
-	contractName := "migrations/0011_contract_breaking.sql"
-	contractSQL := "-- yanshi:min-compatible-version=10\nALTER TABLE expand_rolling_test ADD COLUMN tag text;\n"
+	contractVer := maxBase + 2
+	contractName := fmt.Sprintf("migrations/%04d_contract_breaking.sql", contractVer)
+	contractSQL := fmt.Sprintf("-- yanshi:min-compatible-version=%d\nALTER TABLE expand_rolling_test ADD COLUMN tag text;\n", expandVer)
 	newFS[contractName] = &fstest.MapFile{Data: []byte(contractSQL)}
 	if err := pg.MigrateFS(ctx, pool, newFS); err != nil {
 		t.Fatalf("MigrateFS(contract): %v", err)

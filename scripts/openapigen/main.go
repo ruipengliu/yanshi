@@ -1,0 +1,582 @@
+// Command openapigen 从 proto/yanshi/v1 的 Go 描述符与控制面路由表生成 OpenAPI 3.1 规范。
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"log"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+)
+
+const target = "api/openapi/yanshi.v1.yaml"
+
+type paramSpec struct {
+	Name        string
+	In          string // "path" or "query"
+	Required    bool
+	SchemaType  string
+	Description string
+}
+
+type opSpec struct {
+	Method       string
+	Path         string
+	OperationID  string
+	Tag          string
+	Summary      string
+	Params       []paramSpec
+	Request      proto.Message
+	RequestMime  string // 默认 application/json
+	ResponseCode string
+	Response     proto.Message
+	ResponseMime string // 默认 application/json
+	SecurityOff  bool
+}
+
+// controlUint64StringFields 与 internal/gateway/httpapi/control_json.go 保持同源一致。
+var controlUint64StringFields = map[protoreflect.FullName]bool{
+	"yanshi.v1.ExecutionView.state_rev":          true,
+	"yanshi.v1.ExecutionView.exec_epoch":         true,
+	"yanshi.v1.InputStatusResponse.as_of_seq":    true,
+	"yanshi.v1.InputStatusResponse.accepted_seq": true,
+}
+
+func operations() []opSpec {
+	return []opSpec{
+		// Sessions
+		{
+			Method: "POST", Path: "/v1/sessions", OperationID: "createSession", Tag: "Sessions",
+			Summary: "Create a new session (idempotent when idempotency_key is provided)",
+			Request: &v1.CreateSessionRequest{}, ResponseCode: "201", Response: &v1.CreateSessionResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions", OperationID: "listSessions", Tag: "Sessions",
+			Summary: "List sessions for the authenticated scope",
+			Params: []paramSpec{
+				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode only)"},
+				{Name: "end_user", In: "query", SchemaType: "string", Description: "Filter by end user"},
+				{Name: "cursor", In: "query", SchemaType: "string", Description: "Pagination cursor"},
+				{Name: "limit", In: "query", SchemaType: "integer", Description: "Page size (1..200, default 50)"},
+				{Name: "order", In: "query", SchemaType: "string", Description: "Ordering: recent or session_id"},
+			},
+			ResponseCode: "200", Response: &v1.ListSessionsResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}", OperationID: "getSession", Tag: "Sessions",
+			Summary:      "Get session state and execution summary",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
+			ResponseCode: "200", Response: &v1.GetSessionResponse{},
+		},
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/close", OperationID: "closeSession", Tag: "Sessions",
+			Summary: "Close a session",
+			Params:  []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
+			Request: &v1.CloseSessionRequest{}, ResponseCode: "204",
+		},
+		{
+			Method: "DELETE", Path: "/v1/sessions/{id}", OperationID: "deleteSession", Tag: "Lifecycle",
+			Summary: "Request asynchronous session deletion or erasure",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "reason", In: "query", SchemaType: "string", Description: "Optional explicit reason (erasure requires service token)"},
+			},
+			ResponseCode: "202",
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}/deletion", OperationID: "getSessionDeletion", Tag: "Lifecycle",
+			Summary:      "Inspect session deletion tombstone progress (service token only)",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
+			ResponseCode: "200", Response: &v1.SessionDeletionResponse{},
+		},
+		{
+			Method: "DELETE", Path: "/v1/end_users/{id}", OperationID: "deleteEndUser", Tag: "Lifecycle",
+			Summary:      "Request asynchronous end-user deletion across all sessions (service token only)",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "End-user ID"}},
+			ResponseCode: "202", Response: &v1.DeleteEndUserResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/deletions/{id}", OperationID: "getDeletionRequest", Tag: "Lifecycle",
+			Summary:      "Get batch end-user deletion request status (service token only)",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Deletion request ID"}},
+			ResponseCode: "200", Response: &v1.DeletionRequestResponse{},
+		},
+
+		// Inputs, Events & Stream
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/inputs", OperationID: "submitInput", Tag: "Inputs",
+			Summary: "Submit user input, steer an active execution, or redo the last execution",
+			Params:  []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
+			Request: &v1.SubmitInputRequest{}, ResponseCode: "202", Response: &v1.SubmitInputResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}/inputs", OperationID: "getInputStatus", Tag: "Inputs",
+			Summary: "Query idempotent acceptance status and effect evidence for an input_id",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "input_id", In: "query", Required: true, SchemaType: "string", Description: "Client-generated input ID"},
+			},
+			ResponseCode: "200", Response: &v1.InputStatusResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}/events", OperationID: "listEvents", Tag: "Events",
+			Summary: "Read paginated public session events",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "after", In: "query", SchemaType: "integer", Description: "Return events with seq > after"},
+				{Name: "limit", In: "query", SchemaType: "integer", Description: "Page size (1..256)"},
+				{Name: "exclude_superseded", In: "query", SchemaType: "boolean", Description: "Exclude events from superseded redo branches"},
+			},
+			ResponseCode: "200", Response: &v1.ListEventsResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}/stream", OperationID: "streamSession", Tag: "Events",
+			Summary: "Stream committed session events and ephemeral live deltas over Server-Sent Events",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "after", In: "query", SchemaType: "integer", Description: "Resume after sequence number"},
+			},
+			ResponseCode: "200", ResponseMime: "text/event-stream",
+		},
+
+		// Execution control, approvals, effects, interactions
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/interrupt", OperationID: "interruptExecution", Tag: "Executions",
+			Summary: "Request cooperative interruption of an active execution",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
+			},
+			ResponseCode: "204",
+		},
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/approvals/{effect_id}", OperationID: "decideApproval", Tag: "Effects",
+			Summary: "Approve or reject a pending high-risk effect",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "effect_id", In: "path", Required: true, SchemaType: "string", Description: "Effect ID"},
+			},
+			Request: &v1.DecideApprovalRequest{}, ResponseCode: "204",
+		},
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/effects/{effect_id}/cancel", OperationID: "cancelEffect", Tag: "Effects",
+			Summary: "Request cancellation of a pending or running background effect",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "effect_id", In: "path", Required: true, SchemaType: "string", Description: "Effect ID"},
+			},
+			ResponseCode: "204",
+		},
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/interactions/{interaction_id}/responses", OperationID: "respondInteraction", Tag: "Effects",
+			Summary: "Submit a response to a pending human/external interaction effect",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "interaction_id", In: "path", Required: true, SchemaType: "string", Description: "Interaction effect ID"},
+			},
+			Request: &v1.RespondInteractionRequest{}, ResponseCode: "200", Response: &v1.RespondInteractionResponse{},
+		},
+
+		// Schedules
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/schedules", OperationID: "createSchedule", Tag: "Schedules",
+			Summary: "Create a scheduled wake-up input for a session",
+			Params:  []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
+			Request: &v1.CreateScheduleRequest{}, ResponseCode: "201", Response: &v1.ScheduleView{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}/schedules", OperationID: "listSchedules", Tag: "Schedules",
+			Summary:      "List active schedules for a session",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
+			ResponseCode: "200", Response: &v1.ListSchedulesResponse{},
+		},
+		{
+			Method: "DELETE", Path: "/v1/sessions/{id}/schedules/{schedule_id}", OperationID: "cancelSchedule", Tag: "Schedules",
+			Summary: "Cancel an active schedule",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "schedule_id", In: "path", Required: true, SchemaType: "string", Description: "Schedule ID"},
+			},
+			ResponseCode: "204",
+		},
+
+		// Nodes & Targets
+		{
+			Method: "GET", Path: "/v1/nodes", OperationID: "listNodes", Tag: "Nodes",
+			Summary: "List registered device nodes and their advertised capabilities",
+			Params: []paramSpec{
+				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted mode)"},
+				{Name: "end_user", In: "query", SchemaType: "string", Description: "End user (service token)"},
+			},
+			ResponseCode: "200", Response: &v1.ListNodesResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/targets", OperationID: "listTargets", Tag: "Targets",
+			Summary:      "List available execution targets for the business line (service token only)",
+			Params:       []paramSpec{{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted mode)"}},
+			ResponseCode: "200", Response: &v1.ListTargetsResponse{},
+		},
+
+		// Artifacts
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/artifacts", OperationID: "uploadArtifact", Tag: "Artifacts",
+			Summary: "Upload a binary artifact bound to a session",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "name", In: "query", SchemaType: "string", Description: "Artifact filename"},
+			},
+			RequestMime: "application/octet-stream", ResponseCode: "201", Response: &v1.ArtifactMetaView{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}/artifacts", OperationID: "listArtifacts", Tag: "Artifacts",
+			Summary:      "List artifacts belonging to a session",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
+			ResponseCode: "200", Response: &v1.ListArtifactsResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/artifacts/{id}", OperationID: "downloadArtifact", Tag: "Artifacts",
+			Summary:      "Download artifact binary content",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Artifact ID"}},
+			ResponseCode: "200", ResponseMime: "application/octet-stream",
+		},
+		{
+			Method: "GET", Path: "/v1/artifacts/{id}/meta", OperationID: "getArtifactMeta", Tag: "Artifacts",
+			Summary:      "Get artifact metadata without downloading content",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Artifact ID"}},
+			ResponseCode: "200", Response: &v1.ArtifactMetaView{},
+		},
+
+		// Outbox
+		{
+			Method: "GET", Path: "/v1/outbox/partitions", OperationID: "discoverOutbox", Tag: "Outbox",
+			Summary: "Discover outbox partitions and safe recovery handles (service token only)",
+			Params: []paramSpec{
+				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line"},
+				{Name: "kind", In: "query", SchemaType: "string", Description: "Filter event kind (repeatable)"},
+			},
+			ResponseCode: "200", Response: &v1.DiscoverOutboxResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/outbox/partitions/{handle}/events", OperationID: "readOutbox", Tag: "Outbox",
+			Summary: "Read outbox envelopes from a partition (service token only)",
+			Params: []paramSpec{
+				{Name: "handle", In: "path", Required: true, SchemaType: "string", Description: "Partition handle"},
+				{Name: "token", In: "query", Required: true, SchemaType: "string", Description: "Opaque outbox cursor token"},
+				{Name: "limit", In: "query", SchemaType: "integer", Description: "Maximum envelopes per page"},
+			},
+			ResponseCode: "200", Response: &v1.ReadOutboxResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/outbox/partitions/{handle}/recovery", OperationID: "recoverOutbox", Tag: "Outbox",
+			Summary: "Recover missed facts for an account or session after cursor expiry (service token only)",
+			Params: []paramSpec{
+				{Name: "handle", In: "path", Required: true, SchemaType: "string", Description: "Partition handle"},
+				{Name: "token", In: "query", Required: true, SchemaType: "string", Description: "Recovery token H"},
+				{Name: "end_user", In: "query", SchemaType: "string", Description: "Account recovery end user"},
+				{Name: "session_id", In: "query", SchemaType: "string", Description: "Session recovery ID"},
+				{Name: "after_seq", In: "query", SchemaType: "integer", Description: "Session recovery cursor"},
+			},
+			ResponseCode: "200", Response: &v1.RecoverOutboxResponse{},
+		},
+
+		// Execution Engine Protocol (service token only)
+		{
+			Method: "POST", Path: "/v1/executions/negotiate", OperationID: "negotiateExecution", Tag: "ExecutionProtocol",
+			Summary: "Negotiate execution protocol capabilities and mandatory extensions",
+			Request: &v1.NegotiateRequest{}, ResponseCode: "200", Response: &v1.NegotiateResponse{},
+		},
+		{
+			Method: "GET", Path: "/v1/sessions/{id}/executions/{exec_id}", OperationID: "getExecutionStatus", Tag: "ExecutionProtocol",
+			Summary: "Inspect execution state for a business-line service",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
+			},
+			ResponseCode: "200", Response: &v1.ExecutionView{},
+		},
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/decide", OperationID: "decideExecution", Tag: "ExecutionProtocol",
+			Summary: "Run an execution decision turn (JSON or NDJSON stream)",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
+			},
+			Request: &v1.DecideRequest{}, ResponseCode: "200", Response: &v1.DecideStreamLine{},
+		},
+		{
+			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/proposals", OperationID: "submitExecutionProposal", Tag: "ExecutionProtocol",
+			Summary: "Submit an atomic execution proposal",
+			Params: []paramSpec{
+				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
+				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
+			},
+			Request: &v1.Proposal{}, ResponseCode: "200", Response: &v1.SubmitProposalResponse{},
+		},
+
+		// Infrastructure / Auth endpoints
+		{
+			Method: "GET", Path: "/.well-known/yanshi-jwks.json", OperationID: "getKernelJWKS", Tag: "Infrastructure",
+			Summary:      "Fetch kernel public JWKS for verifying controlled dispatch proofs",
+			ResponseCode: "200", SecurityOff: true,
+		},
+		{
+			Method: "GET", Path: "/healthz", OperationID: "healthz", Tag: "Infrastructure",
+			Summary:      "Liveness probe",
+			ResponseCode: "200", SecurityOff: true,
+		},
+	}
+}
+
+type schemaCollector struct {
+	schemas map[string]string
+}
+
+func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) string {
+	name := shortName(m)
+	if _, ok := c.schemas[name]; ok {
+		return name
+	}
+	c.schemas[name] = "" // 防止自递归死循环
+	useSnake := isControlFile(m.ParentFile().Path())
+	var b bytes.Buffer
+	b.WriteString("      type: object\n")
+	fields := m.Fields()
+	if fields.Len() > 0 {
+		b.WriteString("      properties:\n")
+		for i := 0; i < fields.Len(); i++ {
+			f := fields.Get(i)
+			propName := f.JSONName()
+			if useSnake {
+				propName = string(f.Name())
+			}
+			fmt.Fprintf(&b, "        %s:\n", yamlKey(propName))
+			c.writeFieldSchema(&b, f, "          ")
+		}
+	}
+	c.schemas[name] = b.String()
+	return name
+}
+
+func (c *schemaCollector) writeFieldSchema(b *bytes.Buffer, f protoreflect.FieldDescriptor, indent string) {
+	if f.IsMap() {
+		fmt.Fprintf(b, "%stype: object\n", indent)
+		fmt.Fprintf(b, "%sadditionalProperties:\n", indent)
+		c.writeSingularSchema(b, f.MapValue(), indent+"  ")
+		return
+	}
+	if f.IsList() {
+		fmt.Fprintf(b, "%stype: array\n", indent)
+		fmt.Fprintf(b, "%sitems:\n", indent)
+		c.writeSingularSchema(b, f, indent+"  ")
+		return
+	}
+	c.writeSingularSchema(b, f, indent)
+}
+
+func (c *schemaCollector) writeSingularSchema(b *bytes.Buffer, f protoreflect.FieldDescriptor, indent string) {
+	switch f.Kind() {
+	case protoreflect.BoolKind:
+		fmt.Fprintf(b, "%stype: boolean\n", indent)
+	case protoreflect.StringKind:
+		fmt.Fprintf(b, "%stype: string\n", indent)
+	case protoreflect.BytesKind:
+		if f.FullName() == "yanshi.v1.RespondInteractionRequest.response" {
+			fmt.Fprintf(b, "%sdescription: Arbitrary inline JSON payload\n", indent)
+			return
+		}
+		fmt.Fprintf(b, "%stype: string\n%sformat: byte\n", indent, indent)
+	case protoreflect.FloatKind, protoreflect.DoubleKind:
+		fmt.Fprintf(b, "%stype: number\n", indent)
+	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind,
+		protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+		fmt.Fprintf(b, "%stype: integer\n%sformat: int32\n", indent, indent)
+	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
+		if isControlFile(f.ParentFile().Path()) {
+			fmt.Fprintf(b, "%stype: integer\n%sformat: int64\n", indent, indent)
+		} else {
+			fmt.Fprintf(b, "%stype: string\n%sformat: int64\n", indent, indent)
+		}
+	case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
+		if isControlFile(f.ParentFile().Path()) && !controlUint64StringFields[f.FullName()] {
+			fmt.Fprintf(b, "%stype: integer\n%sformat: uint64\n", indent, indent)
+		} else {
+			fmt.Fprintf(b, "%stype: string\n%sformat: uint64\n", indent, indent)
+		}
+	case protoreflect.EnumKind:
+		e := f.Enum()
+		fmt.Fprintf(b, "%stype: string\n%senum:\n", indent, indent)
+		for i := 0; i < e.Values().Len(); i++ {
+			fmt.Fprintf(b, "%s  - %s\n", indent, e.Values().Get(i).Name())
+		}
+	case protoreflect.MessageKind:
+		md := f.Message()
+		if md.FullName() == "google.protobuf.Timestamp" {
+			fmt.Fprintf(b, "%stype: string\n%sformat: date-time\n", indent, indent)
+			return
+		}
+		if md.FullName() == "google.protobuf.Struct" || md.FullName() == "google.protobuf.Value" {
+			fmt.Fprintf(b, "%stype: object\n", indent)
+			return
+		}
+		ref := c.collectMessage(md)
+		fmt.Fprintf(b, "%s$ref: '#/components/schemas/%s'\n", indent, ref)
+	}
+}
+
+func isControlFile(path string) bool {
+	return strings.HasSuffix(path, "/control.proto") || path == "control.proto"
+}
+
+func shortName(d protoreflect.Descriptor) string {
+	return strings.TrimPrefix(string(d.FullName()), "yanshi.v1.")
+}
+
+func yamlKey(s string) string {
+	if s == "" || strings.ContainsAny(s, ": {}[]#&*!|>'\"%@`") {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
+func yamlStr(s string) string {
+	if s == "" || strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`\n") {
+		return strconv.Quote(s)
+	}
+	return s
+}
+
+func generate() []byte {
+	ops := operations()
+	col := &schemaCollector{schemas: map[string]string{}}
+	col.collectMessage((&v1.ErrorResponse{}).ProtoReflect().Descriptor())
+
+	byPath := map[string][]opSpec{}
+	for _, op := range ops {
+		if op.Request != nil {
+			col.collectMessage(op.Request.ProtoReflect().Descriptor())
+		}
+		if op.Response != nil {
+			col.collectMessage(op.Response.ProtoReflect().Descriptor())
+		}
+		byPath[op.Path] = append(byPath[op.Path], op)
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString("# Generated by `make gen` from proto/yanshi/v1/control.proto. Do not edit manually.\n")
+	buf.WriteString("openapi: 3.1.0\n")
+	buf.WriteString("info:\n")
+	buf.WriteString("  title: Yanshi Control Plane API\n")
+	buf.WriteString("  version: 1.0.0\n")
+	buf.WriteString("  description: >-\n")
+	buf.WriteString("    Canonical HTTP/JSON and SSE control-plane contract generated directly from\n")
+	buf.WriteString("    proto/yanshi/v1/*.proto.\n")
+	buf.WriteString("  license:\n")
+	buf.WriteString("    name: Apache-2.0\n")
+	buf.WriteString("security:\n")
+	buf.WriteString("  - bearerAuth: []\n")
+	buf.WriteString("paths:\n")
+
+	for _, p := range slices.Sorted(maps.Keys(byPath)) {
+		fmt.Fprintf(&buf, "  %s:\n", p)
+		pathOps := byPath[p]
+		slices.SortFunc(pathOps, func(a, b opSpec) int {
+			return strings.Compare(a.Method, b.Method)
+		})
+		for _, op := range pathOps {
+			fmt.Fprintf(&buf, "    %s:\n", strings.ToLower(op.Method))
+			fmt.Fprintf(&buf, "      operationId: %s\n", op.OperationID)
+			fmt.Fprintf(&buf, "      tags:\n        - %s\n", op.Tag)
+			fmt.Fprintf(&buf, "      summary: %s\n", yamlStr(op.Summary))
+			if op.SecurityOff {
+				buf.WriteString("      security: []\n")
+			}
+			if len(op.Params) > 0 {
+				buf.WriteString("      parameters:\n")
+				for _, param := range op.Params {
+					fmt.Fprintf(&buf, "        - name: %s\n", param.Name)
+					fmt.Fprintf(&buf, "          in: %s\n", param.In)
+					if param.Required {
+						buf.WriteString("          required: true\n")
+					}
+					if param.Description != "" {
+						fmt.Fprintf(&buf, "          description: %s\n", yamlStr(param.Description))
+					}
+					fmt.Fprintf(&buf, "          schema:\n            type: %s\n", param.SchemaType)
+				}
+			}
+			if op.Request != nil || op.RequestMime != "" {
+				mime := op.RequestMime
+				if mime == "" {
+					mime = "application/json"
+				}
+				buf.WriteString("      requestBody:\n")
+				buf.WriteString("        required: true\n")
+				buf.WriteString("        content:\n")
+				fmt.Fprintf(&buf, "          %s:\n", mime)
+				if op.Request != nil {
+					ref := shortName(op.Request.ProtoReflect().Descriptor())
+					fmt.Fprintf(&buf, "            schema:\n              $ref: '#/components/schemas/%s'\n", ref)
+				} else {
+					buf.WriteString("            schema:\n              type: string\n              format: binary\n")
+				}
+			}
+			buf.WriteString("      responses:\n")
+			fmt.Fprintf(&buf, "        '%s':\n", op.ResponseCode)
+			buf.WriteString("          description: Success\n")
+			if op.Response != nil || op.ResponseMime != "" {
+				mime := op.ResponseMime
+				if mime == "" {
+					mime = "application/json"
+				}
+				buf.WriteString("          content:\n")
+				fmt.Fprintf(&buf, "            %s:\n", mime)
+				if op.Response != nil {
+					ref := shortName(op.Response.ProtoReflect().Descriptor())
+					fmt.Fprintf(&buf, "              schema:\n                $ref: '#/components/schemas/%s'\n", ref)
+				} else if mime == "application/octet-stream" {
+					buf.WriteString("              schema:\n                type: string\n                format: binary\n")
+				} else {
+					buf.WriteString("              schema:\n                type: string\n")
+				}
+			}
+			if !op.SecurityOff {
+				buf.WriteString("        default:\n")
+				buf.WriteString("          description: Error response\n")
+				buf.WriteString("          content:\n")
+				buf.WriteString("            application/json:\n")
+				buf.WriteString("              schema:\n")
+				buf.WriteString("                $ref: '#/components/schemas/ErrorResponse'\n")
+			}
+		}
+	}
+
+	buf.WriteString("components:\n")
+	buf.WriteString("  securitySchemes:\n")
+	buf.WriteString("    bearerAuth:\n")
+	buf.WriteString("      type: http\n")
+	buf.WriteString("      scheme: bearer\n")
+	buf.WriteString("      bearerFormat: JWT\n")
+	buf.WriteString("  schemas:\n")
+	for _, name := range slices.Sorted(maps.Keys(col.schemas)) {
+		fmt.Fprintf(&buf, "    %s:\n%s", name, col.schemas[name])
+	}
+	return buf.Bytes()
+}
+
+func main() {
+	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+		log.Fatal(err)
+	}
+	if err := os.WriteFile(target, generate(), 0o600); err != nil {
+		log.Fatal(err)
+	}
+}

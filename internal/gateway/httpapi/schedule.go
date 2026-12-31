@@ -4,28 +4,25 @@ import (
 	"net/http"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-type scheduleView struct {
-	ScheduleID string     `json:"schedule_id"`
-	Input      string     `json:"input"`
-	DueAt      time.Time  `json:"due_at"`
-	NextDue    *time.Time `json:"next_due,omitempty"`
-	By         string     `json:"by"`
-}
-
-func (s *Server) scheduleView(item *session.Schedule) scheduleView {
+func (s *Server) scheduleView(item *session.Schedule) *v1.ScheduleView {
 	m := item.Created
-	v := scheduleView{ScheduleID: m.GetScheduleId(), DueAt: m.GetDueAt().AsTime(), By: m.GetBy()}
+	v := &v1.ScheduleView{
+		ScheduleId: m.GetScheduleId(),
+		DueAt:      m.GetDueAt(),
+		By:         m.GetBy(),
+	}
 	for _, b := range m.GetInput() {
 		v.Input += b.GetText().GetText()
 	}
 	if !item.NextDue.IsZero() {
-		t := item.NextDue
-		v.NextDue = &t
+		v.NextDue = timestamppb.New(item.NextDue)
 	}
 	return v
 }
@@ -40,7 +37,7 @@ func scheduleActor(r *http.Request) string {
 
 func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	if s.DisableSchedules {
-		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "schedules are disabled", Code: codeNotImplemented})
+		writeJSON(w, http.StatusNotImplemented, newErrorResponse("schedules are disabled", codeNotImplemented, ""))
 		return
 	}
 	var req struct {
@@ -68,7 +65,7 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
 	if s.DisableSchedules {
-		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "schedules are disabled", Code: codeNotImplemented})
+		writeJSON(w, http.StatusNotImplemented, newErrorResponse("schedules are disabled", codeNotImplemented, ""))
 		return
 	}
 	items, err := s.Service.ListSchedules(owned(r), r.PathValue("id"))
@@ -76,16 +73,16 @@ func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := []scheduleView{}
+	out := make([]*v1.ScheduleView, 0, len(items))
 	for _, item := range items {
 		out = append(out, s.scheduleView(item))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"schedules": out})
+	writeJSON(w, http.StatusOK, &v1.ListSchedulesResponse{Schedules: out})
 }
 
 func (s *Server) cancelSchedule(w http.ResponseWriter, r *http.Request) {
 	if s.DisableSchedules {
-		writeJSON(w, http.StatusNotImplemented, errorResponse{Error: "schedules are disabled", Code: codeNotImplemented})
+		writeJSON(w, http.StatusNotImplemented, newErrorResponse("schedules are disabled", codeNotImplemented, ""))
 		return
 	}
 	if err := s.Service.CancelSchedule(owned(r), r.PathValue("id"), r.PathValue("schedule_id"), scheduleActor(r)); err != nil {

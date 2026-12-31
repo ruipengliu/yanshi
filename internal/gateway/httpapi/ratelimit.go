@@ -267,7 +267,7 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 		}
 		if !ok {
 			w.Header().Set("Retry-After", "1")
-			writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: "rate_limited", Code: codeRateLimited})
+			writeJSON(w, http.StatusTooManyRequests, newErrorResponse("rate_limited", codeRateLimited, ""))
 			return
 		}
 		defer release()
@@ -291,6 +291,6 @@ func (s *Server) allowModel(w http.ResponseWriter, businessLine, endUser string)
 		return true
 	}
 	w.Header().Set("Retry-After", "1")
-	writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: "rate_limited", Code: codeRateLimited})
+	writeJSON(w, http.StatusTooManyRequests, newErrorResponse("rate_limited", codeRateLimited, ""))
 	return false
 }

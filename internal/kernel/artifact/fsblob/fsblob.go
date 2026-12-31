@@ -8,19 +8,29 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 )
 
 type Store struct{ Dir string }
 
-var safeKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var safeSegment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 func (s Store) path(key string) (string, error) {
-	if !safeKey.MatchString(key) {
+	if key == "" || len(key) > 512 {
 		return "", errors.New("fsblob: invalid key")
 	}
-	return filepath.Join(s.Dir, key), nil
+	parts := strings.Split(key, "/")
+	if len(parts) > 4 {
+		return "", errors.New("fsblob: invalid key")
+	}
+	for _, seg := range parts {
+		if seg == "." || seg == ".." || !safeSegment.MatchString(seg) {
+			return "", errors.New("fsblob: invalid key")
+		}
+	}
+	return filepath.Join(append([]string{s.Dir}, parts...)...), nil
 }
 
 func (s Store) Put(_ context.Context, key string, r io.Reader) error {
@@ -28,10 +38,11 @@ func (s Store) Put(_ context.Context, key string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(s.Dir, ".tmp-*")
+	f, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}

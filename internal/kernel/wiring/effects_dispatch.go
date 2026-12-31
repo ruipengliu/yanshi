@@ -93,7 +93,7 @@ func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *sessio
 
 func (k *Kernel) dispatchReadyEffectWithEvents(ctx context.Context, st *session.State, row effect.Effect) (bool, []*v1.Event, error) {
 	if row.ApprovalProofID != "" {
-		if err := row.CheckApprovalLifetime(st.Created.GetBusinessLine(), k.Service.KernelKeys, k.now()); err != nil {
+		if err := effect.CheckApprovalLifetime(row, st.Created.GetBusinessLine(), k.Service.KernelKeys, k.now()); err != nil {
 			return true, nil, err
 		}
 	}

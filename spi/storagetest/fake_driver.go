@@ -2,6 +2,7 @@ package storagetest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -86,9 +87,14 @@ type FakeBackend struct {
 	outbox             []fakeOutboxRow
 	outboxEpoch        int64
 	outboxRowID        int64
-	effects            map[string]storage.EffectRecord
-	effectBlobs        map[string]storage.EffectBlob
-	proposals          map[string]storage.ProposalRecord
+	effects            map[storage.Key]storage.Effect
+	effectReceipts     map[storage.Key]map[string]storage.EffectReceipt
+	proposals          map[string]storage.ProposalReceipt
+	nodes              map[[2]string]*storage.NodeInfo
+	nodeGens           map[[2]string]uint64
+	inbox              map[[2]string][]*v1.InboxItem
+	inboxVers          map[[2]string]uint64
+	inboxWaiters       map[[2]string][]chan struct{}
 	sessions           map[string]storage.SessionRecord
 	artifacts          map[string]storage.ArtifactMeta
 	snapshots          map[string]*v1.SessionSnapshot
@@ -143,9 +149,14 @@ func newFakeBackend(p *FakeProvider, opts storage.OpenOptions) *FakeBackend {
 		deletedSess:        make(map[string]bool),
 		deletedEU:          make(map[string]bool),
 		outboxEpoch:        1,
-		effects:            make(map[string]storage.EffectRecord),
-		effectBlobs:        make(map[string]storage.EffectBlob),
-		proposals:          make(map[string]storage.ProposalRecord),
+		effects:            make(map[storage.Key]storage.Effect),
+		effectReceipts:     make(map[storage.Key]map[string]storage.EffectReceipt),
+		proposals:          make(map[string]storage.ProposalReceipt),
+		nodes:              make(map[[2]string]*storage.NodeInfo),
+		nodeGens:           make(map[[2]string]uint64),
+		inbox:              make(map[[2]string][]*v1.InboxItem),
+		inboxVers:          make(map[[2]string]uint64),
+		inboxWaiters:       make(map[[2]string][]chan struct{}),
 		sessions:           make(map[string]storage.SessionRecord),
 		artifacts:          make(map[string]storage.ArtifactMeta),
 		snapshots:          make(map[string]*v1.SessionSnapshot),
@@ -165,7 +176,7 @@ func newFakeBackend(p *FakeProvider, opts storage.OpenOptions) *FakeBackend {
 func (b *FakeBackend) Close() error                  { return nil }
 func (b *FakeBackend) Health() storage.HealthChecker { return b }
 func (b *FakeBackend) EventBus() eventbus.Bus        { return b.bus }
-func (b *FakeBackend) IsUnavailable(err error) bool  { return err == storage.ErrUnavailable }
+func (b *FakeBackend) IsUnavailable(err error) bool  { return errors.Is(err, storage.ErrUnavailable) }
 
 func (b *FakeBackend) CheckHealth(_ context.Context, _ map[spi.Role]bool) storage.HealthReport {
 	if b.provider != nil && b.provider.ForceUnhealthy.Load() {
@@ -181,10 +192,13 @@ func (b *FakeBackend) CoreStores() storage.CoreStores {
 		Queue:        b,
 		Deletions:    b,
 		Outbox:       fakeOutbox{b},
-		Effects:      b,
+		Effects:      fakeEffectBackend{b},
+		Proposals:    fakeProposalStore{b},
 		SessionTx:    b,
 		Index:        fakeSessionIndex{b},
 		ArtifactMeta: fakeArtifactMeta{b},
+		Nodes:        fakeNodeDir{b},
+		Inbox:        fakeNodeInbox{b},
 		InputIndex:   fakeInputIndex{b},
 		Interactions: fakeInteractionIndex{b},
 		Snapshots:    fakeSnapshots{b},
@@ -270,7 +284,7 @@ func (b *FakeBackend) Read(ctx context.Context, sessionID string, after uint64, 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	all := b.logs[sessionID]
-	if int(after) >= len(all) {
+	if after >= uint64(len(all)) {
 		return nil, nil
 	}
 	slice := all[after:]
@@ -324,25 +338,25 @@ func (b *FakeBackend) AppendAndEnqueue(ctx context.Context, scope storage.Scope,
 		return 0, storage.ErrConflict
 	}
 	now := b.nowFn()
-	if wake.Admission.MaxReady > 0 {
+	if wake.MaxReady > 0 {
 		ready := 0
 		for _, item := range b.queue {
 			if item.class == wake.Class && b.isClaimableLocked(item, now) && item.sessionID != scope.SessionID {
 				ready++
 			}
 		}
-		if ready >= wake.Admission.MaxReady {
+		if ready >= wake.MaxReady {
 			return 0, storage.ErrFull
 		}
 	}
-	if wake.Admission.MaxActivePerUser > 0 {
+	if wake.MaxActivePerUser > 0 {
 		active := 0
 		for _, item := range b.queue {
-			if item.class == wake.Class && item.userTag == wake.Admission.UserTag && item.sessionID != scope.SessionID {
+			if item.class == wake.Class && item.userTag == wake.UserTag && item.sessionID != scope.SessionID {
 				active++
 			}
 		}
-		if active >= wake.Admission.MaxActivePerUser {
+		if active >= wake.MaxActivePerUser {
 			return 0, storage.ErrFull
 		}
 	}
@@ -350,7 +364,7 @@ func (b *FakeBackend) AppendAndEnqueue(ctx context.Context, scope storage.Scope,
 	if err != nil {
 		return 0, err
 	}
-	b.enqueueLocked(scope.SessionID, wake.Class, wake.Admission.UserTag, now)
+	b.enqueueLocked(scope.SessionID, wake.Class, wake.UserTag, now)
 	return head, nil
 }
 
@@ -673,13 +687,9 @@ func (b *FakeBackend) DeleteSession(ctx context.Context, sessionID string) error
 	}
 	b.outbox = kept
 	for k := range b.effects {
-		if strings.HasPrefix(k, sessionID+"\x00") {
+		if k.SessionID == sessionID {
 			delete(b.effects, k)
-		}
-	}
-	for k := range b.effectBlobs {
-		if strings.HasPrefix(k, sessionID+"\x00") {
-			delete(b.effectBlobs, k)
+			delete(b.effectReceipts, k)
 		}
 	}
 	for k := range b.proposals {
@@ -691,88 +701,6 @@ func (b *FakeBackend) DeleteSession(ctx context.Context, sessionID string) error
 }
 
 func (b *FakeBackend) effKey(sid, id string) string { return sid + "\x00" + id }
-
-func (b *FakeBackend) CreateEffect(ctx context.Context, rec storage.EffectRecord) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.deletedSess[rec.SessionID] {
-		return storage.ErrGone
-	}
-	k := b.effKey(rec.SessionID, rec.EffectID)
-	if _, exists := b.effects[k]; exists {
-		return storage.ErrConflict
-	}
-	b.effects[k] = rec
-	return nil
-}
-
-func (b *FakeBackend) GetEffect(ctx context.Context, sessionID, effectID string) (storage.EffectRecord, error) {
-	if err := ctx.Err(); err != nil {
-		return storage.EffectRecord{}, err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rec, ok := b.effects[b.effKey(sessionID, effectID)]
-	if !ok {
-		return storage.EffectRecord{}, storage.ErrNotFound
-	}
-	return rec, nil
-}
-
-func (b *FakeBackend) UpdateEffectStage(ctx context.Context, sessionID, effectID, stage string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.deletedSess[sessionID] {
-		return storage.ErrGone
-	}
-	k := b.effKey(sessionID, effectID)
-	rec, ok := b.effects[k]
-	if !ok {
-		return storage.ErrNotFound
-	}
-	rec.DispatchStage = stage
-	b.effects[k] = rec
-	return nil
-}
-
-func (b *FakeBackend) RecordProposal(ctx context.Context, rec storage.ProposalRecord) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.deletedSess[rec.SessionID] {
-		return storage.ErrGone
-	}
-	k := b.effKey(rec.SessionID, rec.ProposalID)
-	if prior, ok := b.proposals[k]; ok {
-		if prior.ProposalDigest != rec.ProposalDigest {
-			return storage.ErrConflict
-		}
-		return nil
-	}
-	b.proposals[k] = rec
-	return nil
-}
-
-func (b *FakeBackend) GetProposal(ctx context.Context, sessionID, proposalID string) (storage.ProposalRecord, error) {
-	if err := ctx.Err(); err != nil {
-		return storage.ProposalRecord{}, err
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rec, ok := b.proposals[b.effKey(sessionID, proposalID)]
-	if !ok {
-		return storage.ProposalRecord{}, storage.ErrNotFound
-	}
-	return rec, nil
-}
 
 func (b *FakeBackend) sessionLock(sid string) *sync.Mutex {
 	b.mu.Lock()
@@ -802,16 +730,18 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 	}
 	origLog := slices.Clone(b.logs[scope.SessionID])
 	origEffects := maps.Clone(b.effects)
-	origEffectBlobs := cloneEffectBlobMap(b.effectBlobs)
+	origReceipts := cloneEffectReceiptsMap(b.effectReceipts)
 	origProposals := maps.Clone(b.proposals)
 	origOutbox := slices.Clone(b.outbox)
 	b.mu.Unlock()
 
 	err := fn(ctx, storage.TxStores{
-		Log:       b,
-		Waking:    b,
-		Effects:   b,
-		Deletions: b,
+		Log:          b,
+		Waking:       b,
+		Effects:      fakeEffectBackend{b},
+		Proposals:    fakeProposalStore{b},
+		Deletions:    b,
+		Interactions: fakeInteractionIndex{b},
 	})
 	if err == nil {
 		b.mu.Lock()
@@ -822,7 +752,7 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 		b.mu.Lock()
 		b.logs[scope.SessionID] = origLog
 		b.effects = origEffects
-		b.effectBlobs = origEffectBlobs
+		b.effectReceipts = origReceipts
 		b.proposals = origProposals
 		b.outbox = origOutbox
 		b.mu.Unlock()

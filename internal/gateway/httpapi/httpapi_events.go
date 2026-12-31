@@ -14,7 +14,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -69,7 +68,7 @@ page:
 	for cursor < end {
 		// 被隐藏的事件不占公开页大小。单次多读一批，避免小 limit 下逐条查询。
 		batchSize := int(min(end-cursor, maxPage))
-		events, err := eventlog.ReadPage(r.Context(), s.Service.Store.Log, id, cursor, batchSize)
+		events, err := s.Service.Store.ReadHistoryPage(r.Context(), id, cursor, batchSize)
 		if err != nil {
 			s.fail(w, err)
 			return

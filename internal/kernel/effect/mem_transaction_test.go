@@ -16,7 +16,7 @@ func populatedTx(n int) *MemTx {
 	_, _, tx := NewMemWithTx(clock.Real{}, nil)
 	for i := range n {
 		id := strconv.Itoa(i)
-		key := Key{"s", id}
+		key := Key{SessionID: "s", EffectID: id}
 		tx.effects.effects[key] = Effect{Key: key, AuthorizationEpoch: 1}
 		tx.effects.receipts[key] = map[string]Receipt{"previous": {DispatchEpoch: 1}}
 		tx.proposals.receipts[[2]string{"s", id}] = ProposalReceipt{SessionID: "s", ProposalID: id, ProposalDigest: "first"}
@@ -25,7 +25,7 @@ func populatedTx(n int) *MemTx {
 }
 
 func changeOne(ctx context.Context, tx *MemTx) error {
-	_, err := tx.effects.Update(ctx, Key{"s", "0"}, func(e *Effect, _ PutReceipt) error {
+	_, err := tx.effects.Update(ctx, Key{SessionID: "s", EffectID: "0"}, func(e *Effect, _ PutReceipt) error {
 		e.AuthorizationEpoch++
 		return nil
 	})
@@ -47,7 +47,7 @@ func TestMemTxRollbackRestoresFirstVersion(t *testing.T) {
 			if err := changeOne(ctx, tx); err != nil {
 				return err
 			}
-			if _, err := tx.effects.Update(ctx, Key{"s", "0"}, func(_ *Effect, put PutReceipt) error {
+			if _, err := tx.effects.Update(ctx, Key{SessionID: "s", EffectID: "0"}, func(_ *Effect, put PutReceipt) error {
 				_, err := put("new", Receipt{DispatchEpoch: 2}, time.Time{})
 				return err
 			}); err != nil {
@@ -60,7 +60,7 @@ func TestMemTxRollbackRestoresFirstVersion(t *testing.T) {
 				return err
 			}
 			for _, id := range []string{"0", "new"} {
-				if err := tx.effects.Insert(ctx, Effect{Key: Key{"s", id}}); err != nil {
+				if err := tx.effects.Insert(ctx, Effect{Key: Key{SessionID: "s", EffectID: id}}); err != nil {
 					return err
 				}
 				if _, err := tx.proposals.PutProposalReceipt(ctx, ProposalReceipt{SessionID: "s", ProposalID: id, ProposalDigest: "second"}); err != nil {
@@ -96,7 +96,7 @@ func TestMemTxRollbackRestoresFirstVersion(t *testing.T) {
 		if err := tx.Run(ctx, "s", func(ctx context.Context) error { return changeOne(ctx, tx) }); err != nil {
 			t.Fatal(err)
 		}
-		if tx.effects.effects[Key{"s", "0"}].AuthorizationEpoch != 2 {
+		if tx.effects.effects[Key{SessionID: "s", EffectID: "0"}].AuthorizationEpoch != 2 {
 			t.Fatal("commit did not persist")
 		}
 	}
@@ -125,7 +125,7 @@ func BenchmarkMemTx(b *testing.B) {
 					if writes {
 						return changeOne(ctx, tx)
 					}
-					_, err := tx.effects.Get(ctx, Key{"s", "0"})
+					_, err := tx.effects.Get(ctx, Key{SessionID: "s", EffectID: "0"})
 					return err
 				}
 				b.ReportAllocs()

@@ -160,6 +160,7 @@ func (k *Kernel) initPlatform() {
 	k.Store = &session.Store{
 		Log: stores.Log, Waking: stores.Waking, IDs: opts.IDs("id"), Clock: opts.Clock,
 		Snapshots: stores.Snapshots, Deletions: stores.Deletions, Outbox: stores.Outbox, Interactions: stores.Interactions,
+		Archives: stores.Archives, Blobs: opts.Blobs,
 	}
 	k.Artifacts = &artifact.Service{
 		Meta: stores.ArtifactMeta, Blobs: opts.Blobs, IDs: opts.IDs("art"), Clock: opts.Clock,

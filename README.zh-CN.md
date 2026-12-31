@@ -73,13 +73,14 @@ CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、
 
 | 路径 | 用途 |
 | --- | --- |
-| `proto/` | 协议定义（`yanshi.v1` 执行、事件与适配器契约的事实源） |
-| `api/` | 生成的 Go 契约类型（`api/yanshi/v1`）与 RFC 8785 JCS 规范化工具 |
-| `spi/` | 中立的公开策略与动态配置源契约（仅依赖标准库与 `api/`） |
-| `server/` | 可嵌入的 `Registry`、`Profile`、YAML v1 配置加载、Fail-Closed 预检与 CLI 入口 |
-| `sdk/go/` | 面向 v1 Decider（`DeciderHandler`、`ProposalBuilder` 及可选 `orchestrator.Workflow`）、控制面客户端、受保护适配器（`adapter.NewProtectedHandler`）、设备节点（`sdk/go/node`）与出站流消费的 Go SDK |
-| `sdk/python/` | 面向异步 v1 Decider（`DeciderApp`、`ProposalBuilder`）、控制面客户端、受保护适配器与出站流消费的 Python SDK |
-| `sdk/web/` | 面向浏览器/Node.js v1 客户端、标准 Fetch v1 Decider（`DeciderApp`、`ProposalBuilder`）、受保护适配器与出站流消费的 TypeScript SDK |
+| `proto/` | 协议定义（`yanshi.v1` 执行、事件、控制面 HTTP API、封存冷归档与适配器契约的事实源） |
+| `api/` | 生成的 Go 契约类型（`api/yanshi/v1`）、OpenAPI 3.1 规范（`api/openapi/yanshi.v1.yaml`）与 RFC 8785 JCS 规范化工具 |
+| `spi/` | 中立的公开策略与动态配置源契约（仅依赖标准库与 `api/`，统一 `spi/storage` 零内置特权旁路） |
+| `server/` | 可嵌入的 `Registry`、内置 `local` 与 `selfhost` Profile（`postgres`、`pg-live`、`s3`、`otlp-http`）、YAML v1 配置加载、Fail-Closed 预检与 CLI 入口 |
+| `sdk/go/` | 面向 v1 Decider（`DeciderHandler`、`ProposalBuilder` 及可选 `orchestrator.Workflow`）、控制面客户端与 `SimpleAgent`、受保护适配器（`adapter.NewProtectedHandler`）、设备节点（`sdk/go/node`）与出站流消费的 Go SDK |
+| `sdk/python/` | 面向异步 v1 Decider（`DeciderApp`、`SimpleAgent`、`ProposalBuilder`）、控制面客户端、零外部依赖设备节点（`NodeClient`）、受保护适配器与出站流消费的 Python SDK |
+| `sdk/web/` | 面向浏览器/Node.js v1 客户端、标准 Fetch v1 Decider（`DeciderApp`、`SimpleAgent`、`ProposalBuilder`）、设备节点（`NodeAgent`）、受保护适配器与出站流消费的 TypeScript SDK |
+| `examples/` | 受 CI 守护的可运行示例：极简 Python Agent、Go 受控审批流、TypeScript 设备节点与纯开源 `selfhost` Docker Compose 部署栈 |
 | `deploy/` | 基于 Distroless 的多阶段 `Dockerfile`（构建 `yanshi` 二进制） |
 
 **恢复出站订阅。** 按订阅者、业务线和事件过滤条件隔离检查点。使用 [Go 事务存储接口](sdk/go/outbox/checkpoint.go)，或在 [Python](sdk/python/src/yanshi/outbox.py) 和 [TypeScript](sdk/web/src/outbox.ts) 中实现 `OutboxRecovery`。恢复目录应包含已注销账户和历史已知会话。仅凭列表里缺少某条记录无法确认删除。实时事件按信封 ID 去重。事件处理、恢复写入和检查点保存须在完成后再返回。Python 返回 `None`，TypeScript 返回 `undefined`，失败时抛出异常或拒绝 Promise。缺口、重试和删除的示例见[跨语言恢复用例](testdata/outbox/recovery.json)。
@@ -93,6 +94,7 @@ go run ./scripts/docrefs          # 校验文档链接、路径与 Go 标识符�
 go run ./scripts/archlint         # 校验分层边界与零 PII 日志约束
 make lint                         # 完整静态检查（Go、proto、Web SDK）
 make check-modules                # 校验独立 Go SDK/API 子模块（GOWORK=off）
+make test-examples                # 校验全部可运行示例（Python、Go、TS、selfhost）
 make fuzz-smoke                   # 对核心安全与契约边界执行有界模糊测试冒烟
 make bench-gate                   # 运行分配与往返延迟回归门禁
 make test                         # 竞态测试与确定性模拟测试

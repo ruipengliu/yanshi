@@ -298,6 +298,9 @@ func (d Deletions) Get(ctx context.Context, id string) (*lifecycle.Tombstone, er
 	}
 	query := d.Pool.QueryRow
 	if joined {
+		if state := pg.SessionState(ctx, d.Pool); state != nil && state.LiveSessions[id] {
+			return nil, lifecycle.ErrNotFound
+		}
 		query = tx.QueryRow
 	}
 	t := &lifecycle.Tombstone{SessionID: id}

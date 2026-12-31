@@ -1,7 +1,7 @@
 [project]
 name = "yanshi-sdk"
 version = "0.2.0"
-description = "Async pure-L0 Python SDK for building external Yanshi v2 Deciders"
+description = "Async pure-L0 Python SDK for building Yanshi v1 deciders, clients, device nodes, and adapters"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
 dependencies = [

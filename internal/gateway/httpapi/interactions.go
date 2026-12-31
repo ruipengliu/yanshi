@@ -165,10 +165,10 @@ func (s *Server) respondInteraction(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"interaction_id":  interactionID,
-		"response_id":     req.ResponseID,
-		"response_sha256": shaHex,
-		"response_ref":    ref,
+	writeJSON(w, http.StatusOK, &v1.RespondInteractionResponse{
+		InteractionId:  interactionID,
+		ResponseId:     req.ResponseID,
+		ResponseSha256: shaHex,
+		ResponseRef:    ref,
 	})
 }

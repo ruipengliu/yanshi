@@ -8,6 +8,9 @@ import (
 	"strconv"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -47,10 +50,10 @@ const (
 	reasonOutboxUnknownPartition = "outbox_unknown_partition"
 )
 
-type errorResponse struct {
-	Error  string `json:"error"`
-	Code   string `json:"code"`
-	Reason string `json:"reason,omitempty"`
+var _ proto.Message = (*v1.ErrorResponse)(nil)
+
+func newErrorResponse(msg, code, reason string) *v1.ErrorResponse {
+	return &v1.ErrorResponse{Error: msg, Code: code, Reason: reason}
 }
 
 // errForbidden 用于调用方自报的身份与令牌不符；访问别人的资源则返回 404，不泄露其存在。
@@ -66,13 +69,13 @@ type errorRule struct {
 	reason string
 }
 
-func classifyError(err error, rules []errorRule) (int, errorResponse) {
+func classifyError(err error, rules []errorRule) (int, *v1.ErrorResponse) {
 	for _, rule := range rules {
 		if errors.Is(err, rule.cause) {
-			return rule.status, errorResponse{Error: rule.cause.Error(), Code: rule.code, Reason: rule.reason}
+			return rule.status, newErrorResponse(rule.cause.Error(), rule.code, rule.reason)
 		}
 	}
-	return http.StatusInternalServerError, errorResponse{Error: "request failed", Code: codeInternal}
+	return http.StatusInternalServerError, newErrorResponse("request failed", codeInternal, "")
 }
 
 var requestErrors = []errorRule{
@@ -100,7 +103,7 @@ var requestErrors = []errorRule{
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	status, body := classifyError(err, requestErrors)
-	switch body.Code {
+	switch body.GetCode() {
 	case codeNotFound:
 		// 无法解析、无权读取、已删除和从未存在对普通请求不可区分。
 		body.Error = service.ErrNotFound.Error()
@@ -126,7 +129,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 			s.Logger.Warn("storage request unavailable", "err_code", tracing.ErrorCode(err))
 		}
 		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "storage unavailable", Code: codeUnavailable})
+		writeJSON(w, http.StatusServiceUnavailable, newErrorResponse("storage unavailable", codeUnavailable, ""))
 		return
 	}
 	if status == http.StatusInternalServerError && s.Logger != nil {

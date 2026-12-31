@@ -10,9 +10,6 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi"
@@ -26,9 +23,9 @@ type storageRuntime struct {
 	wiring.Stores
 }
 
-// storesFromBackend assembles wiring.Stores directly from spistorage.Backend.
-// All core stores share identical Go types with internal/kernel/* via type
-// aliases, eliminating intermediate translation bridges.
+// storesFromBackend assembles wiring.Stores uniformly from spistorage.Backend
+// without any built-in privilege backdoors. Both built-in (memory, postgres)
+// and third-party drivers execute the exact same assembly path.
 func storesFromBackend(backend spistorage.Backend, clk clock.Clock, prod spi.ProductionMode, roles map[spi.Role]bool) (wiring.Stores, error) {
 	if backend == nil {
 		return wiring.Stores{}, errors.New("server: storage backend is nil")
@@ -47,6 +44,7 @@ func storesFromBackend(backend spistorage.Backend, clk clock.Clock, prod spi.Pro
 		{"Deletions", core.Deletions != nil},
 		{"Outbox", core.Outbox != nil},
 		{"Effects", core.Effects != nil},
+		{"Proposals", core.Proposals != nil},
 		{"SessionTx", core.SessionTx != nil},
 		{"Index", core.Index != nil},
 		{"ArtifactMeta", core.ArtifactMeta != nil},
@@ -56,42 +54,7 @@ func storesFromBackend(backend spistorage.Backend, clk clock.Clock, prod spi.Pro
 		}
 	}
 
-	stores := wiring.Stores{
-		EventBus:         backend.EventBus(),
-		IsUnavailable:    backend.IsUnavailable,
-		Log:              core.Log,
-		Waking:           core.Waking,
-		Queue:            core.Queue,
-		Deletions:        core.Deletions,
-		Outbox:           core.Outbox,
-		Index:            core.Index,
-		ArtifactMeta:     core.ArtifactMeta,
-		Snapshots:        core.Snapshots,
-		InputAcceptances: core.InputIndex,
-		Interactions:     core.Interactions,
-		JanitorQueue:     core.JanitorQueue,
-	}
-
-	// Built-in backends (memory, postgres) expose native typed effect ledgers,
-	// single-session transactions, node directory/inbox, and event watchers.
-	if native, ok := backend.(interface{ NativeStores() wiring.Stores }); ok {
-		n := native.NativeStores()
-		stores.Effects = n.Effects
-		stores.ProposalReceipts = n.ProposalReceipts
-		stores.ExecutionTx = n.ExecutionTx
-		stores.ExecutionTxFactory = n.ExecutionTxFactory
-		stores.WatchSessionEvents = n.WatchSessionEvents
-		stores.AuthorityWatch = n.AuthorityWatch
-		stores.Dir = n.Dir
-		stores.Inbox = n.Inbox
-		return stores, nil
-	}
-
-	effLedger, hasEffLedger := core.Effects.(spistorage.EffectLedgerStore)
 	if bool(prod) {
-		if !hasEffLedger {
-			return wiring.Stores{}, errors.New("server: production storage backend CoreStores.Effects must implement spi/storage.EffectLedgerStore")
-		}
 		if core.InputIndex == nil {
 			return wiring.Stores{}, errors.New("server: production storage backend missing CoreStores.InputIndex required for idempotent input submission")
 		}
@@ -103,65 +66,27 @@ func storesFromBackend(backend spistorage.Backend, clk clock.Clock, prod spi.Pro
 		}
 	}
 
-	if hasEffLedger {
-		stores.Effects = effect.NewLedger(effect.NewBlobBackend(effLedger), clk, core.Deletions)
-		stores.ProposalReceipts = effect.NewProposals(effect.NewBlobProposals(core.Effects, effLedger), clk, core.Deletions)
-	} else {
-		stores.ProposalReceipts = effect.NewProposals(effect.NewBlobProposals(core.Effects, nil), clk, core.Deletions)
-	}
-
-	stores.ExecutionTxFactory = func(sessBase *session.Store) service.ExecutionTransaction {
-		return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-			return core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx spistorage.TxStores) error {
-				st := *sessBase.TransactionView()
-				if tx.Log != nil {
-					st.Log = tx.Log
-				} else {
-					st.Log = stores.Log
-				}
-				if tx.Waking != nil {
-					st.Waking = tx.Waking
-				} else {
-					st.Waking = stores.Waking
-				}
-				txDel := stores.Deletions
-				if tx.Deletions != nil {
-					txDel = tx.Deletions
-				}
-				st.Deletions = txDel
-				if sessBase.Snapshots != nil {
-					st.Snapshots = stores.Snapshots
-				} else {
-					st.Snapshots = nil
-				}
-				txEffects := stores.Effects
-				txProposals := stores.ProposalReceipts
-				if tx.Effects != nil {
-					if txLedger, ok := tx.Effects.(spistorage.EffectLedgerStore); ok {
-						txEffects = effect.NewLedger(effect.NewBlobBackend(txLedger), clk, txDel)
-						txProposals = effect.NewProposals(effect.NewBlobProposals(tx.Effects, txLedger), clk, txDel)
-					} else {
-						txProposals = effect.NewProposals(effect.NewBlobProposals(tx.Effects, nil), clk, txDel)
-					}
-				}
-				txInteractions := stores.Interactions
-				if tx.Interactions != nil {
-					txInteractions = tx.Interactions
-				}
-				exec := service.ExecutionStores{
-					Store:        &st,
-					Proposals:    txProposals,
-					Effects:      txEffects,
-					Interactions: txInteractions,
-				}
-				if err := fn(txCtx, exec); err != nil {
-					return err
-				}
-				return wiring.CheckTombstone(txCtx, txDel, scope.SessionID)
-			})
-		}
-	}
-	return stores, nil
+	return wiring.Stores{
+		EventBus:         backend.EventBus(),
+		IsUnavailable:    backend.IsUnavailable,
+		SessionTx:        core.SessionTx,
+		Log:              core.Log,
+		Waking:           core.Waking,
+		Queue:            core.Queue,
+		Deletions:        core.Deletions,
+		Outbox:           core.Outbox,
+		Effects:          effect.NewLedger(core.Effects, clk, core.Deletions),
+		ProposalReceipts: effect.NewProposals(core.Proposals, clk, core.Deletions),
+		Index:            core.Index,
+		ArtifactMeta:     core.ArtifactMeta,
+		Dir:              core.Nodes,
+		Inbox:            core.Inbox,
+		Snapshots:        core.Snapshots,
+		InputAcceptances: core.InputIndex,
+		Interactions:     core.Interactions,
+		JanitorQueue:     core.JanitorQueue,
+		Archives:         core.Archives,
+	}, nil
 }
 
 func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, clk clock.Clock, logger *slog.Logger) (*storageRuntime, func(), error) {
@@ -199,12 +124,14 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles m
 	if customBus != nil && stores.EventBus == nil {
 		stores.EventBus = customBus
 	}
-	return &storageRuntime{
+	rt := &storageRuntime{
 		backend: backend,
 		Stores:  stores,
-	}, func() {
+	}
+	cleanup := func() {
 		_ = backend.Close()
-	}, nil
+	}
+	return rt, cleanup, nil
 }
 
 func openArtifacts(ctx context.Context, reg *Registry, cfg *Config, logger *slog.Logger) (artifact.BlobStore, error) {

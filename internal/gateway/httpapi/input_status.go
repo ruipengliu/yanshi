@@ -3,7 +3,7 @@ package httpapi
 import (
 	"net/http"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func (s *Server) inputStatus(w http.ResponseWriter, r *http.Request) {
@@ -12,35 +12,35 @@ func (s *Server) inputStatus(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := struct {
-		Found   bool   `json:"found"`
-		AsOfSeq uint64 `json:"as_of_seq,string"`
-		*inputStatusHit
-	}{Found: status.Found, AsOfSeq: status.AsOfSeq}
+	out := &v1.InputStatusResponse{
+		Found:   status.Found,
+		AsOfSeq: status.AsOfSeq,
+	}
 	if status.Found {
-		out.inputStatusHit = &inputStatusHit{
-			InputID:         status.InputID,
-			ExecID:          status.ExecID,
-			EventID:         status.EventID,
-			AcceptedSeq:     status.AcceptedSeq,
-			AcceptanceKind:  status.AcceptanceKind,
-			ExecStatus:      string(status.ExecStatus),
-			ExecEpoch:       status.ExecEpoch,
-			Calls:           status.Calls,
-			SinceAcceptance: status.SinceAcceptance,
+		out.InputId = status.InputID
+		out.ExecId = status.ExecID
+		out.EventId = status.EventID
+		out.AcceptedSeq = status.AcceptedSeq
+		out.AcceptanceKind = status.AcceptanceKind
+		out.ExecStatus = string(status.ExecStatus)
+		out.ExecEpoch = status.ExecEpoch
+		out.Calls = &v1.InputCallEvidence{
+			WritesWithoutResult:      clampUint32(status.Calls.WritesWithoutResult),
+			WritesWithError:          clampUint32(status.Calls.WritesWithError),
+			WritesBackgrounded:       clampUint32(status.Calls.WritesBackgrounded),
+			ResumesWithPendingWrites: clampUint32(status.Calls.ResumesWithPendingWrites),
+		}
+		if status.SinceAcceptance != nil {
+			out.SinceAcceptance = &v1.InputAcceptanceEvidence{
+				AttemptsWithoutPriorSuspend: status.SinceAcceptance.AttemptsWithoutPriorSuspend,
+				Calls: &v1.InputCallEvidence{
+					WritesWithoutResult:      clampUint32(status.SinceAcceptance.Calls.WritesWithoutResult),
+					WritesWithError:          clampUint32(status.SinceAcceptance.Calls.WritesWithError),
+					WritesBackgrounded:       clampUint32(status.SinceAcceptance.Calls.WritesBackgrounded),
+					ResumesWithPendingWrites: clampUint32(status.SinceAcceptance.Calls.ResumesWithPendingWrites),
+				},
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-type inputStatusHit struct {
-	InputID         string                           `json:"input_id"`
-	ExecID          string                           `json:"exec_id"`
-	EventID         string                           `json:"event_id"`
-	AcceptedSeq     uint64                           `json:"accepted_seq,string"`
-	AcceptanceKind  string                           `json:"acceptance_kind"`
-	ExecStatus      string                           `json:"exec_status"`
-	ExecEpoch       uint64                           `json:"exec_epoch"`
-	Calls           service.InputCallEvidence        `json:"calls"`
-	SinceAcceptance *service.InputAcceptanceEvidence `json:"since_acceptance,omitempty"`
 }

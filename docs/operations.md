@@ -4,18 +4,18 @@
 
 ## 数据库与迁移
 
-- 运行时与迁移使用单库 PostgreSQL 16+ 与基线迁移 `0001_init.sql`，发布前先独立执行：
+- 运行时与迁移使用单库 PostgreSQL 16+（基线迁移 `0001_init.sql` 与封存冷归档扩展迁移 `0002_sealed_archives.sql`，标记 `-- yanshi:min-compatible-version=1` 支持零停机滚动升级），发布前先独立执行：
 
 ```sh
 yanshi migrate -config yanshi.yaml
 ```
 
 - 业务连接池建立连接时会核验主库可写、`fsync` 与 `full_page_writes` 已开启，并要求 `synchronous_commit` 等待本地 WAL 刷盘。若经由连接代理访问，须保证全部后端连接满足相同条件；建连检查无法覆盖后续动态变更。副本容灾请按 [PostgreSQL 的提交语义](https://www.postgresql.org/docs/16/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT) 核对同步副本与故障域。
-- 投影快照仅为恢复加速缓存，历史输出与已结算效果的披露证据仍依赖完整事件日志。备份必须包含完整事件表，不能在刷新快照后裁剪旧事件。
+- 投影快照仅为恢复加速缓存；未启用封存冷归档时，历史输出与已结算效果的披露证据依赖完整热事件日志，禁止手动裁剪旧事件。启用封存冷归档（[archive.proto](../proto/yanshi/v1/archive.proto)）后，系统先将前缀事件与快照封存至对象存储并回读校验 SHA-256，再在会话咨询锁事务内更新 `session_archives` 并仅裁剪 `seq < archived_through_seq`（保留锚点事件）；显式全量回放自动透明回源并 Fail-Closed 校验摘要。
 
 ## 启动、配置与热更新
 
-- 服务统一使用 **YAML v1** 配置文件启动（严格拒绝未知字段）：
+- 服务统一使用 **YAML v1** 配置文件启动（严格拒绝未知字段）；纯开源生产自托管可直接通过 `yanshi init -profile selfhost` 生成配置模板（组合 `postgres` + `pg-live` + `s3` + `otlp-http`）：
 
 ```sh
 yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gateway,worker,reconciler,janitor]
@@ -56,5 +56,5 @@ SELECT pg_notification_queue_usage();
 ## 回归与形式化验证
 
 - `make bench-gate`：验证核心热路径（追加与入队事务、决策视图构造、长会话校验、快照压缩与恢复）的分配与回归门禁。
-- `scripts/check-specs.sh`：运行三个核心安全性协议的 TLA+ 有限模型检验，模型范围与不变量见 [形式化规约](specs/README.md)。
-- `make test` / `make sim-quick`：运行全量竞态测试与确定性故障注入模拟（含内存与 PostgreSQL 差分验证）。
+- `scripts/check-specs.sh`：运行五个核心安全性协议（含封存冷归档 `SealedArchive.tla`）的 TLA+ 有限模型检验，模型范围与不变量见 [形式化规约](specs/README.md)。
+- `make test` / `make sim-quick` / `make test-examples`：运行全量竞态测试、确定性故障注入模拟（含内存与 PostgreSQL 差分验证）及全部可运行示例回归。

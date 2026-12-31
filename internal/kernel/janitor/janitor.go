@@ -357,7 +357,10 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 			return err
 		}
 	}
-	// 7. 再扫一遍：清除"先写、后查"窗口中漏进来的写入。
+	if err := j.Store.PurgeArchive(ctx, sid); err != nil {
+		return err
+	}
+	// 7. 再扫一遍：清除"先写、后查"窗口中漏进来的写入（含冷归档对象与清单）。
 	if err := j.stage(ctx, "sweep"); err != nil {
 		return err
 	}
@@ -365,6 +368,9 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 		return err
 	}
 	if err := j.sweep(ctx, sid, reason, endUser); err != nil {
+		return err
+	}
+	if err := j.Store.PurgeArchive(ctx, sid); err != nil {
 		return err
 	}
 	// 保留归属到两遍清扫结束；此后崩溃重试由 Inbox 的离线逐 EndUser 路径恢复。

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -976,21 +977,24 @@ func (b *FakeBackend) PruneEndUsers(ctx context.Context, now time.Time, limit in
 	return nil
 }
 
-// --- EffectLedgerStore on FakeBackend ---
+// --- EffectBackend, ProposalStore, NodeDirectory, NodeInbox on FakeBackend ---
 
-func cloneEffectBlob(in storage.EffectBlob) storage.EffectBlob {
-	out := in
-	out.StateJSON = bytes.Clone(in.StateJSON)
-	if len(in.Receipts) > 0 {
-		out.Receipts = make(map[string][]byte, len(in.Receipts))
-		for k, v := range in.Receipts {
-			out.Receipts[k] = bytes.Clone(v)
-		}
+func cloneEffectReceiptsMap(src map[storage.Key]map[string]storage.EffectReceipt) map[storage.Key]map[string]storage.EffectReceipt {
+	if src == nil {
+		return nil
+	}
+	out := make(map[storage.Key]map[string]storage.EffectReceipt, len(src))
+	for k, v := range src {
+		out[k] = maps.Clone(v)
 	}
 	return out
 }
 
-func (b *FakeBackend) InsertEffectBlob(ctx context.Context, row storage.EffectBlob) error {
+type fakeEffectBackend struct{ *FakeBackend }
+
+var _ storage.EffectBackend = fakeEffectBackend{}
+
+func (b fakeEffectBackend) Insert(ctx context.Context, row storage.Effect) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -999,118 +1003,219 @@ func (b *FakeBackend) InsertEffectBlob(ctx context.Context, row storage.EffectBl
 	if b.deletedSess[row.SessionID] {
 		return storage.ErrGone
 	}
-	k := b.effKey(row.SessionID, row.EffectID)
-	if _, exists := b.effectBlobs[k]; exists {
+	if _, exists := b.effects[row.Key]; exists {
 		return storage.ErrConflict
 	}
-	b.effectBlobs[k] = cloneEffectBlob(row)
+	b.effects[row.Key] = row
 	return nil
 }
 
-func (b *FakeBackend) GetEffectBlob(ctx context.Context, sessionID, effectID string) (storage.EffectBlob, error) {
+func (b fakeEffectBackend) Get(ctx context.Context, key storage.Key) (storage.Effect, error) {
 	if err := ctx.Err(); err != nil {
-		return storage.EffectBlob{}, err
+		return storage.Effect{}, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	row, ok := b.effectBlobs[b.effKey(sessionID, effectID)]
+	row, ok := b.effects[key]
 	if !ok {
-		return storage.EffectBlob{}, storage.ErrNotFound
+		return storage.Effect{}, storage.ErrNotFound
 	}
-	return cloneEffectBlob(row), nil
+	return row, nil
 }
 
-func (b *FakeBackend) UpdateEffectBlob(ctx context.Context, sessionID, effectID string, fn func(*storage.EffectBlob) error) (storage.EffectBlob, error) {
+func (b fakeEffectBackend) Update(ctx context.Context, key storage.Key, fn func(*storage.Effect, storage.PutEffectReceipt) error) (storage.Effect, error) {
 	if err := ctx.Err(); err != nil {
-		return storage.EffectBlob{}, err
+		return storage.Effect{}, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.deletedSess[sessionID] {
-		return storage.EffectBlob{}, storage.ErrGone
+	if b.deletedSess[key.SessionID] {
+		return storage.Effect{}, storage.ErrGone
 	}
-	k := b.effKey(sessionID, effectID)
-	cur, ok := b.effectBlobs[k]
+	cur, ok := b.effects[key]
 	if !ok {
-		return storage.EffectBlob{}, storage.ErrNotFound
+		return storage.Effect{}, storage.ErrNotFound
 	}
-	next := cloneEffectBlob(cur)
-	if err := fn(&next); err != nil {
-		return storage.EffectBlob{}, err
+	next := cur
+	staged := maps.Clone(b.effectReceipts[key])
+	if err := fn(&next, func(receiptID string, r storage.EffectReceipt, _ time.Time) (bool, error) {
+		if prior, exists := staged[receiptID]; exists {
+			if prior != r {
+				return false, storage.ErrConflict
+			}
+			return false, nil
+		}
+		if staged == nil {
+			staged = make(map[string]storage.EffectReceipt)
+		}
+		staged[receiptID] = r
+		return true, nil
+	}); err != nil {
+		return storage.Effect{}, err
 	}
-	b.effectBlobs[k] = cloneEffectBlob(next)
+	b.effects[key] = next
+	if staged != nil {
+		b.effectReceipts[key] = staged
+	}
 	return next, nil
 }
 
-func (b *FakeBackend) ClaimDueEffects(ctx context.Context, now, leaseUntil time.Time, limit int) ([]storage.EffectBlob, error) {
+func (b fakeEffectBackend) Claim(ctx context.Context, now, leaseUntil time.Time, limit int) ([]storage.Effect, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var due []string
-	for k, row := range b.effectBlobs {
-		if row.NextReconcileAt.IsZero() || row.NextReconcileAt.After(now) {
+	var due []storage.Effect
+	for _, row := range b.effects {
+		if row.DispatchStage != storage.EffectDispatchStarted || row.NextReconcileAt.IsZero() ||
+			now.Before(row.NextReconcileAt) || now.Before(row.ReconcileLeaseUntil) {
 			continue
 		}
-		if !row.ReconcileLeaseUntil.IsZero() && row.ReconcileLeaseUntil.After(now) {
-			continue
-		}
-		due = append(due, k)
+		due = append(due, row)
 	}
-	slices.Sort(due)
+	slices.SortFunc(due, func(a, c storage.Effect) int {
+		if cmp := a.NextReconcileAt.Compare(c.NextReconcileAt); cmp != 0 {
+			return cmp
+		}
+		if cmp := strings.Compare(a.SessionID, c.SessionID); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.EffectID, c.EffectID)
+	})
 	if limit > 0 && len(due) > limit {
 		due = due[:limit]
 	}
-	out := make([]storage.EffectBlob, 0, len(due))
-	for _, k := range due {
-		row := cloneEffectBlob(b.effectBlobs[k])
-		row.ReconcileLeaseUntil = leaseUntil
-		b.effectBlobs[k] = cloneEffectBlob(row)
-		out = append(out, row)
+	for i := range due {
+		due[i].ReconcileClaim++
+		due[i].ReconcileLeaseUntil = leaseUntil
+		due[i].UpdatedAt = now
+		b.effects[due[i].Key] = due[i]
 	}
-	return out, nil
+	return due, nil
 }
 
-func (b *FakeBackend) ReconcileStats(ctx context.Context) (storage.EffectLedgerStats, error) {
+func (b fakeEffectBackend) PeekDue(ctx context.Context, now time.Time) (storage.Key, time.Time, error) {
 	if err := ctx.Err(); err != nil {
-		return storage.EffectLedgerStats{}, err
+		return storage.Key{}, time.Time{}, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var st storage.EffectLedgerStats
-	for _, row := range b.effectBlobs {
-		switch row.Outcome {
-		case "pending":
+	var best storage.Effect
+	var found bool
+	for _, row := range b.effects {
+		if row.DispatchStage != storage.EffectDispatchStarted || row.NextReconcileAt.IsZero() ||
+			now.Before(row.NextReconcileAt) || now.Before(row.ReconcileLeaseUntil) {
+			continue
+		}
+		if !found || row.NextReconcileAt.Before(best.NextReconcileAt) ||
+			(row.NextReconcileAt.Equal(best.NextReconcileAt) && (row.SessionID < best.SessionID || (row.SessionID == best.SessionID && row.EffectID < best.EffectID))) {
+			best, found = row, true
+		}
+	}
+	if !found {
+		return storage.Key{}, time.Time{}, storage.ErrNotFound
+	}
+	return best.Key, best.NextReconcileAt, nil
+}
+
+func (b fakeEffectBackend) ReconcileStats(ctx context.Context) (storage.EffectReconcileStats, error) {
+	if err := ctx.Err(); err != nil {
+		return storage.EffectReconcileStats{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var st storage.EffectReconcileStats
+	for _, row := range b.effects {
+		if row.DispatchStage != storage.EffectDispatchStarted {
+			continue
+		}
+		switch row.OutcomeKnowledge {
+		case storage.EffectPending:
 			st.Pending++
-		case "unknown":
+			if !row.DispatchedAt.IsZero() && (st.Oldest.IsZero() || row.DispatchedAt.Before(st.Oldest)) {
+				st.Oldest = row.DispatchedAt
+			}
+		case storage.EffectUnknown:
 			st.Unknown++
 		}
 	}
 	return st, nil
 }
 
-func (b *FakeBackend) HasEffectSession(ctx context.Context, sessionID string) (bool, error) {
+func (b fakeEffectBackend) HasSession(ctx context.Context, sessionID string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	prefix := sessionID + "\x00"
-	for k := range b.effectBlobs {
-		if strings.HasPrefix(k, prefix) {
-			return true, nil
-		}
-	}
 	for k := range b.effects {
-		if strings.HasPrefix(k, prefix) {
+		if k.SessionID == sessionID {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-func (b *FakeBackend) HasProposalSession(ctx context.Context, sessionID string) (bool, error) {
+func (b fakeEffectBackend) DeleteSession(ctx context.Context, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for k := range b.effects {
+		if k.SessionID == sessionID {
+			delete(b.effects, k)
+			delete(b.effectReceipts, k)
+		}
+	}
+	return nil
+}
+
+type fakeProposalStore struct{ *FakeBackend }
+
+var _ storage.ProposalStore = fakeProposalStore{}
+
+func (b fakeProposalStore) PutProposalReceipt(ctx context.Context, rec storage.ProposalReceipt) (storage.ProposalReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return storage.ProposalReceipt{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.deletedSess[rec.SessionID] {
+		return storage.ProposalReceipt{}, storage.ErrGone
+	}
+	k := b.effKey(rec.SessionID, rec.ProposalID)
+	if prior, ok := b.proposals[k]; ok {
+		if prior.ProposalDigest != rec.ProposalDigest {
+			return storage.ProposalReceipt{}, storage.ErrConflict
+		}
+		cp := prior
+		cp.ResultJSON = bytes.Clone(prior.ResultJSON)
+		return cp, nil
+	}
+	cp := rec
+	cp.ResultJSON = bytes.Clone(rec.ResultJSON)
+	b.proposals[k] = cp
+	return cp, nil
+}
+
+func (b fakeProposalStore) GetProposalReceipt(ctx context.Context, sessionID, proposalID string) (storage.ProposalReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return storage.ProposalReceipt{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rec, ok := b.proposals[b.effKey(sessionID, proposalID)]
+	if !ok {
+		return storage.ProposalReceipt{}, storage.ErrNotFound
+	}
+	cp := rec
+	cp.ResultJSON = bytes.Clone(rec.ResultJSON)
+	return cp, nil
+}
+
+func (b fakeProposalStore) HasSession(ctx context.Context, sessionID string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -1125,15 +1230,308 @@ func (b *FakeBackend) HasProposalSession(ctx context.Context, sessionID string) 
 	return false, nil
 }
 
-func cloneEffectBlobMap(src map[string]storage.EffectBlob) map[string]storage.EffectBlob {
-	if src == nil {
+func (b fakeProposalStore) DeleteSession(ctx context.Context, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	prefix := sessionID + "\x00"
+	for k := range b.proposals {
+		if strings.HasPrefix(k, prefix) {
+			delete(b.proposals, k)
+		}
+	}
+	return nil
+}
+
+type fakeNodeDir struct{ *FakeBackend }
+
+var _ storage.NodeDirectory = fakeNodeDir{}
+
+func (b fakeNodeDir) Register(ctx context.Context, info storage.NodeInfo) (string, uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := [2]string{info.Scope.EndUser, info.NodeID}
+	if old := b.nodes[key]; old != nil && old.Scope != info.Scope {
+		return "", 0, storage.ErrConflict
+	}
+	base := strings.TrimSpace(info.Label)
+	if base == "" {
+		base = "device"
+	}
+	label := base
+	for n := 2; ; n++ {
+		taken := false
+		for k, existing := range b.nodes {
+			if k != key && existing.Scope == info.Scope && existing.Label == label {
+				taken = true
+				break
+			}
+		}
+		if !taken {
+			break
+		}
+		label = fmt.Sprintf("%s-%d", base, n)
+	}
+	cp := info
+	cp.Label = label
+	cp.Online = true
+	cp.LastSeen = b.nowFn()
+	cp.Capabilities = slices.Clone(info.Capabilities)
+	b.nodes[key] = &cp
+	b.nodeGens[key]++
+	return label, b.nodeGens[key], nil
+}
+
+func (b fakeNodeDir) SetOffline(ctx context.Context, endUser, nodeID string, gen uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := [2]string{endUser, nodeID}
+	n, ok := b.nodes[key]
+	if !ok {
+		return storage.ErrNodeNotFound
+	}
+	if b.nodeGens[key] == gen {
+		n.Online = false
+		n.LastSeen = b.nowFn()
+	}
+	return nil
+}
+
+func (b fakeNodeDir) Get(ctx context.Context, endUser, nodeID string) (*storage.NodeInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n, ok := b.nodes[[2]string{endUser, nodeID}]
+	if !ok {
+		return nil, storage.ErrNodeNotFound
+	}
+	cp := *n
+	cp.Capabilities = slices.Clone(n.Capabilities)
+	return &cp, nil
+}
+
+func (b fakeNodeDir) List(ctx context.Context, scope storage.NodeScope) ([]*storage.NodeInfo, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []*storage.NodeInfo
+	for _, n := range b.nodes {
+		if n.Scope == scope {
+			cp := *n
+			cp.Capabilities = slices.Clone(n.Capabilities)
+			out = append(out, &cp)
+		}
+	}
+	slices.SortFunc(out, func(a, c *storage.NodeInfo) int { return strings.Compare(a.Label, c.Label) })
+	return out, nil
+}
+
+func (b fakeNodeDir) DeleteScope(ctx context.Context, scope storage.NodeScope) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var ids []string
+	for k, n := range b.nodes {
+		if n.Scope == scope {
+			ids = append(ids, n.NodeID)
+			delete(b.nodes, k)
+			delete(b.nodeGens, k)
+			delete(b.inbox, k)
+			delete(b.inboxVers, k)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+type fakeNodeInbox struct{ *FakeBackend }
+
+var _ storage.NodeInbox = fakeNodeInbox{}
+
+func fakeItemCallSession(item *v1.InboxItem) (string, string) {
+	switch x := item.GetItem().(type) {
+	case *v1.InboxItem_Invoke:
+		inv := x.Invoke
+		if d := inv.GetDispatch(); d != nil {
+			return inv.GetCallId(), d.GetCommand().GetSessionId()
+		}
+		return inv.GetCallId(), inv.GetSessionId()
+	case *v1.InboxItem_ForgetSession:
+		sid := x.ForgetSession.GetSessionId()
+		return "forget:" + sid, sid
+	default:
+		return "", ""
+	}
+}
+
+func (b fakeNodeInbox) notifyLocked(key [2]string) {
+	b.inboxVers[key]++
+	for _, ch := range b.inboxWaiters[key] {
+		close(ch)
+	}
+	delete(b.inboxWaiters, key)
+}
+
+func (b fakeNodeInbox) PutItem(ctx context.Context, endUser, nodeID string, item *v1.InboxItem) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	callID, _ := fakeItemCallSession(item)
+	if callID == "" {
+		return storage.ErrInvalid
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := [2]string{endUser, nodeID}
+	items := b.inbox[key]
+	for i, existing := range items {
+		ec, _ := fakeItemCallSession(existing)
+		if ec == callID {
+			items[i] = item
+			b.inbox[key] = items
+			b.notifyLocked(key)
+			return nil
+		}
+	}
+	b.inbox[key] = append(items, item)
+	b.notifyLocked(key)
+	return nil
+}
+
+func (b fakeNodeInbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := [2]string{endUser, nodeID}
+	return slices.Clone(b.inbox[key]), b.inboxVers[key], nil
+}
+
+func (b fakeNodeInbox) Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error {
+	return b.PutItem(ctx, endUser, nodeID, &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}})
+}
+
+func (b fakeNodeInbox) Remove(ctx context.Context, endUser, nodeID, callID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := [2]string{endUser, nodeID}
+	items := b.inbox[key]
+	out := items[:0]
+	removed := false
+	for _, it := range items {
+		ec, _ := fakeItemCallSession(it)
+		if ec == callID {
+			removed = true
+			continue
+		}
+		out = append(out, it)
+	}
+	if removed {
+		if len(out) == 0 {
+			delete(b.inbox, key)
+		} else {
+			b.inbox[key] = out
+		}
+		b.notifyLocked(key)
+	}
+	return nil
+}
+
+func (b fakeNodeInbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error {
+	if err := b.Remove(ctx, endUser, nodeID, callID); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := [2]string{endUser, nodeID}
+	if len(b.inbox[key]) == 0 {
+		delete(b.inboxVers, key)
+	}
+	return nil
+}
+
+func (b fakeNodeInbox) RemoveSession(ctx context.Context, endUser, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key, items := range b.inbox {
+		if endUser != "" && key[0] != endUser {
+			continue
+		}
+		out := items[:0]
+		removed := false
+		for _, it := range items {
+			_, sid := fakeItemCallSession(it)
+			if sid == sessionID {
+				removed = true
+				continue
+			}
+			out = append(out, it)
+		}
+		if removed {
+			if len(out) == 0 {
+				delete(b.inbox, key)
+			} else {
+				b.inbox[key] = out
+			}
+			b.notifyLocked(key)
+		}
+	}
+	return nil
+}
+
+func (b fakeNodeInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error) {
+	items, ver, err := b.PendingItems(ctx, endUser, nodeID)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]*v1.DispatchInvoke, 0, len(items))
+	for _, it := range items {
+		inv := it.GetInvoke()
+		if inv == nil || inv.GetDispatch() != nil {
+			return nil, 0, storage.ErrNodeUnsupportedPayload
+		}
+		out = append(out, inv)
+	}
+	return out, ver, nil
+}
+
+func (b fakeNodeInbox) Wait(ctx context.Context, endUser, nodeID string, version uint64) error {
+	b.mu.Lock()
+	key := [2]string{endUser, nodeID}
+	if b.inboxVers[key] != version {
+		b.mu.Unlock()
 		return nil
 	}
-	out := make(map[string]storage.EffectBlob, len(src))
-	for k, v := range src {
-		out[k] = cloneEffectBlob(v)
+	ch := make(chan struct{})
+	b.inboxWaiters[key] = append(b.inboxWaiters[key], ch)
+	b.mu.Unlock()
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return out
 }
 
 // --- OutboxMaintainer on fakeOutbox ---

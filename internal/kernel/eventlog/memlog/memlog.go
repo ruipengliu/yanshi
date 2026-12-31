@@ -18,18 +18,23 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type Log struct {
 	mu           sync.Mutex
 	sessions     map[string]*stream
+	archives     map[string]storage.ArchiveManifest
 	deletions    *lifecycle.MemDeletions
 	inputs       inputindex.Store
 	interactions *interaction.Mem
+	snapshots    storage.SnapshotStore
 }
 
 type stream struct {
-	events []*v1.Event
+	// baseSeq 是 events[0] 之前已裁剪的最高序号；events[0].Seq == baseSeq + 1。
+	baseSeq uint64
+	events  []*v1.Event
 	// changed 在每次追加后关闭并替换，用于唤醒 Wait。
 	changed chan struct{}
 }
@@ -42,7 +47,19 @@ func NewWithOutbox(o *memoutbox.Store) *Log {
 
 // NewWithStores 让追加、索引、信封和删除共用提交边界。
 func NewWithStores(d *lifecycle.MemDeletions, inputs inputindex.Store) *Log {
-	return &Log{sessions: map[string]*stream{}, deletions: d, inputs: inputs, interactions: interaction.NewMem()}
+	return &Log{
+		sessions:     map[string]*stream{},
+		archives:     map[string]storage.ArchiveManifest{},
+		deletions:    d,
+		inputs:       inputs,
+		interactions: interaction.NewMem(),
+	}
+}
+
+// WithSnapshots 关联内存快照存储，使封存归档裁剪热事件前缀时同步写入锚点快照。
+func (l *Log) WithSnapshots(snaps storage.SnapshotStore) *Log {
+	l.snapshots = snaps
+	return l
 }
 
 // WithInputIndex 在装配日志时设置索引。
@@ -90,7 +107,7 @@ func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uin
 	defer l.mu.Unlock()
 	var head uint64
 	if s := l.sessions[sessionID]; s != nil {
-		head = uint64(len(s.events))
+		head = s.baseSeq + uint64(len(s.events))
 	}
 	if head != expectedSeq {
 		return 0, eventlog.ErrConflict
@@ -159,10 +176,18 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s := l.sessions[sessionID]
-	if s == nil || after >= uint64(len(s.events)) {
+	if s == nil {
 		return nil, nil
 	}
-	out := s.events[after:]
+	head := s.baseSeq + uint64(len(s.events))
+	if after >= head {
+		return nil, nil
+	}
+	var start uint64
+	if after > s.baseSeq {
+		start = after - s.baseSeq
+	}
+	out := s.events[start:]
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
@@ -173,7 +198,7 @@ func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64,
 	for {
 		l.mu.Lock()
 		s := l.stream(sessionID)
-		head, changed := uint64(len(s.events)), s.changed
+		head, changed := s.baseSeq+uint64(len(s.events)), s.changed
 		l.mu.Unlock()
 		if head > after {
 			return head, nil
@@ -197,6 +222,7 @@ func (l *Log) Delete(ctx context.Context, sessionID string) error {
 	if err := l.interactions.DeleteSession(ctx, sessionID); err != nil {
 		return err
 	}
+	delete(l.archives, sessionID)
 	if s := l.sessions[sessionID]; s != nil {
 		close(s.changed) // 唤醒等待者，使其重新检查
 		delete(l.sessions, sessionID)
@@ -208,7 +234,7 @@ func (l *Log) HeadHint(sessionID string) (uint64, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if s := l.sessions[sessionID]; s != nil {
-		return uint64(len(s.events)), true
+		return s.baseSeq + uint64(len(s.events)), true
 	}
 	return 0, true
 }

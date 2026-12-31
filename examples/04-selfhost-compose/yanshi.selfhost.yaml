@@ -1,0 +1,29 @@
+# Pure open-source production selfhost configuration for Yanshi.
+# Generate a fresh copy anytime with: `yanshi init -profile selfhost`
+version: 1
+profile: selfhost
+
+strategies:
+  storage:
+    provider: postgres
+  livebus:
+    provider: pg-live
+  blob:
+    provider: s3
+    config:
+      endpoint: "https://s3.internal.example.com"
+      region: "us-east-1"
+      bucket: "yanshi-artifacts"
+      path_style: true
+  kms:
+    provider: pem-files
+    config:
+      step_dir: "/etc/yanshi/keys/step"
+      approval_dir: "/etc/yanshi/keys/approval"
+      execution_dir: "/etc/yanshi/keys/execution"
+  observability:
+    tracing:
+      provider: otlp-http
+      config:
+        endpoint: "https://otel.internal.example.com/v1/traces"
+        service_name: "yanshi"

@@ -73,13 +73,14 @@ Explore the repository directly — code, protocol definitions, and tests are th
 
 | Path | Purpose |
 | --- | --- |
-| `proto/` | Wire protocol definitions (source of truth for `yanshi.v1` execution, events, and adapters) |
-| `api/` | Generated Go contract types (`api/yanshi/v1`) and RFC 8785 JCS canonicalization helpers |
-| `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib + `api/` only) |
-| `server/` | Embeddable `Registry`, `Profile`, YAML v1 loader, Fail-Closed preflight, and CLI runner |
-| `sdk/go/` | Go SDK for v1 Deciders (`DeciderHandler`, `ProposalBuilder`, optional `orchestrator.Workflow`), control-plane clients, guarded adapters (`adapter.NewProtectedHandler`), device nodes (`sdk/go/node`), and outbox consumers |
-| `sdk/python/` | Python SDK for async v1 Deciders (`DeciderApp`, `ProposalBuilder`), control-plane clients, guarded adapters, and outbox consumers |
-| `sdk/web/` | TypeScript SDK for browsers/Node.js v1 clients, Fetch-standard v1 Deciders (`DeciderApp`, `ProposalBuilder`), guarded adapters, and outbox consumers |
+| `proto/` | Wire protocol definitions (source of truth for `yanshi.v1` execution, events, control-plane HTTP API, sealed archives, and adapters) |
+| `api/` | Generated Go contract types (`api/yanshi/v1`), OpenAPI 3.1 spec (`api/openapi/yanshi.v1.yaml`), and RFC 8785 JCS canonicalization helpers |
+| `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib + `api/` only; unified `spi/storage` without built-in backdoors) |
+| `server/` | Embeddable `Registry`, built-in `local` & `selfhost` profiles (`postgres`, `pg-live`, `s3`, `otlp-http`), YAML v1 loader, Fail-Closed preflight, and CLI runner |
+| `sdk/go/` | Go SDK for v1 Deciders (`DeciderHandler`, `ProposalBuilder`, optional `orchestrator.Workflow`), control-plane clients & `SimpleAgent`, guarded adapters (`adapter.NewProtectedHandler`), device nodes (`sdk/go/node`), and outbox consumers |
+| `sdk/python/` | Python SDK for async v1 Deciders (`DeciderApp`, `SimpleAgent`, `ProposalBuilder`), control-plane clients, zero-dependency device nodes (`NodeClient`), guarded adapters, and outbox consumers |
+| `sdk/web/` | TypeScript SDK for browsers/Node.js v1 clients, Fetch-standard v1 Deciders (`DeciderApp`, `SimpleAgent`, `ProposalBuilder`), device nodes (`NodeAgent`), guarded adapters, and outbox consumers |
+| `examples/` | CI-guarded runnable examples: minimal Python agent, Go controlled approval workflow, TypeScript device node, and pure open-source `selfhost` Docker Compose stack |
 | `deploy/` | Distroless multi-stage `Dockerfile` for building the `yanshi` binary |
 
 **Recovering an outbox subscription.** Keep a separate checkpoint for each subscriber, business line, and event filter. Use [Go’s transactional store](sdk/go/outbox/checkpoint.go) or supply `OutboxRecovery` in [Python](sdk/python/src/yanshi/outbox.py) or [TypeScript](sdk/web/src/outbox.ts). Include retired accounts and previously known sessions in recovery. A missing listing alone cannot confirm deletion. Deduplicate live events by envelope ID. Complete handlers, recovery writes, and checkpoint saves before returning. Return `None` in Python or `undefined` in TypeScript. Signal failures by raising or rejecting. See the [shared recovery cases](testdata/outbox/recovery.json) for gaps, retries, and deletion.
@@ -93,6 +94,7 @@ go run ./scripts/docrefs          # Validate docs links, paths, and Go reference
 go run ./scripts/archlint         # Enforce layer boundaries and zero-PII logging
 make lint                         # Full lint suite (Go, proto, Web SDK)
 make check-modules                # Verify standalone Go SDK/API modules (GOWORK=off)
+make test-examples                # Verify all runnable examples (Python, Go, TS, selfhost)
 make fuzz-smoke                   # Bounded fuzz smoke pass across core boundaries
 make bench-gate                   # Run allocation and RTT regression gates
 make test                         # Race tests and deterministic simulation suite

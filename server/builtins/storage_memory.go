@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -22,10 +23,7 @@ func (MemoryStorageProvider) Open(_ context.Context, _ spi.RawConfig, opts stora
 	if opts.EventBus != nil {
 		stores.EventBus = opts.EventBus
 	}
-	return &memoryBackend{
-		stores: stores,
-		clk:    clk,
-	}, nil
+	return &memoryBackend{stores: stores}, nil
 }
 
 func (MemoryStorageProvider) Migrate(_ context.Context, _ spi.RawConfig, _ storage.OpenOptions, out io.Writer) error {
@@ -41,14 +39,28 @@ func (MemoryStorageProvider) RotateOutboxEpoch(_ context.Context, _ spi.RawConfi
 
 type memoryBackend struct {
 	stores wiring.Stores
-	clk    clock.Clock
 }
 
-func (b *memoryBackend) Close() error                  { return nil }
-func (b *memoryBackend) Health() storage.HealthChecker { return storage.StaticHealth{} }
-func (b *memoryBackend) EventBus() eventbus.Bus        { return b.stores.EventBus }
-func (b *memoryBackend) IsUnavailable(error) bool      { return false }
-func (b *memoryBackend) NativeStores() wiring.Stores   { return b.stores }
-func (b *memoryBackend) CoreStores() storage.CoreStores {
-	return wrapCoreStores(b.stores, b.clk)
+func (b *memoryBackend) Close() error                   { return nil }
+func (b *memoryBackend) Health() storage.HealthChecker  { return storage.StaticHealth{} }
+func (b *memoryBackend) EventBus() eventbus.Bus         { return b.stores.EventBus }
+func (b *memoryBackend) IsUnavailable(error) bool       { return false }
+func (b *memoryBackend) CoreStores() storage.CoreStores { return b.stores.CoreStores() }
+
+type funcClock struct {
+	now func() time.Time
+}
+
+func (f funcClock) Now() time.Time {
+	if f.now != nil {
+		return f.now()
+	}
+	return time.Now()
+}
+
+func clockFromOpenOptions(opts storage.OpenOptions) clock.Clock {
+	if opts.Now != nil {
+		return funcClock{now: opts.Now}
+	}
+	return clock.Real{}
 }

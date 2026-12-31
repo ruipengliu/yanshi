@@ -3,21 +3,13 @@ package httpapi
 import (
 	"net/http"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 )
 
-type nodeView struct {
-	NodeID       string   `json:"node_id"`
-	Label        string   `json:"label"`
-	Kind         string   `json:"kind"`
-	HostApp      string   `json:"host_app"`
-	Online       bool     `json:"online"`
-	Capabilities []string `json:"capabilities"`
-}
-
 func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 	if s.Nodes == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": []nodeView{}})
+		writeJSON(w, http.StatusOK, &v1.ListNodesResponse{})
 		return
 	}
 	q := r.URL.Query()
@@ -31,13 +23,20 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := []nodeView{}
+	out := make([]*v1.NodeView, 0, len(nodes))
 	for _, n := range nodes {
-		v := nodeView{NodeID: n.NodeID, Label: n.Label, Kind: n.Kind, HostApp: n.HostApp, Online: n.Online, Capabilities: []string{}}
+		caps := make([]string, 0, len(n.Capabilities))
 		for _, c := range n.Capabilities {
-			v.Capabilities = append(v.Capabilities, c.GetName())
+			caps = append(caps, c.GetName())
 		}
-		out = append(out, v)
+		out = append(out, &v1.NodeView{
+			NodeId:       n.NodeID,
+			Label:        n.Label,
+			Kind:         n.Kind,
+			HostApp:      n.HostApp,
+			Online:       n.Online,
+			Capabilities: caps,
+		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
+	writeJSON(w, http.StatusOK, &v1.ListNodesResponse{Nodes: out})
 }

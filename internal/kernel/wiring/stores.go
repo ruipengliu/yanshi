@@ -27,18 +27,19 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // Stores 是纯 L0 内核所需的全部存储集合（与具体数据库实现解耦）。
 type Stores struct {
 	// EventBus 提供控制面变更通知。
 	EventBus eventbus.Bus
-	// WatchSessionEvents 允许存储后端提供自定义的会话事件流变更监听（默认回退到 EventBus）。
-	WatchSessionEvents func(ctx context.Context, sid string, throughSeq uint64) policy.AuthorityWatch
 	// IsUnavailable 识别后端特定的瞬态失联错误，确保脱敏且不掩盖业务错误。
 	IsUnavailable func(error) bool
 
-	// ExecutionTx 允许存储后端直接注入单会话执行事务。
+	// SessionTx 提供公开契约的单会话原子事务边界（内置与第三方驱动统一实现）。
+	SessionTx storage.SessionTxManager
+	// ExecutionTx 允许测试直接注入单会话执行事务。
 	ExecutionTx service.ExecutionTransaction
 	// ExecutionTxFactory 允许存储后端按 session.Store 构造绑定事务视图的单会话执行事务。
 	ExecutionTxFactory func(base *session.Store) service.ExecutionTransaction
@@ -60,6 +61,87 @@ type Stores struct {
 	Deletions        lifecycle.Deletions
 	JanitorQueue     workqueue.Queue
 	Snapshots        session.Snapshots
+	Archives         storage.ArchiveStore
+}
+
+// CoreStores 将内部装配结构无损投影为公开 spi/storage.CoreStores 契约（零特权后门）。
+func (s Stores) CoreStores() storage.CoreStores {
+	var effBackend storage.EffectBackend
+	if l, ok := s.Effects.(*effect.Ledger); ok {
+		effBackend = l.Backend()
+	}
+	var propStore storage.ProposalStore
+	if p, ok := s.ProposalReceipts.(*effect.Proposals); ok {
+		propStore = p.Backend()
+	} else {
+		propStore = s.ProposalReceipts
+	}
+	return storage.CoreStores{
+		Log:          s.Log,
+		Waking:       s.Waking,
+		Queue:        s.Queue,
+		Deletions:    s.Deletions,
+		Outbox:       s.Outbox,
+		Effects:      effBackend,
+		Proposals:    propStore,
+		SessionTx:    s.SessionTx,
+		Index:        s.Index,
+		ArtifactMeta: s.ArtifactMeta,
+		Nodes:        s.Dir,
+		Inbox:        s.Inbox,
+		InputIndex:   s.InputAcceptances,
+		Interactions: s.Interactions,
+		Snapshots:    s.Snapshots,
+		JanitorQueue: s.JanitorQueue,
+		Archives:     s.Archives,
+	}
+}
+
+type memSessionTx struct {
+	tx           *effect.MemTx
+	log          eventlog.Log
+	waking       eventlog.WakingLog
+	effects      storage.EffectBackend
+	proposals    storage.ProposalStore
+	deletions    lifecycle.Deletions
+	interactions interaction.Store
+}
+
+func (m memSessionTx) WithLogOverride(log eventlog.Log, waking eventlog.WakingLog) storage.SessionTxManager {
+	if log != nil {
+		m.log = log
+	}
+	if waking != nil {
+		m.waking = waking
+	}
+	return m
+}
+
+func (m memSessionTx) RunSessionTx(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, tx storage.TxStores) error) error {
+	sid := scope.SessionID
+	return m.tx.Run(ctx, sid, func(txCtx context.Context) error {
+		pending := &memExecutionAppend{sid: sid}
+		txStores := storage.TxStores{
+			Log:          memExecutionLog{m.log, pending},
+			Effects:      m.effects,
+			Proposals:    m.proposals,
+			Deletions:    m.deletions,
+			Interactions: m.interactions,
+		}
+		if m.waking != nil {
+			txStores.Waking = memExecutionWaking{m.waking, pending}
+		}
+		if err := fn(txCtx, txStores); err != nil {
+			return err
+		}
+		if err := CheckTombstone(txCtx, m.deletions, sid); err != nil {
+			return err
+		}
+		if pending.commit != nil {
+			return pending.commit()
+		}
+		return nil
+	})
 }
 
 // Memory 返回纯 L0 内存存储集合，供单机开发与确定性测试使用。
@@ -89,81 +171,37 @@ func Memory(clk clock.Clock) Stores {
 	waking := l.Waking(q)
 	interactions := l.InteractionIndex()
 	snapshots := session.NewMemSnapshotsWithDeletions(d)
+	l.WithSnapshots(snapshots)
 
-	execTxFactory := func(base *session.Store) service.ExecutionTransaction {
-		return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-			sid := scope.SessionID
-			store := *base.TransactionView()
-			if store.Log == nil {
-				store.Log = l
-			}
-			if store.Waking == nil {
-				store.Waking = waking
-			}
-			if store.Deletions == nil {
-				store.Deletions = d
-			}
-			if base.Snapshots != nil {
-				store.Snapshots = snapshots
-			} else {
-				store.Snapshots = nil
-			}
-			exec := service.ExecutionStores{
-				Store:        &store,
-				Proposals:    proposals,
-				Effects:      effects,
-				Interactions: interactions,
-			}
-			return tx.Run(ctx, sid, func(txCtx context.Context) error {
-				pending := &memExecutionAppend{sid: sid}
-				store.Log = memExecutionLog{store.Log, pending}
-				if store.Waking != nil {
-					store.Waking = memExecutionWaking{store.Waking, pending}
-				}
-				if err := fn(txCtx, exec); err != nil {
-					return err
-				}
-				if err := CheckTombstone(txCtx, d, sid); err != nil {
-					return err
-				}
-				if pending.commit != nil {
-					return pending.commit()
-				}
-				return nil
-			})
-		}
-	}
-
-	watchEvents := func(_ context.Context, sid string, throughSeq uint64) policy.AuthorityWatch {
-		return policy.AuthorityWatch{
-			Poll: func() bool {
-				events, err := l.Read(context.Background(), sid, throughSeq, 1)
-				return err != nil || len(events) > 0
-			},
-			Stop:    func() {},
-			Trusted: true,
-		}
+	sessionTx := memSessionTx{
+		tx:           tx,
+		log:          l,
+		waking:       waking,
+		effects:      effects.Backend(),
+		proposals:    proposals.Backend(),
+		deletions:    d,
+		interactions: interactions,
 	}
 
 	return Stores{
-		EventBus:           bus,
-		WatchSessionEvents: watchEvents,
-		ExecutionTxFactory: execTxFactory,
-		InputAcceptances:   inputs,
-		Interactions:       interactions,
-		Outbox:             o,
-		Log:                l,
-		Queue:              q,
-		Waking:             waking,
-		Dir:                dir,
-		Inbox:              inbox,
-		ArtifactMeta:       artMem,
-		Index:              lifecycle.NewMemIndex(),
-		Deletions:          d,
-		Effects:            effects,
-		ProposalReceipts:   proposals,
-		JanitorQueue:       memqueue.New(clk),
-		Snapshots:          snapshots,
+		EventBus:         bus,
+		SessionTx:        sessionTx,
+		InputAcceptances: inputs,
+		Interactions:     interactions,
+		Outbox:           o,
+		Log:              l,
+		Queue:            q,
+		Waking:           waking,
+		Dir:              dir,
+		Inbox:            inbox,
+		ArtifactMeta:     artMem,
+		Index:            lifecycle.NewMemIndex(),
+		Deletions:        d,
+		Effects:          effects,
+		ProposalReceipts: proposals,
+		JanitorQueue:     memqueue.New(clk),
+		Snapshots:        snapshots,
+		Archives:         l,
 	}
 }
 
@@ -220,10 +258,73 @@ func (s Stores) BuildExecutionTx(base *session.Store) service.ExecutionTransacti
 	if s.ExecutionTx != nil {
 		return s.ExecutionTx
 	}
-	if s.Log == nil || s.Effects == nil || s.ProposalReceipts == nil || s.ExecutionTxFactory == nil {
+	if s.Log == nil || s.Effects == nil || s.ProposalReceipts == nil {
 		return nil
 	}
-	return s.ExecutionTxFactory(base)
+	if s.ExecutionTxFactory != nil {
+		return s.ExecutionTxFactory(base)
+	}
+	if s.SessionTx == nil {
+		return nil
+	}
+	clk := base.Clock
+	if clk == nil {
+		clk = clock.Real{}
+	}
+	sessionTx := s.SessionTx
+	if overridable, ok := sessionTx.(interface {
+		WithLogOverride(log eventlog.Log, waking eventlog.WakingLog) storage.SessionTxManager
+	}); ok {
+		sessionTx = overridable.WithLogOverride(s.Log, s.Waking)
+	}
+	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+		return sessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
+			store := *base.TransactionView()
+			if tx.Log != nil {
+				store.Log = tx.Log
+			} else {
+				store.Log = s.Log
+			}
+			if tx.Waking != nil {
+				store.Waking = tx.Waking
+			} else {
+				store.Waking = s.Waking
+			}
+			txDel := s.Deletions
+			if tx.Deletions != nil {
+				txDel = tx.Deletions
+			}
+			store.Deletions = txDel
+			if base.Snapshots != nil {
+				store.Snapshots = s.Snapshots
+			} else {
+				store.Snapshots = nil
+			}
+			txEffects := s.Effects
+			if tx.Effects != nil {
+				if l, ok := s.Effects.(*effect.Ledger); !ok || l.Backend() != tx.Effects {
+					txEffects = effect.NewLedger(tx.Effects, clk, txDel)
+				}
+			}
+			txProposals := s.ProposalReceipts
+			if tx.Proposals != nil {
+				if p, ok := s.ProposalReceipts.(*effect.Proposals); !ok || p.Backend() != tx.Proposals {
+					txProposals = effect.NewProposals(tx.Proposals, clk, txDel)
+				}
+			}
+			txInteractions := s.Interactions
+			if tx.Interactions != nil {
+				txInteractions = tx.Interactions
+			}
+			return fn(txCtx, service.ExecutionStores{
+				Store:         &store,
+				Proposals:     txProposals,
+				Effects:       txEffects,
+				Interactions:  txInteractions,
+				DeletionGuard: tx.DeletionGuard,
+			})
+		})
+	}
 }
 
 func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
