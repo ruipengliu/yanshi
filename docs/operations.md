@@ -66,6 +66,7 @@ SELECT pg_notification_queue_usage();
 
 ## 回归与形式化验证
 
+- `make test-recovery RECOVERY_RUNS=3` 启动开发用 PostgreSQL，从种子 207306 起逐轮验证 20 步故障恢复矩阵、回执提交前进程崩溃与对账截止时间。每轮打印的 `make test-recovery RECOVERY_SEED=数字` 可单独重跑这一轮。测试结束后可用 `make deps-down` 停止开发依赖。
 - `make bench-gate`：验证核心热路径（追加与入队事务、决策视图构造、长会话校验、快照压缩与恢复）的分配与回归门禁。另由 `TestFeedAndCatalogBenchGates` 检查流式订阅的校验次数和目录工具调用的数据库往返次数。
 - `scripts/check-specs.sh`：运行五个核心安全性协议（含封存冷归档 `SealedArchive.tla`）的 TLA+ 有限模型检验，模型范围与不变量见 [形式化规约](specs/README.md)。
 - `make test` / `make sim-quick` / `make test-examples`：运行全量竞态测试、确定性故障注入模拟（含内存与 PostgreSQL 差分验证）及全部可运行示例回归。

@@ -43,6 +43,10 @@ The demo simulates a worker failure in process. Its `log_contiguous` label cover
 
 For a running gateway, set `YANSHI_TOKEN` to a service token and run `go run ./cmd/yanshi inspect -session "$SESSION_ID"`. Online inspection checks the redacted `audit.v1` view through a fixed watermark. Offline `-file` coverage remains `unverified`. Use `-json` for full fingerprints. Both views omit user content, tool arguments and approval text.
 
+Run `make test-public-example` to try the [transfer proposal and receipt check](examples/02-controlled-approval-go/transfer.go) in a separate Go module using the local public SDK. Replace `crash` with `expired` above to see the kernel record `UNKNOWN` when recovery comes too late.
+
+Use the kernel-assigned `effect_id` with Go `kernel.SuccessfulInlineResult(req, id)`, Python `ctx.successful_inline_result(id)` or TypeScript `ctx.successfulInlineResult(id)`. Each matches the latest evidence in this decision to a complete inline result by reference and digest fields. Check the business meaning of the body. If absent, verify the original action before considering another submission.
+
 ## How to read the tree
 
 **Session → Execution → Proposal → Effect → Evidence**

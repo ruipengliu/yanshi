@@ -1,6 +1,7 @@
 // Pure-L0 TypeScript DeciderApp implementing Yanshi v1 POST /negotiate and POST /decide
 // (both unary application/json and streaming application/x-ndjson) using standard Fetch Request/Response.
 
+import { OutcomeKnowledge } from "./gen/yanshi/v1/event_pb.js";
 import { canonicalizeJSON } from "./jcs.js";
 
 export const PROTOCOL_MAJOR = 1;
@@ -326,6 +327,35 @@ export class DecideContext {
       supersededFacts,
       traceparent,
     });
+  }
+
+  /** Returns the complete body matching the latest evidence. Validate its business meaning separately. */
+  successfulInlineResult(effectId: string): Record<string, unknown> | undefined {
+    if (!effectId) return undefined;
+    let latest: Record<string, unknown> | undefined;
+    for (const fact of this.newFacts) {
+      const event = fact?.effectEvidenceRecorded as Record<string, unknown> | undefined;
+      if (event?.effectId === effectId) latest = event;
+    }
+    if (!latest || (latest.outcomeKnowledge !== "OUTCOME_KNOWLEDGE_SUCCEEDED" && latest.outcomeKnowledge !== OutcomeKnowledge.SUCCEEDED))
+      return undefined;
+    const { evidenceRef, evidenceSha256 } = latest;
+    if (typeof evidenceRef !== "string" || !evidenceRef || typeof evidenceSha256 !== "string" || !evidenceSha256) return undefined;
+    const matches = this.effectResults.filter(
+      (view) => view?.effectId === effectId && view.evidenceRef === evidenceRef && view.evidenceSha256 === evidenceSha256,
+    );
+    const view = matches[0];
+    if (matches.length !== 1 || !view || (view.inlineOmitted ?? false) !== false) return undefined;
+    const body = view.inlineBody as Record<string, unknown> | undefined;
+    if (
+      !body ||
+      typeof body !== "object" ||
+      Array.isArray(body) ||
+      (body.isError ?? false) !== false ||
+      (body.truncated ?? false) !== false
+    )
+      return undefined;
+    return body;
   }
 
   /** Extracts the latest plain-text user input from inputAccepted facts. */

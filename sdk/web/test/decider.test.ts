@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 import {
   CONTENT_TYPE_JSON,
   CONTENT_TYPE_NDJSON,
   DeciderApp,
+  DecideContext,
   PROTOCOL_MAJOR,
   ProposalBuilder,
   TIER_L0_MEDIATED,
@@ -159,3 +161,26 @@ test("DeciderApp rejects non-contiguous fact windows and unknown mandatory const
   );
   assert.equal(mandResp.status, 422);
 });
+
+const resultCases = JSON.parse(readFileSync(new URL("../../../../testdata/decider/results.json", import.meta.url), "utf8")) as {
+  name: string;
+  evidence: unknown[];
+  results: unknown[];
+  accepted: boolean;
+}[];
+
+for (const vector of resultCases) {
+  test("successfulInlineResult: " + vector.name, () => {
+    const newFacts = vector.evidence.map((effectEvidenceRecorded, i) => ({ sessionId: "s", seq: i + 1, effectEvidenceRecorded }));
+    const ctx = DecideContext.fromPayload({
+      sessionId: "s",
+      execId: "x",
+      bizVersion: "v1",
+      execEpoch: 1,
+      factsThrough: newFacts.length,
+      newFacts,
+      effectResults: vector.results,
+    });
+    assert.equal(ctx.successfulInlineResult("pay") !== undefined, vector.accepted);
+  });
+}

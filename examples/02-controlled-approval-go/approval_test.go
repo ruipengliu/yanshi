@@ -1,4 +1,4 @@
-package controlledapproval_test
+package controlledapproval
 
 import (
 	"bytes"
@@ -22,25 +22,6 @@ import (
 
 func text(value string) []*v1.ContentBlock {
 	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: value}}}}
-}
-
-// 只有匹配本次效果的成功证据和完整的业务回执才能确认转账。
-func confirmed(req *v1.DecideRequest, id string) bool {
-	var succeeded bool
-	for _, fact := range req.GetNewFacts() {
-		if ev := fact.GetEffectEvidenceRecorded(); ev != nil && ev.GetEffectId() == id {
-			succeeded = ev.GetOutcomeKnowledge() == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
-		}
-	}
-	for _, result := range req.GetEffectResults() {
-		if result.GetEffectId() != id {
-			continue
-		}
-		body := result.GetInlineBody()
-		return succeeded && !result.GetInlineOmitted() && body != nil && !body.GetIsError() && !body.GetTruncated() &&
-			len(body.GetContent()) == 1 && body.GetContent()[0].GetText().GetText() == "settled"
-	}
-	return false
 }
 
 // 模拟银行没有重投去重能力。每次 Dispatch 都会实际扣款，查询只读取原交易。
@@ -131,7 +112,7 @@ func newEnvironment(t *testing.T, clk *clock.Fake, receiver *bank) (wiring.Optio
 }
 
 func TestControlledApprovalWorkflow(t *testing.T) {
-	for _, mode := range []string{"crash", "approve", "deny", "omitted"} {
+	for _, mode := range []string{"crash", "expired", "approve", "deny", "omitted"} {
 		t.Run(mode, func(t *testing.T) { runTransfer(t, mode) })
 	}
 }
@@ -168,17 +149,7 @@ func runTransfer(t *testing.T, mode string) {
 	must(t, err)
 	req, err := svc.BuildDecideRequest(ctx, st, input.ExecID, service.DecideOptions{Capabilities: caps})
 	must(t, err)
-	var version string
-	for _, c := range req.GetCapabilities() {
-		if c.GetCapabilityId() == "transfer" {
-			version = c.GetCapabilityVersion()
-		}
-	}
-	const intentID = "transfer-request"
-	intent, err := kernel.NewCapabilityIntent(intentID, "transfer", version, "bank", "acct-dst", map[string]string{"amount": "500"}, &v1.SafetyProjection{Texts: []string{"Transfer 500"}})
-	must(t, err)
-	// 当前提案的效果尚未分配 ID，WaitEffects 不指定 ID 时等待本批效果。
-	proposal, err := kernel.NewProposal(req).Barrier(v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS).AddIntent(intent).WaitEffects().Build()
+	proposal, err := transferProposal(req)
 	must(t, err)
 	accepted, err := svc.SubmitProposal(ctx, sid, proposal, nil)
 	must(t, err)
@@ -199,11 +170,12 @@ func runTransfer(t *testing.T, mode string) {
 
 	worker, stop := context.WithCancel(ctx)
 	defer stop()
-	if mode == "crash" {
+	interrupted := mode == "crash" || mode == "expired"
+	if interrupted {
 		receiver.crash = stop
 	}
 	_, err = core.DispatchPendingEffect(worker, st, input.ExecID)
-	if mode == "crash" {
+	if interrupted {
 		if !errors.Is(err, context.Canceled) || receiver.debits != 1 {
 			t.Fatal("expected crash after debit")
 		}
@@ -225,13 +197,25 @@ func runTransfer(t *testing.T, mode string) {
 		if _, err := svc.BuildDecideRequest(ctx, st, input.ExecID); !errors.Is(err, service.ErrConflict) {
 			t.Fatal("resumed without receipt")
 		}
-		clk.Advance(row.NextReconcileAt.Sub(clk.Now()))
+		recoverAt := row.NextReconcileAt
+		if mode == "expired" {
+			recoverAt = row.ReconcileUntil
+		}
+		clk.Advance(recoverAt.Sub(clk.Now()))
 		reconciler := core.Reconciler(nil)
 		must(t, reconciler.Step(ctx, 1))
 		// 再推进一轮，确认已收敛的效果不会被重复认领。
 		must(t, reconciler.Step(ctx, 1))
 		row, err = stores.Effects.Get(ctx, key)
 		must(t, err)
+		if mode == "expired" {
+			if receiver.debits != 1 || receiver.polls != 0 || row.OutcomeKnowledge != effect.Unknown || row.DeliveryNo != 1 {
+				t.Fatal("expired transfer must remain unknown without redelivery")
+			}
+			assertUnknown(t, core, sid, input.ExecID, id)
+			t.Log("4  Deadline elapsed · UNKNOWN · one debit · manual verification required")
+			return
+		}
 		if receiver.polls != 1 || row.OutcomeKnowledge != effect.Succeeded || row.DeliveryNo != 1 {
 			t.Fatal("lookup failed or command resent")
 		}
@@ -278,6 +262,24 @@ func runTransfer(t *testing.T, mode string) {
 	}
 	if mode == "crash" {
 		inspectTransfer(t, events, inputID, message)
+	}
+}
+
+func assertUnknown(t *testing.T, core *wiring.Kernel, sid, execID, id string) {
+	t.Helper()
+	st, err := core.Service.Load(t.Context(), sid)
+	must(t, err)
+	req, err := core.Service.BuildDecideRequest(t.Context(), st, execID)
+	must(t, err)
+	var count int
+	for _, fact := range req.GetNewFacts() {
+		ev := fact.GetEffectEvidenceRecorded()
+		if ev.GetEffectId() == id && ev.GetOutcomeKnowledge() == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
+			count++
+		}
+	}
+	if count != 1 || confirmed(req, id) {
+		t.Fatal("expected one unknown outcome and no confirmation")
 	}
 }
 

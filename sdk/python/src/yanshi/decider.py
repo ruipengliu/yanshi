@@ -154,6 +154,31 @@ class DecideContext:
             superseded_facts=req.get("supersededFacts", []),
         )
 
+    def successful_inline_result(self, effect_id: str) -> dict[str, Any] | None:
+        """Return the complete body matching the latest evidence. Validate its business meaning separately."""
+        if not effect_id:
+            return None
+        latest = next(
+            (event for fact in reversed(self.new_facts)
+             if (event := fact.get("effectEvidenceRecorded")) and event.get("effectId") == effect_id),
+            None,
+        )
+        if not latest or latest.get("outcomeKnowledge") != "OUTCOME_KNOWLEDGE_SUCCEEDED":
+            return None
+        ref, digest = latest.get("evidenceRef"), latest.get("evidenceSha256")
+        if not ref or not digest:
+            return None
+        matches = [
+            view for view in self.effect_results
+            if view.get("effectId") == effect_id and view.get("evidenceRef") == ref and view.get("evidenceSha256") == digest
+        ]
+        if len(matches) != 1 or matches[0].get("inlineOmitted"):
+            return None
+        body = matches[0].get("inlineBody")
+        if body is None or body.get("isError") or body.get("truncated"):
+            return None
+        return body
+
     def last_user_text(self) -> str:
         """Extract the latest plain-text user input from ``inputAccepted`` facts."""
         for fact in reversed(self.new_facts):

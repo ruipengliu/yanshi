@@ -34,6 +34,36 @@ func LastUserText(req *v1.DecideRequest) string {
 	return ""
 }
 
+// SuccessfulInlineResult returns a complete inline body for the latest successful
+// evidence of effectID in this request. A nil result requires further inspection.
+// The caller must still validate the business meaning of the returned content.
+func SuccessfulInlineResult(req *v1.DecideRequest, effectID string) *v1.EffectResultBody {
+	if effectID == "" {
+		return nil
+	}
+	var latest *v1.EffectEvidenceRecorded
+	for _, fact := range req.GetNewFacts() {
+		if ev := fact.GetEffectEvidenceRecorded(); ev.GetEffectId() == effectID {
+			latest = ev
+		}
+	}
+	if latest.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED ||
+		latest.EvidenceRef == "" || latest.EvidenceSha256 == "" {
+		return nil
+	}
+	var body *v1.EffectResultBody
+	for _, result := range req.GetEffectResults() {
+		if result.GetEffectId() != effectID || result.EvidenceRef != latest.EvidenceRef || result.EvidenceSha256 != latest.EvidenceSha256 {
+			continue
+		}
+		if body != nil || result.InlineOmitted || result.InlineBody == nil || result.InlineBody.IsError || result.InlineBody.Truncated {
+			return nil
+		}
+		body = result.InlineBody
+	}
+	return body
+}
+
 // NewCapabilityIntent builds an EFFECT_KIND_CAPABILITY intent with an RFC 8785 JCS SHA-256 digest.
 func NewCapabilityIntent(intentID, capabilityID, capabilityVersion, recipient, resource string, params any, projection *v1.SafetyProjection) (*v1.EffectIntent, error) {
 	if intentID == "" || capabilityID == "" || capabilityVersion == "" {

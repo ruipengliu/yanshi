@@ -43,6 +43,10 @@ Execution [done]
 
 检视运行中的网关时，将服务令牌放入 `YANSHI_TOKEN`，运行 `go run ./cmd/yanshi inspect -session "$SESSION_ID"`。在线模式按固定水位核对脱敏的 `audit.v1` 视图。离线 `-file` 的覆盖范围始终标为 `unverified`。使用 `-json` 可取得完整指纹。两种视图均不输出用户正文、工具参数或审批原文。
 
+只想接入业务逻辑时，运行 `make test-public-example`。它在独立 Go 模块里用本地公开 SDK 测试[转账提案与回执判断](examples/02-controlled-approval-go/transfer.go)。把上面命令里的 `crash` 换成 `expired`，可以看到恢复过晚时系统记录 `UNKNOWN`。
+
+按内核分配的 `effect_id` 读取本次决策里最新证据对应的完整内联结果，Go 用 `kernel.SuccessfulInlineResult(req, id)`，Python 用 `ctx.successful_inline_result(id)`，TypeScript 用 `ctx.successfulInlineResult(id)`。三者都核对引用和摘要字段。拿到结果后仍需检查业务含义。缺少结果时请核实原交易，避免重复提交。
+
 ## 如何读懂这棵树
 
 **Session → Execution → Proposal → Effect → Evidence**

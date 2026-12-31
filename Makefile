@@ -4,7 +4,7 @@ export YANSHI_TEST_PG ?= postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode
 # TypeScript SDK 与真实网关的互通测试（internal/testkit/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go test test-race test-pgqueue test-sim test-examples sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
+.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go test test-race test-pgqueue test-sim test-recovery test-public-example test-examples sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -125,12 +125,39 @@ web-deps:
 web: web-deps
 	cd sdk/web && pnpm test
 
-# 校验所有渐进式示例（Python、Go、TypeScript 端侧节点与 selfhost 预检）。
-test-examples: web-deps
+# 用独立消费模块编译示例，防止依赖仓库私有包或 go.work。
+test-public-example:
+	@set -eu; \
+	dir=$$(mktemp -d); \
+	trap 'rm -rf "$$dir"' EXIT; \
+	cp examples/02-controlled-approval-go/transfer.go examples/02-controlled-approval-go/transfer_test.go "$$dir/"; \
+	export GOWORK=off; \
+	go -C "$$dir" mod init example.org/transfer; \
+	go -C "$$dir" mod edit -require github.com/ruipengliu/yanshi/sdk/go@v0.0.0 \
+		-replace github.com/ruipengliu/yanshi/api="$(CURDIR)/api" \
+		-replace github.com/ruipengliu/yanshi/sdk/go="$(CURDIR)/sdk/go"; \
+	go -C "$$dir" mod tidy; \
+	go -C "$$dir" test -v .
+
+# 校验所有渐进式示例（Python、Go、TS 端侧节点与 selfhost 预检）。
+test-examples: web-deps test-public-example
 	cd sdk/web && pnpm build
 	cd sdk/python && uv run pytest -v ../../examples/01-minimal-python-agent/test_example.py
 	go test -race -v ./examples/02-controlled-approval-go/... ./examples/04-selfhost-compose/...
 	node --test examples/03-device-node-ts/node.test.mjs
+
+# 用不同故障交错重复验证进程崩溃、回执提交与多步恢复。失败时可按打印的种子复现。
+RECOVERY_RUNS ?= 1
+RECOVERY_SEED ?= 207306
+test-recovery: deps-up
+	@set -eu; \
+	test -n "$$YANSHI_TEST_PG"; \
+	test "$(RECOVERY_RUNS)" -gt 0; \
+	for offset in $$(seq 0 $$(($(RECOVERY_RUNS) - 1))); do \
+		seed=$$(($(RECOVERY_SEED) + offset)); \
+		echo "=== make test-recovery RECOVERY_SEED=$$seed ==="; \
+		go test -count=1 -timeout=10m -run '^Test(PlugPull20StepMatrix|ReceiptCrashBeforeCommit|ReceiptDeadlineCommit)$$' ./internal/testkit/e2e -plugpull.seed=$$seed; \
+	done
 
 # 更多种子的确定性模拟测试，含 PostgreSQL 差分测试。
 SIM_SEEDS ?= 2000

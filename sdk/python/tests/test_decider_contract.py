@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from yanshi import DeciderApp
+from yanshi import DecideContext, DeciderApp
 
 CASES = Path(__file__).resolve().parents[3] / "testdata" / "decider"
 
@@ -154,3 +154,15 @@ def test_stream_seals_after_callback() -> None:
     assert b'"proposal"' in res.content
     with pytest.raises(RuntimeError):
         asyncio.run(saved[0].send_delta("late"))
+
+
+@pytest.mark.parametrize("case", json.loads((CASES / "results.json").read_text()), ids=lambda case: case["name"])
+def test_successful_inline_result(case: dict) -> None:
+    facts = [
+        {"sessionId": "s", "seq": i, "effectEvidenceRecorded": event}
+        for i, event in enumerate(case["evidence"], 1)
+    ]
+    ctx = DecideContext.from_payload({
+        **REQUEST, "factsThrough": len(facts), "newFacts": facts, "effectResults": case["results"]
+    })
+    assert (ctx.successful_inline_result("pay") is not None) == case["accepted"]

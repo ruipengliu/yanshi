@@ -16,7 +16,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/schedule"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 const nodeEffectCallPrefix = "effcall:"
@@ -37,51 +36,6 @@ func ParseNodeEffectCallID(callID string) (sessionID, effectID string, ok bool) 
 		return "", "", false
 	}
 	return sid, effID, true
-}
-
-// RecordUnknownEffectOutcome 在对账器确认外部效果结局未知且会话仍未关闭时，将 OUTCOME_KNOWLEDGE_UNKNOWN
-// 写入会话事件流并唤醒正在等待该效果的 Execution。
-func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Effect) error {
-	if !s.canWriteEffects() {
-		return ErrExecutionConfiguration
-	}
-	if err := s.checkExecutionDeletion(ctx, row.SessionID); err != nil {
-		return err
-	}
-	return s.updateExecution(ctx, row.SessionID, func(_ context.Context, _ ExecutionStores, st *session.State) (session.Decision, error) {
-		if st.Closed != nil {
-			return session.Decision{}, nil
-		}
-		track := st.EffectStates.Get(row.EffectID)
-		if !track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
-			return session.Decision{}, nil
-		}
-		factID, err := executionID("fact", st.SessionID, row.EffectID, "unknown")
-		if err != nil {
-			return session.Decision{}, err
-		}
-		cancel := effectCancellation(row.CancelDisposition)
-		if cancel == v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
-			cancel = v1.CancelDisposition_CANCEL_DISPOSITION_NONE
-		}
-		if row.DispatchEpoch < 0 {
-			return session.Decision{}, effect.ErrInvalid
-		}
-		return session.Decision{
-			Events: []*v1.Event{{
-				Envelope: transition.ExecutionEnvelope(st, st.Executions.Get(row.ExecID)),
-				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-					EffectId:          row.EffectID,
-					FactId:            factID,
-					ReceiverReceiptId: "reconcile:unknown",
-					DispatchEpoch:     uint64(row.DispatchEpoch),
-					OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
-					CancelDisposition: cancel,
-				}},
-			}},
-			Wake: true,
-		}, nil
-	})
 }
 
 // ApproveEffect 使用 L0 内核密钥环签发 Ed25519 ApprovalProof，并在效果账本落盘批准凭证绑定。
