@@ -43,10 +43,10 @@
     "test": "tsc -p tsconfig.build.json && tsc -p . && node --test dist/test/*.test.js"
   },
   "dependencies": {
-    "@bufbuild/protobuf": "2.16.0"
+    "@bufbuild/protobuf": "2.17.0"
   },
   "devDependencies": {
-    "@bufbuild/protoc-gen-es": "2.16.0",
+    "@bufbuild/protoc-gen-es": "2.17.0",
     "@types/node": "^26.0.0",
     "prettier": "3.9.10",
     "typescript": "^7.0.0"
