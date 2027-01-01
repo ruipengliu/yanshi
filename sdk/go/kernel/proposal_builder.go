@@ -34,12 +34,66 @@ func LastUserText(req *v1.DecideRequest) string {
 	return ""
 }
 
-// SuccessfulInlineResult returns a complete inline body for the latest successful
-// evidence of effectID in this request. A nil result requires further inspection.
-// The caller must still validate the business meaning of the returned content.
-func SuccessfulInlineResult(req *v1.DecideRequest, effectID string) *v1.EffectResultBody {
-	if effectID == "" {
+// CapabilityVersion returns the advertised version for capabilityID in req, or "" if absent.
+func CapabilityVersion(req *v1.DecideRequest, capabilityID string) string {
+	if capabilityID == "" {
+		return ""
+	}
+	for _, c := range req.GetCapabilities() {
+		if c.GetCapabilityId() == capabilityID {
+			return c.GetCapabilityVersion()
+		}
+	}
+	return ""
+}
+
+// EffectOutcome summarizes the latest recorded evidence and matched inline result
+// for an effect within a DecideRequest, surfacing UNKNOWN and FAILED_CONFIRMED
+// explicitly so Deciders never conflate ambiguity with confirmed failure.
+type EffectOutcome struct {
+	EffectID          string
+	Knowledge         v1.OutcomeKnowledge
+	CancelDisposition v1.CancelDisposition
+	ReceiverReceiptID string
+	DispatchEpoch     uint64
+	EvidenceRef       string
+	EvidenceSHA256    string
+	EvidenceMediaType string
+	InlineOmitted     bool
+	InlineBody        *v1.EffectResultBody
+}
+
+func (o EffectOutcome) Pending() bool {
+	return o.Knowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
+}
+func (o EffectOutcome) Succeeded() bool {
+	return o.Knowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
+}
+func (o EffectOutcome) FailedConfirmed() bool {
+	return o.Knowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+}
+func (o EffectOutcome) Unknown() bool {
+	return o.Knowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
+}
+func (o EffectOutcome) ConflictedReview() bool {
+	return o.Knowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW
+}
+
+// CompleteInlineBody returns the inline result body only when the effect succeeded
+// with an unambiguous, non-omitted, non-error, non-truncated payload.
+func (o EffectOutcome) CompleteInlineBody() *v1.EffectResultBody {
+	if !o.Succeeded() || o.EvidenceRef == "" || o.EvidenceSHA256 == "" ||
+		o.InlineOmitted || o.InlineBody == nil || o.InlineBody.IsError || o.InlineBody.Truncated {
 		return nil
+	}
+	return o.InlineBody
+}
+
+// LatestEffectOutcome returns the latest recorded evidence for effectID in req
+// along with its uniquely matched inline result view, if present.
+func LatestEffectOutcome(req *v1.DecideRequest, effectID string) (EffectOutcome, bool) {
+	if effectID == "" {
+		return EffectOutcome{}, false
 	}
 	var latest *v1.EffectEvidenceRecorded
 	for _, fact := range req.GetNewFacts() {
@@ -47,21 +101,50 @@ func SuccessfulInlineResult(req *v1.DecideRequest, effectID string) *v1.EffectRe
 			latest = ev
 		}
 	}
-	if latest.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED ||
-		latest.EvidenceRef == "" || latest.EvidenceSha256 == "" {
+	if latest == nil {
+		return EffectOutcome{}, false
+	}
+	out := EffectOutcome{
+		EffectID:          effectID,
+		Knowledge:         latest.GetOutcomeKnowledge(),
+		CancelDisposition: latest.GetCancelDisposition(),
+		ReceiverReceiptID: latest.GetReceiverReceiptId(),
+		DispatchEpoch:     latest.GetDispatchEpoch(),
+		EvidenceRef:       latest.GetEvidenceRef(),
+		EvidenceSHA256:    latest.GetEvidenceSha256(),
+		EvidenceMediaType: latest.GetEvidenceMediaType(),
+	}
+	if out.EvidenceRef != "" && out.EvidenceSHA256 != "" {
+		var matched *v1.EffectResultView
+		count := 0
+		for _, result := range req.GetEffectResults() {
+			if result.GetEffectId() != effectID || result.GetEvidenceRef() != out.EvidenceRef || result.GetEvidenceSha256() != out.EvidenceSHA256 {
+				continue
+			}
+			matched = result
+			count++
+		}
+		if count == 1 && matched != nil {
+			out.InlineOmitted = matched.GetInlineOmitted()
+			if !out.InlineOmitted {
+				out.InlineBody = matched.GetInlineBody()
+			}
+		} else if count > 1 {
+			out.InlineOmitted = true
+		}
+	}
+	return out, true
+}
+
+// SuccessfulInlineResult returns a complete inline body for the latest successful
+// evidence of effectID in this request. A nil result requires further inspection.
+// The caller must still validate the business meaning of the returned content.
+func SuccessfulInlineResult(req *v1.DecideRequest, effectID string) *v1.EffectResultBody {
+	outcome, ok := LatestEffectOutcome(req, effectID)
+	if !ok {
 		return nil
 	}
-	var body *v1.EffectResultBody
-	for _, result := range req.GetEffectResults() {
-		if result.GetEffectId() != effectID || result.EvidenceRef != latest.EvidenceRef || result.EvidenceSha256 != latest.EvidenceSha256 {
-			continue
-		}
-		if body != nil || result.InlineOmitted || result.InlineBody == nil || result.InlineBody.IsError || result.InlineBody.Truncated {
-			return nil
-		}
-		body = result.InlineBody
-	}
-	return body
+	return outcome.CompleteInlineBody()
 }
 
 // NewCapabilityIntent builds an EFFECT_KIND_CAPABILITY intent with an RFC 8785 JCS SHA-256 digest.

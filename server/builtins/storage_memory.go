@@ -37,6 +37,14 @@ func (MemoryStorageProvider) RotateOutboxEpoch(_ context.Context, _ spi.RawConfi
 	return fmt.Errorf("outbox rotate-epoch requires a durable storage backend (got %q)", "memory")
 }
 
+func (MemoryStorageProvider) Diagnose(_ context.Context, _ spi.RawConfig, _ storage.OpenOptions) []storage.DiagnosticItem {
+	return []storage.DiagnosticItem{{
+		Name:    "storage.memory",
+		Status:  storage.DiagnosticPass,
+		Summary: "in-memory storage active (non-durable, local development only)",
+	}}
+}
+
 type memoryBackend struct {
 	stores wiring.Stores
 }

@@ -53,7 +53,7 @@ type delayedHistoryHead struct {
 	wait func()
 }
 
-func (delayedHistoryHead) CoversDeletions(d lifecycle.Deletions) bool { return d == nil }
+func (delayedHistoryHead) CoversDeletions(d lifecycle.TombstoneReader) bool { return d == nil }
 
 func (log delayedHistoryHead) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
 	log.wait()

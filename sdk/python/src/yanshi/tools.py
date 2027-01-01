@@ -238,3 +238,57 @@ def child_execution_intent(
             "payloadSha256": digest,
         },
     }
+
+
+def schedule_intent(
+    intent_id: str,
+    payload: dict[str, Any],
+    *,
+    recipient: str = "schedule",
+    resource: str = "schedule://session",
+    texts: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build an ``EFFECT_KIND_SCHEDULE`` intent with RFC 8785 JCS binding."""
+    if not intent_id or not recipient or not resource:
+        raise ValueError("intent_id, recipient, and resource are required")
+    raw, digest = jcs_sha256(payload)
+    return {
+        "intentId": intent_id,
+        "kind": "EFFECT_KIND_SCHEDULE",
+        "capabilityId": "schedule",
+        "capabilityVersion": "v1",
+        "recipient": recipient,
+        "resource": resource,
+        "paramsJson": _b64(raw),
+        "safetyProjection": {
+            "recipient": recipient,
+            "payloadSha256": digest,
+            "texts": list(texts or []),
+        },
+    }
+
+
+def cancel_intent(
+    intent_id: str,
+    target_effect_id: str,
+    *,
+    recipient: str = "cancel",
+    resource: str | None = None,
+) -> dict[str, Any]:
+    """Build an ``EFFECT_KIND_CANCEL`` intent targeting an existing effect."""
+    if not intent_id or not target_effect_id:
+        raise ValueError("intent_id and target_effect_id are required")
+    res = resource or target_effect_id
+    raw, digest = jcs_sha256({})
+    return {
+        "intentId": intent_id,
+        "kind": "EFFECT_KIND_CANCEL",
+        "recipient": recipient,
+        "resource": res,
+        "targetEffectId": target_effect_id,
+        "paramsJson": _b64(raw),
+        "safetyProjection": {
+            "recipient": recipient,
+            "payloadSha256": digest,
+        },
+    }

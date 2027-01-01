@@ -4,7 +4,7 @@
 
 ## 数据库与迁移
 
-- 运行时与迁移使用单库 PostgreSQL 16+（基线迁移 `0001_init.sql` 与封存冷归档扩展迁移 `0002_sealed_archives.sql`，标记 `-- yanshi:min-compatible-version=1` 支持零停机滚动升级），发布前先独立执行：
+- 运行时与迁移使用单库 PostgreSQL 16+（基线迁移 `0001_init.sql`、封存冷归档清单迁移 `0002_sealed_archives.sql` 与冷归档对象账本迁移 `0003_archive_objects.sql`，均标记 `-- yanshi:min-compatible-version=1` 支持零停机滚动升级），发布前先独立执行：
 
 ```sh
 yanshi migrate -config yanshi.yaml
@@ -21,11 +21,17 @@ yanshi migrate -config yanshi.yaml
 yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gateway,worker,janitor]
 ```
 
-- 内置角色为 `gateway`、`worker` 和 `janitor`。副作用对账随 `worker` 启动，没有独立的 `reconciler` 角色。
-- 通过 `spi/config` 动态源，`sources.targets` 与 `sources.businesslines` 支持原子快照热重载（包括 Kubernetes ConfigMap `..data` 软链轮询与 `SIGHUP` 立即触发）；校验失败时保留当前配置并累加 `yanshi_release_reload_errors_total`。已移除的 Target 版本保留为退役状态供在途会话收尾。Janitor 启动时复制各业务线的保留策略（`retention`），后续热重载不会更新该副本。变更后应滚动重启所有运行 `janitor` 的进程。
+- 发布或升级前，可执行只读自检命令验证 YAML v1 预检、目录与 KMS 密钥覆盖、认证与策略装配、对象存储连通性（`Probe`）以及 PostgreSQL 主库持久性/通知池/待应用迁移/冷归档账本与 Outbox 水位（不自动执行迁移、不监听端口、不写入数据）：
+
+```sh
+yanshi doctor -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gateway,worker,janitor] [-offline] [-json]
+```
+
+- 内置角色为 `gateway`、`worker` 和 `janitor`。副作用对账随 `worker` 启动，没有独立的 `reconciler` 角色；冷归档对象账本对账随 `janitor` 周期运行。
+- 通过 `spi/config` 动态源，`sources.targets` 与 `sources.businesslines` 支持原子快照热重载（包括 Kubernetes ConfigMap `..data` 软链轮询与 `SIGHUP` 立即触发）；校验失败时保留当前配置并累加 `yanshi_release_reload_errors_total`。已移除的 Target 版本保留为退役状态供在途会话收尾。`businesslines` 热重载会同步原子更新 `janitor` 持有的保留策略（`retention`），无需为此滚动重启 `janitor` 进程。
 - 外部策略评估通过统一的 `strategies.policy`（内置 `none` / `http`）接入，采用 Fail-Closed 语义：外部策略服务不可用时，执行与派发会挂起退避重试，绝不降级放行。
 
-内核统一采集进程指标。内置 Profile 显式选择 `prometheus-http`，在启用 `runtime.metrics_addr` 时暴露 `/metrics`。自定义导出器可通过 `MetricsOptions.Source` 在进程内抓取指标。若 `Handler()` 返回 `nil`，指标监听地址只提供健康与就绪探针。
+内核统一采集进程指标。内置 Profile 显式选择 `prometheus-http`，在启用 `runtime.metrics_addr` 时暴露 `/metrics`。自定义导出器可通过 `MetricsOptions.Source` 在进程内抓取指标。若 `Handler()` 返回 `nil`，指标监听地址只提供健康与就绪探针。生产级 Prometheus 告警规则与 Grafana 看板模板见 [deploy/observability/](../deploy/observability/README.md)（其中引用的全部 `yanshi_*` 指标名与标签均受 `go test` 防漂移校验）。
 
 ## 审计与证据范围
 
@@ -33,10 +39,10 @@ yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gate
 
 连续性仅说明该水位前的审计投影已读完。派发记录证明已分配投递尝试，不能证明接收端已执行。旧日志未记录的重投、能力标识或投影摘要无法补推。输入状态的 `writes_backgrounded` 是兼容保留字段，当前没有独立的后台转移事件，零值不能证明未转入后台。
 
-### 封存冷归档启用边界与人工对账
+### 封存冷归档启用边界与对象对账
 
-- **调用入口与启用前置条件**：当前服务端进程不包含后台自动封存循环，仅提供显式调用入口 `Store.ArchiveSession`。在持久化冷对象上传/清理对账表落地前，`PurgeArchive` 仅清除当前权威清单 `session_archives` 引用的对象键，无法枚举上传中途崩溃、旧段删除失败或提交回包丢失遗留的孤立对象。若业务合规要求完整的对象级物理清除证明，在具备持久化对象对账能力前不应启用生产自动封存。
-- **未知提交与人工对账**：归档提交结果未知时，系统刻意保留独占随机键冷对象以防误删已提交段。人工清理 `archives/` 下孤立对象前，必须先核对主库权威表 `session_archives` 的全部活跃 `blob_key`，并确认无在途 `CommitArchiveAndPrune` 事务；严禁仅凭上传失败日志或对象创建时间盲删。
+- **调用入口与对象生命周期账本**：当前服务端仍通过显式调用 `Store.ArchiveSession` 触发封存（不包含未经业务授权的后台自动冷归档触发器），但已落地持久化冷对象生命周期账本 `session_archive_objects`（`ArchiveObjectLedger`，由 `0003_archive_objects.sql` 引入）。`ArchiveSession` 在上传对象前先在单会话咨询锁内检查墓碑并登记 `staging` 租约（默认 `DefaultArchiveStageTTL` = 15 分钟）；提交时原子将新段转为 `active`、将旧段转为 `obsolete` 并拒绝已被围栏的迟到提交。
+- **崩溃回收与物理清除闭环**：`PurgeArchive` 会先对会话全部已追踪对象（`active` / `staging` / `obsolete`）执行原子围栏并逐一物理删除；若删除瞬间仍有未过期的并发 `staging` 上传，系统会立即尝试删除一次并保留围栏行，待租约到期后由 `Janitor.Sweep` 周期调用 `Store.ReconcileArchiveObjects` 完成二次清扫与账本摘除。上传中途崩溃、旧段删除失败与提交回包丢失（已提交保留 `active`，已回滚在租约到期后围栏回收）均由 `janitor` 自动收敛，并暴露 `yanshi_archive_objects`、`yanshi_archive_objects_reclaimed_total`、`yanshi_archive_reconcile_errors_total` 指标与 `yanshi doctor` 巡检。
 - **冷段大小硬上限与升级盘点**：`Store.ArchiveSession` 与透明回放默认强制执行 `DefaultMaxArchiveSegmentBytes`（64 MiB，可通过 `Store.MaxArchiveSegmentBytes` 调整）硬上限并核验清单 `size_bytes` 与实测字节数。上线或收紧上限前，请先盘点既有冷段大小：
 
 ```sql
@@ -79,6 +85,6 @@ SELECT pg_notification_queue_usage();
 ## 回归与形式化验证
 
 - `make test-recovery RECOVERY_RUNS=3` 启动开发用 PostgreSQL，从种子 207306 起逐轮验证 20 步故障恢复矩阵、回执提交前进程崩溃与对账截止时间。每轮打印的 `make test-recovery RECOVERY_SEED=数字` 可单独重跑这一轮。测试结束后可用 `make deps-down` 停止开发依赖。
-- `make bench-gate`：验证核心热路径（追加与入队事务、决策视图构造、长会话校验、快照压缩与恢复）的分配与回归门禁。另由 `TestFeedAndCatalogBenchGates` 检查流式订阅的校验次数和目录工具调用的数据库往返次数。
-- `scripts/check-specs.sh`：运行五个核心安全性协议（含封存冷归档 `SealedArchive.tla`）的 TLA+ 有限模型检验，模型范围与不变量见 [形式化规约](specs/README.md)。
+- `make bench-gate`：验证核心热路径（追加与入队事务、决策视图构造、长会话校验、快照压缩与恢复、冷热归档容量与 OOM 上限）的分配与回归门禁。另由 `TestFeedAndCatalogBenchGates` 检查流式订阅的校验次数和目录工具调用的数据库往返次数。
+- `scripts/check-specs.sh` / `make trace-validate`：前者运行五个核心安全性协议（含封存冷归档对象账本 `SealedArchive.tla`）的 TLA+ 有限模型检验；后者将真实 Go 内核与 PostgreSQL 产生的执行轨迹回放至 TLA+ 规约并执行负向篡改自检，详见 [形式化规约](specs/README.md)。
 - `make test` / `make sim-quick` / `make test-examples`：运行全量竞态测试、确定性故障注入模拟（含内存与 PostgreSQL 差分验证）及全部可运行示例回归。

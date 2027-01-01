@@ -20,6 +20,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi/blob"
 	"github.com/ruipengliu/yanshi/spi/storage"
@@ -29,6 +30,8 @@ const (
 	sealedArchiveSegmentVersion = 1
 	// DefaultMaxArchiveSegmentBytes 是单个冷归档段的默认读写硬上限（64 MiB），防止恶意或异常大段引发 OOM。
 	DefaultMaxArchiveSegmentBytes int64 = 64 << 20
+	// DefaultArchiveStageTTL 是冷段上传前的默认 staging 租约时长；超期且未提交的对象可被后台对账围栏并物理删除。
+	DefaultArchiveStageTTL = 15 * time.Minute
 )
 
 type archiveTooLargeError struct{}
@@ -49,6 +52,28 @@ func (s *Store) maxArchiveSegmentBytes() int64 {
 		return s.MaxArchiveSegmentBytes
 	}
 	return DefaultMaxArchiveSegmentBytes
+}
+
+func (s *Store) archiveStageTTL() time.Duration {
+	if s != nil && s.ArchiveStageTTL > 0 {
+		return s.ArchiveStageTTL
+	}
+	return DefaultArchiveStageTTL
+}
+
+func (s *Store) nowUTC() time.Time {
+	if s != nil && s.Clock != nil {
+		return s.Clock.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *Store) archiveLedger() (storage.ArchiveObjectLedger, bool) {
+	if s == nil || s.Archives == nil {
+		return nil, false
+	}
+	l, ok := s.Archives.(storage.ArchiveObjectLedger)
+	return l, ok
 }
 
 func isBlobNotFound(err error) bool {
@@ -109,10 +134,7 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 		return storage.ArchiveManifest{}, false, nil
 	}
 
-	now := time.Now().UTC()
-	if s.Clock != nil {
-		now = s.Clock.Now().UTC()
-	}
+	now := s.nowUTC()
 	seg := &v1.SealedArchiveSegment{
 		SegmentVersion:    sealedArchiveSegmentVersion,
 		SessionId:         sessionID,
@@ -134,12 +156,29 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 	digest := hex.EncodeToString(sum[:])
 	blobKey := ArchiveBlobKey(sessionID, throughSeq)
 
+	ledger, hasLedger := s.archiveLedger()
+	if hasLedger {
+		if err := ledger.StageArchiveObject(ctx, sessionID, blobKey, now, now.Add(s.archiveStageTTL())); err != nil {
+			return storage.ArchiveManifest{}, false, err
+		}
+	}
+
+	cleanupUncommitted := func(key string) {
+		post := context.WithoutCancel(ctx)
+		if delErr := s.Blobs.Delete(post, key); delErr == nil || isBlobNotFound(delErr) {
+			if hasLedger {
+				_ = ledger.CompleteArchiveObjectDelete(post, key)
+			}
+		}
+	}
+
 	if err := s.Blobs.Put(ctx, blobKey, bytes.NewReader(raw)); err != nil {
+		cleanupUncommitted(blobKey)
 		return storage.ArchiveManifest{}, false, fmt.Errorf("%w: put blob: %w", ErrArchiveUnavailable, err)
 	}
 	// Fail-Closed：裁剪热事件之前必须回读对象存储并校验大小与 SHA-256。
 	if err := s.verifyArchiveBlob(ctx, blobKey, digest, int64(len(raw))); err != nil {
-		_ = s.Blobs.Delete(context.WithoutCancel(ctx), blobKey)
+		cleanupUncommitted(blobKey)
 		return storage.ArchiveManifest{}, false, err
 	}
 
@@ -151,18 +190,24 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 		SizeBytes:          int64(len(raw)),
 		SealedAt:           now,
 	}
-	if err := s.Archives.CommitArchiveAndPrune(ctx, manifest, snap); err != nil {
-		// 连接中断时提交可能还在进行。仅清理存储已明确拒绝的独占对象。
-		if errors.Is(err, storage.ErrConflict) || errors.Is(err, storage.ErrGone) || errors.Is(err, storage.ErrInvalid) || errors.Is(err, storage.ErrNotFound) {
+	var commitErr error
+	if hasLedger {
+		commitErr = ledger.CommitStagedArchiveAndPrune(ctx, manifest, snap)
+	} else {
+		commitErr = s.Archives.CommitArchiveAndPrune(ctx, manifest, snap)
+	}
+	if commitErr != nil {
+		// 连接中断时提交可能还在进行。仅清理存储已明确拒绝的独占对象；未知提交保留给后台账本对账。
+		if errors.Is(commitErr, storage.ErrConflict) || errors.Is(commitErr, storage.ErrGone) || errors.Is(commitErr, storage.ErrInvalid) || errors.Is(commitErr, storage.ErrNotFound) {
 			post := context.WithoutCancel(ctx)
 			if current, found, checkErr := s.Archives.GetManifest(post, sessionID); checkErr == nil && (!found || current.BlobKey != blobKey) {
-				_ = s.Blobs.Delete(post, blobKey)
+				cleanupUncommitted(blobKey)
 			}
 		}
-		return storage.ArchiveManifest{}, false, err
+		return storage.ArchiveManifest{}, false, commitErr
 	}
 	if hasPrev && prev.BlobKey != "" && prev.BlobKey != blobKey {
-		_ = s.Blobs.Delete(context.WithoutCancel(ctx), prev.BlobKey)
+		cleanupUncommitted(prev.BlobKey)
 	}
 	return manifest, true, nil
 }
@@ -243,9 +288,53 @@ func (s *Store) readArchivedPage(ctx context.Context, manifest storage.ArchiveMa
 	return append(cold, hot[1:]...), nil
 }
 
-// PurgeArchive 清除会话的冷归档对象与清单记录（供 Janitor 删除会话与防复活复查调用）。
+// PurgeArchive 清除会话的全部冷归档对象与清单记录（供 Janitor 删除会话与防复活复查调用）。
+// 当后端实现 ArchiveObjectLedger 时，会先对会话全部已追踪对象（active/staging/obsolete）执行原子围栏并逐一物理删除；
+// 仍在租约内的并发 staging 对象会在即时尝试删除后保留围栏行，待租约到期后由后台对账再补扫一次以防延迟写入残留。
 func (s *Store) PurgeArchive(ctx context.Context, sessionID string) error {
 	if s.Archives == nil {
+		return nil
+	}
+	if ledger, ok := s.archiveLedger(); ok {
+		now := s.nowUTC()
+		objs, err := ledger.FenceSessionArchiveObjects(ctx, sessionID, now)
+		if err != nil {
+			return err
+		}
+		manifest, hasManifest, err := s.Archives.GetManifest(ctx, sessionID)
+		if err != nil {
+			return err
+		}
+		if (len(objs) > 0 || (hasManifest && manifest.BlobKey != "")) && s.Blobs == nil {
+			return ErrArchiveNotConfigured
+		}
+		deleted := make(map[string]bool, len(objs))
+		var completable []string
+		for _, obj := range objs {
+			if obj.BlobKey == "" {
+				continue
+			}
+			if err := s.Blobs.Delete(ctx, obj.BlobKey); err != nil && !isBlobNotFound(err) {
+				return err
+			}
+			deleted[obj.BlobKey] = true
+			if obj.ExpiresAt.IsZero() || !obj.ExpiresAt.After(now) {
+				completable = append(completable, obj.BlobKey)
+			}
+		}
+		if hasManifest && manifest.BlobKey != "" && !deleted[manifest.BlobKey] {
+			if err := s.Blobs.Delete(ctx, manifest.BlobKey); err != nil && !isBlobNotFound(err) {
+				return err
+			}
+		}
+		if err := s.Archives.DeleteSession(ctx, sessionID); err != nil {
+			return err
+		}
+		for _, key := range completable {
+			if err := ledger.CompleteArchiveObjectDelete(ctx, key); err != nil {
+				return err
+			}
+		}
 		return nil
 	}
 	manifest, ok, err := s.Archives.GetManifest(ctx, sessionID)
@@ -261,6 +350,55 @@ func (s *Store) PurgeArchive(ctx context.Context, sessionID string) error {
 		}
 	}
 	return s.Archives.DeleteSession(ctx, sessionID)
+}
+
+// ReconcileArchiveObjects 回收已过期 staging 与待删除 obsolete 冷归档对象，实现崩溃孤儿、提交回包丢失与旧段删除失败的自动收敛。
+func (s *Store) ReconcileArchiveObjects(ctx context.Context, limit int) (int, error) {
+	if s == nil || s.Archives == nil || s.Blobs == nil {
+		return 0, nil
+	}
+	ledger, ok := s.archiveLedger()
+	if !ok {
+		return 0, nil
+	}
+	objs, err := ledger.ReclaimableArchiveObjects(ctx, s.nowUTC(), limit)
+	if err != nil {
+		return 0, err
+	}
+	var reclaimed int
+	var firstErr error
+	for _, obj := range objs {
+		if err := ctx.Err(); err != nil {
+			return reclaimed, err
+		}
+		if err := s.Blobs.Delete(ctx, obj.BlobKey); err != nil && !isBlobNotFound(err) {
+			metrics.ArchiveReconcileErrors.WithLabelValues().Inc()
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := ledger.CompleteArchiveObjectDelete(ctx, obj.BlobKey); err != nil {
+			metrics.ArchiveReconcileErrors.WithLabelValues().Inc()
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		reclaimed++
+		metrics.ArchiveObjectsReclaimed.WithLabelValues().Inc()
+	}
+	return reclaimed, firstErr
+}
+
+// ArchiveObjectStats 返回冷归档对象账本的各状态计数；后端未实现 ArchiveObjectLedger 时返回 ok=false。
+func (s *Store) ArchiveObjectStats(ctx context.Context) (storage.ArchiveObjectStats, bool, error) {
+	ledger, ok := s.archiveLedger()
+	if !ok {
+		return storage.ArchiveObjectStats{}, false, nil
+	}
+	st, err := ledger.ArchiveObjectStats(ctx)
+	return st, true, err
 }
 
 func (s *Store) collectEventsThrough(ctx context.Context, sessionID string, throughSeq uint64, prev storage.ArchiveManifest, hasPrev bool) ([]*v1.Event, error) {

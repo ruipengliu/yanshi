@@ -4,7 +4,7 @@ export YANSHI_TEST_PG ?= postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode
 # TypeScript SDK 与真实网关的互通测试（internal/testkit/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go specs test test-race test-pgqueue test-python test-sim test-recovery test-public-example test-examples sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
+.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go specs trace-validate test test-race test-pgqueue test-python test-sim test-recovery test-public-example test-examples sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -128,6 +128,10 @@ web-deps:
 specs:
 	scripts/check-specs.sh
 
+# 从真实 Go 内核与存储采集执行轨迹并交由 TLC 回放校验（含负向篡改自检）。
+trace-validate: deps-up
+	scripts/check-trace-specs.sh
+
 # Python SDK 单元测试（含可选 cryptography 快速路径）。
 test-python:
 	cd sdk/python && uv run pytest -v tests
@@ -153,7 +157,7 @@ test-public-example:
 # 校验所有渐进式示例（Python、Go、TS 端侧节点与 selfhost 预检）。
 test-examples: web-deps test-public-example
 	cd sdk/web && pnpm build
-	cd sdk/python && uv run pytest -v ../../examples/01-minimal-python-agent/test_example.py
+	cd sdk/python && uv run pytest -v --import-mode=importlib ../../examples/01-minimal-python-agent/test_example.py ../../examples/05-durable-workflow-py/test_example.py
 	go test -race -v ./examples/02-controlled-approval-go/... ./examples/04-selfhost-compose/...
 	node --test examples/03-device-node-ts/node.test.mjs
 
@@ -189,7 +193,8 @@ bench-gate: deps-up
 		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestFeedAndCatalogBenchGates \
 		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestFeedAndCatalogBenchGates/StreamingFeedCheckCeiling \
 		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestFeedAndCatalogBenchGates/CatalogToolEffectRTTGate \
-		-- -v -run '^Test(BenchGate|ProposalCheckAllocations|FeedAndCatalogBenchGates)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
+		-require github.com/ruipengliu/yanshi/internal/testkit/benchgate=TestSealedArchiveCapacityAndOOMGate \
+		-- -v -run '^Test(BenchGate|ProposalCheckAllocations|FeedAndCatalogBenchGates|SealedArchiveCapacityAndOOMGate)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
 	YANSHI_BENCH_GATE=1 go run ./scripts/benchgatecheck \
 		-require github.com/ruipengliu/yanshi/internal/kernel/service=TestHistoryRecoveryMemory \
 		-require github.com/ruipengliu/yanshi/internal/kernel/session=TestEffectProjectionMemory \

@@ -153,6 +153,35 @@ func (s *StepContext) Completed(key string) bool { return s.state.Completed[key]
 
 func (s *StepContext) EffectID(intentID string) string { return s.state.Effects[intentID] }
 
+// EffectOutcome returns the latest recorded outcome for an effect (accepting either
+// a bound intentID or a raw kernel effectID), exposing UNKNOWN and FAILED_CONFIRMED explicitly.
+func (s *StepContext) EffectOutcome(idOrIntentID string) (kernel.EffectOutcome, bool) {
+	id := s.state.Effects[idOrIntentID]
+	if id == "" {
+		id = idOrIntentID
+	}
+	return kernel.LatestEffectOutcome(s.Request, id)
+}
+
+// SuccessfulInlineResult returns the complete inline result body for a bound intentID or effectID.
+func (s *StepContext) SuccessfulInlineResult(idOrIntentID string) *v1.EffectResultBody {
+	id := s.state.Effects[idOrIntentID]
+	if id == "" {
+		id = idOrIntentID
+	}
+	return kernel.SuccessfulInlineResult(s.Request, id)
+}
+
+// CapabilityVersion returns the advertised version for capabilityID in the current request.
+func (s *StepContext) CapabilityVersion(capabilityID string) string {
+	return kernel.CapabilityVersion(s.Request, capabilityID)
+}
+
+// LastUserText extracts the latest plain-text user input from the current request's new_facts.
+func (s *StepContext) LastUserText() string {
+	return kernel.LastUserText(s.Request)
+}
+
 func (s *StepContext) GoTo(key string) error {
 	for i, step := range s.workflow.steps {
 		if step.key == key {

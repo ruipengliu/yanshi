@@ -13,10 +13,16 @@ from datetime import datetime, timezone
 from email.message import Message
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
-from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.routing import Route
+try:
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse, Response, StreamingResponse
+    from starlette.routing import Route
+
+    _HAS_STARLETTE = True
+except ImportError:  # pragma: no cover - optional ASGI server dependency
+    Starlette = Request = JSONResponse = Response = StreamingResponse = Route = None  # type: ignore[assignment,misc]
+    _HAS_STARLETTE = False
 
 from .tools import output_intent
 from .wire import decode_message, load_json
@@ -104,6 +110,61 @@ def _validate_window(req: dict[str, Any], snapshot: bytes) -> None:
 
 
 @dataclass(frozen=True)
+class EffectOutcome:
+    """Structured view of the latest recorded evidence and matched inline result for an effect.
+
+    Surfaces ``OUTCOME_KNOWLEDGE_UNKNOWN`` and ``OUTCOME_KNOWLEDGE_FAILED_CONFIRMED``
+    explicitly so Deciders never confuse ambiguity with confirmed failure.
+    """
+
+    effect_id: str
+    outcome_knowledge: str
+    cancel_disposition: str = "CANCEL_DISPOSITION_NONE"
+    receiver_receipt_id: str = ""
+    dispatch_epoch: int = 0
+    evidence_ref: str = ""
+    evidence_sha256: str = ""
+    evidence_media_type: str = ""
+    inline_omitted: bool = False
+    inline_body: dict[str, Any] | None = None
+
+    @property
+    def pending(self) -> bool:
+        return self.outcome_knowledge == "OUTCOME_KNOWLEDGE_PENDING"
+
+    @property
+    def succeeded(self) -> bool:
+        return self.outcome_knowledge == "OUTCOME_KNOWLEDGE_SUCCEEDED"
+
+    @property
+    def failed_confirmed(self) -> bool:
+        return self.outcome_knowledge == "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED"
+
+    @property
+    def unknown(self) -> bool:
+        return self.outcome_knowledge == "OUTCOME_KNOWLEDGE_UNKNOWN"
+
+    @property
+    def conflicted_review(self) -> bool:
+        return self.outcome_knowledge == "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW"
+
+    @property
+    def complete_inline_body(self) -> dict[str, Any] | None:
+        """Return the inline body only on unambiguous, non-omitted, non-error, non-truncated success."""
+        if (
+            not self.succeeded
+            or not self.evidence_ref
+            or not self.evidence_sha256
+            or self.inline_omitted
+            or self.inline_body is None
+            or self.inline_body.get("isError")
+            or self.inline_body.get("truncated")
+        ):
+            return None
+        return self.inline_body
+
+
+@dataclass(frozen=True)
 class DecideContext:
     """Parsed view of a Yanshi v1 ``DecideRequest``."""
 
@@ -154,30 +215,66 @@ class DecideContext:
             superseded_facts=req.get("supersededFacts", []),
         )
 
-    def successful_inline_result(self, effect_id: str) -> dict[str, Any] | None:
-        """Return the complete body matching the latest evidence. Validate its business meaning separately."""
+    def capability_version(self, capability_id: str) -> str:
+        """Return the advertised version for ``capability_id`` in this request, or ``""``."""
+        if not capability_id:
+            return ""
+        for cap in self.capabilities:
+            if cap.get("capabilityId") == capability_id:
+                return str(cap.get("capabilityVersion") or "")
+        return ""
+
+    def effect_outcome(self, effect_id: str) -> EffectOutcome | None:
+        """Return the latest recorded evidence and matched inline result view for ``effect_id``."""
         if not effect_id:
             return None
         latest = next(
-            (event for fact in reversed(self.new_facts)
-             if (event := fact.get("effectEvidenceRecorded")) and event.get("effectId") == effect_id),
+            (
+                event
+                for fact in reversed(self.new_facts)
+                if (event := fact.get("effectEvidenceRecorded")) and event.get("effectId") == effect_id
+            ),
             None,
         )
-        if not latest or latest.get("outcomeKnowledge") != "OUTCOME_KNOWLEDGE_SUCCEEDED":
+        if not latest:
             return None
-        ref, digest = latest.get("evidenceRef"), latest.get("evidenceSha256")
-        if not ref or not digest:
-            return None
-        matches = [
-            view for view in self.effect_results
-            if view.get("effectId") == effect_id and view.get("evidenceRef") == ref and view.get("evidenceSha256") == digest
-        ]
-        if len(matches) != 1 or matches[0].get("inlineOmitted"):
-            return None
-        body = matches[0].get("inlineBody")
-        if body is None or body.get("isError") or body.get("truncated"):
-            return None
-        return body
+        ref = str(latest.get("evidenceRef") or "")
+        digest = str(latest.get("evidenceSha256") or "")
+        inline_omitted = False
+        inline_body: dict[str, Any] | None = None
+        if ref and digest:
+            matches = [
+                view
+                for view in self.effect_results
+                if view.get("effectId") == effect_id
+                and view.get("evidenceRef") == ref
+                and view.get("evidenceSha256") == digest
+            ]
+            if len(matches) == 1:
+                inline_omitted = bool(matches[0].get("inlineOmitted", False))
+                if not inline_omitted:
+                    body = matches[0].get("inlineBody")
+                    if isinstance(body, dict):
+                        inline_body = body
+            elif len(matches) > 1:
+                inline_omitted = True
+        return EffectOutcome(
+            effect_id=effect_id,
+            outcome_knowledge=str(latest.get("outcomeKnowledge") or "OUTCOME_KNOWLEDGE_UNSPECIFIED"),
+            cancel_disposition=str(latest.get("cancelDisposition") or "CANCEL_DISPOSITION_UNSPECIFIED"),
+            receiver_receipt_id=str(latest.get("receiverReceiptId") or ""),
+            dispatch_epoch=int(latest.get("dispatchEpoch") or 0),
+            evidence_ref=ref,
+            evidence_sha256=digest,
+            evidence_media_type=str(latest.get("evidenceMediaType") or ""),
+            inline_omitted=inline_omitted,
+            inline_body=inline_body,
+        )
+
+    def successful_inline_result(self, effect_id: str) -> dict[str, Any] | None:
+        """Return the complete body matching the latest evidence. Validate its business meaning separately."""
+        outcome = self.effect_outcome(effect_id)
+        return outcome.complete_inline_body if outcome is not None else None
 
     def last_user_text(self) -> str:
         """Extract the latest plain-text user input from ``inputAccepted`` facts."""
@@ -237,6 +334,8 @@ class ProposalBuilder:
     _new_exact_snapshot_artifact_ref: str = ""
     _biz_state_version: str = ""
     _resume_at: str = ""
+    _wait_effect_ids: list[str] = field(default_factory=list)
+    _failure_code: str = ""
 
     def with_barrier(self, barrier: str) -> ProposalBuilder:
         """Explicitly set the ``CommitBarrier`` override for this proposal."""
@@ -314,22 +413,38 @@ class ProposalBuilder:
         """Continue the execution in a subsequent durable step."""
         self.control_kind = "EXECUTION_CONTROL_KIND_CONTINUE"
         self._resume_at = ""
+        self._wait_effect_ids = []
+        self._failure_code = ""
         return self
 
-    def wait_effects(self) -> ProposalBuilder:
+    def wait_effects(self, effect_ids: list[str] | None = None) -> ProposalBuilder:
         self.control_kind = "EXECUTION_CONTROL_KIND_WAIT_EFFECTS"
         self._resume_at = ""
+        self._wait_effect_ids = list(effect_ids or [])
+        self._failure_code = ""
         return self
 
     def wait_timer(self, resume_at: str | datetime) -> ProposalBuilder:
         """Suspend execution until ``resume_at`` (RFC 3339 string or datetime)."""
         self.control_kind = "EXECUTION_CONTROL_KIND_WAIT_TIMER"
         self._resume_at = _format_rfc3339(resume_at)
+        self._wait_effect_ids = []
+        self._failure_code = ""
         return self
 
     def done(self) -> ProposalBuilder:
         self.control_kind = "EXECUTION_CONTROL_KIND_DONE"
         self._resume_at = ""
+        self._wait_effect_ids = []
+        self._failure_code = ""
+        return self
+
+    def fail(self, failure_code: str) -> ProposalBuilder:
+        """Terminate execution with a controlled failure code."""
+        self.control_kind = "EXECUTION_CONTROL_KIND_FAIL"
+        self._resume_at = ""
+        self._wait_effect_ids = []
+        self._failure_code = failure_code
         return self
 
     def _effective_barrier(self) -> str:
@@ -351,8 +466,12 @@ class ProposalBuilder:
             self.ctx.exec_id, self.ctx.exec_epoch, self.ctx.state_rev
         )
         control: dict[str, Any] = {"kind": self.control_kind}
+        if self.control_kind == "EXECUTION_CONTROL_KIND_WAIT_EFFECTS" and self._wait_effect_ids:
+            control["effectIds"] = list(self._wait_effect_ids)
         if self.control_kind == "EXECUTION_CONTROL_KIND_WAIT_TIMER" and self._resume_at:
             control["resumeAt"] = self._resume_at
+        if self.control_kind == "EXECUTION_CONTROL_KIND_FAIL" and self._failure_code:
+            control["failureCode"] = self._failure_code
         out: dict[str, Any] = {
             "proposalId": pid,
             "execId": self.ctx.exec_id,
@@ -444,6 +563,10 @@ class DeciderApp:
         mandatory_validator: Callable[[dict[str, Any]], bool] | None = None,
         max_body_bytes: int = MAX_BODY_BYTES,
     ) -> None:
+        if not _HAS_STARLETTE:
+            raise ImportError(
+                "DeciderApp requires the optional 'decider' extra (install with `pip install 'yanshi-sdk[decider]'`)"
+            )
         self._handler = handler
         self._mandatory_validator = mandatory_validator
         self.guarantee_tier = guarantee_tier

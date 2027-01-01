@@ -67,9 +67,9 @@ A session client submits input and observes results. A Decider serves negotiatio
 
 | SDK | Session client | Decider | Local setup and check |
 | --- | --- | --- | --- |
-| [Go](sdk/go/README.md) | `kernel.Client`, `AgentClient` | `DeciderHandler`, `SimpleDecider` | `go test ./sdk/go/kernel` |
-| [Python 3.12+](sdk/python/README.md) | `KernelClient` | ASGI `DeciderApp`, `SimpleAgent` | `cd sdk/python && uv run pytest tests` |
-| [TypeScript / Node 22+](sdk/web/README.md) | `Client` | Fetch `DeciderApp`, `SimpleAgent` | `make web` |
+| [Go](sdk/go/README.md) | `kernel.Client`, `AgentClient` | `SimpleDecider`, `orchestrator.Workflow`, `DeciderHandler` | `go test ./sdk/go/kernel` |
+| [Python 3.12+](sdk/python/README.md) | `KernelClient` | `SimpleAgent`, `Workflow`, ASGI `DeciderApp` | `cd sdk/python && uv run pytest tests` |
+| [TypeScript / Node 22+](sdk/web/README.md) | `Client` | `SimpleAgent`, `Workflow`, Fetch `DeciderApp` | `make web` |
 
 Go's deprecated `SimpleAgent` remains an alias for `AgentClient`. See the [Go release notes](sdk/go/README.md#publishing-the-two-modules) for module tags and the checkout's local API replacement.
 
@@ -111,7 +111,7 @@ go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi conformance -decider-url http://127.0.0.1:9090
 ```
 
-CLI subcommands cover operational essentials only: `init`, `serve`, `migrate`, `outbox`, `healthcheck`, `version`, `keygen`, `token`, `conformance`, and `inspect`. Online inspection requires a service token and checks every page of the redacted audit view through a fixed sequence number. Offline files have unverified coverage.
+CLI subcommands cover operational essentials only: `init`, `serve`, `doctor`, `migrate`, `outbox`, `healthcheck`, `version`, `keygen`, `token`, `conformance`, and `inspect`. Online inspection requires a service token and checks every page of the redacted audit view through a fixed sequence number. Offline files have unverified coverage.
 
 Self-hosted and custom cloud deployments use the layered **YAML v1** schema (`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`). Run `yanshi migrate -config yanshi.yaml` ahead of rollout, configure `sources` (`targets`, `businesslines`, `adapter_catalog` via local files or custom `spi/config` providers) and `strategies` (`storage`, `eventbus`, `livebus`, `blob`, `auth`, `kms`, `secrets`, `policy`, `ratelimit`, `admission`, `adapters`, `observability`). External `spi/storage` backends never silently fall back to in-memory stores: omitting optional stores returns HTTP `501 Not Implemented`. Dynamic `spi/config` sources atomically hot-reload `targets` and `businesslines` (including `janitor` retention rules) without dropping in-flight sessions. Run `yanshi outbox rotate-epoch -config yanshi.yaml -yes` after PITR recovery before reopening traffic. See the [operations and verification guide](docs/operations.md) (Chinese).
 
@@ -143,7 +143,7 @@ Explore the repository directly — code, protocol definitions, and tests are th
 | `sdk/python/` | Python SDK for async v1 Deciders (`DeciderApp`, `SimpleAgent`, `ProposalBuilder`), control-plane clients, zero-dependency device nodes (`NodeClient`), guarded adapters, and outbox consumers |
 | `sdk/web/` | TypeScript SDK for browsers/Node.js v1 clients, Fetch-standard v1 Deciders (`DeciderApp`, `SimpleAgent`, `ProposalBuilder`), device nodes (`NodeAgent`), guarded adapters, and outbox consumers |
 | `examples/` | CI-guarded runnable examples: minimal Python agent, Go controlled approval workflow, TypeScript device node, and preflight checks for the `selfhost` Docker Compose example |
-| `deploy/` | Distroless multi-stage `Dockerfile` for building the `yanshi` binary |
+| `deploy/` | Distroless multi-stage `Dockerfile` and CI-verified Prometheus alert rules & Grafana dashboard (`deploy/observability/`) |
 
 **Recovering an outbox subscription.** Keep a separate checkpoint for each subscriber, business line, and event filter. Use [Go’s transactional store](sdk/go/outbox/checkpoint.go) or supply `OutboxRecovery` in [Python](sdk/python/src/yanshi/outbox.py) or [TypeScript](sdk/web/src/outbox.ts). Include retired accounts and previously known sessions in recovery. A missing listing alone cannot confirm deletion. Deduplicate live events by envelope ID. Complete handlers, recovery writes, and checkpoint saves before returning. Return `None` in Python or `undefined` in TypeScript. Signal failures by raising or rejecting. See the [shared recovery cases](testdata/outbox/recovery.json) for gaps, retries, and deletion.
 
@@ -160,6 +160,7 @@ make test-examples                # Verify all runnable examples (Python, Go, TS
 make fuzz-smoke                   # Bounded fuzz smoke pass across core boundaries
 make bench-gate                   # Run allocation and RTT regression gates
 make specs                        # Run TLC model checking on all TLA+ formal specs
+make trace-validate               # Replay real Go/PG kernel traces against TLA+ specs in TLC
 make test                         # Race tests and deterministic simulation suite
 ```
 

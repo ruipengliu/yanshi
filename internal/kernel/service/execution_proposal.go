@@ -27,14 +27,6 @@ func (s *Service) SubmitProposalJSON(ctx context.Context, sid string, raw []byte
 	return s.submitProposal(ctx, sid, p, mandatory)
 }
 
-func (s *Service) SubmitProposalProto(ctx context.Context, sid string, raw []byte, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
-	p, err := v1.DecodeProposalProto(raw, mandatory)
-	if err != nil {
-		return nil, err
-	}
-	return s.submitProposal(ctx, sid, p, mandatory)
-}
-
 func (s *Service) SubmitProposal(ctx context.Context, sid string, p *v1.Proposal, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
 	decoded, err := v1.ValidateProposal(p, mandatory)
 	if err != nil {

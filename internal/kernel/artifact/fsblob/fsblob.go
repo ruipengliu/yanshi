@@ -15,6 +15,45 @@ import (
 
 type Store struct{ Dir string }
 
+var (
+	_ spiblob.Store  = Store{}
+	_ spiblob.Prober = Store{}
+)
+
+// Probe 只读验证本地工件目录（或其最近已存在父目录）为可访问目录，不创建任何文件。
+func (s Store) Probe(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir := strings.TrimSpace(s.Dir)
+	if dir == "" {
+		return errors.New("fsblob: empty directory")
+	}
+	cur := filepath.Clean(dir)
+	for {
+		fi, err := os.Stat(cur)
+		if err == nil {
+			if !fi.IsDir() {
+				return errors.New("fsblob: configured path is not a directory")
+			}
+			f, oerr := os.Open(cur)
+			if oerr != nil {
+				return errors.New("fsblob: directory is not readable")
+			}
+			_ = f.Close()
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return errors.New("fsblob: directory check failed")
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return errors.New("fsblob: parent directory not found")
+		}
+		cur = parent
+	}
+}
+
 var safeSegment = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 func (s Store) path(key string) (string, error) {

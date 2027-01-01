@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
@@ -62,29 +61,15 @@ func (s *Service) ExpireEffectApproval(ctx context.Context, sid, id string) erro
 func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool, by string) error {
 	key := effect.Key{SessionID: sid, EffectID: id}
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		tr := st.EffectStates.Get(id)
-		a := tr.Approval
-		if st.Closed != nil {
-			return session.Decision{}, ErrConflict
-		}
-		execID := a.GetExecId()
-		if execID == "" {
+		var fallbackExecID string
+		if st != nil && st.EffectStates.Get(id).Approval.GetExecId() == "" {
 			if row, err := stores.Effects.Get(ctx, key); err == nil {
-				execID = row.ExecID
+				fallbackExecID = row.ExecID
 			}
 		}
-		if exec := st.Executions.Get(execID); exec != nil && exec.Status.Terminal() {
-			return session.Decision{}, ErrConflict
-		}
-		if d := tr.Decision; d != nil && d.GetApproved() == approve && d.GetBy() == by {
-			return session.Decision{}, nil
-		}
-		if tr.Dispatched {
-			return session.Decision{}, ErrConflict
-		}
-		expired := !s.Store.Clock.Now().Before(a.GetDeadline().AsTime())
-		if a == nil || (by == "timeout") != expired {
-			return session.Decision{}, ErrConflict
+		idempotent, a, err := transition.ValidateApprovalDecision(st, id, fallbackExecID, approve, by, s.Store.Clock.Now())
+		if err != nil || idempotent {
+			return session.Decision{}, err
 		}
 		row, err := stores.Effects.Get(ctx, key)
 		if err != nil {
@@ -93,9 +78,6 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 		if row.DispatchStage != effect.AwaitingApproval || row.CancelDisposition != effect.CancelNone {
 			return session.Decision{}, ErrConflict
 		}
-		events := []*v1.Event{{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{
-			ExecId: a.GetExecId(), EffectId: id, Approved: approve, By: by,
-		}}}}
 		if approve {
 			deadline, err := s.checkedApprovalDeadline(ctx, stores.Store, st, row)
 			if err != nil {
@@ -121,16 +103,8 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 			if _, err = stores.Effects.RequestCancel(ctx, key); err != nil {
 				return session.Decision{}, err
 			}
-			reason := "approval_denied"
-			if by == "timeout" {
-				reason = "approval_timeout"
-			}
-			events = append(events, &v1.Event{
-				Envelope: transition.ExecutionEnvelope(st, st.Executions.Get(row.ExecID)),
-				Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}},
-			})
 		}
-		return session.Decision{Events: events, Wake: true}, nil
+		return transition.PlanApprovalDecision(st, a.GetExecId(), row.ExecID, id, approve, by), nil
 	})
 	return err
 }

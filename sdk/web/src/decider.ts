@@ -2,7 +2,7 @@
 // (both unary application/json and streaming application/x-ndjson) using standard Fetch Request/Response.
 
 import { fromJson, toJson, type DescMessage, type JsonValue } from "@bufbuild/protobuf";
-import { ExecutionControlKind, OutcomeKnowledge, type MandatoryConstraint } from "./gen/yanshi/v1/event_pb.js";
+import { CancelDisposition, ExecutionControlKind, OutcomeKnowledge, type MandatoryConstraint } from "./gen/yanshi/v1/event_pb.js";
 import {
   CommitBarrier,
   DecideRequestSchema,
@@ -13,6 +13,7 @@ import {
   type Proposal,
 } from "./gen/yanshi/v1/execution_pb.js";
 import { canonicalizeJSON } from "./jcs.js";
+import { type SnapshotCallOptions, type SnapshotClient } from "./snapshots.js";
 
 export const PROTOCOL_MAJOR = 1;
 export const PROTOCOL_MINOR = 0;
@@ -247,6 +248,81 @@ export async function capabilityIntent(
   };
 }
 
+/** Builds an EFFECT_KIND_INTERACTION intent with canonical RFC 8785 JCS payload_sha256. */
+export async function interactionIntent(
+  intentId: string,
+  payload: Record<string, unknown>,
+  opts?: { recipient?: string; resource?: string; texts?: string[] },
+): Promise<EffectIntentJSON> {
+  if (!intentId) throw new Error("interactionIntent requires intentId");
+  const recipient = opts?.recipient ?? "end_user";
+  const resource = opts?.resource ?? "interaction://user";
+  const { canonical, sha256 } = await jcsSha256(payload);
+  return {
+    intentId,
+    kind: "EFFECT_KIND_INTERACTION",
+    capabilityId: "interaction",
+    capabilityVersion: "v1",
+    recipient,
+    resource,
+    paramsJson: bytesToBase64(textEncoder.encode(canonical)),
+    safetyProjection: {
+      recipient,
+      payloadSha256: sha256,
+      ...(opts?.texts ? { texts: [...opts.texts] } : {}),
+    },
+  };
+}
+
+/** Builds an EFFECT_KIND_SCHEDULE intent with canonical RFC 8785 JCS payload_sha256. */
+export async function scheduleIntent(
+  intentId: string,
+  payload: Record<string, unknown>,
+  opts?: { recipient?: string; resource?: string; texts?: string[] },
+): Promise<EffectIntentJSON> {
+  if (!intentId) throw new Error("scheduleIntent requires intentId");
+  const recipient = opts?.recipient ?? "schedule";
+  const resource = opts?.resource ?? "schedule://session";
+  const { canonical, sha256 } = await jcsSha256(payload);
+  return {
+    intentId,
+    kind: "EFFECT_KIND_SCHEDULE",
+    capabilityId: "schedule",
+    capabilityVersion: "v1",
+    recipient,
+    resource,
+    paramsJson: bytesToBase64(textEncoder.encode(canonical)),
+    safetyProjection: {
+      recipient,
+      payloadSha256: sha256,
+      ...(opts?.texts ? { texts: [...opts.texts] } : {}),
+    },
+  };
+}
+
+/** Builds an EFFECT_KIND_CHILD_EXECUTION intent delegating work to another target. */
+export async function childExecutionIntent(
+  intentId: string,
+  targetId: string,
+  payload: Record<string, unknown>,
+): Promise<EffectIntentJSON> {
+  if (!intentId || !targetId) throw new Error("childExecutionIntent requires intentId and targetId");
+  const { canonical, sha256 } = await jcsSha256(payload);
+  return {
+    intentId,
+    kind: "EFFECT_KIND_CHILD_EXECUTION",
+    capabilityId: "child_execution",
+    capabilityVersion: "v1",
+    recipient: targetId,
+    resource: targetId,
+    paramsJson: bytesToBase64(textEncoder.encode(canonical)),
+    safetyProjection: {
+      recipient: targetId,
+      payloadSha256: sha256,
+    },
+  };
+}
+
 /** Builds an EFFECT_KIND_CANCEL intent targeting an existing effect. */
 export function cancelIntent(intentId: string, targetEffectId: string): EffectIntentJSON {
   if (!intentId || !targetEffectId) {
@@ -257,6 +333,75 @@ export function cancelIntent(intentId: string, targetEffectId: string): EffectIn
     kind: "EFFECT_KIND_CANCEL",
     targetEffectId,
   };
+}
+
+export type OutcomeKnowledgeName =
+  | "OUTCOME_KNOWLEDGE_UNSPECIFIED"
+  | "OUTCOME_KNOWLEDGE_PENDING"
+  | "OUTCOME_KNOWLEDGE_SUCCEEDED"
+  | "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED"
+  | "OUTCOME_KNOWLEDGE_UNKNOWN"
+  | "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW";
+
+export type CancelDispositionName =
+  | "CANCEL_DISPOSITION_UNSPECIFIED"
+  | "CANCEL_DISPOSITION_NONE"
+  | "CANCEL_DISPOSITION_CANCEL_REQUESTED"
+  | "CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH"
+  | "CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED";
+
+/** Structured view of the latest recorded evidence and matched inline result for an effect. */
+export interface EffectOutcome {
+  readonly effectId: string;
+  readonly outcomeKnowledge: OutcomeKnowledgeName;
+  readonly cancelDisposition: CancelDispositionName;
+  readonly receiverReceiptId: string;
+  readonly dispatchEpoch: bigint;
+  readonly evidenceRef: string;
+  readonly evidenceSha256: string;
+  readonly evidenceMediaType: string;
+  readonly inlineOmitted: boolean;
+  readonly inlineBody?: Record<string, unknown>;
+  readonly pending: boolean;
+  readonly succeeded: boolean;
+  readonly failedConfirmed: boolean;
+  readonly unknown: boolean;
+  readonly conflictedReview: boolean;
+  readonly completeInlineBody?: Record<string, unknown>;
+}
+
+function normalizeOutcomeKnowledge(raw: unknown): OutcomeKnowledgeName {
+  if (typeof raw === "string" && raw.startsWith("OUTCOME_KNOWLEDGE_")) return raw as OutcomeKnowledgeName;
+  switch (raw) {
+    case OutcomeKnowledge.PENDING:
+      return "OUTCOME_KNOWLEDGE_PENDING";
+    case OutcomeKnowledge.SUCCEEDED:
+      return "OUTCOME_KNOWLEDGE_SUCCEEDED";
+    case OutcomeKnowledge.FAILED_CONFIRMED:
+      return "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED";
+    case OutcomeKnowledge.UNKNOWN:
+      return "OUTCOME_KNOWLEDGE_UNKNOWN";
+    case OutcomeKnowledge.CONFLICTED_REVIEW:
+      return "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW";
+    default:
+      return "OUTCOME_KNOWLEDGE_UNSPECIFIED";
+  }
+}
+
+function normalizeCancelDisposition(raw: unknown): CancelDispositionName {
+  if (typeof raw === "string" && raw.startsWith("CANCEL_DISPOSITION_")) return raw as CancelDispositionName;
+  switch (raw) {
+    case CancelDisposition.NONE:
+      return "CANCEL_DISPOSITION_NONE";
+    case CancelDisposition.CANCEL_REQUESTED:
+      return "CANCEL_DISPOSITION_CANCEL_REQUESTED";
+    case CancelDisposition.CANCELLED_BEFORE_DISPATCH:
+      return "CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH";
+    case CancelDisposition.CANCELLATION_ACKNOWLEDGED:
+      return "CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED";
+    default:
+      return "CANCEL_DISPOSITION_UNSPECIFIED";
+  }
 }
 
 /** Parsed, validated view of a Yanshi v1 DecideRequest. */
@@ -407,33 +552,102 @@ export class DecideContext {
     });
   }
 
-  /** Returns the complete body matching the latest evidence. Validate its business meaning separately. */
-  successfulInlineResult(effectId: string): Record<string, unknown> | undefined {
+  /** Returns the advertised version for capabilityId in this request, or empty string if absent. */
+  capabilityVersion(capabilityId: string): string {
+    if (!capabilityId) return "";
+    for (const cap of this.capabilities) {
+      if (cap?.capabilityId === capabilityId && typeof cap.capabilityVersion === "string") {
+        return cap.capabilityVersion;
+      }
+    }
+    return "";
+  }
+
+  /** Returns inline exact snapshot bytes or fetches spilled bytes via SnapshotClient using stepToken. */
+  async resolveExactSnapshot(client: SnapshotClient, opts?: SnapshotCallOptions): Promise<Uint8Array> {
+    if (this.exactSnapshot.byteLength > 0) return this.exactSnapshot;
+    if (this.exactSnapshotArtifactRef) {
+      return client.getSnapshot(this.stepToken, this.exactSnapshotArtifactRef, {
+        ...opts,
+        traceparent: opts?.traceparent ?? (this.traceparent || undefined),
+      });
+    }
+    return new Uint8Array(0);
+  }
+
+  /** Returns the latest recorded evidence and matched inline result view for effectId. */
+  effectOutcome(effectId: string): EffectOutcome | undefined {
     if (!effectId) return undefined;
     let latest: Record<string, unknown> | undefined;
     for (const fact of this.newFacts) {
       const event = fact?.effectEvidenceRecorded as Record<string, unknown> | undefined;
       if (event?.effectId === effectId) latest = event;
     }
-    if (!latest || (latest.outcomeKnowledge !== "OUTCOME_KNOWLEDGE_SUCCEEDED" && latest.outcomeKnowledge !== OutcomeKnowledge.SUCCEEDED))
-      return undefined;
-    const { evidenceRef, evidenceSha256 } = latest;
-    if (typeof evidenceRef !== "string" || !evidenceRef || typeof evidenceSha256 !== "string" || !evidenceSha256) return undefined;
-    const matches = this.effectResults.filter(
-      (view) => view?.effectId === effectId && view.evidenceRef === evidenceRef && view.evidenceSha256 === evidenceSha256,
-    );
-    const view = matches[0];
-    if (matches.length !== 1 || !view || (view.inlineOmitted ?? false) !== false) return undefined;
-    const body = view.inlineBody as Record<string, unknown> | undefined;
-    if (
-      !body ||
-      typeof body !== "object" ||
-      Array.isArray(body) ||
-      (body.isError ?? false) !== false ||
-      (body.truncated ?? false) !== false
-    )
-      return undefined;
-    return body;
+    if (!latest) return undefined;
+    const outcomeKnowledge = normalizeOutcomeKnowledge(latest.outcomeKnowledge);
+    const cancelDisposition = normalizeCancelDisposition(latest.cancelDisposition);
+    const evidenceRef = typeof latest.evidenceRef === "string" ? latest.evidenceRef : "";
+    const evidenceSha256 = typeof latest.evidenceSha256 === "string" ? latest.evidenceSha256 : "";
+    const evidenceMediaType = typeof latest.evidenceMediaType === "string" ? latest.evidenceMediaType : "";
+    const receiverReceiptId = typeof latest.receiverReceiptId === "string" ? latest.receiverReceiptId : "";
+    let dispatchEpoch = 0n;
+    if (typeof latest.dispatchEpoch === "string" && /^\d+$/.test(latest.dispatchEpoch)) {
+      dispatchEpoch = BigInt(latest.dispatchEpoch);
+    } else if (typeof latest.dispatchEpoch === "number" && Number.isInteger(latest.dispatchEpoch) && latest.dispatchEpoch >= 0) {
+      dispatchEpoch = BigInt(latest.dispatchEpoch);
+    }
+
+    let inlineOmitted = false;
+    let inlineBody: Record<string, unknown> | undefined;
+    if (evidenceRef && evidenceSha256) {
+      const matches = this.effectResults.filter(
+        (view) => view?.effectId === effectId && view.evidenceRef === evidenceRef && view.evidenceSha256 === evidenceSha256,
+      );
+      if (matches.length === 1 && matches[0]) {
+        inlineOmitted = Boolean(matches[0].inlineOmitted ?? false);
+        if (!inlineOmitted && isPlainObject(matches[0].inlineBody)) {
+          inlineBody = matches[0].inlineBody;
+        }
+      } else if (matches.length > 1) {
+        inlineOmitted = true;
+      }
+    }
+
+    const succeeded = outcomeKnowledge === "OUTCOME_KNOWLEDGE_SUCCEEDED";
+    const completeInlineBody =
+      succeeded &&
+      evidenceRef &&
+      evidenceSha256 &&
+      !inlineOmitted &&
+      inlineBody !== undefined &&
+      (inlineBody.isError ?? false) === false &&
+      (inlineBody.truncated ?? false) === false
+        ? inlineBody
+        : undefined;
+
+    return {
+      effectId,
+      outcomeKnowledge,
+      cancelDisposition,
+      receiverReceiptId,
+      dispatchEpoch,
+      evidenceRef,
+      evidenceSha256,
+      evidenceMediaType,
+      inlineOmitted,
+      inlineBody,
+      pending: outcomeKnowledge === "OUTCOME_KNOWLEDGE_PENDING",
+      succeeded,
+      failedConfirmed: outcomeKnowledge === "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED",
+      unknown: outcomeKnowledge === "OUTCOME_KNOWLEDGE_UNKNOWN",
+      conflictedReview: outcomeKnowledge === "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW",
+      completeInlineBody,
+    };
+  }
+
+  /** Returns the complete body matching the latest evidence. Validate its business meaning separately. */
+  successfulInlineResult(effectId: string): Record<string, unknown> | undefined {
+    return this.effectOutcome(effectId)?.completeInlineBody;
   }
 
   /** Extracts the latest plain-text user input from inputAccepted facts. */

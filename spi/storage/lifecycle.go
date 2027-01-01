@@ -86,10 +86,24 @@ type EndUserTombstone struct {
 	ExpiresAt    time.Time
 }
 
+// EndUserTombstoneReader is the read-only view of end-user erasure barriers.
+type EndUserTombstoneReader interface {
+	GetEndUser(ctx context.Context, businessLine, endUser string) (*EndUserTombstone, error)
+}
+
+// TombstoneReader is the compile-time read-only deletion barrier view exposed
+// inside single-session transactions and read paths so callers cannot mutate
+// tombstones.
+type TombstoneReader interface {
+	EndUserTombstoneReader
+	Get(ctx context.Context, sessionID string) (*SessionTombstone, error)
+	Request(ctx context.Context, id string) (*DeletionRequest, error)
+}
+
 // EndUserDeletions persists end-user erasure barriers through their grace window.
 type EndUserDeletions interface {
+	EndUserTombstoneReader
 	MarkEndUser(ctx context.Context, b *EndUserTombstone) (*EndUserTombstone, error)
-	GetEndUser(ctx context.Context, businessLine, endUser string) (*EndUserTombstone, error)
 	AddEndUserSessions(ctx context.Context, b *EndUserTombstone, sids []string) error
 	SealEndUser(ctx context.Context, b *EndUserTombstone) error
 	PendingEndUsers(ctx context.Context, limit int) ([]*EndUserTombstone, error)
@@ -100,15 +114,14 @@ type EndUserDeletions interface {
 // DeletionStore records durable session and end-user deletion tombstones that
 // immediately block new writes to erased resources (EventLogTombstone invariant).
 type DeletionStore interface {
+	TombstoneReader
 	EndUserDeletions
 	ConfirmCreationReplay(ctx context.Context, sessionID string) error
 	WithdrawCreation(ctx context.Context, t *SessionTombstone) (bool, error)
 	Mark(ctx context.Context, t *SessionTombstone) (bool, error)
-	Get(ctx context.Context, sessionID string) (*SessionTombstone, error)
 	Complete(ctx context.Context, sessionID string, at time.Time) error
 	Pending(ctx context.Context, limit int) ([]string, error)
 	CreateRequest(ctx context.Context, r *DeletionRequest) error
-	Request(ctx context.Context, id string) (*DeletionRequest, error)
 }
 
 // DeletionWatcher is an optional extension on DeletionStore that notifies
@@ -118,7 +131,7 @@ type DeletionWatcher interface {
 }
 
 // Deleted reports whether a session deletion tombstone exists.
-func Deleted(ctx context.Context, d DeletionStore, sessionID string) (bool, error) {
+func Deleted(ctx context.Context, d TombstoneReader, sessionID string) (bool, error) {
 	if d == nil {
 		return false, nil
 	}
@@ -130,7 +143,7 @@ func Deleted(ctx context.Context, d DeletionStore, sessionID string) (bool, erro
 }
 
 // EndUserDeleted reports whether an active or grace-period end-user erasure barrier exists.
-func EndUserDeleted(ctx context.Context, d EndUserDeletions, businessLine, endUser string) (bool, error) {
+func EndUserDeleted(ctx context.Context, d EndUserTombstoneReader, businessLine, endUser string) (bool, error) {
 	if d == nil || endUser == "" {
 		return false, nil
 	}
@@ -139,4 +152,19 @@ func EndUserDeleted(ctx context.Context, d EndUserDeletions, businessLine, endUs
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// Blocked reports whether either the session or its owning end-user has an active
+// deletion barrier, using TombstoneBlocker when implemented by d.
+func Blocked(ctx context.Context, d TombstoneReader, scope Scope) (bool, error) {
+	if d == nil {
+		return false, nil
+	}
+	if combined, ok := d.(TombstoneBlocker); ok {
+		return combined.Blocked(ctx, scope)
+	}
+	if gone, err := Deleted(ctx, d, scope.SessionID); gone || err != nil {
+		return gone, err
+	}
+	return EndUserDeleted(ctx, d, scope.BusinessLine, scope.EndUser)
 }

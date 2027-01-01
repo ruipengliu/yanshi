@@ -67,9 +67,9 @@ Execution [done]
 
 | SDK | 会话客户端 | Decider | 本地准备与验证 |
 | --- | --- | --- | --- |
-| [Go](sdk/go/README.md) | `kernel.Client`、`AgentClient` | `DeciderHandler`、`SimpleDecider` | `go test ./sdk/go/kernel` |
-| [Python 3.12+](sdk/python/README.md) | `KernelClient` | ASGI `DeciderApp`、`SimpleAgent` | `cd sdk/python && uv run pytest tests` |
-| [TypeScript / Node 22+](sdk/web/README.md) | `Client` | Fetch `DeciderApp`、`SimpleAgent` | `make web` |
+| [Go](sdk/go/README.md) | `kernel.Client`、`AgentClient` | `SimpleDecider`、`orchestrator.Workflow`、`DeciderHandler` | `go test ./sdk/go/kernel` |
+| [Python 3.12+](sdk/python/README.md) | `KernelClient` | `SimpleAgent`、`Workflow`、ASGI `DeciderApp` | `cd sdk/python && uv run pytest tests` |
+| [TypeScript / Node 22+](sdk/web/README.md) | `Client` | `SimpleAgent`、`Workflow`、Fetch `DeciderApp` | `make web` |
 
 Go 的旧名 `SimpleAgent` 仍是 `AgentClient` 的兼容别名，已标记弃用。模块标签和本地 API 替换的处理见 [Go 发布说明](sdk/go/README.md#publishing-the-two-modules)。
 
@@ -111,7 +111,7 @@ go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi conformance -decider-url http://127.0.0.1:9090
 ```
 
-CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、`migrate`、`outbox`、`healthcheck`、`version`、`keygen`、`token`、`conformance` 与 `inspect`。在线检视需要服务令牌，按固定序号上界逐页核验脱敏审计视图。离线文件的覆盖范围标为未核实。
+CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、`doctor`、`migrate`、`outbox`、`healthcheck`、`version`、`keygen`、`token`、`conformance` 与 `inspect`。在线检视需要服务令牌，按固定序号上界逐页核验脱敏审计视图。离线文件的覆盖范围标为未核实。
 
 自托管与自定义云部署统一采用分层 **YAML v1** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或自定义 `spi/config` 动态源提供的 `targets`、`businesslines`、`adapter_catalog`）和 `strategies`（`storage`、`eventbus`、`livebus`、`blob`、`auth`、`kms`、`secrets`、`policy`、`ratelimit`、`admission`、`adapters`、`observability`）。外部 `spi/storage` 后端绝不静默回退到内存实现：未提供的可选存储对应端点诚实返回 HTTP `501 Not Implemented`。通过 `spi/config` 动态源，`targets` 与 `businesslines`（含 `janitor` 保留策略）支持原子快照热更新（失败自动保留旧版本）。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。详见[运维与验证指南](docs/operations.md)。
 
@@ -143,7 +143,7 @@ CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、
 | `sdk/python/` | 面向异步 v1 Decider（`DeciderApp`、`SimpleAgent`、`ProposalBuilder`）、控制面客户端、零外部依赖设备节点（`NodeClient`）、受保护适配器与出站流消费的 Python SDK |
 | `sdk/web/` | 面向浏览器/Node.js v1 客户端、标准 Fetch v1 Decider（`DeciderApp`、`SimpleAgent`、`ProposalBuilder`）、设备节点（`NodeAgent`）、受保护适配器与出站流消费的 TypeScript SDK |
 | `examples/` | 受 CI 守护的可运行示例：极简 Python Agent、Go 受控审批流、TypeScript 设备节点与 `selfhost` Docker Compose 示例的配置预检 |
-| `deploy/` | 基于 Distroless 的多阶段 `Dockerfile`（构建 `yanshi` 二进制） |
+| `deploy/` | 基于 Distroless 的多阶段 `Dockerfile` 与受测试守护的 Prometheus 告警规则/Grafana 看板（`deploy/observability/`） |
 
 **恢复出站订阅。** 按订阅者、业务线和事件过滤条件隔离检查点。使用 [Go 事务存储接口](sdk/go/outbox/checkpoint.go)，或在 [Python](sdk/python/src/yanshi/outbox.py) 和 [TypeScript](sdk/web/src/outbox.ts) 中实现 `OutboxRecovery`。恢复目录应包含已注销账户和历史已知会话。仅凭列表里缺少某条记录无法确认删除。实时事件按信封 ID 去重。事件处理、恢复写入和检查点保存须在完成后再返回。Python 返回 `None`，TypeScript 返回 `undefined`，失败时抛出异常或拒绝 Promise。缺口、重试和删除的示例见[跨语言恢复用例](testdata/outbox/recovery.json)。
 
@@ -160,6 +160,7 @@ make test-examples                # 校验全部可运行示例（Python、Go、
 make fuzz-smoke                   # 对核心安全与契约边界执行有界模糊测试冒烟
 make bench-gate                   # 运行分配与往返延迟回归门禁
 make specs                        # 对全部 TLA+ 形式化规约运行 TLC 模型检验
+make trace-validate               # 将真实 Go/PG 内核执行轨迹回放至 TLA+ 规约执行 TLC 核验
 make test                         # 竞态测试与确定性模拟测试
 ```
 

@@ -148,6 +148,15 @@ func (j *Janitor) sampleDepths(ctx context.Context) {
 			j.Logger.Warn("outbox stats unavailable")
 		}
 	}
+	if j.Store != nil {
+		if st, ok, err := j.Store.ArchiveObjectStats(ctx); err == nil && ok {
+			metrics.ArchiveObjects.WithLabelValues("staging").Set(float64(st.Staging))
+			metrics.ArchiveObjects.WithLabelValues("active").Set(float64(st.Active))
+			metrics.ArchiveObjects.WithLabelValues("obsolete").Set(float64(st.Obsolete))
+		} else if err != nil {
+			j.Logger.Warn("archive object stats unavailable", "err_code", tracing.ErrorCode(err))
+		}
+	}
 	metrics.QueueReady.Reset()
 	metrics.QueueOldestWait.Reset()
 	for _, item := range j.queues() {

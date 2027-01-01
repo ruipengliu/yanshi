@@ -2,6 +2,7 @@ package storagetest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -451,5 +452,84 @@ func testArchiveStore(t *testing.T, factory Factory) {
 	}
 	if has, err := core.Archives.HasSession(ctx, sid); err != nil || has {
 		t.Fatalf("Archive.HasSession after delete = (%v, %v), want (false, nil)", has, err)
+	}
+
+	ledger, hasLedger := core.Archives.(storage.ArchiveObjectLedger)
+	if !hasLedger {
+		return
+	}
+	sid2 := h.sessionID("arch_ledger")
+	scope2 := storage.Scope{SessionID: sid2, BusinessLine: "acme", EndUser: "alice"}
+	if _, err := core.Log.Append(ctx, scope2, 0, nil, sessionCreatedEvent("acme", "alice"), outputEvent("l1"), outputEvent("l2")); err != nil {
+		t.Fatalf("seed ledger log: %v", err)
+	}
+	now := h.now().UTC().Truncate(time.Microsecond)
+	k1 := "archives/test/ledger-1.yseg"
+	k2 := "archives/test/ledger-2.yseg"
+	kStale := "archives/test/ledger-stale.yseg"
+
+	if err := ledger.StageArchiveObject(ctx, sid2, k1, now, now.Add(15*time.Minute)); err != nil {
+		t.Fatalf("StageArchiveObject k1: %v", err)
+	}
+	if err := ledger.StageArchiveObject(ctx, sid2, kStale, now, now.Add(time.Minute)); err != nil {
+		t.Fatalf("StageArchiveObject kStale: %v", err)
+	}
+	if err := core.Archives.CommitArchiveAndPrune(ctx, storage.ArchiveManifest{
+		SessionID: sid2, ArchivedThroughSeq: 2, BlobKey: k1, SHA256: strings.Repeat("c", 64), SizeBytes: 64, SealedAt: now,
+	}, &v1.SessionSnapshot{Version: 62, SessionId: sid2, Seq: 2, Created: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}); err != nil {
+		t.Fatalf("CommitArchiveAndPrune k1: %v", err)
+	}
+	// Active entry must never be deleted by CompleteArchiveObjectDelete.
+	if err := ledger.CompleteArchiveObjectDelete(ctx, k1); err != nil {
+		t.Fatalf("CompleteArchiveObjectDelete active k1: %v", err)
+	}
+	if st, err := ledger.ArchiveObjectStats(ctx); err != nil || st.Active != 1 || st.Staging != 1 {
+		t.Fatalf("ArchiveObjectStats after k1 commit = (%+v, %v), want active=1 staging=1", st, err)
+	}
+	// Supersede k1 with k2 -> k1 becomes obsolete immediately.
+	if err := ledger.StageArchiveObject(ctx, sid2, k2, now.Add(time.Second), now.Add(15*time.Minute)); err != nil {
+		t.Fatalf("StageArchiveObject k2: %v", err)
+	}
+	if err := core.Archives.CommitArchiveAndPrune(ctx, storage.ArchiveManifest{
+		SessionID: sid2, ArchivedThroughSeq: 3, BlobKey: k2, SHA256: strings.Repeat("d", 64), SizeBytes: 96, SealedAt: now.Add(time.Second),
+	}, &v1.SessionSnapshot{Version: 62, SessionId: sid2, Seq: 3, Created: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}); err != nil {
+		t.Fatalf("CommitArchiveAndPrune k2: %v", err)
+	}
+	// Advance past kStale lease -> both k1 (superseded) and kStale (expired staging) become reclaimable.
+	reclaim, err := ledger.ReclaimableArchiveObjects(ctx, now.Add(2*time.Minute), 10)
+	if err != nil || len(reclaim) != 2 {
+		t.Fatalf("ReclaimableArchiveObjects = (%+v, %v), want 2 (k1 + kStale)", reclaim, err)
+	}
+	// Fenced kStale must be rejected Fail-Closed if a delayed commit arrives.
+	if err := core.Archives.CommitArchiveAndPrune(ctx, storage.ArchiveManifest{
+		SessionID: sid2, ArchivedThroughSeq: 3, BlobKey: kStale, SHA256: strings.Repeat("e", 64), SizeBytes: 96, SealedAt: now.Add(3 * time.Minute),
+	}, &v1.SessionSnapshot{Version: 62, SessionId: sid2, Seq: 3, Created: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("CommitArchiveAndPrune fenced kStale = %v, want ErrConflict", err)
+	}
+	for _, obj := range reclaim {
+		if err := ledger.CompleteArchiveObjectDelete(ctx, obj.BlobKey); err != nil {
+			t.Fatalf("CompleteArchiveObjectDelete %s: %v", obj.BlobKey, err)
+		}
+	}
+	// ABA protection: even after kStale's ledger row has been fully deleted by reconciliation,
+	// CommitStagedArchiveAndPrune must fail closed with ErrConflict rather than activating a reclaimed blob.
+	if err := ledger.CommitStagedArchiveAndPrune(ctx, storage.ArchiveManifest{
+		SessionID: sid2, ArchivedThroughSeq: 3, BlobKey: kStale, SHA256: strings.Repeat("e", 64), SizeBytes: 96, SealedAt: now.Add(3 * time.Minute),
+	}, &v1.SessionSnapshot{Version: 62, SessionId: sid2, Seq: 3, Created: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("CommitStagedArchiveAndPrune after full reclaim (ABA) = %v, want ErrConflict", err)
+	}
+	// FenceSessionArchiveObjects transitions k2 to obsolete for purge; delete manifest first so CompleteArchiveObjectDelete can clear the ledger entry.
+	fenced, err := ledger.FenceSessionArchiveObjects(ctx, sid2, now.Add(3*time.Minute))
+	if err != nil || len(fenced) != 1 || fenced[0].BlobKey != k2 || fenced[0].State != storage.ArchiveObjectObsolete {
+		t.Fatalf("FenceSessionArchiveObjects = (%+v, %v), want [obsolete k2]", fenced, err)
+	}
+	if err := core.Archives.DeleteSession(ctx, sid2); err != nil {
+		t.Fatalf("DeleteSession sid2: %v", err)
+	}
+	if err := ledger.CompleteArchiveObjectDelete(ctx, k2); err != nil {
+		t.Fatalf("CompleteArchiveObjectDelete k2: %v", err)
+	}
+	if has, err := core.Archives.HasSession(ctx, sid2); err != nil || has {
+		t.Fatalf("HasSession sid2 after full cleanup = (%v, %v), want (false, nil)", has, err)
 	}
 }

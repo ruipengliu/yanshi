@@ -49,10 +49,7 @@ from .client import (
     is_status,
     new_input_id,
 )
-try:
-    from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
-except ImportError:  # pragma: no cover - optional ASGI server dependency
-    DecideContext = DeciderApp = DraftStream = ProposalBuilder = None  # type: ignore[assignment,misc]
+from .decider import DecideContext, DeciderApp, DraftStream, EffectOutcome, ProposalBuilder
 from .jcs import canonicalize_json
 from .node import (
     DEFAULT_NODE_LEDGER_RETENTION_SECONDS,
@@ -78,21 +75,21 @@ from .outbox import (
     OutboxPartitionError,
     OutboxRecovery,
 )
-try:
-    from .simple import SimpleAgent, latest_user_text
-except ImportError:  # pragma: no cover - optional ASGI server dependency
-    SimpleAgent = latest_user_text = None  # type: ignore[assignment,misc]
+from .simple import SimpleAgent, latest_user_text
 from .snapshots import SnapshotClient, SnapshotError
 from .tools import (
     ToolSpec,
+    cancel_intent,
     capability_intent,
     child_execution_intent,
     interaction_intent,
     jcs_sha256,
     output_intent,
+    schedule_intent,
     tool,
 )
 from .wire import decode_message, load_json
+from .workflow import EffectTarget, StepContext, Workflow, WorkflowRunner, bind_intent
 
 __all__ = [
     "DEFAULT_NODE_LEDGER_RETENTION_SECONDS",
@@ -113,6 +110,8 @@ __all__ = [
     "DeciderApp",
     "DispatchDeadlineError",
     "DraftStream",
+    "EffectOutcome",
+    "EffectTarget",
     "ExecutionDeniedError",
     "HTTPExecutionChecker",
     "HTTPJWKSVerifier",
@@ -149,8 +148,13 @@ __all__ = [
     "SimpleAgent",
     "SnapshotClient",
     "SnapshotError",
+    "StepContext",
     "TokenLifetime",
     "ToolSpec",
+    "Workflow",
+    "WorkflowRunner",
+    "bind_intent",
+    "cancel_intent",
     "canonicalize_json",
     "capability_intent",
     "child_execution_intent",
@@ -163,6 +167,7 @@ __all__ = [
     "latest_user_text",
     "load_json",
     "output_intent",
+    "schedule_intent",
     "tool",
 ]
 

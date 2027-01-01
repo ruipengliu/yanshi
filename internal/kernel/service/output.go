@@ -1,14 +1,9 @@
 package service
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"slices"
-	"strconv"
-	"strings"
 
 	"google.golang.org/protobuf/proto"
 
@@ -122,8 +117,8 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 	if err != nil || payloadSHA != proj.GetPayloadSha256() {
 		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 	}
-	payloadTexts, payloadRefs, ok := extractOutputDeliverable([]byte(row.ParamsJSON))
-	if !ok || !safetyProjectionCoversDeliverable(proj, payloadTexts, payloadRefs) {
+	payloadTexts, payloadRefs, ok := transition.ExtractOutputDeliverable([]byte(row.ParamsJSON))
+	if !ok || !transition.SafetyProjectionCoversDeliverable(proj, payloadTexts, payloadRefs) {
 		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 	}
 	command := effect.ApprovalInput{
@@ -260,20 +255,8 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 }
 
 func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, proposalID, reason string, labels []string) error {
-	return s.rejectPendingEffect(ctx, sid, effectID, execID, proposalID, reason, labels, effect.OutputAdapterID)
-}
-
-// RejectPendingRead 将派发前拒绝与同轮未派发调用的取消原子提交。
-// 若原调用已经开始，拒绝不得伪造未派发证据，仍由效果账本对账。
-func (s *Service) RejectPendingRead(ctx context.Context, row effect.Effect) error {
-	return s.rejectPendingEffect(ctx, row.SessionID, row.EffectID, row.ExecID, row.ProposalID, "read_denied", nil, effect.CapabilityAdapterID)
-}
-
-func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID, proposalID, reason string, labels []string, adapter string) error {
 	key := effect.Key{SessionID: sid, EffectID: effectID}
-	var cancelled []string
-	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		cancelled = nil
+	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		exec := st.Executions.Get(execID)
 		if !executionSourceRunOpen(st, exec) {
 			return session.Decision{}, ErrConflict
@@ -290,11 +273,10 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 		if row.CancelDisposition != effect.CancelledBeforeDispatch || row.OutcomeKnowledge != effect.FailedConfirmed {
 			return session.Decision{}, ErrConflict
 		}
-		if row.ExecID != execID || row.ProposalID != proposalID || row.AdapterID != adapter {
+		if row.ExecID != execID || row.ProposalID != proposalID || row.AdapterID != effect.OutputAdapterID {
 			return session.Decision{}, ErrConflict
 		}
-		env := transition.ExecutionEnvelope(st, exec)
-		cancelled = append(cancelled, effectID)
+		cancelled := []string{effectID}
 		// 混合正文和工具的提案若在交付时被拒绝，不能留下仍可派发的兄弟调用。
 		for _, id := range exec.PendingEffectIDs(st) {
 			if id == effectID || st.EffectStates.Get(id).Dispatched {
@@ -317,104 +299,6 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 			}
 			cancelled = append(cancelled, id)
 		}
-		var events []*v1.Event
-		for _, id := range cancelled {
-			events = append(events, &v1.Event{Envelope: env, Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}}})
-		}
-		if exec.Active || exec.Status == session.ExecutionDone {
-			events = append(events, &v1.Event{
-				Envelope: env,
-				Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
-					ExecId:      exec.ExecID,
-					ExecEpoch:   exec.ExecEpoch,
-					ProposalId:  "sys:" + reason + ":" + exec.ExecID + ":" + strconv.FormatUint(exec.StateRev, 10),
-					StateRev:    exec.StateRev + 1,
-					ConsumedSeq: exec.ConsumedSeq,
-					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-					FailureCode: reason,
-				}},
-			})
-		}
-		if adapter == effect.OutputAdapterID {
-			events = append(events, &v1.Event{Envelope: env, Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-				ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: proposalID, EffectId: effectID, Reason: reason, Labels: labels,
-			}}})
-		}
-		return session.Decision{Events: events}, nil
+		return transition.PlanBlockedOutput(st, exec, effectID, proposalID, reason, labels, cancelled), nil
 	})
-	return err
-}
-
-func extractOutputDeliverable(paramsJSON []byte) (texts []string, refs []string, ok bool) {
-	if len(paramsJSON) == 0 {
-		return nil, nil, false
-	}
-	dec := json.NewDecoder(bytes.NewReader(paramsJSON))
-	dec.UseNumber()
-	var root any
-	if err := dec.Decode(&root); err != nil {
-		return nil, nil, false
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, nil, false
-	}
-	if len(bytes.TrimSpace(paramsJSON)) == 0 {
-		return nil, nil, false
-	}
-	collectOutputValues(root, &texts, &refs)
-	return texts, refs, true
-}
-
-func collectOutputValues(v any, texts *[]string, refs *[]string) {
-	switch x := v.(type) {
-	case string:
-		if x == "" {
-			return
-		}
-		if strings.HasPrefix(x, "artifact://") {
-			*refs = append(*refs, x)
-			return
-		}
-		*texts = append(*texts, x)
-	case []any:
-		for _, item := range x {
-			collectOutputValues(item, texts, refs)
-		}
-	case map[string]any:
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			collectOutputValues(x[k], texts, refs)
-		}
-	}
-}
-
-func safetyProjectionCoversDeliverable(proj *v1.SafetyProjection, payloadTexts, payloadRefs []string) bool {
-	if proj == nil {
-		return false
-	}
-	projTexts := make(map[string]bool, len(proj.GetTexts()))
-	for _, t := range proj.GetTexts() {
-		projTexts[t] = true
-	}
-	joinedProj := strings.Join(proj.GetTexts(), "\n")
-	for _, t := range payloadTexts {
-		if !projTexts[t] && !strings.Contains(joinedProj, t) {
-			return false
-		}
-	}
-	projRefs := make(map[string]bool, len(proj.GetArtifactRefs()))
-	for _, ref := range proj.GetArtifactRefs() {
-		projRefs[ref] = true
-	}
-	for _, ref := range payloadRefs {
-		if !projRefs[ref] {
-			return false
-		}
-	}
-	return true
 }

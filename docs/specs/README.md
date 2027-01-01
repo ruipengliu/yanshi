@@ -8,7 +8,7 @@
 | [EffectLifecycle.tla](EffectLifecycle.tla) | [EffectLifecycle.cfg](EffectLifecycle.cfg) | `internal/kernel/effect`、`sdk/go/adapter/controlled_guard.go` | `TypeOK`、`SingleShotAtMostOnceExecution`、`ApprovalBindingSafety`、`MonotonicOutcomeConvergence`（`PROPERTY`） |
 | [OutboxWatermark.tla](OutboxWatermark.tla) | [OutboxWatermark.cfg](OutboxWatermark.cfg) | `internal/kernel/outbox`、`internal/kernel/outbox/pgoutbox` | `TypeOK`、`GaplessOrExplicitCursorExpiry` |
 | [ExecutionBarrier.tla](ExecutionBarrier.tla) | [ExecutionBarrier.cfg](ExecutionBarrier.cfg) | `internal/kernel/transition`、`internal/kernel/service`、`internal/kernel/runtime` | `TypeOK`、`FencedEpochCommit`、`BarrierSafety`、`IdempotentProposalReplay` |
-| [SealedArchive.tla](SealedArchive.tla) | [SealedArchive.cfg](SealedArchive.cfg) | `internal/kernel/session/archive.go`、`internal/kernel/eventlog/pglog/archive.go`、`internal/kernel/janitor` | `TypeOK`、`LinearizableHistory`、`SnapshotAnchorInvariant`、`OutboxSafety`、`NonResurrection` |
+| [SealedArchive.tla](SealedArchive.tla) | [SealedArchive.cfg](SealedArchive.cfg) | `internal/kernel/session/archive.go`、`internal/kernel/eventlog/pglog/archive.go`、`internal/kernel/janitor` | `TypeOK`、`LinearizableHistory`、`SnapshotAnchorInvariant`、`OutboxSafety`、`NonResurrection`、`NoUntrackedColdBlobs`、`ActiveBlobProtected`、`SingleActiveLedgerEntry` |
 
 ## 规约要点
 
@@ -16,7 +16,14 @@
 - **`EffectLifecycle`**：将派发与执行拆分为 `Approve`、`TamperAttempt`、`KernelStartDispatch`、`WorkerCrashAndEpochTakeover`、`AdapterOnlineCheckAndConsume`、`ReceiverExecuteWithJTILedger`、`NetworkDropReceipt`、`ReconcileRetry`、`CancelBeforeDispatch`、`RequestCancelAfterDispatch`、`AcknowledgeCancel`、`RecordOutcome` 与 `ConflictingLateReceipt`。重投不硬编码 `UNCHANGED executions`，且显式建模派发后取消与在途已授权包的并发交错，单次副作用上界由在线 `exec_epoch`/投递号消费与接收方持久 `effect_id`/JTI 去重账本共同证明。
 - **`OutboxWatermark`**：建模基于 `xid8` 与 `REPEATABLE READ` 快照下限的无间隙水位流、`StartPrune`/`FinishPrune` 清理与 `RotateEpoch` 世代轮换。模型将 `cursorXID` 上界修正为 `MaxXID + 1`（与排他 `xmin` 水位一致），并在 `.cfg` 中通过 `CONSTRAINT EpochBound` 约束有限检验状态空间。
 - **`ExecutionBarrier`**：建模多 Worker 并发租约接管（`exec_epoch` 围栏）、内存决策草稿、外部控制面/非控制面事实并发插入、外部中断、三类 `CommitBarrier`（`STATE_ONLY`/`CONTROL`/`ALL`）与幂等 `proposal_id` 重放，并与 `internal/testkit/sim` 中的轨迹不变量校验一一对应。
-- **`SealedArchive`**：建模封存冷归档（调用方先满足安全水位前置条件、上传冷段并回读校验 SHA-256，再在会话咨询锁事务内核验墓碑、写入锚点快照并执行保留单条锚点 `seq = N` 的热前缀裁剪）与并发 `MarkTombstone`/`AbortArchive`/`JanitorPurge` 的交错。模型如实保留崩溃可能遗留未引用孤儿冷对象（需对象存储生命周期策略回收），同时证明冷热拼接线性历史、热路径零冷读锚点不变量、Outbox 安全水位前置约束与防复活不变量。
+- **`SealedArchive`**：建模封存冷归档与持久化冷对象账本（`session_archive_objects` / `ArchiveObjectLedger`）：上传前先在会话咨询锁内检查墓碑并登记 `staging`（`StageArchiveBlob`），提交时通过严格 staging 围栏防止过期回收后的 ABA 竞态（`CommitArchiveAndPrune`），同时将旧段转为 `obsolete` 并保留单条锚点 `seq = N` 裁剪热前缀；后台对账通过 `FenceExpiredStaging` 与 `ReclaimObsoleteBlob` 回收崩溃孤儿与旧段，并发 `MarkTombstone`/`JanitorPurge` 围栏并清除全部已追踪对象，证明零无主孤儿（`NoUntrackedColdBlobs`）、活跃段绝不被误删（`ActiveBlobProtected`）与防复活不变量。
+
+## TLA+ 轨迹回放验证（Trace Validation）
+
+除有限状态空间模型检验外，仓库在 [trace/](trace/) 与 `internal/testkit/traceval` 中实现了**真实内核执行轨迹回放验证**：
+
+- `scripts/check-trace-specs.sh`（或 `make trace-validate`）运行真实 Go 内核（含内存与真实 PostgreSQL `pglog`、`service.Service`、`effect.Ledger`、`sdk/go/adapter.MemDeduper`），导出纯 TLA+ 轨迹数据模块，并由固定摘要的 TLC 将每一步实际后置状态逐一对照未修改的 `SealedArchive.tla`、`ExecutionBarrier.tla` 与 `EffectLifecycle.tla` 核验。
+- 脚本末尾包含负向篡改自检：故意破坏一条轨迹后置状态并断言 TLC 必报错拒绝，确保回放校验器非空转。
 
 ## 本地模型检验
 

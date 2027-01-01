@@ -16,6 +16,10 @@
       "types": "./dist/src/decider.d.ts",
       "default": "./dist/src/decider.js"
     },
+    "./workflow": {
+      "types": "./dist/src/workflow.d.ts",
+      "default": "./dist/src/workflow.js"
+    },
     "./adapter": {
       "types": "./dist/src/adapter.d.ts",
       "default": "./dist/src/adapter.js"

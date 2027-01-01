@@ -22,7 +22,7 @@ type Meta struct {
 
 var _ artifact.MetaStore = Meta{}
 
-func (s Meta) CoversDeletions(deletions lifecycle.Deletions) bool {
+func (s Meta) CoversDeletions(deletions lifecycle.TombstoneReader) bool {
 	if s.Pool == nil {
 		return false
 	}

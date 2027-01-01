@@ -36,10 +36,10 @@ type CoreStores struct {
 	Archives     ArchiveStore          // optional; enables sealed cold log compaction & hydration
 }
 
-// DeletionGuard is optionally implemented by an EventLog that checks or
-// serializes against deletion tombstones within the same storage boundary.
+// DeletionGuard is optionally implemented by an EventLog or metadata store that
+// checks or serializes against deletion tombstones within the same storage boundary.
 type DeletionGuard interface {
-	CoversDeletions(DeletionStore) bool
+	CoversDeletions(TombstoneReader) bool
 }
 
 // EventLog is the append-only per-session event log contract.
@@ -194,7 +194,7 @@ type TxStores struct {
 	Waking        WakingLog
 	Effects       EffectBackend
 	Proposals     ProposalStore
-	Deletions     DeletionStore
+	Deletions     TombstoneReader
 	Interactions  InteractionIndexStore
 	DeletionGuard DeletionGuard
 }

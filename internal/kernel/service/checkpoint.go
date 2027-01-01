@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 // checkInputPolicy 在写日志之前调用统一的外部策略 SPI（未配置时放行）。
@@ -51,13 +51,7 @@ func CheckClientInput(input []*v1.ContentBlock, mark *v1.ScheduleMark, redoOf ..
 
 // checkInputID 与普通输入共享去重键的边界；空 ID 沿用无去重的既有语义。
 func checkInputID(inputID string) error {
-	if capname.IsScheduleInput(inputID) {
-		return fmt.Errorf("%w: schedule input_id is reserved for the platform", ErrInvalid)
-	}
-	if len(inputID) > MaxInputIDLen {
-		return fmt.Errorf("%w: input_id exceeds %d bytes", ErrInvalid, MaxInputIDLen)
-	}
-	return nil
+	return transition.ValidateInputID(inputID)
 }
 
 // newExecutionInput 只在决定开启新执行的那次重算中检查准入。插话在冲突后可能变成新执行。

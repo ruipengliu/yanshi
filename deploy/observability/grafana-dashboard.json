@@ -1,0 +1,438 @@
+{
+  "__inputs": [
+    {
+      "name": "DS_PROMETHEUS",
+      "label": "Prometheus",
+      "description": "Prometheus datasource scraping Yanshi /metrics",
+      "type": "datasource",
+      "pluginId": "prometheus",
+      "pluginName": "Prometheus"
+    }
+  ],
+  "annotations": {
+    "list": []
+  },
+  "description": "Yanshi L0 Agent Harness operational dashboard (zero-PII kernel, queue, effect reconciliation, controlled security, PostgreSQL/outbox, and sealed archive observability).",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 1,
+      "title": "1. Gateway & Execution SLO",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 1 },
+      "id": 2,
+      "targets": [
+        {
+          "expr": "sum by (route, code) (rate(yanshi_http_requests_total[5m]))",
+          "legendFormat": "{{route}} {{code}}",
+          "refId": "A"
+        }
+      ],
+      "title": "HTTP Request Rate by Route & Code",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 1 },
+      "id": 3,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, route) (rate(yanshi_http_request_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 {{route}}",
+          "refId": "A"
+        }
+      ],
+      "title": "HTTP Request p95 Latency (s)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 1 },
+      "id": 4,
+      "targets": [
+        {
+          "expr": "sum by (status, target) (rate(yanshi_executions_finished_total[5m]))",
+          "legendFormat": "{{target}} {{status}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Executions Finished Rate by Target & Status",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 9 },
+      "id": 5,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, status, target) (rate(yanshi_execution_duration_seconds_bucket[10m])))",
+          "legendFormat": "p95 {{target}} {{status}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Execution Duration p95 (s)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 9 },
+      "id": 6,
+      "targets": [
+        {
+          "expr": "sum by (kind) (rate(yanshi_execution_epochs_total[5m]))",
+          "legendFormat": "epoch {{kind}}",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(yanshi_commit_conflicts_total[5m])",
+          "legendFormat": "commit_conflicts",
+          "refId": "B"
+        }
+      ],
+      "title": "Execution Epochs & Commit Conflicts",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 9 },
+      "id": 7,
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_session_load_seconds_bucket[5m])))",
+          "legendFormat": "load p95 (s)",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_session_load_events_bucket[5m])))",
+          "legendFormat": "replay events p95",
+          "refId": "B"
+        }
+      ],
+      "title": "Session Load Latency & Replay Depth (p95)",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 17 },
+      "id": 8,
+      "title": "2. WorkQueue, Admission & Device Nodes",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 18 },
+      "id": 9,
+      "targets": [
+        {
+          "expr": "max by (queue, business_line, priority) (yanshi_queue_ready)",
+          "legendFormat": "{{queue}}/{{business_line}}/{{priority}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Ready Queue Depth",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 18 },
+      "id": 10,
+      "targets": [
+        {
+          "expr": "max by (queue, business_line, priority) (yanshi_queue_oldest_wait_seconds)",
+          "legendFormat": "oldest {{queue}}/{{business_line}}/{{priority}}",
+          "refId": "A"
+        }
+      ],
+      "title": "Oldest Queue Wait Age (s)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 18 },
+      "id": 11,
+      "targets": [
+        {
+          "expr": "sum by (business_line) (rate(yanshi_admission_rejections_total[5m]))",
+          "legendFormat": "rejected {{business_line}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (result) (rate(yanshi_queue_claims_total[5m]))",
+          "legendFormat": "claim {{result}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Admission Rejections & Queue Claims",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 26 },
+      "id": 12,
+      "targets": [
+        {
+          "expr": "sum(yanshi_nodes_connected)",
+          "legendFormat": "nodes_connected",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(yanshi_handshakes_rejected_total[5m])",
+          "legendFormat": "handshakes_rejected/s",
+          "refId": "B"
+        },
+        {
+          "expr": "rate(yanshi_disconnect_wakes_total[5m])",
+          "legendFormat": "disconnect_wakes/s",
+          "refId": "C"
+        }
+      ],
+      "title": "Device Nodes & Handshake Protection",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 26 },
+      "id": 13,
+      "targets": [
+        {
+          "expr": "sum by (reason) (rate(yanshi_handoffs_total[5m]))",
+          "legendFormat": "handoff {{reason}}",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(yanshi_queue_promoted_total[5m])",
+          "legendFormat": "deferred_promoted/s",
+          "refId": "B"
+        }
+      ],
+      "title": "Worker Handoffs & Deferred Promotions",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 33 },
+      "id": 14,
+      "title": "3. Effect Reconciliation & Controlled Security Boundary",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 34 },
+      "id": 15,
+      "targets": [
+        {
+          "expr": "max(yanshi_effect_reconcile_pending)",
+          "legendFormat": "pending",
+          "refId": "A"
+        },
+        {
+          "expr": "max(yanshi_effect_reconcile_unknown)",
+          "legendFormat": "unknown",
+          "refId": "B"
+        }
+      ],
+      "title": "Effect Reconcile Pending & UNKNOWN Outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 34 },
+      "id": 16,
+      "targets": [
+        {
+          "expr": "max(yanshi_effect_reconcile_oldest_seconds)",
+          "legendFormat": "oldest_pending_s",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (stage) (rate(yanshi_effect_reconcile_errors_total[5m]))",
+          "legendFormat": "err {{stage}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Effect Reconcile Oldest Age & Errors",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 34 },
+      "id": 17,
+      "targets": [
+        {
+          "expr": "sum by (caller, outcome, reason) (rate(yanshi_controlled_execution_check_total[5m]))",
+          "legendFormat": "check {{caller}} {{outcome}} {{reason}}",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (receiver_kind, reason) (rate(yanshi_controlled_dispatch_rejected_total[5m]))",
+          "legendFormat": "rejected {{receiver_kind}} {{reason}}",
+          "refId": "B"
+        }
+      ],
+      "title": "Controlled Dispatch Checks & Receiver Rejections",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 42 },
+      "id": 18,
+      "title": "4. PostgreSQL Pool, Event Relay & Outbox Durability",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 43 },
+      "id": 19,
+      "targets": [
+        {
+          "expr": "yanshi_db_pool_acquired_conns",
+          "legendFormat": "acquired",
+          "refId": "A"
+        },
+        {
+          "expr": "yanshi_db_pool_max_conns",
+          "legendFormat": "max",
+          "refId": "B"
+        },
+        {
+          "expr": "rate(yanshi_db_pool_waited_acquires_total[5m])",
+          "legendFormat": "waited/s",
+          "refId": "C"
+        }
+      ],
+      "title": "PostgreSQL Connection Pool Saturation & Waits",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 43 },
+      "id": 20,
+      "targets": [
+        {
+          "expr": "max(yanshi_event_relay_unavailable)",
+          "legendFormat": "unavailable_pools",
+          "refId": "A"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_event_relay_delay_seconds_bucket[5m])))",
+          "legendFormat": "delay p95 (s)",
+          "refId": "B"
+        }
+      ],
+      "title": "Event Notification Relay Health & p95 Delay",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 43 },
+      "id": 21,
+      "targets": [
+        {
+          "expr": "max by (shard) (yanshi_outbox_watermark_lag_transactions)",
+          "legendFormat": "watermark_lag shard={{shard}}",
+          "refId": "A"
+        },
+        {
+          "expr": "max by (shard) (yanshi_outbox_oldest_transaction_seconds)",
+          "legendFormat": "oldest_tx_s shard={{shard}}",
+          "refId": "B"
+        },
+        {
+          "expr": "max by (shard) (yanshi_outbox_retained_rows)",
+          "legendFormat": "retained_rows shard={{shard}}",
+          "refId": "C"
+        }
+      ],
+      "title": "Outbox Watermark Lag, Oldest Tx & Retained Rows",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 51 },
+      "id": 22,
+      "title": "5. Sealed Archive Ledger, Config Reloads & Telemetry",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 52 },
+      "id": 23,
+      "targets": [
+        {
+          "expr": "max by (state) (yanshi_archive_objects)",
+          "legendFormat": "objects {{state}}",
+          "refId": "A"
+        },
+        {
+          "expr": "rate(yanshi_archive_objects_reclaimed_total[5m])",
+          "legendFormat": "reclaimed/s",
+          "refId": "B"
+        },
+        {
+          "expr": "rate(yanshi_archive_reconcile_errors_total[5m])",
+          "legendFormat": "reconcile_errors/s",
+          "refId": "C"
+        }
+      ],
+      "title": "Sealed Archive Object Ledger & Reconciliation",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 52 },
+      "id": 24,
+      "targets": [
+        {
+          "expr": "increase(yanshi_release_reload_errors_total[5m])",
+          "legendFormat": "reload_errors",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (reason) (rate(yanshi_trace_export_dropped_total[5m]))",
+          "legendFormat": "trace_dropped {{reason}}",
+          "refId": "B"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(yanshi_stream_cancel_gateway_seconds_bucket[5m])))",
+          "legendFormat": "stream_cancel p95 {{kind}}",
+          "refId": "C"
+        }
+      ],
+      "title": "Config Reload Errors, Trace Drops & Stream Cancel Latency",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["yanshi", "agent-harness", "l0"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "Datasource",
+        "multi": false,
+        "name": "DS_PROMETHEUS",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "type": "datasource"
+      }
+    ]
+  },
+  "time": { "from": "now-1h", "to": "now" },
+  "timezone": "utc",
+  "title": "Yanshi L0 Runtime Overview",
+  "uid": "yanshi-l0-overview",
+  "version": 1
+}

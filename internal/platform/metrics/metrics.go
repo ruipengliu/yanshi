@@ -84,6 +84,9 @@ var (
 	ReconcilePending        = gauge("effect_reconcile_pending", "Effects scheduled for reconciliation.")
 	ReconcileUnknown        = gauge("effect_reconcile_unknown", "Effects with unknown outcomes.")
 	ReconcileOldest         = gauge("effect_reconcile_oldest_seconds", "Age of oldest pending dispatch in seconds.")
+	ArchiveObjects          = gaugeVec("archive_objects", "封存冷归档对象账本中各状态冷对象数量；state = staging | active | obsolete。", "state")
+	ArchiveObjectsReclaimed = counter("archive_objects_reclaimed_total", "后台对账回收的孤立或过期冷归档对象数。")
+	ArchiveReconcileErrors  = counter("archive_reconcile_errors_total", "冷归档对象后台对账删除失败次数。")
 )
 
 // PoolStats 是数据库连接池的统计来源（由 pgxpool.Pool.Stat 适配）。

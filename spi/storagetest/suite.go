@@ -72,6 +72,7 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("InteractionIndexLifecycleAndWatermark", func(t *testing.T) { testInteractionIndex(t, factory) })
 	t.Run("JanitorQueueLeases", func(t *testing.T) { testJanitorQueue(t, factory) })
 	t.Run("ArchiveStoreManifestAndPrune", func(t *testing.T) { testArchiveStore(t, factory) })
+	t.Run("OptionalFastPathEquivalence", func(t *testing.T) { testOptionalFastPaths(t, factory) })
 }
 
 func (h Harness) now() time.Time {
@@ -556,8 +557,11 @@ func testSessionTx(t *testing.T, factory Factory) {
 		if _, err := tx.Proposals.GetProposalReceipt(txCtx, otherSid, "p1"); err == nil {
 			t.Fatal("cross-session tx.Proposals.GetProposalReceipt must fail")
 		}
-		if _, err := tx.Deletions.Mark(txCtx, &storage.SessionTombstone{SessionID: sid, BusinessLine: "bl"}); err == nil {
-			t.Fatal("tx.Deletions.Mark inside transaction must fail")
+		if _, writable := any(tx.Deletions).(storage.DeletionStore); writable {
+			t.Fatal("tx.Deletions inside transaction must not expose writable DeletionStore")
+		}
+		if _, err := tx.Deletions.Get(txCtx, otherSid); err == nil {
+			t.Fatal("cross-session tx.Deletions.Get must fail")
 		}
 		if core.Interactions != nil {
 			if _, err := tx.Interactions.Watermark(txCtx, otherSid); err == nil {
@@ -892,6 +896,70 @@ func testOutboxAndEpoch(t *testing.T, factory Factory) {
 	for _, e := range remaining {
 		if e.Kind != "session_deleted" {
 			t.Fatalf("ordinary envelope %q survived DeleteSession", e.Kind)
+		}
+	}
+}
+
+func testOptionalFastPaths(t *testing.T, factory Factory) {
+	h, core := openHarness(t, factory)
+	ctx := t.Context()
+	pl, hasPL := core.Log.(storage.ProjectionLoader)
+	lhr, hasLHR := core.Log.(storage.LiveHeadReader)
+	if !hasPL && !hasLHR {
+		t.Skip("backend uses base EventLog without optional single-RTT fast paths")
+	}
+
+	sid := h.sessionID("fastpath")
+	scope := storage.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u1"}
+	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u1")); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if _, err := core.Log.Append(ctx, scope, 1, nil, outputEvent(h.childID("eff", sid, "o1"))); err != nil {
+		t.Fatalf("append event 2: %v", err)
+	}
+
+	if hasPL && pl.CoversDeletions(core.Deletions) {
+		proj, err := pl.LoadProjection(ctx, sid, false, true)
+		if err != nil {
+			t.Fatalf("LoadProjection: %v", err)
+		}
+		if proj.Deleted || len(proj.Events) != 2 {
+			t.Fatalf("LoadProjection = (deleted=%v, len=%d), want (false, 2)", proj.Deleted, len(proj.Events))
+		}
+		delta, err := pl.SyncProjection(ctx, scope, 1)
+		if err != nil {
+			t.Fatalf("SyncProjection: %v", err)
+		}
+		if delta.Deleted || !delta.AnchorOK || len(delta.Events) != 1 || delta.Events[0].GetSeq() != 2 {
+			t.Fatalf("SyncProjection = (%+v), want 1 trailing event at seq 2", delta)
+		}
+	}
+
+	if hasLHR && lhr.CoversDeletions(core.Deletions) {
+		deleted, err := lhr.CheckLiveHead(ctx, scope, 2)
+		if err != nil || deleted {
+			t.Fatalf("CheckLiveHead(live, 2) = (%v, %v), want (false, nil)", deleted, err)
+		}
+		if _, err := lhr.CheckLiveHead(ctx, scope, 1); !errors.Is(err, storage.ErrConflict) {
+			t.Fatalf("CheckLiveHead(stale, 1) err = %v, want ErrConflict", err)
+		}
+	}
+
+	if _, err := core.Deletions.Mark(ctx, &storage.SessionTombstone{
+		SessionID: sid, BusinessLine: "bl", Reason: "fastpath_test", RequestID: "req-fp", RequestedAt: h.now(),
+	}); err != nil {
+		t.Fatalf("Mark tombstone: %v", err)
+	}
+	if hasPL && pl.CoversDeletions(core.Deletions) {
+		proj, err := pl.LoadProjection(ctx, sid, false, true)
+		if err != nil || !proj.Deleted {
+			t.Fatalf("LoadProjection(deleted) = (deleted=%v, err=%v), want (true, nil)", proj.Deleted, err)
+		}
+	}
+	if hasLHR && lhr.CoversDeletions(core.Deletions) {
+		deleted, err := lhr.CheckLiveHead(ctx, scope, 2)
+		if err != nil || !deleted {
+			t.Fatalf("CheckLiveHead(deleted) = (%v, %v), want (true, nil)", deleted, err)
 		}
 	}
 }

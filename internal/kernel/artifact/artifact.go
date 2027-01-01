@@ -306,7 +306,7 @@ type countWriter struct{ n int64 }
 func (c *countWriter) Write(p []byte) (int, error) { c.n += int64(len(p)); return len(p), nil }
 
 type liveMetaStore interface {
-	CoversDeletions(lifecycle.Deletions) bool
+	CoversDeletions(lifecycle.TombstoneReader) bool
 	GetLive(ctx context.Context, sessionID, id string) (*Meta, error)
 	LookupLive(ctx context.Context, id string) (*Meta, error)
 }

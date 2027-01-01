@@ -16,10 +16,13 @@ func TestHelpOmitsEnvironmentValues(t *testing.T) {
 		invalid    bool
 	}{
 		{"serve -h", "-config", false},
+		{"doctor -h", "-config", false},
 		{"migrate -h", "-config", false},
 		{"outbox rotate-epoch -h", "-config", false},
 		{"token -h", "-key", false},
 		{"serve -unknown=" + marker, "-config", true},
+		{"doctor -unknown=" + marker, "-config", true},
+		{"doctor -config=/" + marker, "yanshi:", true},
 		{"serve -roles=" + marker, "yanshi:", true},
 		{"serve -profile=" + marker, "yanshi:", true},
 		{"token", "yanshi:", true},

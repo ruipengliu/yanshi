@@ -5,10 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -32,21 +31,9 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedExecID s
 		if res, err = s.duplicateInput(ctx, st, inputID); res != nil || err != nil {
 			return session.Decision{}, err
 		}
-		if reason := st.RedoBlocker(expectedExecID); reason != "" {
+		input, reason := transition.ExtractRedoInput(st, expectedExecID)
+		if reason != "" {
 			return session.Decision{}, &ReasonError{Err: fmt.Errorf("%w: redo: %s", ErrConflict, reason), Reason: reason}
-		}
-		var original []*v1.ContentBlock
-		for _, e := range st.ContextFacts {
-			if in := e.GetInputAccepted(); in != nil && in.GetExecId() == expectedExecID && !in.GetSteered() {
-				original = in.GetInput()
-				break
-			}
-		}
-		input := make([]*v1.ContentBlock, len(original))
-		for i, b := range original {
-			if b != nil {
-				input[i] = proto.Clone(b).(*v1.ContentBlock)
-			}
 		}
 		if err := s.moderateInput(ctx, st, input); err != nil {
 			return session.Decision{}, err

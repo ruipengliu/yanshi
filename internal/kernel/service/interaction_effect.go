@@ -368,7 +368,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 }
 
 func responderAllowed(scope []string, user, responder string) bool {
-	return responder != "" && (len(scope) == 0 || slices.Contains(scope, responder) || (user != "" && strings.HasPrefix(responder, user+"/") && slices.Contains(scope, user)))
+	return transition.ResponderAllowed(scope, user, responder)
 }
 
 func interactionEffectError(err error) error {
@@ -379,19 +379,7 @@ func interactionEffectError(err error) error {
 }
 
 func interactionSourceOpen(st *session.State, execID string) bool {
-	if st == nil {
-		return false
-	}
-	if execID == "" {
-		return true
-	}
-	if st.SupersededExecs[execID] {
-		return false
-	}
-	if exec := st.Executions.Get(execID); exec != nil {
-		return transition.ExecutionSourceRunOpen(st, exec)
-	}
-	return true
+	return transition.InteractionSourceOpen(st, execID)
 }
 
 func interactionResponseTaintMatches(prior *v1.EventEnvelope, provenance v1.Provenance, labels []string) bool {

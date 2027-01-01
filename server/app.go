@@ -104,6 +104,7 @@ func (a *App) Usage() string {
 	b.WriteString("  init [flags]               生成 YAML v1 最小配置脚手架（yanshi.yaml、targets/、businesslines/）\n")
 	b.WriteString("  serve [flags]              启动 L0 服务（-config / -profile / -roles；无参默认启用 local）\n")
 	b.WriteString("\n数据与运维:\n")
+	b.WriteString("  doctor [flags]             只读诊断配置、密钥、存储持久性、迁移、冷归档账本与依赖连通性\n")
 	b.WriteString("  migrate [flags]            应用存储迁移（使用 -config / -profile 解析目标存储）\n")
 	b.WriteString("  outbox <subcommand>        出站事件流运维（例如 rotate-epoch）\n")
 	b.WriteString("  healthcheck [flags]        探活 /readyz 或 /livez 端点（适用于 Distroless 容器健康检查）\n")
@@ -191,6 +192,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.Init(args[1:])
 	case "serve":
 		return a.Serve(ctx, args[1:])
+	case "doctor":
+		return a.Doctor(ctx, args[1:])
 	case "migrate":
 		return a.Migrate(ctx, args[1:])
 	case "outbox":

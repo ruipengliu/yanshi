@@ -108,12 +108,7 @@ type HeadHinter interface {
 
 // ProjectionDelta 区分进程内投影的锚点与持久化快照的水位。
 // SnapshotSeq 只用于判断何时写回缓存，不能作为事件重放起点。
-type ProjectionDelta struct {
-	Events      []*v1.Event
-	SnapshotSeq uint64
-	AnchorOK    bool
-	Deleted     bool
-}
+type ProjectionDelta = storage.LogProjectionDelta
 
 // DeletionGuard 由能在读取时核对墓碑，或在写入时与墓碑串行化的存储实现。
 // 必须覆盖传入的删除记录。同类型但不同连接池不能相互代替。
@@ -121,25 +116,12 @@ type DeletionGuard = storage.DeletionGuard
 
 // Visibility 仅对这次读取生效。Live 只包含本次在同一存储核实的身份，
 // 读者必须与重放后会话的实际归属逐项比对。空值表示仍需独立检查。
-type Visibility struct {
-	Deleted bool
-	Live    lifecycle.Scope
-}
+type Visibility = storage.Visibility
 
-type Projection struct {
-	Snapshot *v1.SessionSnapshot
-	Events   []*v1.Event
-	Visibility
-}
+type Projection = storage.LogProjection
 
-// ProjectionLoader 是 Log 的可选单 RTT 读取扩展：
-// LoadProjection 在单次查询中返回墓碑状态、可选快照及锚点之后的事件；
-// SyncProjection 在单次查询中校验会话与用户墓碑、槽位围栏与已知锚点，并返回增量事件。
-type ProjectionLoader interface {
-	DeletionGuard
-	LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (Projection, error)
-	SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (ProjectionDelta, error)
-}
+// ProjectionLoader 是 Log 的可选单 RTT 读取扩展，公开定义于 spi/storage。
+type ProjectionLoader = storage.ProjectionLoader
 
 // WakingLog 在追加的同一事务中把 Session 放入工作队列。
 type WakingLog = storage.WakingLog

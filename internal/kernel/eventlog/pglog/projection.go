@@ -20,12 +20,12 @@ var _ eventlog.ProjectionLoader = (*Log)(nil)
 
 func (l *Log) UsesPool(pool *pgxpool.Pool) bool { return pool != nil && l.pool == pool }
 
-func (l *Log) CoversDeletions(deletions lifecycle.Deletions) bool {
+func (l *Log) CoversDeletions(deletions lifecycle.TombstoneReader) bool {
 	d, ok := deletions.(pglifecycle.Deletions)
 	return ok && l.UsesPool(d.Pool)
 }
 
-func (w waking) CoversDeletions(deletions lifecycle.Deletions) bool {
+func (w waking) CoversDeletions(deletions lifecycle.TombstoneReader) bool {
 	return w.l.CoversDeletions(deletions)
 }
 

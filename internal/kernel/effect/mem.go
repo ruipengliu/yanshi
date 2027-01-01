@@ -16,13 +16,13 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
-func NewMem(clk clock.Clock, deleted lifecycle.Deletions) (*Ledger, *Proposals) {
+func NewMem(clk clock.Clock, deleted lifecycle.TombstoneReader) (*Ledger, *Proposals) {
 	ledger, proposals, _ := NewMemWithTx(clk, deleted)
 	return ledger, proposals
 }
 
 // NewMemWithTx 让效果账本与提案回执共享同一事务锁。
-func NewMemWithTx(clk clock.Clock, deleted lifecycle.Deletions) (*Ledger, *Proposals, *MemTx) {
+func NewMemWithTx(clk clock.Clock, deleted lifecycle.TombstoneReader) (*Ledger, *Proposals, *MemTx) {
 	tx := &MemTx{}
 	tx.effects = &memEffects{tx: tx, effects: map[Key]Effect{}, receipts: map[Key]map[string]Receipt{}}
 	tx.proposals = &memProposals{tx: tx, receipts: map[[2]string]ProposalReceipt{}}

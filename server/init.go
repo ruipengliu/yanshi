@@ -63,7 +63,7 @@ sources:
   targets:
     provider: file
     config:
-      dirs: ["targets"]
+      dir: "targets"
       extensions: [".yaml", ".yml"]
       watch: sighup
   businesslines:
@@ -105,7 +105,7 @@ sources:
   targets:
     provider: file
     config:
-      dirs: ["targets"]
+      dir: "targets"
       extensions: [".yaml", ".yml"]
       watch: sighup
   businesslines:

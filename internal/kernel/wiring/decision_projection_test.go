@@ -276,7 +276,7 @@ func TestProjectionDoesNotTrustIndexOwner(t *testing.T) {
 				VALUES ($1,$2,$3,'t',now(),now())`, st.SessionID, line, user); err != nil {
 				t.Fatal(err)
 			}
-			deletions := k.Store.Deletions
+			deletions := k.Stores.Deletions
 			if mode == "different_pool" {
 				other, notify := pgtest.Fresh(t)
 				deletions = pgwiring.Postgres(other, notify, clock.Real{}).Deletions

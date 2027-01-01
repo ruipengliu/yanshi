@@ -17,7 +17,7 @@ var errStreamBuffered = errors.New("stream disclosure requires buffering")
 type streamDisclosure struct {
 	req       policy.DisclosureRequest
 	evaluator *policy.Evaluator
-	deletions lifecycle.Deletions
+	deletions lifecycle.TombstoneReader
 	clock     clock.Clock
 	lease     *policy.AuthorityLease
 	buffered  bool

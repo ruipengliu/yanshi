@@ -6,7 +6,7 @@ sources:
   targets:
     provider: file
     config:
-      dirs: ["/etc/yanshi/targets"]
+      dir: "/etc/yanshi/targets"
       extensions: [".yaml", ".yml"]
   businesslines:
     provider: file

@@ -24,6 +24,13 @@ type Store interface {
 	Delete(ctx context.Context, key string) error
 }
 
+// Prober is an optional read-only connectivity check implemented by blob Stores
+// for `yanshi doctor`. Implementations must never create or mutate objects and
+// must never leak credentials or user data in errors.
+type Prober interface {
+	Probe(ctx context.Context) error
+}
+
 // BuildOptions supplies runtime context to a BlobStore Factory.
 type BuildOptions struct {
 	Production spi.ProductionMode

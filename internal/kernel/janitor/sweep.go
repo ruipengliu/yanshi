@@ -147,6 +147,14 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 			}
 		}
 	}
+	if j.Store != nil {
+		if err := j.stage(ctx, "archive_reconcile"); err != nil {
+			return err
+		}
+		if _, err := j.Store.ReconcileArchiveObjects(ctx, 100); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

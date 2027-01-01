@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/schedule"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 const nodeEffectCallPrefix = "effcall:"
@@ -158,33 +159,9 @@ func (s *Service) DispatchInteractionEffect(ctx context.Context, sid, effectID s
 	if err != nil {
 		return err
 	}
-	var params struct {
-		Kind           string   `json:"kind"`
-		Version        uint64   `json:"version"`
-		ResponderScope []string `json:"responder_scope"`
-		Deadline       string   `json:"deadline"`
-		PayloadRef     string   `json:"payload_ref"`
-	}
-	if len(row.ParamsJSON) > 0 {
-		if err := json.Unmarshal([]byte(row.ParamsJSON), &params); err != nil {
-			return fmt.Errorf("%w: invalid interaction params", ErrInvalid)
-		}
-	}
-	if params.Kind == "" {
-		params.Kind = "interaction"
-	}
-	if params.Version == 0 {
-		params.Version = 1
-	}
-	if len(params.ResponderScope) == 0 && row.Recipient != "" {
-		params.ResponderScope = []string{row.Recipient}
-	}
-	var deadline time.Time
-	if params.Deadline != "" {
-		deadline, err = time.Parse(time.RFC3339Nano, params.Deadline)
-		if err != nil {
-			return fmt.Errorf("%w: invalid interaction deadline", ErrInvalid)
-		}
+	params, err := transition.DecodeInteractionEffectParams(row.ParamsJSON, row.Recipient)
+	if err != nil {
+		return err
 	}
 	return s.OpenInteraction(ctx, sid, InteractionOpenRequest{
 		EffectID:       effectID,
@@ -192,7 +169,7 @@ func (s *Service) DispatchInteractionEffect(ctx context.Context, sid, effectID s
 		Kind:           params.Kind,
 		Version:        params.Version,
 		ResponderScope: params.ResponderScope,
-		Deadline:       deadline,
+		Deadline:       params.Deadline,
 		PayloadRef:     params.PayloadRef,
 	})
 }
@@ -210,27 +187,9 @@ func (s *Service) DispatchScheduleEffect(ctx context.Context, sid, effectID stri
 	if err != nil {
 		return err
 	}
-	var params struct {
-		Action     string `json:"action"`
-		ScheduleID string `json:"schedule_id"`
-		Text       string `json:"text"`
-		At         string `json:"at"`
-		DueAt      string `json:"due_at"`
-		By         string `json:"by"`
-	}
-	if len(row.ParamsJSON) > 0 {
-		if err := json.Unmarshal([]byte(row.ParamsJSON), &params); err != nil {
-			return fmt.Errorf("%w: invalid schedule params", ErrInvalid)
-		}
-	}
-	if params.Action == "" {
-		params.Action = "create"
-	}
-	if params.ScheduleID == "" {
-		params.ScheduleID = row.Resource
-	}
-	if params.By == "" {
-		params.By = "service"
+	params, err := transition.DecodeScheduleEffectParams(row.ParamsJSON, row.Resource)
+	if err != nil {
+		return err
 	}
 	cmd, err := ApprovalInputFromEffect(st, row)
 	if err != nil {
@@ -245,12 +204,8 @@ func (s *Service) DispatchScheduleEffect(ctx context.Context, sid, effectID stri
 			case "cancel":
 				execErr = s.CancelSchedule(callCtx, sid, params.ScheduleID, params.By)
 			case "create":
-				rawDue := params.DueAt
-				if rawDue == "" {
-					rawDue = params.At
-				}
 				var dueAt time.Time
-				dueAt, execErr = schedule.ParseDueAt(rawDue, s.Store.Clock.Now())
+				dueAt, execErr = schedule.ParseDueAt(params.RawDueAt, s.Store.Clock.Now())
 				if execErr != nil {
 					execErr = fmt.Errorf("%w: %w", ErrInvalid, execErr)
 				}
@@ -298,20 +253,9 @@ func (s *Service) DispatchCancelEffect(ctx context.Context, sid, effectID string
 	if err != nil {
 		return err
 	}
-	var params struct {
-		TargetEffectID string `json:"target_effect_id"`
-	}
-	if len(row.ParamsJSON) > 0 {
-		if err := json.Unmarshal([]byte(row.ParamsJSON), &params); err != nil {
-			return fmt.Errorf("%w: invalid cancel params", ErrInvalid)
-		}
-	}
-	targetID := row.TargetEffectID
-	if targetID == "" {
-		targetID = params.TargetEffectID
-	}
-	if targetID == "" {
-		targetID = row.Resource
+	targetID, err := transition.DecodeCancelEffectTarget(row.ParamsJSON, row.TargetEffectID, row.Resource)
+	if err != nil {
+		return err
 	}
 	cmd, err := ApprovalInputFromEffect(st, row)
 	if err != nil {

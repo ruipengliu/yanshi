@@ -135,35 +135,11 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 }
 
 func effectKnowledge(outcome effect.OutcomeKnowledge) v1.OutcomeKnowledge {
-	switch outcome {
-	case effect.Pending:
-		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
-	case effect.Succeeded:
-		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
-	case effect.FailedConfirmed:
-		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
-	case effect.Unknown:
-		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
-	case effect.ConflictedReview:
-		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW
-	default:
-		return v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED
-	}
+	return transition.EffectKnowledgeToProto(outcome)
 }
 
 func effectCancellation(cancel effect.CancelDisposition) v1.CancelDisposition {
-	switch cancel {
-	case effect.CancelNone:
-		return v1.CancelDisposition_CANCEL_DISPOSITION_NONE
-	case effect.CancelRequested:
-		return v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
-	case effect.CancelledBeforeDispatch:
-		return v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH
-	case effect.CancellationAcknowledged:
-		return v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED
-	default:
-		return v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED
-	}
+	return transition.EffectCancellationToProto(cancel)
 }
 
 // FinishUnknownEffect 将对账超时向 Unknown 的状态转移与事件发布/唤醒放进同一个 Session 事务中原子提交；
@@ -182,38 +158,15 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 		if err != nil {
 			return session.Decision{}, err
 		}
-		if st.Closed != nil || updated.OutcomeKnowledge != effect.Unknown {
-			return session.Decision{}, nil
-		}
-		track := st.EffectStates.Get(row.EffectID)
-		if !track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
-			return session.Decision{}, nil
-		}
 		factID, err := executionID("fact", st.SessionID, row.EffectID, "unknown")
 		if err != nil {
 			return session.Decision{}, err
 		}
-		cancel := effectCancellation(updated.CancelDisposition)
-		if cancel == v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
-			cancel = v1.CancelDisposition_CANCEL_DISPOSITION_NONE
-		}
-		if updated.DispatchEpoch < 0 {
+		dec, err := transition.PlanUnknownEffect(st, updated, factID)
+		if errors.Is(err, transition.ErrInvalid) {
 			return session.Decision{}, effect.ErrInvalid
 		}
-		return session.Decision{
-			Events: []*v1.Event{{
-				Envelope: transition.ExecutionEnvelope(st, st.Executions.Get(updated.ExecID)),
-				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-					EffectId:          row.EffectID,
-					FactId:            factID,
-					ReceiverReceiptId: "reconcile:unknown",
-					DispatchEpoch:     uint64(updated.DispatchEpoch),
-					OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
-					CancelDisposition: cancel,
-				}},
-			}},
-			Wake: true,
-		}, nil
+		return dec, err
 	})
 	if err != nil {
 		switch {

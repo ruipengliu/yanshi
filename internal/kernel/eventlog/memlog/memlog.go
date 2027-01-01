@@ -22,13 +22,14 @@ import (
 )
 
 type Log struct {
-	mu           sync.Mutex
-	sessions     map[string]*stream
-	archives     map[string]storage.ArchiveManifest
-	deletions    *lifecycle.MemDeletions
-	inputs       inputindex.Store
-	interactions *interaction.Mem
-	snapshots    storage.SnapshotStore
+	mu             sync.Mutex
+	sessions       map[string]*stream
+	archives       map[string]storage.ArchiveManifest
+	archiveObjects map[string]storage.ArchiveObject
+	deletions      *lifecycle.MemDeletions
+	inputs         inputindex.Store
+	interactions   *interaction.Mem
+	snapshots      storage.SnapshotStore
 }
 
 type stream struct {
@@ -48,11 +49,12 @@ func NewWithOutbox(o *memoutbox.Store) *Log {
 // NewWithStores 让追加、索引、信封和删除共用提交边界。
 func NewWithStores(d *lifecycle.MemDeletions, inputs inputindex.Store) *Log {
 	return &Log{
-		sessions:     map[string]*stream{},
-		archives:     map[string]storage.ArchiveManifest{},
-		deletions:    d,
-		inputs:       inputs,
-		interactions: interaction.NewMem(),
+		sessions:       map[string]*stream{},
+		archives:       map[string]storage.ArchiveManifest{},
+		archiveObjects: map[string]storage.ArchiveObject{},
+		deletions:      d,
+		inputs:         inputs,
+		interactions:   interaction.NewMem(),
 	}
 }
 
@@ -85,7 +87,7 @@ func (l *Log) stream(id string) *stream {
 	return s
 }
 
-func (l *Log) CoversDeletions(d lifecycle.Deletions) bool {
+func (l *Log) CoversDeletions(d lifecycle.TombstoneReader) bool {
 	return d == l.deletions
 }
 
@@ -147,7 +149,7 @@ type waking struct {
 	q *memqueue.Queue
 }
 
-func (w waking) CoversDeletions(d lifecycle.Deletions) bool { return w.l.CoversDeletions(d) }
+func (w waking) CoversDeletions(d lifecycle.TombstoneReader) bool { return w.l.CoversDeletions(d) }
 
 func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	sessionID := scope.SessionID

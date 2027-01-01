@@ -18,7 +18,7 @@ import (
 
 type backend struct{ pool *pgxpool.Pool }
 
-func New(pool *pgxpool.Pool, clk clock.Clock, deleted lifecycle.Deletions) (*effect.Ledger, *effect.Proposals) {
+func New(pool *pgxpool.Pool, clk clock.Clock, deleted lifecycle.TombstoneReader) (*effect.Ledger, *effect.Proposals) {
 	b := backend{pool: pool}
 	if deleted != nil {
 		deleted = txDeletions{deleted, b}
@@ -64,7 +64,7 @@ func (b backend) inTx(ctx context.Context, f func(context.Context, pgx.Tx) error
 
 // 事务内的墓碑复查沿用同一连接，避免小连接池因二次借连接而阻塞。
 type txDeletions struct {
-	lifecycle.Deletions
+	lifecycle.TombstoneReader
 	backend
 }
 
@@ -74,7 +74,7 @@ func (d txDeletions) Get(ctx context.Context, sid string) (*lifecycle.Tombstone,
 		return nil, err
 	}
 	if !joined {
-		return d.Deletions.Get(ctx, sid)
+		return d.TombstoneReader.Get(ctx, sid)
 	}
 	if state := pg.SessionState(ctx, d.pool); state != nil && state.LiveSessions[sid] {
 		// 本事务已持有统一会话锁且确认无墓碑，并发清扫者须等待本事务提交后才会清扫。

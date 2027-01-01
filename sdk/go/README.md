@@ -29,7 +29,8 @@ handler := decider.Handler()
 ```
 
 Mount the handler on an HTTP server. It serves negotiation and decision requests, proposing a single output and DONE.
-Use `kernel.DeciderHandler` and `kernel.NewProposal` for explicit control, approvals and effects.
+Use `orchestrator.Workflow` for multi-step durable state, automatic `exact_snapshot` spillover, `effect_id` receipt binding, and explicit `EffectOutcome` (`Succeeded` / `FailedConfirmed` / `Unknown`) checks.
+Use `kernel.DeciderHandler`, `kernel.NewProposal`, and `kernel.LatestEffectOutcome` for direct control over barriers and intents.
 
 ## Publishing the two modules
 

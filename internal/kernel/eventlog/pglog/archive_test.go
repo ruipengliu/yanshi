@@ -3,6 +3,7 @@ package pglog_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,5 +142,94 @@ func TestPGSealedArchiveAndPrune(t *testing.T) {
 	}
 	if has, err := log.HasSession(ctx, sid); err != nil || has {
 		t.Fatalf("HasSession after purge = (%v, %v), want (false, nil)", has, err)
+	}
+}
+
+func TestPGArchiveObjectLedgerReconciliation(t *testing.T) {
+	pool, notifier := pgtest.Fresh(t)
+	ctx := context.Background()
+	clk := clock.NewFake(time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC))
+	log := pglog.New(pool, notifier)
+	snaps := pgsnapshot.Store{Pool: pool}
+	dels := pglifecycle.Deletions{Pool: pool, Notifier: notifier}
+	blobs := artifact.NewMemBlobs()
+
+	store := &session.Store{
+		Log:             log,
+		IDs:             ids.Sequential("ev"),
+		Clock:           clk,
+		Snapshots:       snaps,
+		Deletions:       dels,
+		Archives:        log,
+		Blobs:           blobs,
+		ArchiveStageTTL: 5 * time.Minute,
+	}
+
+	sid := "pg-arch-ledger-1"
+	st := &session.State{SessionID: sid}
+	if err := store.Commit(ctx, st, &v1.Event{
+		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "acme", EndUser: "alice", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if err := store.Commit(ctx, st, &v1.Event{
+			Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+				ExecId: "exec-1", Steered: st.Seq > 1,
+				Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "msg"}}}},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. 写入崩溃遗留的 staging 记录与对象，验证到期前不回收、到期后原子围栏并物理删除。
+	orphanKey := session.ArchiveBlobKey(sid, 2)
+	if err := log.StageArchiveObject(ctx, sid, orphanKey, clk.Now(), clk.Now().Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := blobs.Put(ctx, orphanKey, strings.NewReader("orphan-pg-segment")); err != nil {
+		t.Fatal(err)
+	}
+	m1, ok, err := store.ArchiveSession(ctx, sid, 3)
+	if err != nil || !ok {
+		t.Fatalf("ArchiveSession(3) = (%+v, %v, %v)", m1, ok, err)
+	}
+	if n, err := store.ReconcileArchiveObjects(ctx, 10); err != nil || n != 0 {
+		t.Fatalf("premature PG reconcile = (%d, %v), want (0, nil)", n, err)
+	}
+	clk.Advance(6 * time.Minute)
+	if n, err := store.ReconcileArchiveObjects(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("PG reconcile after expiry = (%d, %v), want (1, nil)", n, err)
+	}
+	if _, err := blobs.Get(ctx, orphanKey); err == nil {
+		t.Fatal("orphan PG blob still readable after reconcile")
+	}
+	// 活跃冷段仍完好可读。
+	full, err := store.ReadHistoryPage(ctx, sid, 0, 100)
+	if err != nil || len(full) != 5 {
+		t.Fatalf("ReadHistoryPage after PG reconcile = (%d, %v), want 5", len(full), err)
+	}
+	// 统计结果仅剩 1 条 active。
+	stats, hasStats, err := store.ArchiveObjectStats(ctx)
+	if err != nil || !hasStats || stats.Active != 1 || stats.Staging != 0 || stats.Obsolete != 0 {
+		t.Fatalf("PG ArchiveObjectStats = (%+v, %v, %v), want active=1", stats, hasStats, err)
+	}
+	// 2. 墓碑生效后 StageArchiveObject 必须 Fail-Closed 返回 storage.ErrGone。
+	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{
+		SessionID: sid, BusinessLine: "acme", Reason: "user_request", RequestedAt: clk.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := log.StageArchiveObject(ctx, sid, session.ArchiveBlobKey(sid, 5), clk.Now(), clk.Now().Add(5*time.Minute)); !errors.Is(err, storage.ErrGone) {
+		t.Fatalf("StageArchiveObject after tombstone = %v, want storage.ErrGone", err)
+	}
+	if err := store.PurgeArchive(ctx, sid); err != nil {
+		t.Fatalf("PurgeArchive: %v", err)
+	}
+	if has, err := log.HasSession(ctx, sid); err != nil || has {
+		t.Fatalf("HasSession after PG purge = (%v, %v), want (false, nil)", has, err)
 	}
 }

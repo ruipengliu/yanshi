@@ -714,53 +714,15 @@ func (b *FakeBackend) sessionLock(sid string) *sync.Mutex {
 
 type fakeTxCtxKey struct{}
 
-type fakeTxGuard struct {
-	scope  storage.Scope
-	closed *atomic.Bool
-}
-
-func (g *fakeTxGuard) checkOpen() error {
-	if g == nil || g.closed == nil || g.closed.Load() {
-		return fmt.Errorf("%w: session transaction closed", storage.ErrInvalid)
-	}
-	return nil
-}
-
-func (g *fakeTxGuard) checkSession(sid string) error {
-	if err := g.checkOpen(); err != nil {
-		return err
-	}
-	if sid == "" || sid != g.scope.SessionID {
-		return fmt.Errorf("%w: transaction belongs to another session", storage.ErrInvalid)
-	}
-	return nil
-}
-
-func (g *fakeTxGuard) checkScope(sc storage.Scope) error {
-	if err := g.checkSession(sc.SessionID); err != nil {
-		return err
-	}
-	if err := sc.Validate(); err != nil {
-		return err
-	}
-	if g.scope.EndUser != "" && sc.EndUser != "" && (sc.EndUser != g.scope.EndUser || sc.BusinessLine != g.scope.BusinessLine) {
-		return fmt.Errorf("%w: transaction scope mismatch", storage.ErrInvalid)
-	}
-	return nil
-}
-
 // 与内存内核一样，每个会话事务暂存一次批量追加。回调失败时不发布唤醒、索引或信封。
+// 作用域、只读墓碑与关闭后拒绝对所有存储统一由 storage.GuardTx 施加。
 type fakeTxLog struct {
 	storage.EventLog
 	backend *FakeBackend
-	guard   *fakeTxGuard
 	commit  func() error
 }
 
-func (l *fakeTxLog) stage(scope storage.Scope, seq uint64, n int, commit func() error) (uint64, error) {
-	if err := l.guard.checkScope(scope); err != nil {
-		return 0, err
-	}
+func (l *fakeTxLog) stage(seq uint64, n int, commit func() error) (uint64, error) {
 	if n <= 0 || seq > math.MaxUint64-uint64(n) {
 		return 0, storage.ErrInvalid
 	}
@@ -771,211 +733,22 @@ func (l *fakeTxLog) stage(scope storage.Scope, seq uint64, n int, commit func() 
 	return seq + uint64(n), nil
 }
 
-func (l *fakeTxLog) Read(ctx context.Context, sid string, afterSeq uint64, limit int) ([]*v1.Event, error) {
-	if err := l.guard.checkSession(sid); err != nil {
-		return nil, err
-	}
-	return l.EventLog.Read(ctx, sid, afterSeq, limit)
-}
-
 func (l *fakeTxLog) Wait(context.Context, string, uint64) (uint64, error) {
 	return 0, storage.ErrInvalid
 }
 
 func (l *fakeTxLog) Append(ctx context.Context, scope storage.Scope, seq uint64, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
-	return l.stage(scope, seq, len(events), func() error {
+	return l.stage(seq, len(events), func() error {
 		_, err := l.backend.Append(ctx, scope, seq, envelopes, events...)
 		return err
 	})
 }
 
 func (l *fakeTxLog) AppendAndEnqueue(ctx context.Context, scope storage.Scope, seq uint64, wake storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
-	return l.stage(scope, seq, len(events), func() error {
+	return l.stage(seq, len(events), func() error {
 		_, err := l.backend.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 		return err
 	})
-}
-
-func (*fakeTxLog) Delete(context.Context, string) error { return storage.ErrInvalid }
-
-type fakeTxEffects struct {
-	g     *fakeTxGuard
-	inner storage.EffectBackend
-}
-
-func (e fakeTxEffects) ReconcileStats(context.Context) (storage.EffectReconcileStats, error) {
-	return storage.EffectReconcileStats{}, storage.ErrInvalid
-}
-func (e fakeTxEffects) HasSession(ctx context.Context, sid string) (bool, error) {
-	if err := e.g.checkSession(sid); err != nil {
-		return false, err
-	}
-	return e.inner.HasSession(ctx, sid)
-}
-func (e fakeTxEffects) Insert(ctx context.Context, row storage.Effect) error {
-	if err := e.g.checkSession(row.SessionID); err != nil {
-		return err
-	}
-	return e.inner.Insert(ctx, row)
-}
-func (e fakeTxEffects) Get(ctx context.Context, key storage.EffectKey) (storage.Effect, error) {
-	if err := e.g.checkSession(key.SessionID); err != nil {
-		return storage.Effect{}, err
-	}
-	return e.inner.Get(ctx, key)
-}
-func (e fakeTxEffects) Update(ctx context.Context, key storage.EffectKey, fn func(*storage.Effect, storage.PutEffectReceipt) error) (storage.Effect, error) {
-	if err := e.g.checkSession(key.SessionID); err != nil {
-		return storage.Effect{}, err
-	}
-	return e.inner.Update(ctx, key, fn)
-}
-func (e fakeTxEffects) Claim(context.Context, time.Time, time.Time, int) ([]storage.Effect, error) {
-	return nil, storage.ErrInvalid
-}
-func (e fakeTxEffects) PeekDue(context.Context, time.Time) (storage.EffectKey, time.Time, error) {
-	return storage.EffectKey{}, time.Time{}, storage.ErrInvalid
-}
-func (e fakeTxEffects) DeleteSession(ctx context.Context, sid string) error {
-	if err := e.g.checkSession(sid); err != nil {
-		return err
-	}
-	return e.inner.DeleteSession(ctx, sid)
-}
-
-type fakeTxProposals struct {
-	g     *fakeTxGuard
-	inner storage.ProposalStore
-}
-
-func (p fakeTxProposals) HasSession(ctx context.Context, sid string) (bool, error) {
-	if err := p.g.checkSession(sid); err != nil {
-		return false, err
-	}
-	return p.inner.HasSession(ctx, sid)
-}
-func (p fakeTxProposals) GetProposalReceipt(ctx context.Context, sid, pid string) (storage.ProposalReceipt, error) {
-	if err := p.g.checkSession(sid); err != nil {
-		return storage.ProposalReceipt{}, err
-	}
-	return p.inner.GetProposalReceipt(ctx, sid, pid)
-}
-func (p fakeTxProposals) PutProposalReceipt(ctx context.Context, r storage.ProposalReceipt) (storage.ProposalReceipt, error) {
-	if err := p.g.checkSession(r.SessionID); err != nil {
-		return storage.ProposalReceipt{}, err
-	}
-	return p.inner.PutProposalReceipt(ctx, r)
-}
-func (p fakeTxProposals) DeleteSession(ctx context.Context, sid string) error {
-	if err := p.g.checkSession(sid); err != nil {
-		return err
-	}
-	return p.inner.DeleteSession(ctx, sid)
-}
-
-type fakeTxDeletions struct {
-	g     *fakeTxGuard
-	inner storage.DeletionStore
-}
-
-func (d fakeTxDeletions) Get(ctx context.Context, sid string) (*storage.SessionTombstone, error) {
-	if err := d.g.checkSession(sid); err != nil {
-		return nil, err
-	}
-	return d.inner.Get(ctx, sid)
-}
-func (d fakeTxDeletions) GetEndUser(ctx context.Context, bl, eu string) (*storage.EndUserTombstone, error) {
-	if err := d.g.checkOpen(); err != nil {
-		return nil, err
-	}
-	if d.g.scope.BusinessLine != "" && (bl != d.g.scope.BusinessLine || eu != d.g.scope.EndUser) {
-		return nil, storage.ErrInvalid
-	}
-	return d.inner.GetEndUser(ctx, bl, eu)
-}
-func (d fakeTxDeletions) MarkEndUser(context.Context, *storage.EndUserTombstone) (*storage.EndUserTombstone, error) {
-	return nil, storage.ErrInvalid
-}
-func (d fakeTxDeletions) AddEndUserSessions(context.Context, *storage.EndUserTombstone, []string) error {
-	return storage.ErrInvalid
-}
-func (d fakeTxDeletions) SealEndUser(context.Context, *storage.EndUserTombstone) error {
-	return storage.ErrInvalid
-}
-func (d fakeTxDeletions) PendingEndUsers(context.Context, int) ([]*storage.EndUserTombstone, error) {
-	return nil, storage.ErrInvalid
-}
-func (d fakeTxDeletions) CompleteEndUser(context.Context, *storage.EndUserTombstone, time.Time, time.Time) error {
-	return storage.ErrInvalid
-}
-func (d fakeTxDeletions) PruneEndUsers(context.Context, time.Time, int, func(context.Context, string, string) error) error {
-	return storage.ErrInvalid
-}
-func (d fakeTxDeletions) ConfirmCreationReplay(context.Context, string) error {
-	return storage.ErrInvalid
-}
-func (d fakeTxDeletions) WithdrawCreation(context.Context, *storage.SessionTombstone) (bool, error) {
-	return false, storage.ErrInvalid
-}
-func (d fakeTxDeletions) Mark(context.Context, *storage.SessionTombstone) (bool, error) {
-	return false, storage.ErrInvalid
-}
-func (d fakeTxDeletions) Complete(context.Context, string, time.Time) error {
-	return storage.ErrInvalid
-}
-func (d fakeTxDeletions) Pending(context.Context, int) ([]string, error) {
-	return nil, storage.ErrInvalid
-}
-func (d fakeTxDeletions) CreateRequest(context.Context, *storage.DeletionRequest) error {
-	return storage.ErrInvalid
-}
-func (d fakeTxDeletions) Request(ctx context.Context, id string) (*storage.DeletionRequest, error) {
-	if err := d.g.checkOpen(); err != nil {
-		return nil, err
-	}
-	return d.inner.Request(ctx, id)
-}
-
-type fakeTxInteractions struct {
-	g     *fakeTxGuard
-	inner storage.InteractionIndexStore
-}
-
-func (i fakeTxInteractions) Lookup(ctx context.Context, sid, id string, through uint64) (storage.InteractionRecord, error) {
-	if err := i.g.checkSession(sid); err != nil {
-		return storage.InteractionRecord{}, err
-	}
-	return i.inner.Lookup(ctx, sid, id, through)
-}
-func (i fakeTxInteractions) Watermark(ctx context.Context, sid string) (uint64, error) {
-	if err := i.g.checkSession(sid); err != nil {
-		return 0, err
-	}
-	return i.inner.Watermark(ctx, sid)
-}
-func (i fakeTxInteractions) IndexAppend(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
-	if err := i.g.checkSession(sid); err != nil {
-		return err
-	}
-	return i.inner.IndexAppend(ctx, sid, after, events)
-}
-func (i fakeTxInteractions) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
-	if err := i.g.checkSession(sid); err != nil {
-		return err
-	}
-	return i.inner.BackfillPage(ctx, sid, after, events)
-}
-func (i fakeTxInteractions) DeleteSession(ctx context.Context, sid string) error {
-	if err := i.g.checkSession(sid); err != nil {
-		return err
-	}
-	return i.inner.DeleteSession(ctx, sid)
-}
-func (i fakeTxInteractions) HasSession(ctx context.Context, sid string) (bool, error) {
-	if err := i.g.checkSession(sid); err != nil {
-		return false, err
-	}
-	return i.inner.HasSession(ctx, sid)
 }
 
 type fakeSessionTxSnapshot struct {
@@ -1112,17 +885,17 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 		}
 	}()
 
-	guard := &fakeTxGuard{scope: scope, closed: closed}
-	pending := &fakeTxLog{EventLog: b, backend: b, guard: guard}
+	pending := &fakeTxLog{EventLog: b, backend: b}
 	txCtx := context.WithValue(ctx, fakeTxCtxKey{}, sid)
-	err := fn(txCtx, storage.TxStores{
+	guarded := storage.GuardTx(scope, closed, storage.TxStores{
 		Log:          pending,
 		Waking:       pending,
-		Effects:      fakeTxEffects{g: guard, inner: fakeEffectBackend{b}},
-		Proposals:    fakeTxProposals{g: guard, inner: fakeProposalStore{b}},
-		Deletions:    fakeTxDeletions{g: guard, inner: b},
-		Interactions: fakeTxInteractions{g: guard, inner: fakeInteractionIndex{b}},
-	})
+		Effects:      fakeEffectBackend{b},
+		Proposals:    fakeProposalStore{b},
+		Deletions:    b,
+		Interactions: fakeInteractionIndex{b},
+	}, nil)
+	err := fn(txCtx, guarded)
 	if err == nil && pending.commit != nil {
 		err = pending.commit()
 	} else if err == nil {

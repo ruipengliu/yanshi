@@ -48,3 +48,41 @@ func TestSuccessfulInlineResult(t *testing.T) {
 		})
 	}
 }
+
+func TestLatestEffectOutcomeAndCapabilityVersion(t *testing.T) {
+	req := &v1.DecideRequest{
+		Capabilities: []*v1.CapabilitySummary{
+			{CapabilityId: "transfer", CapabilityVersion: "2"},
+		},
+		NewFacts: []*v1.Event{
+			{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId:         "eff_unk",
+				OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+				DispatchEpoch:    1,
+			}}},
+			{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId:          "eff_fail",
+				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH,
+				DispatchEpoch:     1,
+			}}},
+		},
+	}
+	if v := kernel.CapabilityVersion(req, "transfer"); v != "2" {
+		t.Fatalf("CapabilityVersion = %q, want 2", v)
+	}
+	if v := kernel.CapabilityVersion(req, "missing"); v != "" {
+		t.Fatalf("CapabilityVersion(missing) = %q, want empty", v)
+	}
+	unk, ok := kernel.LatestEffectOutcome(req, "eff_unk")
+	if !ok || !unk.Unknown() || unk.Succeeded() || unk.CompleteInlineBody() != nil {
+		t.Fatalf("LatestEffectOutcome(eff_unk) = (%+v, %v)", unk, ok)
+	}
+	failed, ok := kernel.LatestEffectOutcome(req, "eff_fail")
+	if !ok || !failed.FailedConfirmed() || failed.Unknown() || failed.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH {
+		t.Fatalf("LatestEffectOutcome(eff_fail) = (%+v, %v)", failed, ok)
+	}
+	if _, ok := kernel.LatestEffectOutcome(req, "eff_missing"); ok {
+		t.Fatal("LatestEffectOutcome(missing) should return ok=false")
+	}
+}

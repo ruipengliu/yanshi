@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -38,7 +39,7 @@ type Store struct {
 	// DisableSnapshotWrite 用于事务内的 Store 副本，确保回调直接调用 Load 也不会写回。
 	DisableSnapshotWrite bool
 	// Deletions 非空时，写入快照、普通信封或交互索引后复查删除记录。
-	Deletions lifecycle.Deletions
+	Deletions lifecycle.TombstoneReader
 	// Outbox 与 Log 共用提交契约；这里只负责写后删除复查。
 	Outbox outbox.Store
 	// Interactions 与事件一起写入；这里只负责写后删除复查。
@@ -50,6 +51,8 @@ type Store struct {
 	Blobs    blob.Store
 	// MaxArchiveSegmentBytes 限制单个冷归档段的读写硬上限；<= 0 时使用 DefaultMaxArchiveSegmentBytes。
 	MaxArchiveSegmentBytes int64
+	// ArchiveStageTTL 控制冷段上传 staging 租约时长；超期且未提交的冷对象由后台对账安全围栏并回收。<= 0 时使用 DefaultArchiveStageTTL。
+	ArchiveStageTTL time.Duration
 }
 
 // TransactionView 让事务内的读写共用日志和快照源，写回快照与删除复查由事务边界负责。
@@ -69,7 +72,7 @@ func IntegratedSnapshots(log eventlog.Log, snaps Snapshots) bool {
 		return true
 	}
 	for {
-		u, wrapped := log.(interface{ UnwrapLog() eventlog.Log })
+		u, wrapped := log.(storage.LogUnwrapper)
 		if !wrapped || u == nil {
 			break
 		}
@@ -79,12 +82,12 @@ func IntegratedSnapshots(log eventlog.Log, snaps Snapshots) bool {
 		}
 		log = next
 	}
-	intg, ok := snaps.(interface{ IntegratedWithLog(eventlog.Log) bool })
+	intg, ok := snaps.(storage.SnapshotLogIntegrator)
 	return ok && intg.IntegratedWithLog(log)
 }
 
 // CoversDeletions 报告日志是否与指定的删除记录使用同一存储边界。
-func (s *Store) CoversDeletions(d lifecycle.Deletions) bool {
+func (s *Store) CoversDeletions(d lifecycle.TombstoneReader) bool {
 	guard, ok := s.Log.(eventlog.DeletionGuard)
 	return ok && guard.CoversDeletions(d)
 }
@@ -108,7 +111,7 @@ func (st *State) LifecycleScope() lifecycle.Scope {
 }
 
 // LoadLive 在发布投影或写回快照前核对权威删除记录。只有同一存储的联合查询才能代替复查。
-func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecycle.Deletions) (*State, error) {
+func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecycle.TombstoneReader) (*State, error) {
 	st, baseSeq, visibility, err := s.loadReadOnly(ctx, sessionID, true)
 	if err != nil {
 		return nil, err

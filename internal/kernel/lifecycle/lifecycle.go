@@ -99,13 +99,17 @@ type Tombstone = storage.SessionTombstone
 // Request 是一次按 EndUser 的删除请求（注销账号）的进度。
 type Request = storage.DeletionRequest
 
-type Deletions = storage.DeletionStore
+type (
+	EndUserTombstoneReader = storage.EndUserTombstoneReader
+	TombstoneReader        = storage.TombstoneReader
+	Deletions              = storage.DeletionStore
+)
 
 // Watcher 是 Deletions 的可选接口：WaitDeleted 阻塞到 Session 有删除记录为止（返回 nil），或 ctx 结束。
 type Watcher = storage.DeletionWatcher
 
 // Deleted 报告 Session 是否已有删除记录（不论清理是否完成）。
-func Deleted(ctx context.Context, d Deletions, sessionID string) (bool, error) {
+func Deleted(ctx context.Context, d TombstoneReader, sessionID string) (bool, error) {
 	return storage.Deleted(ctx, d, sessionID)
 }
 
@@ -127,7 +131,7 @@ type Holder struct {
 // 以 withdraw 撤回刚才的写入并返回 gone。写入方先写后查、Janitor 先记后清，二者无论如何交错，总有一方会清除它。
 // 每个存放 Session 数据的写入入口都经它复查。d 为 nil 或 sessionID 为空时
 // 不检查。撤回不随 ctx 取消：写入已经生效，撤回必须完成。
-func Recheck(ctx context.Context, d Deletions, sessionID string, withdraw func(context.Context) error) (gone bool, err error) {
+func Recheck(ctx context.Context, d TombstoneReader, sessionID string, withdraw func(context.Context) error) (gone bool, err error) {
 	if d == nil || sessionID == "" {
 		return false, nil
 	}
@@ -160,7 +164,7 @@ func before(s *Session, t time.Time, id string) bool {
 // 写入后查到已结束，就撤回自己刚写下的数据。
 type Guard struct {
 	Index     Index
-	Deletions Deletions
+	Deletions TombstoneReader
 }
 
 // Ended 报告 Session 是否已关闭或已删除。索引中没有该 Session 时只看删除记录。

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
@@ -28,6 +29,11 @@ import (
 // PostgresStorageProvider implements spi/storage.Provider for single-instance
 // PostgreSQL deployments, including migrations and outbox epoch rotation.
 type PostgresStorageProvider struct{}
+
+var (
+	_ storage.Provider  = PostgresStorageProvider{}
+	_ storage.Diagnoser = PostgresStorageProvider{}
+)
 
 func decodePGConfig(raw spi.RawConfig) (PostgresStorageConfig, error) {
 	var cfg PostgresStorageConfig
@@ -134,6 +140,139 @@ func (PostgresStorageProvider) RotateOutboxEpoch(ctx context.Context, raw spi.Ra
 		return err
 	}
 	return nil
+}
+
+// Diagnose executes non-destructive, zero-PII PostgreSQL readiness diagnostics for `yanshi doctor`.
+func (PostgresStorageProvider) Diagnose(ctx context.Context, raw spi.RawConfig, opts storage.OpenOptions) []storage.DiagnosticItem {
+	pgCfg, err := decodePGConfig(raw)
+	if err != nil {
+		return []storage.DiagnosticItem{{
+			Name:    "storage.postgres.config",
+			Status:  storage.DiagnosticFail,
+			Summary: "invalid postgres storage configuration",
+		}}
+	}
+	dsn, err := pgCfg.effectiveDSN(opts.Production)
+	if err != nil {
+		return []storage.DiagnosticItem{{
+			Name:    "storage.postgres.config",
+			Status:  storage.DiagnosticFail,
+			Summary: err.Error(),
+			Hint:    "set strategies.storage.config.dsn or YANSHI_PG_DSN",
+		}}
+	}
+	pool, err := pg.Open(ctx, dsn, "")
+	if err != nil {
+		return []storage.DiagnosticItem{{
+			Name:    "storage.postgres.connect",
+			Status:  storage.DiagnosticFail,
+			Summary: err.Error(),
+			Hint:    "verify PostgreSQL primary reachability and fsync/full_page_writes/synchronous_commit settings",
+		}}
+	}
+	defer pool.Close()
+
+	items := []storage.DiagnosticItem{{
+		Name:    "storage.postgres.connect",
+		Status:  storage.DiagnosticPass,
+		Summary: "connected to writable primary with WAL durability checks passed",
+	}}
+
+	direct := pool
+	if listenDSN := pgCfg.effectiveListenDSN(); listenDSN != "" {
+		direct, err = pg.OpenDirect(ctx, listenDSN)
+		if err != nil {
+			items = append(items, storage.DiagnosticItem{
+				Name:    "storage.postgres.notify_pools",
+				Status:  storage.DiagnosticFail,
+				Summary: err.Error(),
+				Hint:    "verify listen_dsn / YANSHI_PG_LISTEN_DSN reaches the same writable primary",
+			})
+			direct = nil
+		} else {
+			defer direct.Close()
+		}
+	}
+	if direct != nil {
+		if err := pg.CheckNotificationPools(ctx, pool, direct); err != nil {
+			items = append(items, storage.DiagnosticItem{
+				Name:    "storage.postgres.notify_pools",
+				Status:  storage.DiagnosticFail,
+				Summary: err.Error(),
+				Hint:    "ensure SQL and LISTEN connections target the same writable database and schema",
+			})
+		} else {
+			items = append(items, storage.DiagnosticItem{
+				Name:    "storage.postgres.notify_pools",
+				Status:  storage.DiagnosticPass,
+				Summary: "SQL and notification pools verified on identical writable schema",
+			})
+		}
+	}
+
+	pending, err := pg.Pending(ctx, pool)
+	if err != nil {
+		items = append(items, storage.DiagnosticItem{
+			Name:    "storage.postgres.migrations",
+			Status:  storage.DiagnosticFail,
+			Summary: err.Error(),
+			Hint:    "verify schema_migrations consistency before serving traffic",
+		})
+		return items
+	}
+	if len(pending) > 0 {
+		items = append(items, storage.DiagnosticItem{
+			Name:    "storage.postgres.migrations",
+			Status:  storage.DiagnosticFail,
+			Summary: fmt.Sprintf("%d pending migration(s)", len(pending)),
+			Hint:    "run: yanshi migrate -config <path>",
+		})
+		return items
+	}
+	items = append(items, storage.DiagnosticItem{
+		Name:    "storage.postgres.migrations",
+		Status:  storage.DiagnosticPass,
+		Summary: "schema migrations up to date",
+	})
+
+	if st, err := pglog.New(pool, nil).ArchiveObjectStats(ctx); err != nil {
+		items = append(items, storage.DiagnosticItem{
+			Name:    "storage.postgres.archive_objects",
+			Status:  storage.DiagnosticWarn,
+			Summary: "unable to query sealed archive object ledger",
+		})
+	} else {
+		item := storage.DiagnosticItem{
+			Name:    "storage.postgres.archive_objects",
+			Status:  storage.DiagnosticPass,
+			Summary: fmt.Sprintf("staging=%d active=%d obsolete=%d", st.Staging, st.Active, st.Obsolete),
+		}
+		if st.Obsolete > 0 {
+			item.Status = storage.DiagnosticWarn
+			item.Hint = "ensure janitor role is running to reclaim obsolete archive blobs"
+		}
+		items = append(items, item)
+	}
+
+	if st, err := (pgoutbox.Store{Pool: pool}).Stats(ctx); err != nil {
+		items = append(items, storage.DiagnosticItem{
+			Name:    "storage.postgres.outbox",
+			Status:  storage.DiagnosticWarn,
+			Summary: "unable to query outbox watermark stats",
+		})
+	} else {
+		item := storage.DiagnosticItem{
+			Name:    "storage.postgres.outbox",
+			Status:  storage.DiagnosticPass,
+			Summary: fmt.Sprintf("retained_rows=%d watermark_lag=%d oldest_tx=%s", st.Rows, st.WatermarkLag, st.OldestTransaction.Round(time.Second)),
+		}
+		if st.OldestTransaction > 5*time.Minute {
+			item.Status = storage.DiagnosticWarn
+			item.Hint = "long-running PostgreSQL transaction is holding back outbox watermark"
+		}
+		items = append(items, item)
+	}
+	return items
 }
 
 type postgresBackend struct {

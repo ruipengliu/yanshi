@@ -24,3 +24,26 @@ type StaticHealth struct{}
 func (StaticHealth) CheckHealth(context.Context, map[spi.Role]bool) HealthReport {
 	return HealthReport{Ready: true}
 }
+
+// Diagnostic status constants emitted by `yanshi doctor` and storage Diagnosers.
+const (
+	DiagnosticPass = "pass"
+	DiagnosticWarn = "warn"
+	DiagnosticFail = "fail"
+	DiagnosticSkip = "skip"
+)
+
+// DiagnosticItem reports one zero-PII operational check result from a provider.
+type DiagnosticItem struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Summary string `json:"summary"`
+	Hint    string `json:"hint,omitempty"`
+}
+
+// Diagnoser is an optional read-only diagnostic hook implemented by storage
+// Providers for `yanshi doctor`. Implementations must never mutate data or run
+// schema migrations, and must never emit DSNs, credentials, or user data.
+type Diagnoser interface {
+	Diagnose(ctx context.Context, cfg spi.RawConfig, opts OpenOptions) []DiagnosticItem
+}

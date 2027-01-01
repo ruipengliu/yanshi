@@ -8,6 +8,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -21,7 +22,7 @@ type SubmitResult struct {
 }
 
 // MaxInputIDLen 是客户端输入 ID 的长度上限。
-const MaxInputIDLen = 128
+const MaxInputIDLen = transition.MaxInputIDLen
 
 // Submit 提交用户输入：有活跃 Run 时作为 Steer，否则开启新 Run。
 func (s *Service) Submit(ctx context.Context, sessionID string, input []*v1.ContentBlock) (*SubmitResult, error) {
@@ -90,7 +91,7 @@ func (s *Service) prepareInput(ctx context.Context, st *session.State, p *prepar
 		return prior, gone(st.SessionID, err)
 	}
 	p.checkedThrough = st.Seq
-	if err := checkStructuredContext(p.blocks); err != nil {
+	if err := transition.ValidateStructuredContext(p.blocks); err != nil {
 		return nil, err
 	}
 	if p.blocks, err = s.normalizeMedia(ctx, st.SessionID, p.blocks); err != nil {
@@ -107,11 +108,10 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 	if st.Closed != nil {
 		return session.Decision{}, nil, fmt.Errorf("%w: session %s is closed", ErrConflict, st.SessionID)
 	}
-	decision := session.Decision{Wake: true}
 	res := &SubmitResult{}
+	var decision session.Decision
 	if active := st.Active(); active != nil {
-		in := &v1.InputAccepted{ExecId: active.ExecID, InputId: p.inputID, Input: p.blocks, Steered: true}
-		decision.Events = []*v1.Event{{Payload: &v1.Event_InputAccepted{InputAccepted: in}}}
+		decision = transition.PlanSteerInput(active, p.inputID, p.blocks, p.copies)
 		res.ExecID, res.Steered = active.ExecID, true
 	} else {
 		req := &v1.InputAccepted{Input: p.blocks, InputId: p.inputID}
@@ -119,14 +119,8 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 		if err != nil {
 			return session.Decision{}, nil, err
 		}
+		decision = transition.PrependArtifactCopies(decision, p.copies)
 		res.ExecID = req.GetExecId()
-	}
-	if len(p.copies) > 0 {
-		events := make([]*v1.Event, 0, len(p.copies)+len(decision.Events))
-		for _, c := range p.copies {
-			events = append(events, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: c}})
-		}
-		decision.Events = append(events, decision.Events...)
 	}
 	// 仅新接受的输入与唤醒同批提交，重放返回零事件。
 	return decision, res, nil

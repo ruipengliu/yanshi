@@ -174,3 +174,46 @@ func TestStoreRejectsInvalidKeysAndConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreProbe(t *testing.T) {
+	status := http.StatusOK
+	var gotMethod, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 ") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+
+	st, err := New(Config{
+		Endpoint:        srv.URL,
+		Region:          "us-east-1",
+		Bucket:          "yanshi-probe",
+		AccessKeyID:     "AKIA",
+		SecretAccessKey: "SECRET",
+		Client:          srv.Client(),
+		Now:             func() time.Time { return time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := st.Probe(ctx); err != nil {
+		t.Fatalf("Probe(200) = %v, want nil", err)
+	}
+	if gotMethod != http.MethodHead || gotPath != "/yanshi-probe" {
+		t.Fatalf("Probe request = %s %s, want HEAD /yanshi-probe", gotMethod, gotPath)
+	}
+	status = http.StatusNotFound
+	if err := st.Probe(ctx); !errors.Is(err, spiblob.ErrNotFound) {
+		t.Fatalf("Probe(404) = %v, want ErrNotFound", err)
+	}
+	status = http.StatusForbidden
+	if err := st.Probe(ctx); !errors.Is(err, errAuthFailed) {
+		t.Fatalf("Probe(403) = %v, want errAuthFailed", err)
+	}
+}

@@ -37,7 +37,8 @@ app = agent.asgi()
 ```
 
 The ASGI app serves negotiation and decisions. The reply becomes one output proposal with DONE.
-Use `DeciderApp` and `ProposalBuilder` for custom intents and barriers.
-See the [runnable example](../../examples/01-minimal-python-agent/README.md).
+Use `Workflow` and `StepContext` for multi-step durable state, automatic `exact_snapshot` spillover, `effect_id` receipt binding, and explicit `ctx.effect_outcome(...)` handling (`succeeded` / `failed_confirmed` / `unknown`); see the [durable workflow example](../../examples/05-durable-workflow-py/README.md).
+Use `DeciderApp` and `ProposalBuilder` for direct control over custom intents and barriers.
+See the [minimal streaming example](../../examples/01-minimal-python-agent/README.md).
 
 Licensed under [Apache-2.0](../../LICENSE).

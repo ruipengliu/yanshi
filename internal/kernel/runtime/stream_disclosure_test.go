@@ -229,7 +229,8 @@ func TestStreamFirstFrameWithPlainInput(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(100, 0))
 			q := memqueue.New(clk)
-			store := &session.Store{Log: memlog.New(), Deletions: lifecycle.NewMemDeletions(), Clock: clk, IDs: ids.Sequential("id")}
+			deletions := lifecycle.NewMemDeletions()
+			store := &session.Store{Log: memlog.New(), Deletions: deletions, Clock: clk, IDs: ids.Sequential("id")}
 			st := &session.State{SessionID: "ses_v1_stream"}
 			if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{
 				InputAccepted: &v1.InputAccepted{ExecId: "exec", Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "plain"}}}}},
@@ -248,7 +249,7 @@ func TestStreamFirstFrameWithPlainInput(t *testing.T) {
 					case "deny":
 						return spipolicy.Decision{Allow: false, Reason: "blocked"}, nil
 					case "erase":
-						if _, err := store.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "erase", RequestedAt: clk.Now()}); err != nil {
+						if _, err := deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "erase", RequestedAt: clk.Now()}); err != nil {
 							t.Fatal(err)
 						}
 					case "unavailable":

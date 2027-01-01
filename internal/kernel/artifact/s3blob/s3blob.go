@@ -66,7 +66,10 @@ type Store struct {
 	now             func() time.Time
 }
 
-var _ spiblob.Store = (*Store)(nil)
+var (
+	_ spiblob.Store  = (*Store)(nil)
+	_ spiblob.Prober = (*Store)(nil)
+)
 
 // New 校验配置并构造 S3 对象存储客户端。
 func New(cfg Config) (*Store, error) {
@@ -169,6 +172,47 @@ func (s *Store) objectURL(objKey string) *url.URL {
 		u.Path = s.endpoint.Path + "/" + objKey
 	}
 	return &u
+}
+
+func (s *Store) bucketURL() *url.URL {
+	u := *s.endpoint
+	if s.pathStyle {
+		u.Path = s.endpoint.Path + "/" + s.bucket
+	} else {
+		u.Host = s.bucket + "." + s.endpoint.Host
+		if u.Path == "" {
+			u.Path = "/"
+		}
+	}
+	return &u
+}
+
+// Probe 执行只读 SigV4 HeadBucket，验证 TLS、鉴权与桶可达性，不写入任何对象。
+func (s *Store) Probe(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, s.bucketURL().String(), nil)
+	if err != nil {
+		return errRequestFailed
+	}
+	signRequest(req, s.region, s.accessKeyID, s.secretAccessKey, s.sessionToken, sha256Hex(nil), s.now())
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		return errRequestFailed
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBodyBytes))
+		_ = resp.Body.Close()
+	}()
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return spiblob.ErrNotFound
+	}
+	return classifyStatus(resp.StatusCode)
 }
 
 func (s *Store) Put(ctx context.Context, key string, r io.Reader) error {

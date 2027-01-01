@@ -45,10 +45,10 @@ type PutReceipt = storage.PutEffectReceipt
 type Ledger struct {
 	backend Backend
 	clock   clock.Clock
-	deleted lifecycle.Deletions
+	deleted lifecycle.TombstoneReader
 }
 
-func NewLedger(backend Backend, clk clock.Clock, deleted lifecycle.Deletions) *Ledger {
+func NewLedger(backend Backend, clk clock.Clock, deleted lifecycle.TombstoneReader) *Ledger {
 	return &Ledger{backend: backend, clock: clk, deleted: deleted}
 }
 
@@ -58,10 +58,10 @@ func (l *Ledger) Backend() Backend { return l.backend }
 type Proposals struct {
 	backend ProposalReceipts
 	clock   clock.Clock
-	deleted lifecycle.Deletions
+	deleted lifecycle.TombstoneReader
 }
 
-func NewProposals(backend ProposalReceipts, clk clock.Clock, deleted lifecycle.Deletions) *Proposals {
+func NewProposals(backend ProposalReceipts, clk clock.Clock, deleted lifecycle.TombstoneReader) *Proposals {
 	return &Proposals{backend: backend, clock: clk, deleted: deleted}
 }
 
@@ -101,7 +101,7 @@ func (p *Proposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt) (
 
 func storageTime(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }
 
-func checkDeleted(ctx context.Context, d lifecycle.Deletions, sid string) error {
+func checkDeleted(ctx context.Context, d lifecycle.TombstoneReader, sid string) error {
 	if d == nil {
 		return nil
 	}
@@ -112,7 +112,7 @@ func checkDeleted(ctx context.Context, d lifecycle.Deletions, sid string) error 
 	return err
 }
 
-func recheck(ctx context.Context, d lifecycle.Deletions, sid string, withdraw func(context.Context, string) error, writeErr error) error {
+func recheck(ctx context.Context, d lifecycle.TombstoneReader, sid string, withdraw func(context.Context, string) error, writeErr error) error {
 	gone, err := lifecycle.Recheck(context.WithoutCancel(ctx), d, sid, func(ctx context.Context) error {
 		return withdraw(ctx, sid)
 	})
@@ -360,9 +360,7 @@ func (l *Ledger) CompleteOutput(ctx context.Context, expected Effect, proof Veri
 	if expected.AdapterID != OutputAdapterID {
 		return Effect{}, ErrInvalid
 	}
-	if fast, ok := l.backend.(interface {
-		CompleteOutputFast(context.Context, Effect, Effect, string, time.Time) error
-	}); ok {
+	if fast, ok := l.backend.(storage.OutputFastCompleter); ok {
 		if err := checkDeleted(ctx, l.deleted, expected.SessionID); err != nil {
 			return Effect{}, err
 		}

@@ -57,6 +57,17 @@ func (m *LifecycleManager) RegisterCloser(name string, fn func(context.Context) 
 	m.Register(name, closerFunc(fn))
 }
 
+// RegisterCleanup registers a context-free cleanup callback in LIFO shutdown order.
+func (m *LifecycleManager) RegisterCleanup(name string, fn func()) {
+	if fn == nil {
+		return
+	}
+	m.RegisterCloser(name, func(context.Context) error {
+		fn()
+		return nil
+	})
+}
+
 // RegisterReadiness registers an additional readiness check for /readyz aggregation.
 func (m *LifecycleManager) RegisterReadiness(name string, fn func(context.Context) error) {
 	if fn == nil {

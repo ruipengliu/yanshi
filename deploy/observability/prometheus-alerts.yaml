@@ -1,0 +1,222 @@
+# Yanshi L0 生产级 Prometheus 告警规则（可直接由 Prometheus rule_files 加载，或迁入 PrometheusRule.spec）。
+# 本文件中的所有 yanshi_* 指标名与标签均由 internal/platform/metrics/observability_assets_test.go 自动校验，确保与内核注册表零漂移。
+groups:
+  - name: yanshi.slo
+    interval: 30s
+    rules:
+      - alert: YanshiHTTP5xxRateHigh
+        expr: |
+          (
+            sum(rate(yanshi_http_requests_total{code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(yanshi_http_requests_total[5m])), 1e-9)
+          ) > 0.02
+          and sum(rate(yanshi_http_requests_total[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Yanshi gateway HTTP 5xx error ratio above 2%"
+          description: "Control-plane HTTP 5xx ratio exceeded 2% over 5m. Inspect /readyz, DB pool health, and gateway logs (err_code)."
+
+      - alert: YanshiExecutionFailureRateHigh
+        expr: |
+          (
+            sum by (target) (rate(yanshi_executions_finished_total{status="failed"}[10m]))
+            /
+            clamp_min(sum by (target) (rate(yanshi_executions_finished_total[10m])), 1e-9)
+          ) > 0.10
+          and sum by (target) (rate(yanshi_executions_finished_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi execution failure ratio above 10% for target {{ $labels.target }}"
+          description: "Target {{ $labels.target }} has >10% failed executions over 10m. Check Decider availability, protocol negotiation, and external policy evaluator."
+
+      - alert: YanshiReleaseReloadRejected
+        expr: increase(yanshi_release_reload_errors_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi dynamic config hot reload rejected"
+          description: "One or more targets/businesslines hot reloads failed validation and fell back to the previous snapshot. Run `yanshi doctor -offline` on the candidate config."
+
+  - name: yanshi.queue
+    interval: 30s
+    rules:
+      - alert: YanshiQueueOldestWaitHigh
+        expr: max by (queue, business_line, priority) (yanshi_queue_oldest_wait_seconds) > 30
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi queue wait age exceeds 30s ({{ $labels.queue }}/{{ $labels.business_line }}/{{ $labels.priority }})"
+          description: "Oldest ready work item has waited >30s. Check worker capacity, Decider latency, and DB lock contention."
+
+      - alert: YanshiQueueClaimErrors
+        expr: rate(yanshi_queue_claims_total{result="error"}[5m]) > 0.1
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Yanshi worker queue claim errors detected"
+          description: "Workers are encountering errors claiming sessions from the work queue. Verify PostgreSQL primary reachability and pool saturation."
+
+      - alert: YanshiAdmissionRejectionsActive
+        expr: sum by (business_line) (rate(yanshi_admission_rejections_total[5m])) > 0
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi admission backpressure rejecting new runs ({{ $labels.business_line }})"
+          description: "Gateway admission control is returning HTTP 503 overloaded for business line {{ $labels.business_line }}. Scale workers or inspect slow Deciders."
+
+      - alert: YanshiNodeHandshakesRejected
+        expr: increase(yanshi_handshakes_rejected_total[5m]) > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi device node handshake surge rejected"
+          description: "Gateway rejected >10 concurrent device handshakes in 5m (reconnect storm protection)."
+
+  - name: yanshi.effects
+    interval: 30s
+    rules:
+      - alert: YanshiEffectUnknownOutcomesPresent
+        expr: max(yanshi_effect_reconcile_unknown) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Yanshi recorded effects with UNKNOWN outcome"
+          description: "One or more side effects exhausted their reconciliation window without confirmation and were recorded as UNKNOWN. Inspect affected sessions with `yanshi inspect` and verify external receivers before compensating."
+
+      - alert: YanshiEffectReconcileOldestHigh
+        expr: max(yanshi_effect_reconcile_oldest_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi pending effect reconciliation age exceeds 5m"
+          description: "Oldest pending dispatched effect has waited >5m for receipt confirmation. Verify external adapter health and worker reconciler loops."
+
+      - alert: YanshiEffectReconcileErrors
+        expr: sum by (stage) (rate(yanshi_effect_reconcile_errors_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi effect reconciler errors in stage {{ $labels.stage }}"
+          description: "Effect reconciliation stage {{ $labels.stage }} is failing repeatedly. Inspect adapter connectivity and storage availability."
+
+  - name: yanshi.security
+    interval: 30s
+    rules:
+      - alert: YanshiControlledCheckErrors
+        expr: sum by (caller) (rate(yanshi_controlled_execution_check_total{outcome="error"}[5m])) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Yanshi controlled execution online check errors ({{ $labels.caller }})"
+          description: "Fail-Closed online execution verification is returning errors for caller {{ $labels.caller }}. Check gateway availability and KMS key alignment."
+
+      - alert: YanshiControlledDispatchRejected
+        expr: sum by (receiver_kind, reason) (increase(yanshi_controlled_dispatch_rejected_total[5m])) > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi controlled dispatch rejected by receiver ({{ $labels.receiver_kind }}/{{ $labels.reason }})"
+          description: "Receiver {{ $labels.receiver_kind }} rejected controlled dispatches (reason={{ $labels.reason }}). Check key rotation, clock skew, or replay anomalies."
+
+  - name: yanshi.storage
+    interval: 30s
+    rules:
+      - alert: YanshiDBPoolSaturationHigh
+        expr: |
+          (yanshi_db_pool_acquired_conns / clamp_min(yanshi_db_pool_max_conns, 1)) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi PostgreSQL connection pool utilization above 85%"
+          description: "Acquired DB connections exceeded 85% of pool capacity for 5m. Inspect slow queries, pool sizing, and worker concurrency."
+
+      - alert: YanshiDBPoolWaitRateHigh
+        expr: rate(yanshi_db_pool_waited_acquires_total[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi PostgreSQL connection pool wait rate elevated"
+          description: "More than 5 DB pool acquisitions per second are waiting for a free connection."
+
+      - alert: YanshiEventRelayUnavailable
+        expr: max(yanshi_event_relay_unavailable) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Yanshi PostgreSQL event notification relay unavailable"
+          description: "LISTEN/NOTIFY relay failed to publish event notifications and has not recovered. Run `yanshi doctor` and check pg_notification_queue_usage()."
+
+      - alert: YanshiEventRelayDelayHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(yanshi_event_relay_delay_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi event notification relay p95 delay above 1s"
+          description: "Event relay lag exceeded 1s (p95). Inspect primary DB load and event_notifications queue backlog."
+
+      - alert: YanshiOutboxOldestTransactionHigh
+        expr: max by (shard) (yanshi_outbox_oldest_transaction_seconds) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi outbox watermark held back by long transaction (>5m)"
+          description: "An open PostgreSQL transaction older than 5m is blocking outbox xmin watermark advancement on shard {{ $labels.shard }}."
+
+      - alert: YanshiOutboxWatermarkLagHigh
+        expr: max by (shard) (yanshi_outbox_watermark_lag_transactions) > 10000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi outbox watermark lag exceeds 10000 transactions"
+          description: "Outbox safety watermark is lagging behind current xid8 ceiling on shard {{ $labels.shard }}."
+
+  - name: yanshi.archive_and_telemetry
+    interval: 30s
+    rules:
+      - alert: YanshiArchiveObsoleteBacklog
+        expr: max(yanshi_archive_objects{state="obsolete"}) > 100
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi obsolete sealed archive objects accumulating"
+          description: "More than 100 obsolete cold archive blobs await physical deletion. Verify janitor role is running and blob storage deletes succeed."
+
+      - alert: YanshiArchiveReconcileErrors
+        expr: increase(yanshi_archive_reconcile_errors_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi sealed archive object reconciliation errors"
+          description: "Janitor failed to delete or finalize one or more obsolete cold archive blobs. Verify S3/blob store credentials and connectivity with `yanshi doctor`."
+
+      - alert: YanshiTraceExportDrops
+        expr: sum by (reason) (rate(yanshi_trace_export_dropped_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Yanshi OTLP trace spans being dropped ({{ $labels.reason }})"
+          description: "Async trace exporter is dropping spans (reason={{ $labels.reason }}). Check OTLP collector availability and latency."
