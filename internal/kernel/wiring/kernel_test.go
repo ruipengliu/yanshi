@@ -117,16 +117,17 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := st.Seq
-	result, write, err := cfg.ExecutionService.SubmitProposalWithState(ctx, st, p)
+	nextSt, result, write, err := cfg.ExecutionService.SubmitProposalWithState(ctx, st, p)
 	events := write.Events()
-	if err != nil || result.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED || len(events) == 0 || st.Seq != before+uint64(len(events)) || events[len(events)-1].GetSeq() != st.Seq {
-		t.Fatalf("submit: result=%v, events=%d, seq=%d, error=%v", result.GetStatus(), len(events), st.Seq, err)
+	if err != nil || result.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED || len(events) == 0 || nextSt.Seq != before+uint64(len(events)) || events[len(events)-1].GetSeq() != nextSt.Seq {
+		t.Fatalf("submit: result=%v, events=%d, seq=%d, error=%v", result.GetStatus(), len(events), nextSt.Seq, err)
 	}
+	st = nextSt
 	committed := st.Seq
-	replay, write, err := cfg.ExecutionService.SubmitProposalWithState(ctx, st, p)
+	nextSt, replay, write, err := cfg.ExecutionService.SubmitProposalWithState(ctx, st, p)
 	events = write.Events()
-	if err != nil || replay.GetStatus() != result.GetStatus() || write != nil || len(events) != 0 || st.Seq != committed {
-		t.Fatalf("replay: result=%v, events=%d, seq=%d, error=%v", replay.GetStatus(), len(events), st.Seq, err)
+	if err != nil || replay.GetStatus() != result.GetStatus() || write != nil || len(events) != 0 || nextSt.Seq != committed {
+		t.Fatalf("replay: result=%v, events=%d, seq=%d, error=%v", replay.GetStatus(), len(events), nextSt.Seq, err)
 	}
 }
 

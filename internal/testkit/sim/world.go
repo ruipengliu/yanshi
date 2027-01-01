@@ -81,11 +81,13 @@ type Options struct {
 	KeyedCreates bool
 	MaintainDues bool
 	Effects      bool
+	Archives     bool
 	tracer       *tracing.Tracer
 }
 
 // Stats 统计模拟覆盖到的内核路径，防止模拟空转。
 type Stats struct {
+	ArchiveCompactions, ArchiveFaults, ArchiveDeletes                                    int
 	OutboxReads, OutboxConsumerCrashes, OutboxRedeliveries, OutboxConsumed, OutboxPruned int
 	OutboxExecutionCompleted, OutboxExecutionFailed, OutboxApprovals                     int
 	OutboxSessionClosed, OutboxSessionDeleted                                            int
@@ -127,21 +129,23 @@ type simNode struct {
 
 // World 封装一个确定性单 goroutine 模拟世界。
 type World struct {
-	opts      Options
-	stores    Stores
-	rng       *rand.Rand
-	effectRNG *rand.Rand
-	redoRNG   *rand.Rand
-	clock     *clock.Fake
-	log       eventlog.Log
-	store     *session.Store
-	queue     workqueue.Queue
-	core      *wiring.Kernel
-	svc       *service.Service
-	targets   *target.MemRegistry
-	hub       *node.Hub
-	nodes     []*simNode
-	effectSim effectSimulation
+	opts         Options
+	stores       Stores
+	rng          *rand.Rand
+	effectRNG    *rand.Rand
+	redoRNG      *rand.Rand
+	archiveRNG   *rand.Rand
+	archiveBlobs *simArchiveBlobs
+	clock        *clock.Fake
+	log          eventlog.Log
+	store        *session.Store
+	queue        workqueue.Queue
+	core         *wiring.Kernel
+	svc          *service.Service
+	targets      *target.MemRegistry
+	hub          *node.Hub
+	nodes        []*simNode
+	effectSim    effectSimulation
 
 	artifacts    *artifact.Service
 	index        lifecycle.Index
@@ -215,6 +219,7 @@ func New(opts Options) (*World, error) {
 		rng:               rand.New(rand.NewPCG(opts.Seed, opts.Seed^0x9e3779b97f4a7c15)),
 		effectRNG:         rand.New(rand.NewPCG(opts.Seed^0x65666665637473, opts.Seed^0xe7037ed1a0b428db)),
 		redoRNG:           rand.New(rand.NewPCG(opts.Seed^0x7265646f, opts.Seed^0xa0761d6478bd642f)),
+		archiveRNG:        rand.New(rand.NewPCG(opts.Seed^0x61726368697665, opts.Seed^0x517cc1b727220a95)),
 		clock:             clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)),
 		faults:            opts.Faults,
 		parentOf:          map[string]string{},
@@ -289,12 +294,17 @@ func New(opts Options) (*World, error) {
 		},
 	}
 
+	var blobs artifact.BlobStore = artifact.NewMemBlobs()
+	if opts.Archives {
+		w.archiveBlobs = newSimArchiveBlobs(w)
+		blobs = w.archiveBlobs
+	}
 	w.core = wiring.New(wrapped, wiring.Options{
 		Clock:      w.clock,
 		IDs:        ids.Sequential,
 		Targets:    targets,
 		HTTPClient: &http.Client{Transport: w.decider},
-		Blobs:      artifact.NewMemBlobs(),
+		Blobs:      blobs,
 		Local:      []capability.Capability{capability.ClockNow(w.clock), simLocal},
 		Security: wiring.SecurityOptions{
 			NodeAuth:         simNodeAuth{},
@@ -312,6 +322,9 @@ func New(opts Options) (*World, error) {
 	})
 	w.store = w.core.Store
 	w.store.SnapshotEvery = 5
+	if opts.Archives {
+		w.store.ArchiveStageTTL = 5 * time.Second
+	}
 	w.svc = w.core.Service
 	w.svc.SessionTx = w.wrapSessionTx(w.svc.SessionTx)
 	w.hub = w.core.Hub
@@ -351,14 +364,17 @@ func (w *World) newWorker(slot int) *runtime.Worker {
 	}
 	cfg := w.core.WorkerConfig(fmt.Sprintf("%s%d", prefix, w.nextW), pool, nil)
 	cfg.Store = &session.Store{
-		Log:          flakyLog{Log: w.core.Store.Log, w: w},
-		Waking:       w.core.Store.Waking,
-		IDs:          w.core.Store.IDs,
-		Clock:        w.clock,
-		Snapshots:    w.core.Store.Snapshots,
-		Deletions:    w.core.Store.Deletions,
-		Outbox:       w.core.Store.Outbox,
-		Interactions: w.core.Store.Interactions,
+		Log:             flakyLog{Log: w.core.Store.Log, w: w},
+		Waking:          w.core.Store.Waking,
+		IDs:             w.core.Store.IDs,
+		Clock:           w.clock,
+		Snapshots:       w.core.Store.Snapshots,
+		Deletions:       w.core.Store.Deletions,
+		Outbox:          w.core.Store.Outbox,
+		Interactions:    w.core.Store.Interactions,
+		Archives:        w.core.Store.Archives,
+		Blobs:           w.core.Store.Blobs,
+		ArchiveStageTTL: w.core.Store.ArchiveStageTTL,
 	}
 	cfg.Queue = poolQueue{Queue: w.queue, w: w}
 	cfg.LeaseTTL = simLeaseTTL
@@ -402,7 +418,7 @@ func (w *World) Fingerprint() string {
 	ids := slices.Clone(w.known())
 	slices.Sort(ids)
 	for _, sid := range ids {
-		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
+		events, err := eventlog.ReadAll(ctx, w.store.History(), sid, 0)
 		if err != nil {
 			fmt.Fprintf(&buf, "err:%s:%v\n", sid, err)
 			continue
@@ -433,7 +449,7 @@ func (w *World) Fingerprint() string {
 func (w *World) CollectStats() {
 	ctx := context.Background()
 	for _, sid := range w.known() {
-		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
+		events, err := eventlog.ReadAll(ctx, w.store.History(), sid, 0)
 		if err != nil {
 			continue
 		}

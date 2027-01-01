@@ -34,7 +34,7 @@ func TestScheduleFireUpdatesIndex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.FireSchedule(ctx, st, "s"); err != nil {
+			if _, err := s.FireSchedule(ctx, st, "s"); err != nil {
 				t.Fatal(err)
 			}
 			row, err := s.Index.Get(ctx, "u", sid)

@@ -125,7 +125,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			var evidence effect.Evidence
 			calls := 0
 			adapter := service.EffectDispatchAdapter{ID: "adapter", Command: command,
-				Dispatch: func(ctx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+				Dispatch: func(ctx context.Context, _ *session.State, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 					calls++
 					st, err := core.Store.Load(ctx, sid)
 					executionMust(t, err)
@@ -291,7 +291,7 @@ func (l *failOnceExecutionLogDelete) Delete(ctx context.Context, sid string) err
 	return l.Log.Delete(ctx, sid)
 }
 
-func TestExecutionRecheckRequeuesCompletedDeletion(t *testing.T) {
+func TestExecutionTombstoneSerializesBeforeAndAfterCleanup(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	gen := ids.Sequential("completed-deletion")
@@ -303,35 +303,47 @@ func TestExecutionRecheckRequeuesCompletedDeletion(t *testing.T) {
 
 	injected := errors.New("temporary failure deleting execution log")
 	core.Store.Log = &failOnceExecutionLogDelete{Log: stores.Log, err: injected}
+	// Mark tombstone before SessionTx commits to verify mandatory atomic serialization:
+	// SubmitProposal fails closed with ErrGone and writes zero dirty events/effects/wakes.
 	tx := core.Service.SessionTx
-	core.Service.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
-		res, err := tx.Transact(ctx, scope, fn)
-		if err != nil {
-			return res, err
-		}
+	core.Service.SessionTx = afterExecution(tx, stores, false, func(context.Context) error {
 		if _, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
-			SessionID: scope.SessionID, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
+			SessionID: sid, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
 		}); err != nil {
-			return res, err
+			return err
 		}
-		return res, stores.Deletions.Complete(ctx, scope.SessionID, clk.Now())
+		return nil
 	})
-	if reply, err := core.Service.SubmitProposal(ctx, sid, proposal, nil); reply != nil || !errors.Is(err, session.ErrGone) || !errors.Is(err, injected) {
-		t.Fatalf("submission racing a completed deletion = %v, %v", reply, err)
+	if reply, err := core.Service.SubmitProposal(ctx, sid, proposal, nil); reply != nil || !errors.Is(err, session.ErrGone) {
+		t.Fatalf("submission racing deletion = %v, %v", reply, err)
 	}
-	assertExecutionLog(ctx, t, stores, sid, 3, 1)
-	for _, queue := range []workqueue.Queue{stores.Queue, stores.JanitorQueue} {
-		if has, err := queue.(workqueue.Inspector).Contains(ctx, sid); err != nil || !has {
-			t.Fatalf("expected the late wake and the cleanup job: has=%v err=%v", has, err)
-		}
+	envelopes := assertExecutionLog(ctx, t, stores, sid, 2, 1)
+	if envelopes[0].Kind != outbox.SessionDeleted {
+		t.Fatalf("outbox after tombstone = %+v", envelopes)
+	}
+	if has, err := stores.Queue.(workqueue.Inspector).Contains(ctx, sid); err != nil || has {
+		t.Fatalf("tombstoned submission enqueued wake: has=%v err=%v", has, err)
+	}
+	if err := stores.JanitorQueue.Enqueue(ctx, sid, workqueue.Class{BusinessLine: "biz"}); err != nil {
+		t.Fatal(err)
 	}
 
+	// First janitor attempt hits the injected log delete error and keeps the cleanup job.
+	if _, err := core.Janitor("test", nil).Step(ctx); !errors.Is(err, injected) {
+		t.Fatalf("first janitor step err = %v, want %v", err, injected)
+	}
+	if has, err := stores.JanitorQueue.(workqueue.Inspector).Contains(ctx, sid); err != nil || !has {
+		t.Fatalf("expected cleanup job to remain queued after failure: has=%v err=%v", has, err)
+	}
+
+	// Retry succeeds and clears log + queues while keeping the deletion outbox envelope.
+	clk.Advance(time.Minute)
 	worked, err := core.Janitor("test", nil).Step(ctx)
 	executionMust(t, err)
 	if !worked {
-		t.Fatal("janitor did not retry the completed deletion")
+		t.Fatal("janitor did not retry the deletion")
 	}
-	envelopes := assertExecutionLog(ctx, t, stores, sid, 0, 1)
+	envelopes = assertExecutionLog(ctx, t, stores, sid, 0, 1)
 	if envelopes[0].Kind != outbox.SessionDeleted {
 		t.Fatalf("outbox after cleanup = %+v", envelopes)
 	}
@@ -565,7 +577,7 @@ func TestReconcilerPollsFirstDeliveryWhenDisclosureRejectsRetry(t *testing.T) {
 			var first effect.Effect
 			executionMust(t, svc.DispatchEffect(ctx, sid, key.EffectID, service.EffectDispatchAdapter{
 				ID: "adapter", Command: command,
-				Dispatch: func(_ context.Context, row effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+				Dispatch: func(_ context.Context, _ *session.State, row effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 					first = row
 					return nil, nil
 				},

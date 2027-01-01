@@ -21,7 +21,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -219,14 +218,14 @@ func checkConcurrentRedo(t *testing.T, core *wiring.Kernel, sid string) {
 }
 
 type ambiguousInteractionBackfill struct {
-	interaction.Store
+	eventlog.InteractionIndexStore
 	before func()
 	after  func()
 }
 
 func (x ambiguousInteractionBackfill) BackfillPage(ctx context.Context, sid string, seq uint64, events []*v1.Event) error {
 	x.before()
-	err := x.Store.BackfillPage(ctx, sid, seq, events)
+	err := x.InteractionIndexStore.BackfillPage(ctx, sid, seq, events)
 	x.after()
 	return errors.Join(err, errInteractionReplyLost)
 }
@@ -400,7 +399,7 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	executionMust(t, stores.Interactions.DeleteSession(ctx, sid))
 	backfillCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	s.Interactions = ambiguousInteractionBackfill{Store: stores.Interactions, before: func() {
+	s.Interactions = ambiguousInteractionBackfill{InteractionIndexStore: stores.Interactions, before: func() {
 		_, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "biz", RequestedAt: clk.Now()})
 		executionMust(t, err)
 		executionMust(t, stores.Log.Delete(ctx, sid))

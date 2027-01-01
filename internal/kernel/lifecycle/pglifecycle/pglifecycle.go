@@ -213,6 +213,12 @@ var (
 	_ lifecycle.Watcher   = Deletions{}
 )
 
+// IntegratedWithLog 报告删除记录是否与给定 EventLog 共用同一个 PostgreSQL 连接池。
+func (d Deletions) IntegratedWithLog(log storage.EventLog) bool {
+	l, ok := log.(interface{ UsesPool(*pgxpool.Pool) bool })
+	return ok && l.UsesPool(d.Pool)
+}
+
 func (d Deletions) ConfirmCreationReplay(ctx context.Context, id string) error {
 	return pg.BeginSessionTx(ctx, d.Pool, id, func(ctx context.Context, tx pgx.Tx) error {
 		var gone bool

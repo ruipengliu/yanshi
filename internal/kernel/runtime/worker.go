@@ -25,7 +25,7 @@ import (
 
 // ScheduleFirer 在到点后原子记录进度与输入，Worker 仅在没有活跃执行时调用。
 type ScheduleFirer interface {
-	FireSchedule(ctx context.Context, st *session.State, scheduleID string) error
+	FireSchedule(ctx context.Context, st *session.State, scheduleID string) (*session.State, error)
 }
 
 // Reporter 把委托派生的子 Session 中 Execution 的终态写回父效果（delegation.Delegator）。
@@ -287,7 +287,10 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			return true, w.failPostDoneExecution(ctx, failed.ExecID)
 		}
 		if open := w.st.OpenSchedules(); w.cfg.Schedules != nil && len(open) > 0 && !open[0].NextDue.After(w.now()) {
-			err := w.cfg.Schedules.FireSchedule(ctx, w.st, open[0].Created.GetScheduleId())
+			nextSt, err := w.cfg.Schedules.FireSchedule(ctx, w.st, open[0].Created.GetScheduleId())
+			if nextSt != nil {
+				w.st = nextSt
+			}
 			if errors.Is(err, session.ErrGone) {
 				return true, w.releaseAfterGone(ctx)
 			}

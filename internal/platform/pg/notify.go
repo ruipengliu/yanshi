@@ -345,6 +345,14 @@ func (n *Notifier) listen(ctx context.Context) error {
 	}
 }
 
+// Pool returns the notification pool used by this Notifier (nil when n is nil).
+func (n *Notifier) Pool() *pgxpool.Pool {
+	if n == nil {
+		return nil
+	}
+	return n.pool
+}
+
 // Ready 要求 LISTEN 已建立，且批量投递最近一次尝试成功。
 func (n *Notifier) Ready() bool { return n.connected.Load() && n.relayReady.Load() }
 

@@ -20,10 +20,15 @@
 
 ## TLA+ 轨迹回放验证（Trace Validation）
 
-除有限状态空间模型检验外，仓库在 [trace/](trace/) 与 `internal/testkit/traceval` 中实现了**真实内核执行轨迹回放验证**：
+除有限状态空间模型检验外，仓库在 [trace/](trace/) 与 `internal/testkit/traceval` 中实现了**5/5 真实内核执行轨迹回放验证**：
 
-- `scripts/check-trace-specs.sh`（或 `make trace-validate`）运行真实 Go 内核（含内存与真实 PostgreSQL `pglog`、`service.Service`、`effect.Ledger`、`sdk/go/adapter.MemDeduper`），导出纯 TLA+ 轨迹数据模块，并由固定摘要的 TLC 将每一步实际后置状态逐一对照未修改的 `SealedArchive.tla`、`ExecutionBarrier.tla` 与 `EffectLifecycle.tla` 核验。
-- 脚本末尾包含负向篡改自检：故意破坏一条轨迹后置状态并断言 TLC 必报错拒绝，确保回放校验器非空转。
+- `scripts/check-trace-specs.sh`（或 `make trace-validate`）运行真实 Go 内核与存储（内存 `spi/memstore` 与真实 PostgreSQL `pglog` / `pglifecycle` / `pgoutbox`、`service.Service`、`effect.Ledger`、`sdk/go/adapter.MemDeduper`），导出纯 TLA+ 轨迹数据模块，并由固定摘要的 TLC 将每一步实际后置状态逐一对照未修改的 5 个基础规约核验：
+  - [SealedArchiveTrace.tla](trace/SealedArchiveTrace.tla) → `SealedArchive.tla`
+  - [ExecutionBarrierTrace.tla](trace/ExecutionBarrierTrace.tla) → `ExecutionBarrier.tla`
+  - [EffectLifecycleTrace.tla](trace/EffectLifecycleTrace.tla) → `EffectLifecycle.tla`
+  - [EventLogTombstoneTrace.tla](trace/EventLogTombstoneTrace.tla) → `EventLogTombstone.tla`（含 `memstore` 与 PostgreSQL 轨迹等价校验）
+  - [OutboxWatermarkTrace.tla](trace/OutboxWatermarkTrace.tla) → `OutboxWatermark.tla`（真实 PostgreSQL MVCC `pg_snapshot_xmin` 乱序提交、+73h 清理过期 `ErrExpired` 与世代轮换 `ErrEpoch`）
+- 脚本末尾包含多组负向篡改自检：故意破坏 `SealedArchiveTrace`、`EventLogTombstoneTrace` 与 `OutboxWatermarkTrace` 的轨迹后置状态并断言 TLC 必报错拒绝，确保回放校验器非空转。
 
 ## 本地模型检验
 

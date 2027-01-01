@@ -60,7 +60,7 @@ func TestDispatchUsesParentEndUserAndRetriesSameChild(t *testing.T) {
 	for _, specified := range []bool{false, true} {
 		stores := wiring.Memory(clock.Real{})
 		store := &session.Store{Log: stores.Log, Waking: stores.Waking, Clock: clock.Real{}, IDs: ids.Sequential("id")}
-		svc := &service.Service{Store: store, Targets: singleTarget(t, "a"), Index: stores.Index, Deletions: stores.Deletions}
+		svc := &service.Service{Store: store, Targets: singleTarget(t, "a"), Index: stores.Index, Deletions: stores.Deletions, InputAcceptances: stores.InputAcceptances}
 		req := service.CreateRequest{BusinessLine: "bl", EndUser: "real-user", TargetID: "a"}
 		if specified {
 			var err error

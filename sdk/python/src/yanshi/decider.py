@@ -565,38 +565,63 @@ class ProposalBuilder:
     def exact_snapshot_spill(
         self,
         snapshot: bytes | str,
-        client: SnapshotClient,
+        client: SnapshotClient | None = None,
         *,
         biz_state_version: str = "",
+        uploader: Callable[[str, str, bytes], str] | None = None,
     ) -> ProposalBuilder:
-        """Inline snapshot up to 64 KiB, or spill larger payloads via ``/v1/snapshots``."""
+        """Inline snapshot up to 64 KiB, or spill larger payloads via ``uploader`` or ``/v1/snapshots``."""
         raw = snapshot.encode("utf-8") if isinstance(snapshot, str) else bytes(snapshot)
         if len(raw) <= MAX_EXACT_SNAPSHOT_BYTES:
             return self.state(raw, biz_state_version=biz_state_version)
-        uri = client.put_snapshot(
-            step_token=self.ctx.step_token,
-            data=raw,
-            traceparent=self.ctx.traceparent,
-        )
+        if uploader is not None:
+            pid = self.proposal_id or self._default_proposal_id()
+            self.proposal_id = pid
+            uri = uploader(self.ctx.session_id, pid, raw)
+        elif client is not None and self.ctx.step_token:
+            uri = client.put_snapshot(
+                step_token=self.ctx.step_token,
+                data=raw,
+                traceparent=self.ctx.traceparent,
+            )
+        else:
+            raise ValueError("exact snapshot exceeds 64 KiB and no artifact uploader is configured")
+        if not isinstance(uri, str) or not uri.startswith("artifact://") or uri == "artifact://":
+            raise ValueError("invalid snapshot artifact reference")
         return self.state(artifact_ref=uri, biz_state_version=biz_state_version)
 
     async def aexact_snapshot_spill(
         self,
         snapshot: bytes | str,
-        client: SnapshotClient,
+        client: SnapshotClient | None = None,
         *,
         biz_state_version: str = "",
+        uploader: Callable[[str, str, bytes], Any] | None = None,
     ) -> ProposalBuilder:
         """Async version of :meth:`exact_snapshot_spill`."""
         raw = snapshot.encode("utf-8") if isinstance(snapshot, str) else bytes(snapshot)
         if len(raw) <= MAX_EXACT_SNAPSHOT_BYTES:
             return self.state(raw, biz_state_version=biz_state_version)
-        uri = await client.aput_snapshot(
-            step_token=self.ctx.step_token,
-            data=raw,
-            traceparent=self.ctx.traceparent,
-        )
+        if uploader is not None:
+            pid = self.proposal_id or self._default_proposal_id()
+            self.proposal_id = pid
+            res = uploader(self.ctx.session_id, pid, raw)
+            uri = await res if inspect.isawaitable(res) else res
+        elif client is not None and self.ctx.step_token:
+            uri = await client.aput_snapshot(
+                step_token=self.ctx.step_token,
+                data=raw,
+                traceparent=self.ctx.traceparent,
+            )
+        else:
+            raise ValueError("exact snapshot exceeds 64 KiB and no artifact uploader is configured")
+        if not isinstance(uri, str) or not uri.startswith("artifact://") or uri == "artifact://":
+            raise ValueError("invalid snapshot artifact reference")
         return self.state(artifact_ref=uri, biz_state_version=biz_state_version)
+
+    def _default_proposal_id(self) -> str:
+        raw_id = f"{self.ctx.exec_id}:{self.ctx.exec_epoch}:{self.ctx.state_rev}".encode()
+        return f"py_{hashlib.sha256(raw_id).hexdigest()[:24]}"
 
     def continue_step(self) -> ProposalBuilder:
         """Continue the execution in a subsequent durable step."""

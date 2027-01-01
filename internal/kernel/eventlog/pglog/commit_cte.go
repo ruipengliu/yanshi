@@ -8,10 +8,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
@@ -35,8 +31,8 @@ const (
 
 type inputPlan struct {
 	mode inputPlanMode
-	next inputindex.IndexState
-	row  inputindex.Acceptance
+	next eventlog.InputIndexState
+	row  eventlog.InputAcceptance
 }
 
 type interPlanMode uint8
@@ -66,7 +62,7 @@ func (c *captureChanges) BindRun(execID, runID string) {
 	c.lastSource = runID
 }
 
-func (c *captureChanges) Open(interaction.Row) { c.otherCount++ }
+func (c *captureChanges) Open(eventlog.InteractionRecord) { c.otherCount++ }
 
 func (c *captureChanges) Settle(string, string, string, uint64, bool) { c.otherCount++ }
 
@@ -75,11 +71,11 @@ func (c *captureChanges) Invalidate(string, string, uint64) { c.otherCount++ }
 func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v1.Event) (inputPlan, interPlan, bool) {
 	var ip inputPlan
 	if l.inputs != nil {
-		pgIn, ok := l.inputs.(pginputindex.Store)
+		pgIn, ok := l.inputs.(InputIndex)
 		if !ok || !pgIn.UsesPool(l.pool) {
 			return ip, interPlan{}, false
 		}
-		next, rows, err := inputindex.ApplyPage(inputindex.IndexState{IndexedThroughSeq: expectedSeq}, sessionID, expectedSeq, events)
+		next, rows, err := eventlog.ApplyInputPage(eventlog.InputIndexState{IndexedThroughSeq: expectedSeq}, sessionID, expectedSeq, events)
 		if err != nil {
 			return ip, interPlan{}, false
 		}
@@ -95,13 +91,13 @@ func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v1.Event) 
 
 	var xp interPlan
 	if l.interactions != nil {
-		pgInter, ok := l.interactions.(pginteraction.Store)
-		if !ok || !pgInter.UsesPool(l.pool) || interaction.RequiresWatermark(events) {
+		pgInter, ok := l.interactions.(InteractionIndex)
+		if !ok || !pgInter.UsesPool(l.pool) || eventlog.InteractionRequiresWatermark(events) {
 			return ip, xp, false
 		}
 		var cap captureChanges
 		for i, e := range events {
-			interaction.Apply(&cap, expectedSeq+uint64(i)+1, e)
+			eventlog.ApplyInteractionEvent(&cap, expectedSeq+uint64(i)+1, e)
 		}
 		switch {
 		case cap.otherCount > 0 || cap.bindCount > 1:
@@ -129,6 +125,7 @@ func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows
 
 	state := pg.SessionState(ctx, l.pool)
 	locked := state != nil && state.ReadCommittedVerified && state.LockedSessions[sessionID]
+	queueLock := !locked && batch.scope.EndUser != ""
 	endSeq := expectedSeq + uint64(len(rows))
 	var b argBuilder
 	pSID := b.add(sessionID)
@@ -139,7 +136,7 @@ func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows
 	pEvPayload := b.add(fmt.Sprintf("%s:%d", key, endSeq))
 
 	deletedExpr := "yanshi_session_deleted(" + pSID + ")"
-	if locked {
+	if locked || queueLock {
 		deletedExpr = "EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = " + pSID + ")"
 	}
 	if owner := batch.scope; owner.EndUser != "" {
@@ -305,7 +302,7 @@ ix_bind AS (
 	if tx != nil {
 		queryRow, sendBatch = tx.QueryRow, tx.SendBatch
 	}
-	if batch.scope.EndUser != "" && !locked {
+	if queueLock {
 		var stmts pgx.Batch
 		pg.QueueSessionLock(&stmts, sessionID)
 		stmts.Queue(sql, b.args...).QueryRow(func(row pgx.Row) error {

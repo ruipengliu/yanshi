@@ -76,20 +76,20 @@ func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.Sta
 	return req, check(req)
 }
 
-func (s fakeExecService) SubmitProposalWithState(ctx context.Context, st *session.State, p *v1.Proposal) (*v1.SubmitProposalResponse, *service.CommittedProposal, error) {
+func (s fakeExecService) SubmitProposalWithState(ctx context.Context, st *session.State, p *v1.Proposal) (*session.State, *v1.SubmitProposalResponse, *service.CommittedProposal, error) {
 	if s.submit != nil {
 		res, err := s.submit(ctx, st.SessionID, p)
-		return res, nil, err
+		return st, res, nil, err
 	}
-	return &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
+	return st, &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
 }
 
-func (s fakeExecService) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v1.Event, error) {
+func (s fakeExecService) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (*session.State, bool, []*v1.Event, error) {
 	if s.dispatch != nil {
 		ok, err := s.dispatch(ctx, st, execID)
-		return ok, nil, err
+		return st, ok, nil, err
 	}
-	return false, nil, nil
+	return st, false, nil, nil
 }
 
 func sessionCreated() *v1.Event {

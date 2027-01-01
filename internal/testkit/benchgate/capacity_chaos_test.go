@@ -218,7 +218,7 @@ func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 // TestChaosConcurrentArchiveAndReconcile 在并发追加、并发封存、瞬态对象存储故障、崩溃孤儿、
 // 后台对账与并发墓碑清理的交错下验证零竞态、线性历史与零孤儿对象泄漏（同时覆盖内存与真实 PostgreSQL）。
 func TestChaosConcurrentArchiveAndReconcile(t *testing.T) {
-	runChaos := func(t *testing.T, name string, setup func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveObjectLedger)) {
+	runChaos := func(t *testing.T, name string, setup func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveStore)) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Date(2026, 9, 2, 0, 0, 0, 0, time.UTC))
@@ -357,7 +357,7 @@ func TestChaosConcurrentArchiveAndReconcile(t *testing.T) {
 		})
 	}
 
-	runChaos(t, "memory", func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveObjectLedger) {
+	runChaos(t, "memory", func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveStore) {
 		dels := lifecycle.NewMemDeletions()
 		log := memlog.NewWithStores(dels, nil)
 		snaps := session.NewMemSnapshotsWithDeletions(dels)
@@ -370,7 +370,7 @@ func TestChaosConcurrentArchiveAndReconcile(t *testing.T) {
 	})
 
 	if os.Getenv("YANSHI_TEST_PG") != "" {
-		runChaos(t, "postgres", func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveObjectLedger) {
+		runChaos(t, "postgres", func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveStore) {
 			pool, notifier := pgtest.Fresh(t)
 			log := pglog.New(pool, notifier)
 			snaps := pgsnapshot.Store{Pool: pool}

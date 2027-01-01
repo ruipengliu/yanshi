@@ -9,9 +9,43 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/schedule"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
+
+// ErrScheduleInvalid 表示唤醒时间声明非法（例如缺失、早于当前时刻或超过允许跨度）。
+var ErrScheduleInvalid = tracing.NewError("schedule_invalid", "schedule: invalid wake time")
+
+// MaxScheduleHorizon 限制单次唤醒时间距今的最大跨度（10 年）。
+const MaxScheduleHorizon = 10 * 365 * 24 * time.Hour
+
+// ValidateScheduleDueAt 校验单次唤醒时间 dueAt 必须为严格晚于 now 且不超过最大跨度的非零时间戳。
+func ValidateScheduleDueAt(dueAt, now time.Time) (time.Time, error) {
+	if dueAt.IsZero() {
+		return time.Time{}, fmt.Errorf("%w: due_at is required", ErrScheduleInvalid)
+	}
+	utc := dueAt.UTC()
+	nowUTC := now.UTC()
+	if !utc.After(nowUTC) {
+		return time.Time{}, fmt.Errorf("%w: due_at must be in the future", ErrScheduleInvalid)
+	}
+	if utc.Sub(nowUTC) > MaxScheduleHorizon {
+		return time.Time{}, fmt.Errorf("%w: due_at exceeds maximum horizon", ErrScheduleInvalid)
+	}
+	return utc, nil
+}
+
+// ParseScheduleDueAt 解析 RFC3339 绝对时间戳并校验其有效性。
+func ParseScheduleDueAt(raw string, now time.Time) (time.Time, error) {
+	if raw == "" {
+		return time.Time{}, fmt.Errorf("%w: due_at is required", ErrScheduleInvalid)
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: invalid RFC3339 timestamp", ErrScheduleInvalid)
+	}
+	return ValidateScheduleDueAt(t, now)
+}
 
 // ScheduleCreateSpec 是单次延时唤醒创建转移的纯输入参数。
 type ScheduleCreateSpec struct {
@@ -58,7 +92,7 @@ func PlanScheduleCreate(st *session.State, spec ScheduleCreateSpec, now time.Tim
 		}
 		return session.Decision{}, fmt.Errorf("%w: schedule_id already has another declaration", ErrConflict)
 	}
-	due, err := schedule.ValidateDueAt(spec.DueAt, now)
+	due, err := ValidateScheduleDueAt(spec.DueAt, now)
 	if err != nil {
 		return session.Decision{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}

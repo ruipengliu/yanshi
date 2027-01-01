@@ -49,7 +49,7 @@ run_tlc() {
     -metadir "$dir/meta-$model" -config "$model.cfg" "$model.tla")
 }
 
-for model in SealedArchiveTrace ExecutionBarrierTrace EffectLifecycleTrace; do
+for model in SealedArchiveTrace ExecutionBarrierTrace EffectLifecycleTrace EventLogTombstoneTrace OutboxWatermarkTrace; do
   if [[ ! -f "$spec_work/${model}Data.tla" ]]; then
     echo "check-trace-specs: missing exported trace module ${model}Data.tla" >&2
     exit 1
@@ -57,14 +57,37 @@ for model in SealedArchiveTrace ExecutionBarrierTrace EffectLifecycleTrace; do
   run_tlc "$model" "$spec_work"
 done
 
-echo "=== 3. Negative self-test: verifying TLC rejects a mutated kernel trace ==="
+echo "=== 3. Negative self-test: verifying TLC rejects mutated kernel traces ==="
 neg_work="$work/negative"
 mkdir -p "$neg_work"
 cp "$spec_work"/*.tla "$spec_work"/*.cfg "$neg_work/"
+
 sed 's/archivedSeq |-> [0-9][0-9]*/archivedSeq |-> 6/' "$spec_work/SealedArchiveTraceData.tla" > "$neg_work/SealedArchiveTraceData.tla"
 if (cd "$neg_work" && java -Xmx512m -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
-  -metadir "$neg_work/meta-neg" -config SealedArchiveTrace.cfg SealedArchiveTrace.tla >/dev/null 2>&1); then
-  echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted trace!" >&2
+  -metadir "$neg_work/meta-neg-arch" -config SealedArchiveTrace.cfg SealedArchiveTrace.tla >/dev/null 2>&1); then
+  echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted SealedArchive trace!" >&2
   exit 1
 fi
-echo "Negative self-test passed: TLC rejected corrupted trace as expected."
+
+sed 's/purged |-> \[s1 |-> TRUE/purged |-> [s1 |-> FALSE/' "$spec_work/EventLogTombstoneTraceData.tla" > "$neg_work/EventLogTombstoneTraceData.tla"
+if cmp -s "$spec_work/EventLogTombstoneTraceData.tla" "$neg_work/EventLogTombstoneTraceData.tla"; then
+  echo "check-trace-specs: ERROR — EventLogTombstone negative mutation did not match!" >&2
+  exit 1
+fi
+if (cd "$neg_work" && java -Xmx512m -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+  -metadir "$neg_work/meta-neg-el" -config EventLogTombstoneTrace.cfg EventLogTombstoneTrace.tla >/dev/null 2>&1); then
+  echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted EventLogTombstone trace!" >&2
+  exit 1
+fi
+
+sed 's/cursorXID |-> 1/cursorXID |-> 3/' "$spec_work/OutboxWatermarkTraceData.tla" > "$neg_work/OutboxWatermarkTraceData.tla"
+if cmp -s "$spec_work/OutboxWatermarkTraceData.tla" "$neg_work/OutboxWatermarkTraceData.tla"; then
+  echo "check-trace-specs: ERROR — OutboxWatermark negative mutation did not match!" >&2
+  exit 1
+fi
+if (cd "$neg_work" && java -Xmx512m -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+  -metadir "$neg_work/meta-neg-ob" -config OutboxWatermarkTrace.cfg OutboxWatermarkTrace.tla >/dev/null 2>&1); then
+  echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted OutboxWatermark trace!" >&2
+  exit 1
+fi
+echo "Negative self-test passed: TLC rejected all mutated traces as expected."

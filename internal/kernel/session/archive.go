@@ -36,8 +36,9 @@ const (
 
 type archiveTooLargeError struct{}
 
-func (archiveTooLargeError) Error() string { return "session: sealed archive exceeds size limit" }
-func (archiveTooLargeError) Unwrap() error { return ErrArchiveUnavailable }
+func (archiveTooLargeError) Error() string         { return "session: sealed archive exceeds size limit" }
+func (archiveTooLargeError) Unwrap() error         { return ErrArchiveUnavailable }
+func (archiveTooLargeError) SafeErrorCode() string { return "archive_too_large" }
 
 // 封存冷归档错误哨兵（Fail-Closed：摘要失配或冷段丢失绝不静默返回残缺历史）。
 var (
@@ -68,12 +69,11 @@ func (s *Store) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *Store) archiveLedger() (storage.ArchiveObjectLedger, bool) {
+func (s *Store) archiveLedger() (storage.ArchiveStore, bool) {
 	if s == nil || s.Archives == nil {
 		return nil, false
 	}
-	l, ok := s.Archives.(storage.ArchiveObjectLedger)
-	return l, ok
+	return s.Archives, true
 }
 
 func isBlobNotFound(err error) bool {

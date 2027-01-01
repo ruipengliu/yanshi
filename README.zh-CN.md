@@ -111,9 +111,11 @@ go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi conformance -decider-url http://127.0.0.1:9090
 ```
 
-CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、`doctor`、`migrate`、`outbox`、`healthcheck`、`version`、`keygen`、`token`、`conformance` 与 `inspect`。在线检视需要服务令牌，按固定序号上界逐页核验脱敏审计视图。离线文件的覆盖范围标为未核实。
+CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、`doctor`、`migrate`、`outbox`、`healthcheck`、`version`、`keygen`、`token`、`conformance`、`inspect` 与 `explain`。在线检视与诊断需要服务令牌，按固定序号上界逐页核验脱敏审计视图。`yanshi explain` 汇总屏障水位差、受阻输出、`UNKNOWN`/对账副作用以及强制约束与摘要完备度，严格零 PII（`-proposal` 支持按原始或指纹 ID 筛选）。离线文件的覆盖范围标为未核实。
 
-自托管与自定义云部署统一采用分层 **YAML v1** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或自定义 `spi/config` 动态源提供的 `targets`、`businesslines`、`adapter_catalog`）和 `strategies`（`storage`、`eventbus`、`livebus`、`blob`、`auth`、`kms`、`secrets`、`policy`、`ratelimit`、`admission`、`adapters`、`observability`）。外部 `spi/storage` 后端绝不静默回退到内存实现：未提供的可选存储对应端点诚实返回 HTTP `501 Not Implemented`。通过 `spi/config` 动态源，`targets` 与 `businesslines`（含 `janitor` 保留策略）支持原子快照热更新（失败自动保留旧版本）。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。详见[运维与验证指南](docs/operations.md)。
+单机无 PostgreSQL 持久化部署可直接运行 `yanshi serve -storage file -data-dir ./yanshi-data`，由纯标准库 `spi/memstore`（Snapshot + CRC32C WAL）驱动。
+
+自托管与自定义云部署统一采用分层 **YAML v1** 配置（`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`）。发布前先独立执行 `yanshi migrate -config yanshi.yaml`，在配置中声明 `sources`（本地文件或自定义 `spi/config` 动态源提供的 `targets`、`businesslines`、`adapter_catalog`）和 `strategies`（`storage`、`eventbus`、`livebus`、`blob`、`auth`、`kms`、`secrets`、`policy`、`ratelimit`、`admission`、`adapters`、`observability`）。业务线保留策略支持由 `janitor` 执行策略驱动的自动封存冷归档压缩（`archive_after_idle`、`archive_after_close`、`archive_hot_tail`），暴露 `yanshi_archive_compaction*` 指标并在启动、热重载与 `doctor` 中执行 Fail-Closed 校验。外部 `spi/storage` 后端绝不静默回退到内存实现：未提供的可选存储对应端点诚实返回 HTTP `501 Not Implemented`。通过 `spi/config` 动态源，`targets` 与 `businesslines`（含 `janitor` 保留策略）支持原子快照热更新（失败自动保留旧版本）。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -config yanshi.yaml -yes` 轮转出站流世代。详见[运维与验证指南](docs/operations.md)。
 
 私有云分发可保持本仓开源中立：在独立外部 Go Module 中引入 `spi/` 与 `server/`，向 `server.Registry` 注册自定义策略与 `Profile`，随后调用 `server.Main` 即可编译专属二进制。
 
@@ -135,9 +137,9 @@ CLI 子命令保持精简，仅覆盖核心运维与验证：`init`、`serve`、
 
 | 路径 | 用途 |
 | --- | --- |
-| `proto/` | 协议定义（`yanshi.v1` 执行、事件、控制面 HTTP API、封存冷归档与适配器契约的事实源） |
+| `proto/` | 协议定义（`yanshi.v1` 执行、事件、控制面 HTTP API 与 `control_routes.proto` 路由表、封存冷归档与适配器契约的事实源） |
 | `api/` | 生成的 Go 契约类型（`api/yanshi/v1`）、OpenAPI 3.1 规范（`api/openapi/yanshi.v1.yaml`）与 RFC 8785 JCS 规范化工具 |
-| `spi/` | 中立的公开策略与动态配置源契约（仅依赖标准库与 `api/`，统一 `spi/storage` 零内置特权旁路） |
+| `spi/` | 中立的公开策略与动态配置源契约（仅依赖标准库与 `api/`，统一 `spi/storage` 零内置特权旁路，含标准库 `spi/memstore` 内存/WAL 引擎） |
 | `server/` | 可嵌入的 `Registry`、内置 `local` 与 `selfhost` Profile（`postgres`、`pg-listen`、`pg-live`、`s3`、可选 `otlp-http`）、YAML v1 配置加载、Fail-Closed 预检与 CLI 入口 |
 | `sdk/go/` | 面向 v1 Decider（`DeciderHandler`、`ProposalBuilder` 及可选 `orchestrator.Workflow`）、`Client`、`AgentClient`、`SimpleDecider`、受保护适配器（`adapter.NewProtectedHandler`）、设备节点（`sdk/go/node`）与出站流消费的 Go SDK |
 | `sdk/python/` | 面向异步 v1 Decider（`DeciderApp`、`SimpleAgent`、`ProposalBuilder`）、控制面客户端、零外部依赖设备节点（`NodeClient`）、受保护适配器与出站流消费的 Python SDK |
@@ -160,7 +162,7 @@ make test-examples                # 校验全部可运行示例（Python、Go、
 make fuzz-smoke                   # 对核心安全与契约边界执行有界模糊测试冒烟
 make bench-gate                   # 运行分配与往返延迟回归门禁
 make specs                        # 对全部 TLA+ 形式化规约运行 TLC 模型检验
-make trace-validate               # 将真实 Go/PG 内核执行轨迹回放至 TLA+ 规约执行 TLC 核验
+make trace-validate               # 将真实 Go/PG 内核执行轨迹回放至全部 5 个 TLA+ 规约执行 TLC 核验
 make test                         # 竞态测试与确定性模拟测试
 ```
 

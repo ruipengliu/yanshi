@@ -31,6 +31,8 @@ func TestHelpOmitsEnvironmentValues(t *testing.T) {
 		{"conformance -h", "-decider-url", false},
 		{"inspect -h", "-session", false},
 		{"inspect -unknown=" + marker, "-session", true},
+		{"explain -h", "-proposal", false},
+		{"explain -unknown=" + marker, "-proposal", true},
 	} {
 		if child := os.Getenv("YANSHI_HELP_FIXTURE"); child != "" {
 			if child != tc.args {

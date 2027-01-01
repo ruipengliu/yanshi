@@ -273,7 +273,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	}
 	adapter := service.EffectDispatchAdapter{
 		ID: "adapter", Command: command,
-		Dispatch: func(ctx context.Context, sent effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(ctx context.Context, _ *session.State, sent effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 			st, err := s.Store.Load(ctx, sid)
 			if err != nil || !st.EffectStates.Get(id).Dispatched || sent.DispatchStage != effect.DispatchStarted || sent.DeliveryNo != 1 {
 				t.Fatalf("dispatch state is not recorded: %+v, %v", sent, err)
@@ -504,7 +504,7 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 			sent := false
 			adapter := service.EffectDispatchAdapter{ID: "adapter",
 				Command: effect.ApprovalInput{ParamsJSON: params, Projection: projection},
-				Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
+				Dispatch: func(context.Context, *session.State, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
 					sent = true
 					return nil, nil
 				}}

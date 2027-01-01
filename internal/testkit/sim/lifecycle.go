@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/janitor"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -12,7 +13,21 @@ import (
 
 func (w *World) newJanitor() *janitor.Janitor {
 	w.nextJ++
-	j := w.core.Janitor(fmt.Sprintf("j%d", w.nextJ), nil)
+	var ret map[string]lifecycle.Retention
+	if w.opts.Archives {
+		ret = map[string]lifecycle.Retention{
+			simBusinessLine: {
+				ArchiveAfterClose: 4 * time.Second,
+				ArchiveAfterIdle:  8 * time.Second,
+				ArchiveHotTail:    2,
+			},
+		}
+	}
+	j := w.core.Janitor(fmt.Sprintf("j%d", w.nextJ), ret)
+	if w.opts.Archives {
+		// PG pg_stat_activity 基于真实墙钟，禁用以避免破坏内存与 PG 差分模拟的确定性。
+		j.OutboxSafety = nil
+	}
 	j.BeforeStage = func(context.Context, string) {
 		if w.faults && w.crash != nil && w.chance(0.1) {
 			w.crash()

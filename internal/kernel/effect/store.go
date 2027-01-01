@@ -11,7 +11,13 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-type ProposalReceipts = storage.ProposalStore
+// ProposalReceipts is the proposal-receipt subset satisfied by storage.EffectBackend.
+type ProposalReceipts interface {
+	storage.SessionChecker
+	GetProposalReceipt(ctx context.Context, sessionID, proposalID string) (ProposalReceipt, error)
+	PutProposalReceipt(ctx context.Context, receipt ProposalReceipt) (ProposalReceipt, error)
+	DeleteSession(ctx context.Context, sessionID string) error
+}
 
 type Effects interface {
 	ReconcileStats(context.Context) (ReconcileStats, error)
@@ -92,11 +98,7 @@ func (p *Proposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt) (
 		return ProposalReceipt{}, err
 	}
 	r.CreatedAt = storageTime(p.clock.Now())
-	stored, err := p.backend.PutProposalReceipt(ctx, r)
-	if err := recheck(ctx, p.deleted, r.SessionID, p.DeleteSession, err); err != nil {
-		return ProposalReceipt{}, err
-	}
-	return stored, nil
+	return p.backend.PutProposalReceipt(ctx, r)
 }
 
 func storageTime(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }
@@ -133,7 +135,7 @@ func (l *Ledger) Create(ctx context.Context, row Effect) (Effect, error) {
 	if err := checkDeleted(ctx, l.deleted, e.SessionID); err != nil {
 		return Effect{}, err
 	}
-	if err := recheck(ctx, l.deleted, e.SessionID, l.DeleteSession, l.backend.Insert(ctx, e)); err != nil {
+	if err := l.backend.Insert(ctx, e); err != nil {
 		return Effect{}, err
 	}
 	return e, nil
@@ -155,7 +157,7 @@ func (l *Ledger) update(ctx context.Context, key Key, f func(*Effect, PutReceipt
 	if err := checkDeleted(ctx, l.deleted, key.SessionID); err != nil {
 		return Effect{}, err
 	}
-	e, err := l.backend.Update(ctx, key, func(e *Effect, put PutReceipt) error {
+	return l.backend.Update(ctx, key, func(e *Effect, put PutReceipt) error {
 		now := storageTime(l.clock.Now())
 		before := *e
 		if err := f(e, put, now); err != nil {
@@ -166,10 +168,6 @@ func (l *Ledger) update(ctx context.Context, key Key, f func(*Effect, PutReceipt
 		}
 		return nil
 	})
-	if err := recheck(ctx, l.deleted, key.SessionID, l.DeleteSession, err); err != nil {
-		return Effect{}, err
-	}
-	return e, nil
 }
 
 func (l *Ledger) Approve(ctx context.Context, key Key, proof VerifiedApproval) (Effect, error) {

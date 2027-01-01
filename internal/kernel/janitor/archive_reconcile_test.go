@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestJanitorSweepReconcilesExpiredArchiveObjects(t *testing.T) {
@@ -15,9 +14,9 @@ func TestJanitorSweepReconcilesExpiredArchiveObjects(t *testing.T) {
 	e := newEnv(t)
 	sid := e.session(t, "day")
 
-	ledger, ok := e.stors.Archives.(storage.ArchiveObjectLedger)
-	if !ok {
-		t.Fatal("memory archive store does not implement ArchiveObjectLedger")
+	ledger := e.stors.Archives
+	if ledger == nil {
+		t.Fatal("memory archive store not configured")
 	}
 	orphanKey := session.ArchiveBlobKey(sid, 1)
 	if err := ledger.StageArchiveObject(ctx, sid, orphanKey, e.clk.Now(), e.clk.Now().Add(5*time.Minute)); err != nil {

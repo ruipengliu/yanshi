@@ -190,7 +190,7 @@ type MemoryRateLimitConfig struct {
 }
 
 func registerBuiltinStrategies(reg *server.Registry) {
-	// Storage: memory (ephemeral) & postgres (single-DB durable)
+	// Storage: memory (ephemeral), file (single-dir durable), & postgres (single-DB durable)
 	reg.MustRegisterStorage("memory", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: false}, nil
@@ -200,6 +200,15 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			return raw.Decode(&empty)
 		},
 	}, MemoryStorageProvider{})
+	reg.MustRegisterStorage("file", server.StrategyMeta{
+		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
+			return spi.Capabilities{Durable: true}, nil
+		},
+		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
+			_, err := decodeFileStorageConfig(raw)
+			return err
+		},
+	}, FileStorageProvider{})
 	reg.MustRegisterStorage("postgres", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: true}, nil
@@ -234,9 +243,7 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			if cfg.Shards < 0 {
 				return errors.New("pg-live shards must be non-negative")
 			}
-			if prod && strings.TrimSpace(cfg.DSN) == "" && strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")) == "" {
-				return errors.New("production pg-live requires dsn in config or YANSHI_PG_DSN")
-			}
+			_ = prod
 			return nil
 		},
 	}, pgLiveBusFactory)

@@ -214,7 +214,7 @@ func TestAdapterControlledDispatchAndRetry(t *testing.T) {
 	adapterMust(t, k.Service.Decide(ctx, st.SessionID, row.EffectID, true, "user"))
 	st, err = k.Service.Load(ctx, st.SessionID)
 	adapterMust(t, err)
-	handled, err := k.DispatchPendingEffect(ctx, st, row.ExecID)
+	_, handled, err := k.DispatchPendingEffect(ctx, st, row.ExecID)
 	adapterMust(t, err)
 	if !handled || len(client.rows) != 1 {
 		t.Fatal("initial dispatch missing")
@@ -320,7 +320,7 @@ func TestAdapterLateClientCannotBypassCatalog(t *testing.T) {
 	adapterMust(t, err)
 	st, err = k.Service.Load(ctx, st.SessionID)
 	adapterMust(t, err)
-	if _, err := k.DispatchPendingEffect(ctx, st, row.ExecID); !errors.Is(err, service.ErrExecutionConfiguration) {
+	if _, _, err := k.DispatchPendingEffect(ctx, st, row.ExecID); !errors.Is(err, service.ErrExecutionConfiguration) {
 		t.Errorf("initial: %v", err)
 	}
 	if _, err := k.Reconciler(nil).Adapter.Dispatch(ctx, row); !errors.Is(err, service.ErrExecutionConfiguration) {
@@ -350,7 +350,7 @@ func TestAdapterDisclosureRejectsCatalogDrift(t *testing.T) {
 			change(&catalog.result)
 			st, err = k.Service.Load(ctx, st.SessionID)
 			adapterMust(t, err)
-			if _, err := k.DispatchPendingEffect(ctx, st, row.ExecID); !errors.Is(err, policy.ErrDenied) || client.calls != 0 {
+			if _, _, err := k.DispatchPendingEffect(ctx, st, row.ExecID); !errors.Is(err, policy.ErrDenied) || client.calls != 0 {
 				t.Fatalf("drift dispatched: calls=%d err=%v", client.calls, err)
 			}
 			current, err := k.Stores.Effects.Get(ctx, row.Key)
@@ -374,7 +374,7 @@ func TestAdapterControlledRetryNeedsBusinessLineSigner(t *testing.T) {
 	adapterMust(t, err)
 	st, err = k.Service.Load(ctx, st.SessionID)
 	adapterMust(t, err)
-	_, err = k.DispatchPendingEffect(ctx, st, row.ExecID)
+	_, _, err = k.DispatchPendingEffect(ctx, st, row.ExecID)
 	adapterMust(t, err)
 	keys := k.opts.Security.KernelKeys
 	adapterMust(t, keys.GenerateKey(auth.PurposeExecutionProof, "other", "other"))
@@ -415,7 +415,7 @@ func TestRetryChecksAtHandoff(t *testing.T) {
 			adapterMust(t, k.Service.Decide(ctx, st.SessionID, row.EffectID, true, "user"))
 			st, err = k.Service.Load(ctx, st.SessionID)
 			adapterMust(t, err)
-			handled, err := k.DispatchPendingEffect(ctx, st, row.ExecID)
+			_, handled, err := k.DispatchPendingEffect(ctx, st, row.ExecID)
 			adapterMust(t, err)
 			if !handled || len(client.rows) != 1 {
 				t.Fatal("missing first dispatch")

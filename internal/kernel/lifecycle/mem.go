@@ -317,6 +317,18 @@ func (d *MemDeletions) Get(_ context.Context, id string) (*Tombstone, error) {
 	return &cp, nil
 }
 
+func (d *MemDeletions) Blocked(_ context.Context, scope Scope) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.tombs[scope.SessionID] != nil {
+		return true, nil
+	}
+	if scope.EndUser != "" && d.endUsers[[2]string{scope.BusinessLine, scope.EndUser}] != nil {
+		return true, nil
+	}
+	return false, nil
+}
+
 func (d *MemDeletions) Complete(_ context.Context, id string, at time.Time) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()

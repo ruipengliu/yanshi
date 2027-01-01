@@ -102,7 +102,7 @@ func runSealedArchiveTraceScenario(
 	store *session.Store,
 	log eventlog.Log,
 	dels lifecycle.Deletions,
-	ledger storage.ArchiveObjectLedger,
+	ledger storage.ArchiveStore,
 	blobs *trackedMemBlobs,
 	clk *clock.Fake,
 	sid string,

@@ -1,14 +1,17 @@
 package lifecycle
 
-import "context"
+import (
+	"context"
 
-type scanBoundary struct{}
+	"github.com/ruipengliu/yanshi/spi/storage"
+)
 
-// WithScanAfter 仅用于分片离线扫描；空边界保持原单库查询顺序与结果。
+// WithScanAfter attaches an exclusive session_id lower-bound cursor to ctx.
 func WithScanAfter(ctx context.Context, after string) context.Context {
-	return context.WithValue(ctx, scanBoundary{}, after)
+	return storage.WithScanAfter(ctx, after)
 }
+
+// ScanAfter returns the exclusive session_id cursor attached by WithScanAfter.
 func ScanAfter(ctx context.Context) string {
-	value, _ := ctx.Value(scanBoundary{}).(string)
-	return value
+	return storage.ScanAfter(ctx)
 }

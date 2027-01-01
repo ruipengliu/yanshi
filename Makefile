@@ -93,7 +93,7 @@ lint: lint-go web-deps
 LPT_RACE_PKGS := ./internal/testkit/e2e ./internal/kernel/wiring ./cmd/yanshi ./internal/gateway/httpapi ./internal/platform/pg ./internal/kernel/effect ./internal/kernel/effect/pgeffect
 RACE_SKIP_REGEX := ^github\.com/ruipengliu/yanshi/(cmd/yanshi|internal/testkit/(sim|e2e)|internal/kernel/(wiring|workqueue/pgqueue|effect|effect/pgeffect)|internal/gateway/httpapi|internal/platform/pg)$$
 SIM_PG_REGEX := ^Test(EffectsPostgresMatchesMemory|PostgresMatchesMemory)$$
-SIM_DET_REGEX := ^Test(Simulation|EffectsSimulation|ScheduleSimulation)IsDeterministic$$
+SIM_DET_REGEX := ^Test(Simulation|EffectsSimulation|ScheduleSimulation|ArchiveSimulation|GatewaySimulation)IsDeterministic$$
 
 # 即使另建数据库，其他包密集建删表也会让 PostgreSQL 后端的系统目录缓存失效。
 # 先独立运行整个队列包，保留冷热计划的块数上限和并发认领竞态测试。

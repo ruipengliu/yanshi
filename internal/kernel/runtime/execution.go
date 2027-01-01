@@ -43,9 +43,9 @@ type ExecutionService interface {
 	ExecutionRoot(context.Context, *session.State, string) (string, *v1.ExecutionCallBudget, error)
 	// 调用 check 裁决披露，再以权威存储核对会话版本与删除屏障。
 	BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v1.DecideRequest) error) (*v1.DecideRequest, error)
-	// 两条写路径都接收当前投影。返回本次提交的新事件，回执重放不得再次返回原事件。
-	SubmitProposalWithState(ctx context.Context, st *session.State, p *v1.Proposal) (*v1.SubmitProposalResponse, *service.CommittedProposal, error)
-	DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v1.Event, error)
+	// 两条写路径都接收当前投影并显式返回最新投影。返回本次提交的新事件，回执重放不得再次返回原事件。
+	SubmitProposalWithState(ctx context.Context, st *session.State, p *v1.Proposal) (*session.State, *v1.SubmitProposalResponse, *service.CommittedProposal, error)
+	DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (*session.State, bool, []*v1.Event, error)
 }
 
 func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) error {
@@ -278,10 +278,13 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 		return nil
 	}
 	before := w.st.Seq
-	resp, committed, err := w.cfg.ExecutionService.SubmitProposalWithState(ctx, w.st, proposal)
+	nextSt, resp, committed, err := w.cfg.ExecutionService.SubmitProposalWithState(ctx, w.st, proposal)
 	// 提案可能已提交。交由接管者按日志和提案回执恢复，旧持有者不再补写或启动派发。
 	if w.dropExpired() {
 		return nil
+	}
+	if nextSt != nil {
+		w.st = nextSt
 	}
 	if resp != nil && resp.GetStatus() == v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT &&
 		resp.GetRejectionCode() == "unconsumed_facts" {
@@ -329,7 +332,10 @@ func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string, fresh
 	if w.dropExpired() {
 		return true, nil
 	}
-	handled, committed, err := w.cfg.ExecutionService.DispatchPendingEffectWithEvents(ctx, w.st, execID, fresh)
+	nextSt, handled, committed, err := w.cfg.ExecutionService.DispatchPendingEffectWithEvents(ctx, w.st, execID, fresh)
+	if nextSt != nil {
+		w.st = nextSt
+	}
 	if errors.Is(err, policy.ErrCheckUnavailable) {
 		return true, w.park(ctx, w.now().Add(w.cfg.PolicyRetry))
 	}

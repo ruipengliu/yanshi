@@ -13,7 +13,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
@@ -380,26 +379,37 @@ func (r Runner) HandleDecideStream(ctx context.Context, req *v1.DecideRequest, d
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) <= MaxExactSnapshotBytes {
-		proposal.NewExactSnapshot = raw
-		return proposal, nil
+	builder := kernel.NewProposal(req).
+		ProposalID(proposal.GetProposalId()).
+		Barrier(proposal.GetBarrier())
+	for _, intent := range proposal.GetIntents() {
+		builder.AddIntent(intent)
+	}
+	switch ctrl := proposal.GetControl(); ctrl.GetKind() {
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
+		builder.Continue()
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
+		builder.WaitEffects(ctrl.GetEffectIds()...)
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
+		builder.WaitTimer(ctrl.GetResumeAt().AsTime())
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
+		builder.Done()
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+		builder.Fail(ctrl.GetFailureCode())
+	default:
+		return nil, errors.New("unsupported workflow control kind")
 	}
 	uploader := r.Uploader
 	if uploader == nil && r.Snapshots != nil && req.GetStepToken() != "" {
 		uploader = r.Snapshots.SnapshotStore(req.GetStepToken())
 	}
-	if uploader == nil {
-		return nil, errors.New("workflow snapshot exceeds 64 KiB and no artifact uploader is configured")
+	var spill func(context.Context, string, []byte) (string, error)
+	if uploader != nil {
+		spill = func(ctx context.Context, proposalID string, data []byte) (string, error) {
+			return uploader.Upload(ctx, req.GetSessionId(), proposalID, data)
+		}
 	}
-	ref, err := uploader.Upload(ctx, req.GetSessionId(), proposal.GetProposalId(), raw)
-	if err != nil {
-		return nil, err
-	}
-	if !strings.HasPrefix(ref, "artifact://") || ref == "artifact://" {
-		return nil, errors.New("invalid snapshot artifact reference")
-	}
-	proposal.NewExactSnapshotArtifactRef = ref
-	return proposal, nil
+	return builder.ExactSnapshotSpill(ctx, raw, w.BizStateVersion, spill).Build()
 }
 
 func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[string]bool) (*checkpoint, error) {

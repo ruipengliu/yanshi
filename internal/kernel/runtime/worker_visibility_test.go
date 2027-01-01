@@ -21,6 +21,10 @@ func (d offlineOwner) GetEndUser(context.Context, string, string) (*lifecycle.En
 	return nil, d.err
 }
 
+func (d offlineOwner) Blocked(context.Context, lifecycle.Scope) (bool, error) {
+	return false, d.err
+}
+
 // 领取任务不代表允许接管。归属不可查时保留任务，已注销时确认清理。
 func TestWorkerChecksVisibilityBeforeTakeover(t *testing.T) {
 	for _, mode := range []string{"session", "owner", "unavailable", "live"} {

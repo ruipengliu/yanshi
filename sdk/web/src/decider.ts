@@ -1,19 +1,23 @@
 // Pure-L0 TypeScript DeciderApp implementing Yanshi v1 POST /negotiate and POST /decide
 // (both unary application/json and streaming application/x-ndjson) using standard Fetch Request/Response.
 
-import { fromJson, toJson, type DescMessage, type JsonValue } from "@bufbuild/protobuf";
+import { fromJson, toJson, type JsonValue } from "@bufbuild/protobuf";
+import { bytesToBase64, sha256Hex, textEncoder } from "./_bytes.js";
 import { CancelDisposition, ExecutionControlKind, OutcomeKnowledge, type MandatoryConstraint } from "./gen/yanshi/v1/event_pb.js";
 import {
   CommitBarrier,
   DecideRequestSchema,
   EffectKind,
+  EffectResultBodySchema,
   NegotiateRequestSchema,
   ProposalSchema,
   type DecideRequest,
   type Proposal,
 } from "./gen/yanshi/v1/execution_pb.js";
-import { canonicalizeJSON } from "./jcs.js";
+import { readBoundedText } from "./http.js";
+import { canonicalizeJSON, parseJsonRejectingDuplicateKeys } from "./jcs.js";
 import { type SnapshotCallOptions, type SnapshotClient } from "./snapshots.js";
+import { assertStrictProtoJSONObject } from "./wire-json.js";
 
 export const PROTOCOL_MAJOR = 1;
 export const PROTOCOL_MINOR = 0;
@@ -25,22 +29,6 @@ export const CONTENT_TYPE_NDJSON = "application/x-ndjson";
 export const MAX_NEGOTIATE_BYTES = 64 * 1024;
 export const MAX_EXACT_SNAPSHOT_BYTES = 64 * 1024;
 export const MAX_DECIDE_BODY_BYTES = 8 * 1024 * 1024;
-
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
-  copy.set(bytes);
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", copy));
-  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-  return globalThis.btoa(bin);
-}
 
 function knownTier(tier: string): boolean {
   return tier === TIER_L0_MEDIATED || tier === TIER_STEP_CHECKPOINT;
@@ -60,60 +48,6 @@ function supportsAll(have: readonly string[], needed: readonly string[]): boolea
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
-}
-
-/**
- * Verifies a raw JSON value has no camelCase/snake_case alias collisions,
- * conflicting oneof members, or malformed non-array list containers before
- * strict ProtoJSON decoding via @bufbuild/protobuf.
- */
-function assertStrictProtoJSONObject(desc: DescMessage, value: unknown): void {
-  if (!isPlainObject(value)) {
-    throw new Error(`expected JSON object for ${desc.typeName}`);
-  }
-  const seenOneofs = new Set<string>();
-  for (const field of desc.fields) {
-    const hasJson = Object.prototype.hasOwnProperty.call(value, field.jsonName);
-    const hasProto = field.name !== field.jsonName && Object.prototype.hasOwnProperty.call(value, field.name);
-    if (hasJson && hasProto) {
-      throw new Error(`duplicate field alias for ${desc.typeName}.${field.name}`);
-    }
-    if (!hasJson && !hasProto) continue;
-    const raw = hasJson ? value[field.jsonName] : value[field.name];
-    if (raw === null || raw === undefined) continue;
-
-    if (field.oneof) {
-      if (seenOneofs.has(field.oneof.name)) {
-        throw new Error(`multiple oneof fields set for ${desc.typeName}.${field.oneof.name}`);
-      }
-      seenOneofs.add(field.oneof.name);
-    }
-
-    if (field.fieldKind === "message") {
-      // Well-known wrappers/timestamps/durations serialize as primitives; only validate regular message descriptors.
-      if (!field.message.typeName.startsWith("google.protobuf.")) {
-        assertStrictProtoJSONObject(field.message, raw);
-      }
-    } else if (field.fieldKind === "list") {
-      if (!Array.isArray(raw)) {
-        throw new Error(`expected JSON array for ${desc.typeName}.${field.name}`);
-      }
-      if (field.listKind === "message" && !field.message.typeName.startsWith("google.protobuf.")) {
-        for (const item of raw) {
-          assertStrictProtoJSONObject(field.message, item);
-        }
-      }
-    } else if (field.fieldKind === "map") {
-      if (!isPlainObject(raw)) {
-        throw new Error(`expected JSON object for map ${desc.typeName}.${field.name}`);
-      }
-      if (field.mapKind === "message" && !field.message.typeName.startsWith("google.protobuf.")) {
-        for (const item of Object.values(raw)) {
-          assertStrictProtoJSONObject(field.message, item);
-        }
-      }
-    }
-  }
 }
 
 export interface MandatoryConstraintJSON {
@@ -531,7 +465,7 @@ function normalizeCancelDisposition(raw: unknown): CancelDispositionName {
 
 /** Parsed, validated view of a Yanshi v1 DecideRequest. */
 export class DecideContext {
-  readonly raw: Record<string, unknown>;
+  #rawCache?: Record<string, unknown>;
   readonly proto: DecideRequest;
   readonly sessionId: string;
   readonly execId: string;
@@ -548,15 +482,10 @@ export class DecideContext {
   readonly exactSnapshot: Uint8Array;
   readonly exactSnapshotArtifactRef: string;
   readonly bizStateVersion: string;
-  readonly newFacts: Record<string, unknown>[];
-  readonly effectResults: Record<string, unknown>[];
-  readonly capabilities: Record<string, unknown>[];
   readonly activeDataLabels: string[];
-  readonly supersededFacts: Record<string, unknown>[];
   readonly traceparent: string;
 
   private constructor(init: {
-    raw: Record<string, unknown>;
     proto: DecideRequest;
     sessionId: string;
     execId: string;
@@ -573,14 +502,9 @@ export class DecideContext {
     exactSnapshot: Uint8Array;
     exactSnapshotArtifactRef: string;
     bizStateVersion: string;
-    newFacts: Record<string, unknown>[];
-    effectResults: Record<string, unknown>[];
-    capabilities: Record<string, unknown>[];
     activeDataLabels: string[];
-    supersededFacts: Record<string, unknown>[];
     traceparent: string;
   }) {
-    this.raw = init.raw;
     this.proto = init.proto;
     this.sessionId = init.sessionId;
     this.execId = init.execId;
@@ -597,12 +521,35 @@ export class DecideContext {
     this.exactSnapshot = init.exactSnapshot;
     this.exactSnapshotArtifactRef = init.exactSnapshotArtifactRef;
     this.bizStateVersion = init.bizStateVersion;
-    this.newFacts = init.newFacts;
-    this.effectResults = init.effectResults;
-    this.capabilities = init.capabilities;
     this.activeDataLabels = init.activeDataLabels;
-    this.supersededFacts = init.supersededFacts;
     this.traceparent = init.traceparent;
+  }
+
+  get raw(): Record<string, unknown> {
+    if (!this.#rawCache) {
+      this.#rawCache = toJson(DecideRequestSchema, this.proto) as Record<string, unknown>;
+    }
+    return this.#rawCache;
+  }
+
+  get newFacts(): Record<string, unknown>[] {
+    const v = this.raw.newFacts;
+    return Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
+  }
+
+  get effectResults(): Record<string, unknown>[] {
+    const v = this.raw.effectResults;
+    return Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
+  }
+
+  get capabilities(): Record<string, unknown>[] {
+    const v = this.raw.capabilities;
+    return Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
+  }
+
+  get supersededFacts(): Record<string, unknown>[] {
+    const v = this.raw.supersededFacts;
+    return Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
   }
 
   static fromPayload(data: unknown, traceparent = ""): DecideContext {
@@ -649,9 +596,7 @@ export class DecideContext {
     }
     if (seq !== factsThrough) throw new Error("incomplete decide fact sequence");
 
-    const normalized = toJson(DecideRequestSchema, msg) as Record<string, unknown>;
     return new DecideContext({
-      raw: normalized,
       proto: msg,
       sessionId,
       execId,
@@ -668,11 +613,7 @@ export class DecideContext {
       exactSnapshot,
       exactSnapshotArtifactRef,
       bizStateVersion: msg.bizStateVersion,
-      newFacts: Array.isArray(normalized.newFacts) ? (normalized.newFacts as Record<string, unknown>[]) : [],
-      effectResults: Array.isArray(normalized.effectResults) ? (normalized.effectResults as Record<string, unknown>[]) : [],
-      capabilities: Array.isArray(normalized.capabilities) ? (normalized.capabilities as Record<string, unknown>[]) : [],
       activeDataLabels: [...msg.activeDataLabels],
-      supersededFacts: Array.isArray(normalized.supersededFacts) ? (normalized.supersededFacts as Record<string, unknown>[]) : [],
       traceparent,
     });
   }
@@ -680,8 +621,8 @@ export class DecideContext {
   /** Returns the advertised version for capabilityId in this request, or empty string if absent. */
   capabilityVersion(capabilityId: string): string {
     if (!capabilityId) return "";
-    for (const cap of this.capabilities) {
-      if (cap?.capabilityId === capabilityId && typeof cap.capabilityVersion === "string") {
+    for (const cap of this.proto.capabilities) {
+      if (cap.capabilityId === capabilityId) {
         return cap.capabilityVersion;
       }
     }
@@ -703,35 +644,34 @@ export class DecideContext {
   /** Returns the latest recorded evidence and matched inline result view for effectId. */
   effectOutcome(effectId: string): EffectOutcome | undefined {
     if (!effectId) return undefined;
-    let latest: Record<string, unknown> | undefined;
-    for (const fact of this.newFacts) {
-      const event = fact?.effectEvidenceRecorded as Record<string, unknown> | undefined;
-      if (event?.effectId === effectId) latest = event;
+    let latest;
+    for (const fact of this.proto.newFacts) {
+      if (fact.payload.case === "effectEvidenceRecorded" && fact.payload.value.effectId === effectId) {
+        latest = fact.payload.value;
+      }
     }
     if (!latest) return undefined;
     const outcomeKnowledge = normalizeOutcomeKnowledge(latest.outcomeKnowledge);
     const cancelDisposition = normalizeCancelDisposition(latest.cancelDisposition);
-    const evidenceRef = typeof latest.evidenceRef === "string" ? latest.evidenceRef : "";
-    const evidenceSha256 = typeof latest.evidenceSha256 === "string" ? latest.evidenceSha256 : "";
-    const evidenceMediaType = typeof latest.evidenceMediaType === "string" ? latest.evidenceMediaType : "";
-    const receiverReceiptId = typeof latest.receiverReceiptId === "string" ? latest.receiverReceiptId : "";
-    let dispatchEpoch = 0n;
-    if (typeof latest.dispatchEpoch === "string" && /^\d+$/.test(latest.dispatchEpoch)) {
-      dispatchEpoch = BigInt(latest.dispatchEpoch);
-    } else if (typeof latest.dispatchEpoch === "number" && Number.isInteger(latest.dispatchEpoch) && latest.dispatchEpoch >= 0) {
-      dispatchEpoch = BigInt(latest.dispatchEpoch);
-    }
+    const evidenceRef = latest.evidenceRef;
+    const evidenceSha256 = latest.evidenceSha256;
+    const evidenceMediaType = latest.evidenceMediaType;
+    const receiverReceiptId = latest.receiverReceiptId;
+    const dispatchEpoch = latest.dispatchEpoch;
 
     let inlineOmitted = false;
     let inlineBody: Record<string, unknown> | undefined;
     if (evidenceRef && evidenceSha256) {
-      const matches = this.effectResults.filter(
-        (view) => view?.effectId === effectId && view.evidenceRef === evidenceRef && view.evidenceSha256 === evidenceSha256,
+      const matches = this.proto.effectResults.filter(
+        (view) => view.effectId === effectId && view.evidenceRef === evidenceRef && view.evidenceSha256 === evidenceSha256,
       );
       if (matches.length === 1 && matches[0]) {
-        inlineOmitted = Boolean(matches[0].inlineOmitted ?? false);
-        if (!inlineOmitted && isPlainObject(matches[0].inlineBody)) {
-          inlineBody = matches[0].inlineBody;
+        inlineOmitted = matches[0].inlineOmitted;
+        if (!inlineOmitted && matches[0].inlineBody) {
+          const jsonBody = toJson(EffectResultBodySchema, matches[0].inlineBody);
+          if (isPlainObject(jsonBody)) {
+            inlineBody = jsonBody;
+          }
         }
       } else if (matches.length > 1) {
         inlineOmitted = true;
@@ -777,13 +717,12 @@ export class DecideContext {
 
   /** Extracts the latest plain-text user input from inputAccepted facts. */
   lastUserText(): string {
-    for (let i = this.newFacts.length - 1; i >= 0; i--) {
-      const accepted = this.newFacts[i]?.inputAccepted as Record<string, unknown> | undefined;
-      if (!accepted || !Array.isArray(accepted.input)) continue;
-      for (const block of accepted.input as Record<string, unknown>[]) {
-        const textObj = block?.text as Record<string, unknown> | undefined;
-        if (textObj && typeof textObj.text === "string" && textObj.text.length > 0) {
-          return textObj.text;
+    for (let i = this.proto.newFacts.length - 1; i >= 0; i--) {
+      const fact = this.proto.newFacts[i]!;
+      if (fact.payload.case !== "inputAccepted") continue;
+      for (const block of fact.payload.value.input) {
+        if (block.kind.case === "text" && block.kind.value.text.length > 0) {
+          return block.kind.value.text;
         }
       }
     }
@@ -830,6 +769,45 @@ export class ProposalBuilder {
     return this;
   }
 
+  /** Stores snapshot inline when <= 64 KiB, otherwise spills via uploader or SnapshotClient. */
+  async exactSnapshotSpill(
+    data: Uint8Array | string,
+    bizStateVersion = "v1",
+    opts?: {
+      snapshots?: SnapshotClient;
+      uploader?: (sessionId: string, proposalId: string, data: Uint8Array) => Promise<string> | string;
+    },
+  ): Promise<this> {
+    const bytes = typeof data === "string" ? textEncoder.encode(data) : data;
+    if (bytes.byteLength <= MAX_EXACT_SNAPSHOT_BYTES) {
+      return this.snapshot(bytes, bizStateVersion);
+    }
+    const proposalId = await this.resolveProposalId();
+    let ref: string;
+    if (opts?.uploader) {
+      ref = await opts.uploader(this.ctx.sessionId, proposalId, bytes);
+    } else if (opts?.snapshots && this.ctx.stepToken) {
+      ref = await opts.snapshots.putSnapshot(this.ctx.stepToken, bytes, {
+        traceparent: this.ctx.traceparent || undefined,
+      });
+    } else {
+      throw new Error("exact snapshot exceeds 64 KiB and no artifact uploader is configured");
+    }
+    if (!ref.startsWith("artifact://") || ref === "artifact://") {
+      throw new Error("invalid snapshot artifact reference");
+    }
+    return this.snapshotArtifactRef(ref, bizStateVersion);
+  }
+
+  private async resolveProposalId(): Promise<string> {
+    if (!this.proposalIdValue) {
+      this.proposalIdValue =
+        "ts_" +
+        (await sha256Hex(textEncoder.encode(`${this.ctx.execId}:${this.ctx.execEpochBigInt}:${this.ctx.stateRevBigInt}`))).slice(0, 24);
+    }
+    return this.proposalIdValue;
+  }
+
   addIntent(intent: EffectIntentJSON): this {
     this.intentsList.push(intent);
     return this;
@@ -865,10 +843,7 @@ export class ProposalBuilder {
     if (!this.controlValue) {
       throw new Error("ProposalBuilder requires control (call done, continueRun, waitEffects, waitTimer, or fail)");
     }
-    const id =
-      this.proposalIdValue ??
-      "ts_" +
-        (await sha256Hex(textEncoder.encode(`${this.ctx.execId}:${this.ctx.execEpochBigInt}:${this.ctx.stateRevBigInt}`))).slice(0, 24);
+    const id = await this.resolveProposalId();
     const out: ProposalJSON = {
       proposalId: id,
       execId: this.ctx.execId,
@@ -1106,11 +1081,11 @@ export class DeciderApp {
     if (this.hasDeclaredMandatory() && !this.validateMandatory) {
       return new Response("mandatory validator required", { status: 503 });
     }
-    const raw = await readBoundedText(request, MAX_NEGOTIATE_BYTES);
+    const raw = await readRequestText(request, MAX_NEGOTIATE_BYTES);
     if (raw === null) return new Response("request body too large", { status: 413 });
     let parsed: unknown;
     try {
-      parsed = JSON.parse(raw);
+      parsed = parseJsonRejectingDuplicateKeys(raw);
     } catch {
       return new Response("invalid negotiate JSON", { status: 400 });
     }
@@ -1180,11 +1155,11 @@ export class DeciderApp {
     if (this.hasDeclaredMandatory() && !this.validateMandatory) {
       return new Response("mandatory validator required", { status: 503 });
     }
-    const raw = await readBoundedText(request, MAX_DECIDE_BODY_BYTES);
+    const raw = await readRequestText(request, MAX_DECIDE_BODY_BYTES);
     if (raw === null) return new Response("request body too large", { status: 413 });
     let parsed: unknown;
     try {
-      parsed = JSON.parse(raw);
+      parsed = parseJsonRejectingDuplicateKeys(raw);
     } catch {
       return new Response("invalid decide JSON", { status: 400 });
     }
@@ -1350,38 +1325,16 @@ export class DeciderApp {
   }
 }
 
-async function readBoundedText(request: Request, maxBytes: number): Promise<string | null> {
+async function readRequestText(request: Request, maxBytes: number): Promise<string | null> {
   const cl = request.headers.get("content-length");
   if (cl !== null) {
     const n = Number(cl);
     if (Number.isFinite(n) && n > maxBytes) return null;
   }
-  if (!request.body) {
-    return "";
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  if (!request.body) return "";
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return null;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
+    return await readBoundedText(request.body, maxBytes);
+  } catch {
+    return null;
   }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    merged.set(c, offset);
-    offset += c.byteLength;
-  }
-  return textDecoder.decode(merged);
 }

@@ -16,10 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-var (
-	_ storage.ArchiveStore        = (*Log)(nil)
-	_ storage.ArchiveObjectLedger = (*Log)(nil)
-)
+var _ storage.ArchiveStore = (*Log)(nil)
 
 func sessionDeletedTx(ctx context.Context, tx pgx.Tx, sessionID string) (bool, error) {
 	var deleted bool

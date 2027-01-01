@@ -20,15 +20,6 @@ var _ eventlog.ProjectionLoader = (*Log)(nil)
 
 func (l *Log) UsesPool(pool *pgxpool.Pool) bool { return pool != nil && l.pool == pool }
 
-func (l *Log) CoversDeletions(deletions lifecycle.TombstoneReader) bool {
-	d, ok := deletions.(pglifecycle.Deletions)
-	return ok && l.UsesPool(d.Pool)
-}
-
-func (w waking) CoversDeletions(deletions lifecycle.TombstoneReader) bool {
-	return w.l.CoversDeletions(deletions)
-}
-
 // LoadProjection 在单次 SQL 往返中同时读取墓碑状态、可选快照以及锚点及其之后的事件。
 func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (eventlog.Projection, error) {
 	tx, joined, err := pg.Tx(ctx, l.pool)

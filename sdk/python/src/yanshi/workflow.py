@@ -21,15 +21,16 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from .decider import (
-    MAX_EXACT_SNAPSHOT_BYTES,
     TIER_L0_MEDIATED,
     DecideContext,
     DeciderApp,
     DraftStream,
     EffectOutcome,
+    ProposalBuilder,
 )
 from .snapshots import SnapshotClient
 from .tools import jcs_sha256
+from .wire import load_json
 
 _CHECKPOINT_FIELDS = frozenset({"cursor", "completed", "values", "effects", "pending", "proposal_id"})
 
@@ -83,22 +84,7 @@ def _encode_strict_json(value: Any) -> bytes:
 
 
 def _decode_strict_json_object(raw: bytes) -> dict[str, Any]:
-    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for k, v in pairs:
-            if k in out:
-                raise ValueError(f"duplicate json object key {k!r}")
-            out[k] = v
-        return out
-
-    def reject_constant(token: str) -> Any:
-        raise ValueError(f"invalid json constant {token!r}")
-
-    parsed = json.loads(
-        raw.decode("utf-8"),
-        object_pairs_hook=no_duplicates,
-        parse_constant=reject_constant,
-    )
+    parsed = load_json(raw)
     if not isinstance(parsed, dict):
         raise ValueError("invalid checkpoint object")
     return parsed
@@ -664,28 +650,30 @@ class WorkflowRunner:
         state.pending = [str(intent["intentId"]) for intent in sc._intents]
         raw_snapshot = state.to_json_bytes()
 
-        proposal: dict[str, Any] = {
-            "proposalId": proposal_id,
-            "execId": ctx.exec_id,
-            "execEpoch": str(ctx.exec_epoch),
-            "expectedStateRev": str(ctx.state_rev),
-            "consumedSeq": str(ctx.facts_through),
-            "barrier": sc._barrier,
-            "bizStateVersion": w.biz_state_version,
-            "control": sc._control,
-        }
-        if sc._intents:
-            proposal["intents"] = sc._intents
-
-        if len(raw_snapshot) <= MAX_EXACT_SNAPSHOT_BYTES:
-            proposal["newExactSnapshot"] = base64.b64encode(raw_snapshot).decode("ascii")
-            return proposal
-
-        ref = await self._spill_snapshot(ctx, proposal_id, raw_snapshot)
-        if not isinstance(ref, str) or not ref.startswith("artifact://") or ref == "artifact://":
-            raise ValueError("invalid snapshot artifact reference")
-        proposal["newExactSnapshotArtifactRef"] = ref
-        return proposal
+        builder = ProposalBuilder(ctx).with_barrier(sc._barrier)
+        builder.proposal_id = proposal_id
+        for intent in sc._intents:
+            builder.add_intent(intent)
+        kind = sc._control["kind"]
+        if kind == "EXECUTION_CONTROL_KIND_CONTINUE":
+            builder.continue_step()
+        elif kind == "EXECUTION_CONTROL_KIND_WAIT_EFFECTS":
+            builder.wait_effects(sc._control.get("effectIds"))
+        elif kind == "EXECUTION_CONTROL_KIND_WAIT_TIMER":
+            builder.wait_timer(sc._control["resumeAt"])
+        elif kind == "EXECUTION_CONTROL_KIND_DONE":
+            builder.done()
+        elif kind == "EXECUTION_CONTROL_KIND_FAIL":
+            builder.fail(str(sc._control.get("failureCode", "")))
+        else:
+            raise ValueError(f"unsupported control kind {kind!r}")
+        await builder.aexact_snapshot_spill(
+            raw_snapshot,
+            self.snapshots,
+            biz_state_version=w.biz_state_version,
+            uploader=self.uploader,
+        )
+        return builder.build()
 
     async def _restore(self, ctx: DecideContext, keys: set[str]) -> _Checkpoint:
         raw = ctx.exact_snapshot
@@ -702,18 +690,6 @@ class WorkflowRunner:
                 raise ValueError("invalid completed workflow step")
         state.bind_effects(ctx)
         return state
-
-    async def _spill_snapshot(self, ctx: DecideContext, proposal_id: str, raw: bytes) -> str:
-        if self.uploader is not None:
-            out = self.uploader(ctx.session_id, proposal_id, raw)
-            return await out if inspect.isawaitable(out) else out
-        if self.snapshots is not None and ctx.step_token:
-            return await self.snapshots.aput_snapshot(
-                step_token=ctx.step_token,
-                data=raw,
-                traceparent=ctx.traceparent,
-            )
-        raise ValueError("workflow snapshot exceeds 64 KiB and no artifact uploader is configured")
 
     async def _read_snapshot(self, ctx: DecideContext, ref: str) -> bytes:
         if self.reader is not None:

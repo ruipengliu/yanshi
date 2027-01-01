@@ -26,8 +26,8 @@ func NewMem(clk clock.Clock, deleted lifecycle.TombstoneReader) (*Ledger, *Propo
 // NewMemWithTx 让效果账本与提案回执共享同一事务锁。
 func NewMemWithTx(clk clock.Clock, deleted lifecycle.TombstoneReader) (*Ledger, *Proposals, *MemTx) {
 	tx := &MemTx{}
-	tx.effects = &memEffects{tx: tx, effects: map[Key]Effect{}, receipts: map[Key]map[string]Receipt{}}
-	tx.proposals = &memProposals{tx: tx, receipts: map[[2]string]ProposalReceipt{}}
+	tx.proposals = &memProposals{tx: tx, receipts: map[[2]string]ProposalReceipt{}, deleted: deleted}
+	tx.effects = &memEffects{tx: tx, effects: map[Key]Effect{}, receipts: map[Key]map[string]Receipt{}, proposals: tx.proposals, deleted: deleted}
 	return NewLedger(tx.effects, clk, deleted), NewProposals(tx.proposals, clk, deleted), tx
 }
 
@@ -165,9 +165,11 @@ func (m *MemTx) lock(ctx context.Context, sid string) (func(), error) {
 }
 
 type memEffects struct {
-	tx       *MemTx
-	effects  map[Key]Effect
-	receipts map[Key]map[string]Receipt
+	tx        *MemTx
+	effects   map[Key]Effect
+	receipts  map[Key]map[string]Receipt
+	proposals *memProposals
+	deleted   lifecycle.TombstoneReader
 }
 
 func (m *memEffects) Insert(ctx context.Context, e Effect) error {
@@ -177,6 +179,9 @@ func (m *memEffects) Insert(ctx context.Context, e Effect) error {
 	}
 	defer unlock()
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := checkDeleted(context.WithoutCancel(ctx), m.deleted, e.SessionID); err != nil {
 		return err
 	}
 	if _, ok := m.effects[e.Key]; ok {
@@ -277,25 +282,12 @@ func effectReconcileOrder(e Effect) reconcileOrder {
 	return reconcileOrder{key: e.Key, at: e.NextReconcileAt}
 }
 
-func (m *memEffects) PeekDue(ctx context.Context, now time.Time) (Key, time.Time, error) {
-	unlock, err := m.tx.lock(ctx, "")
-	if err != nil {
-		return Key{}, time.Time{}, err
-	}
-	defer unlock()
-	if err := ctx.Err(); err != nil {
-		return Key{}, time.Time{}, err
-	}
-	var first reconcileOrder
-	for _, e := range m.effects {
-		if effectReconcileDue(e, now) && (first.at.IsZero() || effectReconcileOrder(e).compare(first) < 0) {
-			first = effectReconcileOrder(e)
-		}
-	}
-	if first.at.IsZero() {
-		return Key{}, time.Time{}, ErrNotFound
-	}
-	return first.key, first.at, nil
+func (m *memEffects) GetProposalReceipt(ctx context.Context, sid, id string) (ProposalReceipt, error) {
+	return m.proposals.GetProposalReceipt(ctx, sid, id)
+}
+
+func (m *memEffects) PutProposalReceipt(ctx context.Context, r ProposalReceipt) (ProposalReceipt, error) {
+	return m.proposals.PutProposalReceipt(ctx, r)
 }
 
 func (m *memEffects) Claim(ctx context.Context, now, until time.Time, limit int) ([]Effect, error) {
@@ -339,6 +331,9 @@ func (m *memEffects) DeleteSession(ctx context.Context, sid string) error {
 			delete(m.receipts, key)
 		}
 	}
+	if m.proposals != nil {
+		m.proposals.deleteSessionLocked(ctx, sid)
+	}
 	return nil
 }
 
@@ -364,12 +359,20 @@ func (m *memEffects) HasSession(ctx context.Context, sid string) (bool, error) {
 			return true, nil
 		}
 	}
+	if m.proposals != nil {
+		for key := range m.proposals.receipts {
+			if key[0] == sid {
+				return true, nil
+			}
+		}
+	}
 	return false, nil
 }
 
 type memProposals struct {
 	tx       *MemTx
 	receipts map[[2]string]ProposalReceipt
+	deleted  lifecycle.TombstoneReader
 }
 
 func (m *memProposals) GetProposalReceipt(ctx context.Context, sid, id string) (ProposalReceipt, error) {
@@ -395,6 +398,9 @@ func (m *memProposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt
 	if err := ctx.Err(); err != nil {
 		return ProposalReceipt{}, err
 	}
+	if err := checkDeleted(context.WithoutCancel(ctx), m.deleted, r.SessionID); err != nil {
+		return ProposalReceipt{}, err
+	}
 	key := [2]string{r.SessionID, r.ProposalID}
 	if old, ok := m.receipts[key]; ok {
 		if old.ProposalDigest != r.ProposalDigest {
@@ -416,13 +422,17 @@ func (m *memProposals) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	defer unlock()
+	m.deleteSessionLocked(ctx, sid)
+	return nil
+}
+
+func (m *memProposals) deleteSessionLocked(ctx context.Context, sid string) {
 	for key := range m.receipts {
 		if key[0] == sid {
 			m.remember(ctx, key)
 			delete(m.receipts, key)
 		}
 	}
-	return nil
 }
 
 func (m *memProposals) HasSession(ctx context.Context, sid string) (bool, error) {
@@ -471,7 +481,7 @@ type MemSessionTxConfig struct {
 	Log          storage.EventLog
 	Waking       storage.WakingLog
 	Effects      storage.EffectBackend
-	Proposals    storage.ProposalStore
+	Proposals    ProposalReceipts
 	Deletions    lifecycle.TombstoneReader
 	Interactions storage.InteractionIndexStore
 }
@@ -494,7 +504,7 @@ type memSessionTx struct {
 	log          storage.EventLog
 	waking       storage.WakingLog
 	effects      storage.EffectBackend
-	proposals    storage.ProposalStore
+	proposals    ProposalReceipts
 	deletions    lifecycle.TombstoneReader
 	interactions storage.InteractionIndexStore
 }
@@ -513,7 +523,7 @@ type memSessionView struct {
 	scope        storage.Scope
 	log          storage.EventLog
 	effects      storage.EffectBackend
-	proposals    storage.ProposalStore
+	proposals    ProposalReceipts
 	deletions    lifecycle.TombstoneReader
 	interactions storage.InteractionIndexStore
 }
@@ -564,8 +574,6 @@ func (v memSessionView) LookupInteraction(ctx context.Context, interactionID str
 func (v memSessionView) Blocked(ctx context.Context) (bool, error) {
 	return lifecycle.Blocked(ctx, v.deletions, v.scope)
 }
-
-func (v memSessionView) CoversDeletions(storage.TombstoneReader) bool { return false }
 
 func (m memSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 	if m.tx == nil || m.log == nil || m.effects == nil || m.proposals == nil {

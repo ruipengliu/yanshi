@@ -14,7 +14,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -36,6 +35,8 @@ type Store struct {
 	// 达到 SnapshotEvery 条，就写入新快照。默认首轮错峰，之后每 200 条一次。
 	Snapshots     Snapshots
 	SnapshotEvery int
+	// ExternalSnapshots 标记 Snapshots 与 Log 不同源（如单测将内存快照挂载到 PG 日志）。
+	ExternalSnapshots bool
 	// DisableSnapshotWrite 用于事务内的 Store 副本，确保回调直接调用 Load 也不会写回。
 	DisableSnapshotWrite bool
 	// Deletions 非空时，写入快照、普通信封或交互索引后复查删除记录。
@@ -43,7 +44,7 @@ type Store struct {
 	// Outbox 与 Log 共用提交契约；这里只负责写后删除复查。
 	Outbox outbox.Store
 	// Interactions 与事件一起写入；这里只负责写后删除复查。
-	Interactions interaction.Store
+	Interactions eventlog.InteractionIndexStore
 	// Waking 是与 Log 同一存储的原子"追加并入队"，供 CommitAndWake 使用；为 nil 时 CommitAndWake 报错。
 	Waking eventlog.WakingLog
 	// Archives 与 Blobs 非空时启用封存冷归档与透明历史回放（Fail-Closed SHA-256 校验）。
@@ -66,19 +67,46 @@ func (s *Store) TransactionView() *Store {
 	return &view
 }
 
+// integratedSnapshots 报告当前 Store 的快照与日志是否来自同一存储源且未显式隔离。
+func (s *Store) integratedSnapshots() bool {
+	return !s.ExternalSnapshots && IntegratedSnapshots(s.Log, s.Snapshots)
+}
+
+// unwrapLog 解包 wiring 或测试层包装的 EventLog 适配器。
+func unwrapLog(log eventlog.Log) eventlog.Log {
+	for {
+		u, ok := log.(interface{ Unwrap() eventlog.Log })
+		if !ok {
+			return log
+		}
+		log = u.Unwrap()
+	}
+}
+
 // IntegratedSnapshots 报告日志能否在同一次读取中使用配置的快照源。
 func IntegratedSnapshots(log eventlog.Log, snaps Snapshots) bool {
 	if snaps == nil {
 		return true
 	}
-	intg, ok := snaps.(storage.SnapshotLogIntegrator)
+	log = unwrapLog(log)
+	intg, ok := snaps.(interface{ IntegratedWithLog(eventlog.Log) bool })
 	return ok && intg.IntegratedWithLog(log)
 }
 
-// CoversDeletions 报告日志是否与指定的删除记录使用同一存储边界。
-func (s *Store) CoversDeletions(d lifecycle.TombstoneReader) bool {
-	guard, ok := s.Log.(eventlog.DeletionGuard)
-	return ok && guard.CoversDeletions(d)
+func (s *Store) integratedDeletions(d lifecycle.TombstoneReader) bool {
+	if d == nil {
+		return true
+	}
+	log := unwrapLog(s.Log)
+	if intg, ok := d.(interface{ IntegratedWithLog(eventlog.Log) bool }); ok {
+		return intg.IntegratedWithLog(log)
+	}
+	if cov, ok := log.(interface {
+		CoversDeletions(lifecycle.TombstoneReader) bool
+	}); ok {
+		return cov.CoversDeletions(d)
+	}
+	return false
 }
 
 // Load 读取 Session 并投影。Session 不存在时返回 Seq 为 0 的空状态；已标墓碑但尚未清理日志的会话仍会完整重放，供 Janitor 等内部流程使用。
@@ -112,7 +140,7 @@ func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecy
 		scope := st.LifecycleScope()
 		var gone bool
 		switch {
-		case visibility.Live.SessionID != sessionID || !s.CoversDeletions(deletions):
+		case visibility.Live.SessionID != sessionID || !s.integratedDeletions(deletions):
 			gone, err = lifecycle.Blocked(ctx, deletions, scope)
 		case visibility.Live != scope:
 			gone, err = lifecycle.EndUserDeleted(ctx, deletions, scope.BusinessLine, scope.EndUser)
@@ -153,7 +181,7 @@ func (s *Store) LoadOrSyncReadOnly(ctx context.Context, scope lifecycle.Scope, k
 		if visibility.Deleted {
 			return nil, 0, ErrGone
 		}
-		if scope.EndUser != "" && (visibility.Live != scope || !s.CoversDeletions(s.Deletions)) {
+		if scope.EndUser != "" && (visibility.Live != scope || !s.integratedDeletions(s.Deletions)) {
 			if gone, err := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser); err != nil {
 				return nil, 0, err
 			} else if gone {
@@ -163,7 +191,7 @@ func (s *Store) LoadOrSyncReadOnly(ctx context.Context, scope lifecycle.Scope, k
 		return st, base, nil
 	}
 	loader, ok := s.Log.(eventlog.ProjectionLoader)
-	if !ok || !IntegratedSnapshots(s.Log, s.Snapshots) || known == nil || known.SessionID != scope.SessionID || known.Created == nil || known.Seq == 0 {
+	if !ok || !s.integratedSnapshots() || !s.integratedDeletions(s.Deletions) || known == nil || known.SessionID != scope.SessionID || known.Created == nil || known.Seq == 0 {
 		return full()
 	}
 	delta, err := loader.SyncProjection(ctx, scope, known.Seq)
@@ -175,6 +203,10 @@ func (s *Store) LoadOrSyncReadOnly(ctx context.Context, scope lifecycle.Scope, k
 	}
 	if !delta.AnchorOK {
 		return full()
+	}
+	if len(delta.Events) == 0 {
+		known.shareMaps()
+		return known, delta.SnapshotSeq, nil
 	}
 	st := known.Clone()
 	if err := replay(st, delta.Events); err != nil {
@@ -252,8 +284,9 @@ func ReadLogProjection(ctx context.Context, log eventlog.Log, snaps Snapshots, s
 // 联合查询也必须核对快照身份与版本。投影不兼容时只重试一次无快照查询，
 // 取重试返回的可见性，不能沿用前一次读取的归属证明。
 func (s *Store) readProjection(ctx context.Context, sid string, skipIfDeleted bool) (*State, []*v1.Event, eventlog.Visibility, error) {
-	loader, integrated := s.Log.(eventlog.ProjectionLoader)
-	include := s.Snapshots != nil && (!integrated || IntegratedSnapshots(s.Log, s.Snapshots))
+	loader, hasLoader := s.Log.(eventlog.ProjectionLoader)
+	integrated := hasLoader && s.integratedSnapshots()
+	include := s.Snapshots != nil
 	for {
 		var p eventlog.Projection
 		var err error
@@ -466,8 +499,8 @@ func (s *Store) PrepareCommit(st *State, d Decision) (PreparedCommit, error) {
 // LoadOrSyncInTx 在声明式事务的只读 SessionView 内按锚点增量同步或完整加载投影。
 // 当 Store.Snapshots 被替换为外部非集成实例时，显式回退至 s.Snapshots.Get + view.ReadEvents，避免误读底层快照。
 func (s *Store) LoadOrSyncInTx(ctx context.Context, scope lifecycle.Scope, view storage.SessionView, known *State) (*State, uint64, error) {
-	integrated := s.Snapshots == nil || IntegratedSnapshots(s.Log, s.Snapshots)
-	if integrated && known != nil && known.SessionID == scope.SessionID && known.Created != nil && known.Seq > 0 {
+	integrated := s.integratedSnapshots()
+	if integrated && s.integratedDeletions(s.Deletions) && known != nil && known.SessionID == scope.SessionID && known.Created != nil && known.Seq > 0 {
 		delta, err := view.SyncProjection(ctx, known.Seq)
 		if err != nil {
 			return nil, 0, err
@@ -476,6 +509,10 @@ func (s *Store) LoadOrSyncInTx(ctx context.Context, scope lifecycle.Scope, view 
 			return nil, 0, ErrGone
 		}
 		if delta.AnchorOK {
+			if len(delta.Events) == 0 {
+				known.shareMaps()
+				return known, delta.SnapshotSeq, nil
+			}
 			st := known.Clone()
 			if err := replay(st, delta.Events); err != nil {
 				return nil, 0, err
@@ -532,7 +569,7 @@ func (s *Store) LoadOrSyncInTx(ctx context.Context, scope lifecycle.Scope, view 
 		return nil, 0, err
 	}
 	metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(p.Events)))
-	if scope.EndUser != "" && (p.Live != scope || !s.CoversDeletions(s.Deletions)) {
+	if scope.EndUser != "" && (p.Live != scope || !s.integratedDeletions(s.Deletions)) {
 		if gone, err := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser); err != nil {
 			return nil, 0, err
 		} else if gone {
@@ -617,18 +654,11 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 	if err != nil {
 		return invalidError{err}
 	}
-	guard, _ := s.Log.(eventlog.DeletionGuard)
-	if d.Wake {
-		guard, _ = s.Waking.(eventlog.DeletionGuard)
-	}
-	covered := guard != nil && guard.CoversDeletions(s.Deletions)
-	// 从已验证的创建事件取得身份。包括首次创建、普通输入和定时任务，决策方无权关闭核验。
 	scope, err := s.commitScope(next)
 	if err != nil {
 		return err
 	}
-	// 独立的删除记录需要单独核验，存储自身仍须在实际提交时检查本库屏障。
-	if !covered {
+	if !s.integratedDeletions(s.Deletions) {
 		if err := s.checkCommit(ctx, scope); err != nil {
 			return err
 		}
@@ -639,35 +669,8 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 	} else {
 		_, err = s.Log.Append(ctx, scope, st.Seq, envelopes, events...)
 	}
-	guarded := err == nil && covered
-	// 丢响应也可能已经提交；复查不能只放在成功返回的分支，且不能继承已取消的请求。
-	if !guarded && (s.Interactions != nil || s.Outbox != nil && len(envelopes) > 0) {
-		gone, recheckErr := lifecycle.Recheck(context.WithoutCancel(ctx), s.Deletions, st.SessionID, func(ctx context.Context) error {
-			var cleanup error
-			if s.Outbox != nil && len(envelopes) > 0 {
-				cleanup = s.Outbox.DeleteSession(ctx, st.SessionID)
-			}
-			if s.Interactions != nil {
-				cleanup = errors.Join(cleanup, s.Interactions.DeleteSession(ctx, st.SessionID))
-			}
-			return cleanup
-		})
-		if gone {
-			return errors.Join(ErrGone, recheckErr)
-		}
-		if recheckErr != nil {
-			return errors.Join(err, recheckErr)
-		}
-	}
 	if err != nil {
 		return err
-	}
-	if !covered && scope.EndUser != "" {
-		if gone, err := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser); err != nil {
-			return err
-		} else if gone {
-			return ErrGone
-		}
 	}
 	for _, e := range events {
 		next.recordTailEvent(e)

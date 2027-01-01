@@ -13,8 +13,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
@@ -27,8 +25,8 @@ type Log struct {
 	archives       map[string]storage.ArchiveManifest
 	archiveObjects map[string]storage.ArchiveObject
 	deletions      *lifecycle.MemDeletions
-	inputs         inputindex.Store
-	interactions   *interaction.Mem
+	inputs         eventlog.InputIndexStore
+	interactions   *eventlog.MemInteractionIndex
 	snapshots      storage.SnapshotStore
 }
 
@@ -43,18 +41,18 @@ type stream struct {
 func New() *Log { return NewWithOutbox(memoutbox.New()) }
 
 func NewWithOutbox(o *memoutbox.Store) *Log {
-	return NewWithStores(lifecycle.NewMemDeletionsWithOutbox(o), inputindex.NewMem())
+	return NewWithStores(lifecycle.NewMemDeletionsWithOutbox(o), eventlog.NewMemInputIndex())
 }
 
 // NewWithStores 让追加、索引、信封和删除共用提交边界。
-func NewWithStores(d *lifecycle.MemDeletions, inputs inputindex.Store) *Log {
+func NewWithStores(d *lifecycle.MemDeletions, inputs eventlog.InputIndexStore) *Log {
 	return &Log{
 		sessions:       map[string]*stream{},
 		archives:       map[string]storage.ArchiveManifest{},
 		archiveObjects: map[string]storage.ArchiveObject{},
 		deletions:      d,
 		inputs:         inputs,
-		interactions:   interaction.NewMem(),
+		interactions:   eventlog.NewMemInteractionIndex(),
 	}
 }
 
@@ -65,16 +63,21 @@ func (l *Log) WithSnapshots(snaps storage.SnapshotStore) *Log {
 }
 
 // WithInputIndex 在装配日志时设置索引。
-func (l *Log) WithInputIndex(inputs inputindex.Store) *Log {
+func (l *Log) WithInputIndex(inputs eventlog.InputIndexStore) *Log {
 	l.inputs = inputs
 	return l
 }
 
 // InputIndex 提供随日志维护的索引，供直接装配内存日志的调用方复用。
-func (l *Log) InputIndex() inputindex.Store { return l.inputs }
+func (l *Log) InputIndex() eventlog.InputIndexStore { return l.inputs }
 
 // InteractionIndex 提供随日志维护的交互索引。
-func (l *Log) InteractionIndex() interaction.Store { return l.interactions }
+func (l *Log) InteractionIndex() eventlog.InteractionIndexStore { return l.interactions }
+
+// CoversDeletions 报告日志是否与指定的删除记录共用同一个内存存储实例。
+func (l *Log) CoversDeletions(d lifecycle.TombstoneReader) bool {
+	return d != nil && l.deletions == d
+}
 
 var _ eventlog.Log = (*Log)(nil)
 
@@ -85,10 +88,6 @@ func (l *Log) stream(id string) *stream {
 		l.sessions[id] = s
 	}
 	return s
-}
-
-func (l *Log) CoversDeletions(d lifecycle.TombstoneReader) bool {
-	return d == l.deletions
 }
 
 func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
@@ -116,8 +115,10 @@ func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uin
 	}
 	err := l.deletions.CommitLive(ctx, scope, head+uint64(len(events)), envelopes, func() error {
 		if err := l.interactions.CommitAppend(sessionID, expectedSeq, events, func() error {
-			if l.inputs != nil {
-				return l.inputs.IndexAppend(ctx, sessionID, expectedSeq, events)
+			if idx, ok := l.inputs.(interface {
+				IndexAppend(context.Context, string, uint64, []*v1.Event) error
+			}); ok {
+				return idx.IndexAppend(ctx, sessionID, expectedSeq, events)
 			}
 			return nil
 		}); err != nil {
@@ -148,8 +149,6 @@ type waking struct {
 	l *Log
 	q *memqueue.Queue
 }
-
-func (w waking) CoversDeletions(d lifecycle.TombstoneReader) bool { return w.l.CoversDeletions(d) }
 
 func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	sessionID := scope.SessionID

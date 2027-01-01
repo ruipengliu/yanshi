@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,12 +27,23 @@ var (
 )
 
 type (
-	Request    = storage.OutboxRequest
-	Page       = storage.OutboxPage
-	Stats      = storage.OutboxStats
-	Reader     = storage.OutboxReader
-	Maintainer = storage.OutboxMaintainer
+	Request = storage.OutboxRequest
+	Page    = storage.OutboxPage
+	Stats   = storage.OutboxStats
 )
+
+// Reader is the narrow consumer-side view for reading envelopes below the safe watermark.
+type Reader interface {
+	Read(ctx context.Context, req Request) (Page, error)
+	Head(ctx context.Context, req Request) (string, error)
+	Subscribe(businessLine string) (<-chan struct{}, func())
+}
+
+// Maintainer is the narrow consumer-side view for safe-watermark maintenance and stats.
+type Maintainer interface {
+	Maintain(ctx context.Context, now func() time.Time, batch int) error
+	Stats(ctx context.Context) (Stats, error)
+}
 
 // ValidCursorSize 限制存储游标的长度。游标的真实性、世代和保留水位仍由存储核验。
 func ValidCursorSize(cursor string) bool { return storage.ValidOutboxCursorSize(cursor) }

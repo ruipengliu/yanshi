@@ -11,20 +11,16 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -43,8 +39,8 @@ type Stores struct {
 	Outbox           outbox.Store
 	Effects          effect.Effects
 	ProposalReceipts effect.ProposalReceipts
-	InputAcceptances inputindex.Store
-	Interactions     interaction.Store
+	InputAcceptances eventlog.InputIndexStore
+	Interactions     eventlog.InteractionIndexStore
 	Log              eventlog.Log
 	Queue            workqueue.Queue
 	Waking           eventlog.WakingLog
@@ -66,19 +62,18 @@ func FromCoreStores(core storage.CoreStores, clk clock.Clock, bus eventbus.Bus, 
 		clk = clock.Real{}
 	}
 	var eff effect.Effects
-	if core.Effects != nil {
-		eff = effect.NewLedger(core.Effects, clk, core.Deletions)
-	}
 	var props effect.ProposalReceipts
-	if core.Proposals != nil {
-		props = effect.NewProposals(core.Proposals, clk, core.Deletions)
+	if core.Effects != nil {
+		wrappedEff := wrapEffects(core.Effects)
+		eff = effect.NewLedger(wrappedEff, clk, core.Deletions)
+		props = effect.NewProposals(wrappedEff, clk, core.Deletions)
 	}
 	return Stores{
 		EventBus:         bus,
 		IsUnavailable:    isUnavailable,
 		SessionTx:        core.SessionTx,
-		Log:              core.Log,
-		Waking:           core.Waking,
+		Log:              wrapLog(core.Log),
+		Waking:           wrapWaking(core.Waking),
 		Queue:            core.Queue,
 		Deletions:        core.Deletions,
 		Outbox:           core.Outbox,
@@ -89,8 +84,8 @@ func FromCoreStores(core storage.CoreStores, clk clock.Clock, bus eventbus.Bus, 
 		Dir:              core.Nodes,
 		Inbox:            core.Inbox,
 		Snapshots:        core.Snapshots,
-		InputAcceptances: core.InputIndex,
-		Interactions:     core.Interactions,
+		InputAcceptances: wrapInputIndex(core.InputIndex),
+		Interactions:     wrapInteractions(core.Interactions),
 		JanitorQueue:     core.JanitorQueue,
 		Archives:         core.Archives,
 	}
@@ -102,12 +97,6 @@ func (s Stores) CoreStores() storage.CoreStores {
 	if l, ok := s.Effects.(*effect.Ledger); ok {
 		effBackend = l.Backend()
 	}
-	var propStore storage.ProposalStore
-	if p, ok := s.ProposalReceipts.(*effect.Proposals); ok {
-		propStore = p.Backend()
-	} else {
-		propStore = s.ProposalReceipts
-	}
 	return storage.CoreStores{
 		Log:          s.Log,
 		Waking:       s.Waking,
@@ -115,7 +104,6 @@ func (s Stores) CoreStores() storage.CoreStores {
 		Deletions:    s.Deletions,
 		Outbox:       s.Outbox,
 		Effects:      effBackend,
-		Proposals:    propStore,
 		SessionTx:    s.SessionTx,
 		Index:        s.Index,
 		ArtifactMeta: s.ArtifactMeta,
@@ -131,65 +119,14 @@ func (s Stores) CoreStores() storage.CoreStores {
 
 // Memory 返回纯 L0 内存存储集合，供单机开发与确定性测试使用。
 func Memory(clk clock.Clock) Stores {
-	bus := eventbus.NewMemBus()
-	o := memoutbox.New()
-	inputs := inputindex.NewMem()
-	d := lifecycle.NewMemDeletionsWithOutbox(o)
-	l, q := memlog.NewWithStores(d, inputs), memqueue.New(clk)
-	d.OnChange = func(sid, eu string) {
-		if sid != "" {
-			bus.Notify(eventbus.TopicDeletions, sid)
-			bus.Notify(eventbus.TopicAuthority, "ses:"+sid)
-		}
-		if eu != "" {
-			bus.Notify(eventbus.TopicAuthority, "eu:"+eu)
-		}
+	if clk == nil {
+		clk = clock.Real{}
 	}
-	effects, proposals, tx := effect.NewMemWithTx(clk, d)
-	dir, inbox := node.NewMemStores(clk)
-	artMem := artifact.NewMemMeta()
-	artMem.OnChange = func(sid string) {
-		if sid != "" {
-			bus.Notify(eventbus.TopicAuthority, "ses:"+sid)
-		}
-	}
-	waking := l.Waking(q)
-	interactions := l.InteractionIndex()
-	snapshots := session.NewMemSnapshotsWithDeletions(d)
-	l.WithSnapshots(snapshots)
-
-	sessionTx := effect.NewMemSessionTx(tx, effect.MemSessionTxConfig{
-		Log:          l,
-		Waking:       waking,
-		Effects:      effects.Backend(),
-		Proposals:    proposals.Backend(),
-		Deletions:    d,
-		Interactions: interactions,
+	eng := memstore.New(memstore.Options{
+		Now:               clk.Now,
+		CanRepairSnapshot: session.CanRepairDecodedSnapshot,
 	})
-
-	core := storage.CoreStores{
-		Log:          l,
-		Waking:       waking,
-		Queue:        q,
-		Deletions:    d,
-		Outbox:       o,
-		Effects:      effects.Backend(),
-		Proposals:    proposals.Backend(),
-		SessionTx:    sessionTx,
-		Index:        lifecycle.NewMemIndex(),
-		ArtifactMeta: artMem,
-		Nodes:        dir,
-		Inbox:        inbox,
-		InputIndex:   inputs,
-		Interactions: interactions,
-		Snapshots:    snapshots,
-		JanitorQueue: memqueue.New(clk),
-		Archives:     l,
-	}
-	stores := FromCoreStores(core, clk, bus, nil)
-	stores.Effects = effects
-	stores.ProposalReceipts = proposals
-	return stores
+	return FromCoreStores(eng.CoreStores(), clk, eng.EventBus(), nil)
 }
 
 // SessionData 登记纯 L0 内核除日志与索引外的全部 Session 数据存放点，供 Janitor 按序清除。
@@ -250,7 +187,15 @@ func (s Stores) BuildSessionTx() storage.SessionTx {
 	if overridable, ok := base.(interface {
 		WithLogOverride(log eventlog.Log, waking eventlog.WakingLog) storage.SessionTx
 	}); ok {
-		base = overridable.WithLogOverride(s.Log, s.Waking)
+		logOverride := s.Log
+		if u, ok := logOverride.(interface{ Unwrap() eventlog.Log }); ok {
+			logOverride = u.Unwrap()
+		}
+		wakingOverride := s.Waking
+		if u, ok := wakingOverride.(interface{ Unwrap() eventlog.WakingLog }); ok {
+			wakingOverride = u.Unwrap()
+		}
+		base = overridable.WithLogOverride(logOverride, wakingOverride)
 	}
 	return txscopeSessionTx{base: base}
 }
@@ -269,12 +214,16 @@ func (t txscopeSessionTx) WithLogOverride(log eventlog.Log, waking eventlog.Waki
 }
 
 func (t txscopeSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
-	return t.base.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+	var lastCommit storage.SessionCommit
+	res, err := t.base.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
 		if !txscope.OwnsSession(txCtx, scope.SessionID) {
 			txCtx = txscope.Bind(txCtx, scope.SessionID)
 		}
-		return fn(txCtx, view)
+		commit, err := fn(txCtx, adaptedSessionView{SessionView: view})
+		lastCommit = commit
+		return commit, err
 	})
+	return res, adaptCommitErr(lastCommit, err)
 }
 
 // CheckTombstone 校验会话是否已被删除，已删除时返回 effect.ErrDeleted。

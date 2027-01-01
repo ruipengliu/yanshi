@@ -114,7 +114,7 @@ func TestPrepareRequiresAuthorizedProposal(t *testing.T) {
 				}
 				want = service.ErrConflict
 			}
-			_, _, err = f.s.SubmitProposalWithState(ctx, known, f.proposal, nil)
+			_, _, _, err = f.s.SubmitProposalWithState(ctx, known, f.proposal, nil)
 			if !errors.Is(err, want) || len(f.requests) != 0 {
 				t.Fatalf("err=%v, prepare calls=%d, want %v before disclosure", err, len(f.requests), want)
 			}
@@ -154,7 +154,7 @@ func TestPreparedEffectReusesCommittedCommand(t *testing.T) {
 	}
 	var calls int
 	adapter := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd,
-		Dispatch: func(_ context.Context, sent effect.Effect, in effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(_ context.Context, _ *session.State, sent effect.Effect, in effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 			calls++
 			if sent.Key != key || len(in.ParamsJSON) != 0 || !proto.Equal(in.Prepared, want) {
 				t.Fatal("dispatch changed the prepared command")
@@ -328,7 +328,7 @@ func TestProposalAccessCheckedOnCommitAndReplay(t *testing.T) {
 				}
 				var result *v1.SubmitProposalResponse
 				if strings.HasPrefix(variant, "known") {
-					result, _, err = s.SubmitProposalWithState(ctx, known, prop, nil)
+					_, result, _, err = s.SubmitProposalWithState(ctx, known, prop, nil)
 				} else {
 					result, err = s.SubmitProposal(ctx, sid, prop, nil)
 				}
@@ -380,7 +380,7 @@ func TestDispatchRechecksAfterDisclosure(t *testing.T) {
 				t.Fatal(err)
 			}
 			sends, checks := 0, 0
-			adapter := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd, Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
+			adapter := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd, Dispatch: func(context.Context, *session.State, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
 				sends++
 				return nil, nil
 			}}
@@ -492,7 +492,7 @@ func TestDispatchReauthorizesBeforeHandoff(t *testing.T) {
 				return spipolicy.Decision{Allow: true}
 			})
 			lost := errors.New("lost response")
-			adapter := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd, Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
+			adapter := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd, Dispatch: func(context.Context, *session.State, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
 				sends++
 				if action == "ambiguous_send" {
 					return nil, lost

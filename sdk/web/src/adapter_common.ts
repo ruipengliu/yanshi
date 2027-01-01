@@ -237,14 +237,7 @@ export function validText(...values: unknown[]): boolean {
   return values.every((v) => typeof v === "string" && v.trim().length > 0 && !SURROGATE_RE.test(v));
 }
 
-function pickAlias(rec: Record<string, unknown>, camel: string, snake: string): unknown {
-  const hasCamel = Object.prototype.hasOwnProperty.call(rec, camel);
-  const hasSnake = Object.prototype.hasOwnProperty.call(rec, snake);
-  if (hasCamel && hasSnake) {
-    throw new AdapterAuthError(`ambiguous duplicate field: ${camel}`);
-  }
-  return hasCamel ? rec[camel] : hasSnake ? rec[snake] : undefined;
-}
+import { assertStrictProtoJSONObject } from "./wire-json.js";
 
 export function parseUint64Safe(value: unknown, field: string): number {
   if (typeof value === "number") {
@@ -267,41 +260,30 @@ export function parseUint64Safe(value: unknown, field: string): number {
 }
 
 export function normalizeExecutionCheckResponse(raw: unknown): ExecutionCheckResponse {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new AdapterAuthError("malformed execution check response");
-  }
-  const rec = raw as Record<string, unknown>;
   try {
-    fromJson(ExecutionCheckResponseSchema, rec as JsonValue, { ignoreUnknownFields: false });
+    assertStrictProtoJSONObject(ExecutionCheckResponseSchema, raw);
+    const msg = fromJson(ExecutionCheckResponseSchema, raw as JsonValue, { ignoreUnknownFields: false });
+    const rec = raw as Record<string, unknown>;
+    const hasRevCamel = Object.prototype.hasOwnProperty.call(rec, "revocationEpoch");
+    const hasRevSnake = Object.prototype.hasOwnProperty.call(rec, "revocation_epoch");
+    const revocationEpoch =
+      hasRevCamel || hasRevSnake ? parseUint64Safe(hasRevCamel ? rec.revocationEpoch : rec.revocation_epoch, "revocationEpoch") : 0;
+    const rawValidUntil = Object.prototype.hasOwnProperty.call(rec, "validUntil") ? rec.validUntil : rec.valid_until;
+    const validUntil = typeof rawValidUntil === "string" ? rawValidUntil : "";
+    const out: ExecutionCheckResponse = {
+      requestId: msg.requestId,
+      authorized: msg.authorized,
+      revocationEpoch,
+      validUntil,
+    };
+    if (msg.rejectionCode) {
+      out.rejectionCode = msg.rejectionCode;
+    }
+    return out;
   } catch (err) {
+    if (err instanceof AdapterAuthError) throw err;
     throw new AdapterAuthError(`invalid execution check response: ${err instanceof Error ? err.message : String(err)}`);
   }
-  const rawRequestId = pickAlias(rec, "requestId", "request_id");
-  const requestId = rawRequestId === undefined ? "" : rawRequestId;
-  if (typeof requestId !== "string") {
-    throw new AdapterAuthError("invalid execution check requestId");
-  }
-  const rawAuthorized = Object.prototype.hasOwnProperty.call(rec, "authorized") ? rec.authorized : undefined;
-  const authorized = rawAuthorized === undefined ? false : rawAuthorized;
-  if (typeof authorized !== "boolean") {
-    throw new AdapterAuthError("invalid execution check authorized");
-  }
-  const rawRevEpoch = pickAlias(rec, "revocationEpoch", "revocation_epoch");
-  const revocationEpoch = rawRevEpoch === undefined ? 0 : parseUint64Safe(rawRevEpoch, "execution check revocationEpoch");
-  const rawValidUntil = pickAlias(rec, "validUntil", "valid_until");
-  const validUntil = rawValidUntil === undefined ? "" : rawValidUntil;
-  if (typeof validUntil !== "string") {
-    throw new AdapterAuthError("invalid execution check validUntil");
-  }
-  const rawRejectionCode = pickAlias(rec, "rejectionCode", "rejection_code");
-  if (rawRejectionCode !== undefined && typeof rawRejectionCode !== "string") {
-    throw new AdapterAuthError("invalid execution check rejectionCode");
-  }
-  const out: ExecutionCheckResponse = { requestId, authorized, revocationEpoch, validUntil };
-  if (rawRejectionCode !== undefined && rawRejectionCode !== "") {
-    out.rejectionCode = rawRejectionCode;
-  }
-  return out;
 }
 
 function b64UrlEncode(bytes: Uint8Array): string {

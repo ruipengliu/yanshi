@@ -9,6 +9,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from ._http import decode_error_fields, make_no_redirect_opener, read_bounded
+
 MAX_SNAPSHOT_ARTIFACT_BYTES = 16 * 1024 * 1024
 
 
@@ -29,32 +31,13 @@ class SnapshotError(RuntimeError):
 
 
 def _raise_http_error(exc: urllib.error.HTTPError, default_code: str, _default_msg: str) -> None:
-    code = default_code
-    reason = ""
-    try:
-        raw = exc.read(16 * 1024)
-        body = json.loads(raw.decode("utf-8")) if raw else {}
-        if isinstance(body, dict):
-            if isinstance(body.get("code"), str) and body["code"]:
-                code = body["code"]
-            if isinstance(body.get("reason"), str):
-                reason = body["reason"]
-            err = body.get("error")
-            if isinstance(err, dict) and isinstance(err.get("code"), str) and err["code"]:
-                code = err["code"]
-    except Exception:
-        pass
-    finally:
-        exc.close()
-    raise SnapshotError(exc.code, code, reason) from exc
+    code, reason = decode_error_fields(exc, 16 * 1024)
+    raise SnapshotError(exc.code, code or default_code, reason) from exc
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
-        raise SnapshotError(code, "redirect_not_allowed", "redirects are not allowed")
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_NO_REDIRECT_OPENER = make_no_redirect_opener(
+    lambda code: SnapshotError(code, "redirect_not_allowed", "redirects are not allowed")
+)
 
 
 class SnapshotClient:
@@ -89,7 +72,7 @@ class SnapshotClient:
         )
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
-                body = json.loads(resp.read().decode("utf-8"))
+                body = json.loads(read_bounded(resp, 64 * 1024).decode("utf-8"))
         except urllib.error.HTTPError as exc:
             _raise_http_error(exc, "snapshot_upload_failed", "snapshot upload failed")
         uri = body.get("uri", "") if isinstance(body, dict) else ""
@@ -139,11 +122,11 @@ class SnapshotClient:
         )
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
-                raw = resp.read(MAX_SNAPSHOT_ARTIFACT_BYTES + 1)
+                raw = read_bounded(resp, MAX_SNAPSHOT_ARTIFACT_BYTES)
+        except ValueError as exc:
+            raise SnapshotError(413, "snapshot_too_large", "snapshot artifact exceeded maximum size") from exc
         except urllib.error.HTTPError as exc:
             _raise_http_error(exc, "snapshot_download_failed", "snapshot download failed")
-        if len(raw) > MAX_SNAPSHOT_ARTIFACT_BYTES:
-            raise SnapshotError(413, "snapshot_too_large", "snapshot artifact exceeded maximum size")
         return raw
 
     async def aget_snapshot(

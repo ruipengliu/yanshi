@@ -660,11 +660,7 @@ func testEffectsAndProposals(t *testing.T, factory Factory) {
 		t.Fatalf("conflicting receipt put = %v, want ErrConflict", err)
 	}
 
-	if dueKey, _, err := core.Effects.PeekDue(ctx, now); err != nil || dueKey != key {
-		t.Fatalf("PeekDue = (%+v, %v), want %+v", dueKey, err, key)
-	}
-	claimed, err := core.Effects.Claim(ctx, now, now.Add(time.Minute), 10)
-	if err != nil || len(claimed) != 1 || claimed[0].Key != key {
+	if claimed, err := core.Effects.Claim(ctx, now, now.Add(time.Minute), 10); err != nil || len(claimed) != 1 || claimed[0].Key != key {
 		t.Fatalf("Claim = (%+v, %v)", claimed, err)
 	}
 	claimed2, err := core.Effects.Claim(ctx, now, now.Add(time.Minute), 10)
@@ -675,7 +671,7 @@ func testEffectsAndProposals(t *testing.T, factory Factory) {
 		t.Fatalf("ReconcileStats = (%+v, %v)", stats, err)
 	}
 
-	if _, err := core.Proposals.PutProposalReceipt(ctx, storage.ProposalReceipt{
+	if _, err := core.Effects.PutProposalReceipt(ctx, storage.ProposalReceipt{
 		SessionID:      sid,
 		ProposalID:     propID,
 		ProposalDigest: strings.Repeat("d", 64),
@@ -685,21 +681,15 @@ func testEffectsAndProposals(t *testing.T, factory Factory) {
 	}); err != nil {
 		t.Fatalf("PutProposalReceipt: %v", err)
 	}
-	prop, err := core.Proposals.GetProposalReceipt(ctx, sid, propID)
+	prop, err := core.Effects.GetProposalReceipt(ctx, sid, propID)
 	if err != nil || prop.ProposalID != propID || prop.AcceptedSeq != 2 {
 		t.Fatalf("GetProposalReceipt = (%+v, %v)", prop, err)
 	}
 	if has, err := core.Effects.HasSession(ctx, sid); err != nil || !has {
 		t.Fatalf("Effects.HasSession = (%v, %v)", has, err)
 	}
-	if has, err := core.Proposals.HasSession(ctx, sid); err != nil || !has {
-		t.Fatalf("Proposals.HasSession = (%v, %v)", has, err)
-	}
 	if err := core.Effects.DeleteSession(ctx, sid); err != nil {
 		t.Fatalf("Effects.DeleteSession: %v", err)
-	}
-	if err := core.Proposals.DeleteSession(ctx, sid); err != nil {
-		t.Fatalf("Proposals.DeleteSession: %v", err)
 	}
 	if _, err := core.Effects.Get(ctx, key); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("Effects.Get after DeleteSession = %v, want ErrNotFound", err)
@@ -870,7 +860,7 @@ func testOptionalFastPaths(t *testing.T, factory Factory) {
 		t.Fatalf("append event 2: %v", err)
 	}
 
-	if hasPL && pl.CoversDeletions(core.Deletions) {
+	if hasPL {
 		proj, err := pl.LoadProjection(ctx, sid, false, true)
 		if err != nil {
 			t.Fatalf("LoadProjection: %v", err)
@@ -887,7 +877,7 @@ func testOptionalFastPaths(t *testing.T, factory Factory) {
 		}
 	}
 
-	if hasLHR && lhr.CoversDeletions(core.Deletions) {
+	if hasLHR {
 		deleted, err := lhr.CheckLiveHead(ctx, scope, 2)
 		if err != nil || deleted {
 			t.Fatalf("CheckLiveHead(live, 2) = (%v, %v), want (false, nil)", deleted, err)
@@ -902,13 +892,13 @@ func testOptionalFastPaths(t *testing.T, factory Factory) {
 	}); err != nil {
 		t.Fatalf("Mark tombstone: %v", err)
 	}
-	if hasPL && pl.CoversDeletions(core.Deletions) {
+	if hasPL {
 		proj, err := pl.LoadProjection(ctx, sid, false, true)
 		if err != nil || !proj.Deleted {
 			t.Fatalf("LoadProjection(deleted) = (deleted=%v, err=%v), want (true, nil)", proj.Deleted, err)
 		}
 	}
-	if hasLHR && lhr.CoversDeletions(core.Deletions) {
+	if hasLHR {
 		deleted, err := lhr.CheckLiveHead(ctx, scope, 2)
 		if err != nil || !deleted {
 			t.Fatalf("CheckLiveHead(deleted) = (%v, %v), want (true, nil)", deleted, err)

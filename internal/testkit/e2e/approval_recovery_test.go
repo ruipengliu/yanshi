@@ -58,7 +58,7 @@ func TestExpiredApprovalAfterDispatch(t *testing.T) {
 			executionMust(t, err)
 			cmd.Approver = row.ApprovalApprover
 			calls := 0
-			executionMust(t, svc.DispatchEffect(ctx, sid, key.EffectID, service.EffectDispatchAdapter{ID: "adapter", Command: cmd, Dispatch: func(_ context.Context, e effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+			executionMust(t, svc.DispatchEffect(ctx, sid, key.EffectID, service.EffectDispatchAdapter{ID: "adapter", Command: cmd, Dispatch: func(_ context.Context, _ *session.State, e effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 				calls++
 				row = e
 				return nil, nil

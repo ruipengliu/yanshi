@@ -349,12 +349,33 @@ func (b backend) CompleteOutputFast(ctx context.Context, expected, updated effec
 }
 
 func (b backend) DeleteSession(ctx context.Context, sid string) error {
-	return b.deleteSession(ctx, sid, "effects")
+	del := func(ctx context.Context) error {
+		if _, err := pg.Exec(ctx, b.pool, `DELETE FROM proposal_receipts WHERE session_id=$1`, sid); err != nil {
+			return err
+		}
+		_, err := pg.Exec(ctx, b.pool, `DELETE FROM effects WHERE session_id=$1`, sid)
+		return err
+	}
+	if tx, joined, err := pg.Tx(ctx, b.pool); err != nil {
+		return err
+	} else if joined {
+		if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
+			return err
+		}
+		return del(ctx)
+	}
+	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
+			return err
+		}
+		return del(ctx)
+	})
 }
 
 func (b backend) HasSession(ctx context.Context, sid string) (bool, error) {
 	return b.hasSession(ctx, sid, `SELECT EXISTS (SELECT 1 FROM effects WHERE session_id=$1)
-		OR EXISTS (SELECT 1 FROM effect_receipts WHERE session_id=$1)`)
+		OR EXISTS (SELECT 1 FROM effect_receipts WHERE session_id=$1)
+		OR EXISTS (SELECT 1 FROM proposal_receipts WHERE session_id=$1)`)
 }
 
 func (b backend) hasSession(ctx context.Context, sid, query string) (bool, error) {

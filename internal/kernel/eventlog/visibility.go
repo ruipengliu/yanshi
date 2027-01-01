@@ -11,11 +11,20 @@ import (
 // LiveHeadReader 在同一份存储视图里核验投影、删除记录及槽位归属（公开定义于 spi/storage）。
 type LiveHeadReader = storage.LiveHeadReader
 
-// CheckLiveHead 仅允许可见的当前投影继续交付。分离的存储最后读取删除屏障，
-// 防止在等待日志时已经生效的删除被先前的可见性结果覆盖。
+// CheckLiveHead 仅允许可见的当前投影继续交付。当 Log 实现 LiveHeadReader 且与删除屏障同源时单往返核验，
+// 否则额外核验独立删除屏障。
 func CheckLiveHead(ctx context.Context, log Log, d lifecycle.TombstoneReader, scope lifecycle.Scope, expected uint64) (bool, error) {
-	if reader, ok := log.(LiveHeadReader); ok && reader.CoversDeletions(d) {
-		return reader.CheckLiveHead(ctx, scope, expected)
+	if reader, ok := log.(LiveHeadReader); ok {
+		deleted, headErr := reader.CheckLiveHead(ctx, scope, expected)
+		if deleted || (headErr != nil && !errors.Is(headErr, ErrConflict)) {
+			return deleted, headErr
+		}
+		if d != nil && !deletionsIntegratedWithLog(log, d) {
+			if dDel, dErr := lifecycle.Blocked(ctx, d, scope); dDel || dErr != nil {
+				return dDel, dErr
+			}
+		}
+		return false, headErr
 	}
 	headErr := CheckHead(ctx, log, scope.SessionID, expected)
 	if headErr != nil && !errors.Is(headErr, ErrConflict) {
@@ -25,4 +34,23 @@ func CheckLiveHead(ctx context.Context, log Log, d lifecycle.TombstoneReader, sc
 		return deleted, err
 	}
 	return false, headErr
+}
+
+func deletionsIntegratedWithLog(log Log, d lifecycle.TombstoneReader) bool {
+	for {
+		u, ok := log.(interface{ Unwrap() Log })
+		if !ok {
+			break
+		}
+		log = u.Unwrap()
+	}
+	if intg, ok := d.(interface{ IntegratedWithLog(Log) bool }); ok {
+		return intg.IntegratedWithLog(log)
+	}
+	if cov, ok := log.(interface {
+		CoversDeletions(lifecycle.TombstoneReader) bool
+	}); ok {
+		return cov.CoversDeletions(d)
+	}
+	return false
 }

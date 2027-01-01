@@ -13,8 +13,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/eventlogtest"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
@@ -26,7 +24,7 @@ import (
 func TestWaking(t *testing.T) {
 	eventlogtest.RunWaking(t, func(t *testing.T, c clock.Clock) eventlogtest.WakingStores {
 		pool, n := pgtest.Fresh(t)
-		inputs, interactions := pginputindex.Store{Pool: pool}, pginteraction.Store{Pool: pool}
+		inputs, interactions := pglog.NewInputIndex(pool), pglog.NewInteractionIndex(pool)
 		l := pglog.New(pool, n).WithInputIndex(inputs).WithInteractionIndex(interactions)
 		q := pgqueue.New(pool, c, pgqueue.Sessions).WithNotifier(n)
 		return eventlogtest.WakingStores{Log: l, Queue: q, Waking: l.Waking(q), Inputs: inputs, Interactions: interactions}

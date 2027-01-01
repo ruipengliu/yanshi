@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, AsyncIterator, Callable
 
+from ._http import decode_error_fields, make_no_redirect_opener, read_bounded
 from .wire import decode_message, load_json
 from .wire_schema import MESSAGES
 
@@ -46,19 +47,10 @@ def is_status(error: BaseException, code: str, reason: str = "") -> bool:
 
 def _status_error(exc: urllib.error.HTTPError, limit: int) -> KernelStatusError:
     result = KernelStatusError(exc.code)
-    try:
-        raw = exc.read(limit + 1)
-        if len(raw) <= limit:
-            body = decode_message(load_json(raw), "ErrorResponse")
-            if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", body.get("code", "")):
-                result.code = body["code"]
-                if re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", body.get("reason", "")):
-                    result.reason = body["reason"]
-    except Exception:
-        # 错误体缺失或损坏时只保留 HTTP 状态，禁止回显正文。
-        pass
-    finally:
-        exc.close()
+    code, reason = decode_error_fields(exc, limit, strict_tags=True)
+    if code:
+        result.code = code
+        result.reason = reason
     return result
 
 
@@ -66,12 +58,9 @@ class KernelTransportError(KernelError):
     """Raised when the gateway cannot be reached, redirects, or returns an invalid payload."""
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
-        raise KernelTransportError(f"redirects are not allowed (HTTP {code})")
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+_NO_REDIRECT_OPENER = make_no_redirect_opener(
+    lambda code: KernelTransportError(f"redirects are not allowed (HTTP {code})")
+)
 
 
 def _with_query(path: str, params: dict[str, Any]) -> str:
@@ -150,7 +139,7 @@ class KernelClient:
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
                 status = int(getattr(resp, "status", 200))
-                raw = resp.read(self.max_body_bytes + 1)
+                raw = read_bounded(resp, self.max_body_bytes)
         except urllib.error.HTTPError as exc:
             raise _status_error(exc, min(4096, self.max_body_bytes)) from None
         except KernelError:

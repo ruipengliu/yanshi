@@ -11,7 +11,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -106,7 +105,7 @@ func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 }
 
 type redoBackfillFailure struct {
-	interaction.Store
+	eventlog.InteractionIndexStore
 	err   error
 	calls int
 }
@@ -143,7 +142,7 @@ func TestRedoReceiptPrecedesInteractionBackfill(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			index := &redoBackfillFailure{Store: interaction.NewMem(), err: errors.New("backfill unavailable")}
+			index := &redoBackfillFailure{InteractionIndexStore: eventlog.NewMemInteractionIndex(), err: errors.New("backfill unavailable")}
 			s.Interactions = index
 			result, err := s.Redo(ctx, sid, id, original)
 			wantCalls := 0

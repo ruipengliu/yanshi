@@ -27,25 +27,69 @@ var ErrNotFound = storage.ErrNotFound
 // 多等这么久，不会提前关闭。
 const TouchEvery = time.Minute
 
+// 默认冷归档热尾保留与最小增量阈值（避免对短会话或无显著增量会话反复封存重写）。
+const (
+	DefaultArchiveHotTail  = 200
+	DefaultArchiveMinDelta = 200
+)
+
 // Retention 是业务线的保留策略；零值表示不自动处理。
 type Retention struct {
 	// CloseAfterIdle 是最后一次输入后多久自动关闭。
 	CloseAfterIdle time.Duration `yaml:"close_after_idle"`
 	// DeleteAfterClose 是关闭后多久自动删除。
 	DeleteAfterClose time.Duration `yaml:"delete_after_close"`
+	// ArchiveAfterIdle 是活跃会话最后一次输入后多久尝试冷归档前缀（保留热尾）。
+	ArchiveAfterIdle time.Duration `yaml:"archive_after_idle,omitempty"`
+	// ArchiveAfterClose 是已关闭会话在关闭后多久封存全量冷归档。
+	ArchiveAfterClose time.Duration `yaml:"archive_after_close,omitempty"`
+	// ArchiveHotTail 是活跃会话冷归档时保留在热库中的最近事件数（<=0 取 DefaultArchiveHotTail）。
+	ArchiveHotTail int `yaml:"archive_hot_tail,omitempty"`
 	// Agents 按 AgentDef 名称（不按版本）覆盖本业务线的保留策略，使短期保留的 Session（如旁听）与长期保留的 Session
 	// 并存于同一业务线。覆盖整条替换，不与业务线的值合并；覆盖中不能再有 Agents。
 	Agents map[string]Retention `yaml:"agents"`
 }
 
-// Validate 检查覆盖没有嵌套。
+// HasArchive 报告该策略或其任意 Agent 覆盖是否启用了自动冷归档。
+func (r Retention) HasArchive() bool {
+	if r.ArchiveAfterIdle > 0 || r.ArchiveAfterClose > 0 {
+		return true
+	}
+	for _, o := range r.Agents {
+		if o.ArchiveAfterIdle > 0 || o.ArchiveAfterClose > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateRetentionFields(r Retention, prefix string) error {
+	if r.CloseAfterIdle < 0 || r.DeleteAfterClose < 0 || r.ArchiveAfterIdle < 0 || r.ArchiveAfterClose < 0 || r.ArchiveHotTail < 0 {
+		return fmt.Errorf("%sretention durations and archive_hot_tail must be non-negative", prefix)
+	}
+	if r.ArchiveAfterClose > 0 && r.DeleteAfterClose > 0 && r.ArchiveAfterClose >= r.DeleteAfterClose {
+		return fmt.Errorf("%sarchive_after_close (%s) must be strictly less than delete_after_close (%s)", prefix, r.ArchiveAfterClose, r.DeleteAfterClose)
+	}
+	if r.ArchiveAfterIdle > 0 && r.CloseAfterIdle > 0 && r.ArchiveAfterIdle >= r.CloseAfterIdle {
+		return fmt.Errorf("%sarchive_after_idle (%s) must be strictly less than close_after_idle (%s)", prefix, r.ArchiveAfterIdle, r.CloseAfterIdle)
+	}
+	return nil
+}
+
+// Validate 检查覆盖没有嵌套且归档/关闭/删除时长满足顺序不变量。
 func (r Retention) Validate() error {
+	if err := validateRetentionFields(r, ""); err != nil {
+		return err
+	}
 	for name, o := range r.Agents {
 		if name == "" {
 			return errors.New("retention override without an agent name")
 		}
 		if len(o.Agents) > 0 {
 			return fmt.Errorf("retention override for agent %s has nested agents", name)
+		}
+		if err := validateRetentionFields(o, fmt.Sprintf("agent %s: ", name)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -100,9 +144,8 @@ type Tombstone = storage.SessionTombstone
 type Request = storage.DeletionRequest
 
 type (
-	EndUserTombstoneReader = storage.EndUserTombstoneReader
-	TombstoneReader        = storage.TombstoneReader
-	Deletions              = storage.DeletionStore
+	TombstoneReader = storage.TombstoneReader
+	Deletions       = storage.DeletionStore
 )
 
 // Watcher 是 Deletions 的可选接口：WaitDeleted 阻塞到 Session 有删除记录为止（返回 nil），或 ctx 结束。

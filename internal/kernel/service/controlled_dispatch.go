@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
@@ -26,16 +27,11 @@ type ControlledDispatchOptions struct {
 }
 
 func dispatchDeadline(row effect.Effect) time.Time {
-	if row.DeliveryNo >= 2 {
-		return row.RetryDeadline()
-	}
-	return row.ReconcileUntil
+	return transition.EffectDispatchDeadline(row)
 }
 
 func dispatchable(row effect.Effect, now time.Time) bool {
-	return row.DispatchStage == effect.DispatchStarted && row.CancelDisposition == effect.CancelNone &&
-		row.OutcomeKnowledge == effect.Pending && row.DeliveryNo > 0 && row.DispatchEpoch > 0 &&
-		now.Before(row.ReconcileUntil)
+	return transition.IsEffectDispatchable(row, now)
 }
 
 func (s *Service) controlledCommand(ctx context.Context, st *session.State, row effect.Effect) (effect.ApprovalInput, error) {
@@ -391,23 +387,5 @@ func (s *Service) CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequ
 }
 
 func checkRejectionReason(code string, err error) string {
-	if errors.Is(err, policy.ErrWithdrawn) {
-		return "revoked"
-	}
-	switch code {
-	case "effect_not_found":
-		return "not_found"
-	case "session_deleted":
-		return "deleted"
-	case "session_closed", "execution_closed":
-		return "closed"
-	case "execution_proof_expired", "approval_proof_expired":
-		return "expired"
-	case "delivery_already_consumed":
-		return "replayed"
-	case "caller_forbidden", "delivery_mismatch":
-		return "mismatch"
-	default:
-		return "invalid"
-	}
+	return transition.CheckRejectionReason(code, err)
 }

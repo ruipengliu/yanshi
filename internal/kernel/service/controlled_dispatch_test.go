@@ -107,7 +107,7 @@ func (f *controlledFixture) dispatch(t *testing.T, approved bool) {
 	mustControlled(t, err)
 	cmd.RevocationEpoch = 0
 	mustControlled(t, s.DispatchEffect(ctx, sid, key.EffectID, service.EffectDispatchAdapter{
-		ID: row.AdapterID, Command: cmd, Dispatch: func(_ context.Context, _ effect.Effect, in effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+		ID: row.AdapterID, Command: cmd, Dispatch: func(_ context.Context, _ *session.State, _ effect.Effect, in effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 			if in.RevocationEpoch != row.AuthorizationEpoch {
 				t.Fatal("派发未恢复审批代次")
 			}
@@ -362,7 +362,7 @@ func TestControlledDispatchEpoch(t *testing.T) {
 			}
 			cmd.RevocationEpoch = 0
 			var sent bool
-			a := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd, Dispatch: func(_ context.Context, started effect.Effect, in effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+			a := service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd, Dispatch: func(_ context.Context, _ *session.State, started effect.Effect, in effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 				sent = true
 				if in.RevocationEpoch != row.AuthorizationEpoch || started.ApprovalRevocationEpoch != row.AuthorizationEpoch {
 					t.Fatal("直接派发未绑定当前授权代次")

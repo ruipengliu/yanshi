@@ -139,7 +139,10 @@ type SessionChecker interface {
 }
 
 // EffectBackend is the canonical row-level persistence contract backing Yanshi's
-// effect state machine and reconciliation loop across both built-in and external drivers.
+// effect state machine, idempotent proposal receipts, and reconciliation loop
+// across both built-in and external drivers.
+// DeleteSession and HasSession cover both effect rows and proposal receipts for
+// the session.
 type EffectBackend interface {
 	ReconcileStats(ctx context.Context) (EffectReconcileStats, error)
 	SessionChecker
@@ -149,14 +152,6 @@ type EffectBackend interface {
 	GetReceipt(ctx context.Context, key EffectKey, receiptID string) (EffectReceipt, bool, error)
 	Update(ctx context.Context, key EffectKey, fn func(*Effect, PutEffectReceipt) error) (Effect, error)
 	Claim(ctx context.Context, now, leaseUntil time.Time, limit int) ([]Effect, error)
-	// PeekDue reads the earliest due reconcile key (returns ErrNotFound when none).
-	PeekDue(ctx context.Context, now time.Time) (EffectKey, time.Time, error)
-	DeleteSession(ctx context.Context, sessionID string) error
-}
-
-// ProposalStore persists idempotent proposal receipts keyed by (session_id, proposal_id).
-type ProposalStore interface {
-	SessionChecker
 	GetProposalReceipt(ctx context.Context, sessionID, proposalID string) (ProposalReceipt, error)
 	PutProposalReceipt(ctx context.Context, receipt ProposalReceipt) (ProposalReceipt, error)
 	DeleteSession(ctx context.Context, sessionID string) error

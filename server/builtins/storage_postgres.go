@@ -179,7 +179,7 @@ func (PostgresStorageProvider) Diagnose(ctx context.Context, raw spi.RawConfig, 
 	}}
 
 	direct := pool
-	if listenDSN := pgCfg.effectiveListenDSN(); listenDSN != "" {
+	if listenDSN := pgCfg.effectiveListenDSN(); listenDSN != "" && listenDSN != dsn {
 		direct, err = pg.OpenDirect(ctx, listenDSN)
 		if err != nil {
 			items = append(items, storage.DiagnosticItem{
@@ -339,7 +339,7 @@ func openSinglePostgres(ctx context.Context, dsn, listenDSN string, notifyShards
 		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
 	direct := pool
-	if listenDSN != "" {
+	if listenDSN != "" && listenDSN != dsn {
 		if direct, err = pg.OpenDirect(ctx, listenDSN); err != nil {
 			pool.Close()
 			return nil, fmt.Errorf("connect postgres (listen): %w", err)

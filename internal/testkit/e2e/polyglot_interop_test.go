@@ -383,7 +383,7 @@ func (e *polyEnv) mintControlledDispatch(t *testing.T, intentID string, prepared
 	if err := e.core.Service.DispatchEffect(ctx, sid, key.EffectID, service.EffectDispatchAdapter{
 		ID:      row.AdapterID,
 		Command: cmd,
-		Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(context.Context, *session.State, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
 			return nil, nil
 		},
 	}, service.ApprovalProofFromEffect(row)); err != nil {

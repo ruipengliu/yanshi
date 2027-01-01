@@ -32,6 +32,13 @@ func (d delayedWatcher) Get(ctx context.Context, sid string) (*lifecycle.Tombsto
 	return d.Deletions.Get(ctx, sid)
 }
 
+func (d delayedWatcher) Blocked(ctx context.Context, scope lifecycle.Scope) (bool, error) {
+	if d.unavailable != nil {
+		return false, d.unavailable
+	}
+	return d.Deletions.Blocked(ctx, scope)
+}
+
 type visibilitySink struct {
 	chanSink
 	sent       int

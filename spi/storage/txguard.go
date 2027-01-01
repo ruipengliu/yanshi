@@ -103,13 +103,6 @@ func (g guardedSessionView) Blocked(ctx context.Context) (bool, error) {
 	return g.view.Blocked(ctx)
 }
 
-func (g guardedSessionView) CoversDeletions(r TombstoneReader) bool {
-	if g.checkOpen() != nil {
-		return false
-	}
-	return g.view.CoversDeletions(r)
-}
-
 // ResolveCommitScope validates and resolves the effective owner scope for a
 // SessionCommit against the transaction's initial scope.
 func ResolveCommitScope(txScope, commitScope Scope) (Scope, error) {

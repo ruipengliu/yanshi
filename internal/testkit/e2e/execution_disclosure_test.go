@@ -140,7 +140,7 @@ func TestExecutionV2OutboxOutputDeliveredAndNoPrematureEmit(t *testing.T) {
 			st, err = core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
 			effectID := st.Executions.Get(exec.ExecID).EffectIDs[0]
-			handled, err := core.Service.DeliverPendingOutput(t.Context(), st, exec.ExecID)
+			_, handled, err := core.Service.DeliverPendingOutput(t.Context(), st, exec.ExecID)
 			executionMust(t, err)
 			if !handled {
 				t.Fatal("expected DeliverPendingOutput to handle effect")
@@ -210,7 +210,7 @@ func TestExecutionV2OutboxOutputBlockedReasons(t *testing.T) {
 		st, err = core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
 		effectID := st.Executions.Get(sub.ExecID).EffectIDs[0]
-		handled, err := core.Service.DeliverPendingOutput(t.Context(), st, sub.ExecID)
+		_, handled, err := core.Service.DeliverPendingOutput(t.Context(), st, sub.ExecID)
 		executionMust(t, err)
 		if !handled {
 			t.Fatal("expected DeliverPendingOutput to handle policy block")
@@ -451,13 +451,16 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 	// 派发外部 capability（立即 unknown）、interaction（interaction_pending）和内置 output（output_delivered）。
 	for _, fn := range []func(context.Context, *session.State) (bool, error){
 		func(ctx context.Context, st *session.State) (bool, error) {
-			return core.DispatchPendingEffect(ctx, st, sub1.ExecID)
+			_, handled, err := core.DispatchPendingEffect(ctx, st, sub1.ExecID)
+			return handled, err
 		},
 		func(ctx context.Context, st *session.State) (bool, error) {
-			return core.DispatchPendingEffect(ctx, st, sub1.ExecID)
+			_, handled, err := core.DispatchPendingEffect(ctx, st, sub1.ExecID)
+			return handled, err
 		},
 		func(ctx context.Context, st *session.State) (bool, error) {
-			return core.Service.DeliverPendingOutput(ctx, st, sub1.ExecID)
+			_, handled, err := core.Service.DeliverPendingOutput(ctx, st, sub1.ExecID)
+			return handled, err
 		},
 	} {
 		st1, err = core.Service.Load(t.Context(), sid1)

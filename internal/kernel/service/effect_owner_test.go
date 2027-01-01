@@ -22,6 +22,16 @@ func (unavailableOwner) GetEndUser(context.Context, string, string) (*lifecycle.
 	return nil, errOwnerUnavailable
 }
 
+func (unavailableOwner) Blocked(context.Context, lifecycle.Scope) (bool, error) {
+	return false, errOwnerUnavailable
+}
+
+type unavailableOwnerView struct{ storage.SessionView }
+
+func (unavailableOwnerView) Blocked(context.Context) (bool, error) {
+	return false, errOwnerUnavailable
+}
+
 // 已经发出的调用保留未知结果，归属核验失败不能把迟到的证据当成一次有效确认。
 func TestEvidenceRechecksOwnerAtTransaction(t *testing.T) {
 	for _, phase := range []string{"deleted", "offline", "live"} {
@@ -50,7 +60,7 @@ func TestEvidenceRechecksOwnerAtTransaction(t *testing.T) {
 			var calls int
 			adapter := service.EffectDispatchAdapter{
 				ID: row.AdapterID, Command: cmd,
-				Dispatch: func(_ context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+				Dispatch: func(_ context.Context, _ *session.State, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 					calls++
 					ev := interactionEvidence(sent)
 					ev.Outcome, ev.ReceiverReceiptID = effect.Unknown, "unknown"
@@ -73,7 +83,9 @@ func TestEvidenceRechecksOwnerAtTransaction(t *testing.T) {
 						return storage.SessionCommitResult{}, err
 					}
 				case "offline":
-					s.Deletions = unavailableOwner{d}
+					return tx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+						return f(txCtx, unavailableOwnerView{view})
+					})
 				}
 				return tx.Transact(ctx, scope, f)
 			})

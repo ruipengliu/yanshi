@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
@@ -21,14 +19,6 @@ type Meta struct {
 }
 
 var _ artifact.MetaStore = Meta{}
-
-func (s Meta) CoversDeletions(deletions lifecycle.TombstoneReader) bool {
-	if s.Pool == nil {
-		return false
-	}
-	d, ok := deletions.(pglifecycle.Deletions)
-	return ok && d.Pool == s.Pool
-}
 
 func (s Meta) Create(ctx context.Context, m *artifact.Meta) error {
 	var blockedAt *time.Time

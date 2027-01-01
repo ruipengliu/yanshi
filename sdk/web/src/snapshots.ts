@@ -1,5 +1,7 @@
 // Step-token /v1/snapshots HTTP client for TypeScript/Node.js Deciders.
 
+import { readBoundedBytes } from "./http.js";
+
 export const MAX_SNAPSHOT_ARTIFACT_BYTES = 16 * 1024 * 1024;
 
 export interface SnapshotErrorBody {
@@ -104,8 +106,10 @@ export class SnapshotClient {
     if (resp.status !== 200) {
       throw await decodeGatewayError(resp, "snapshot_download_failed");
     }
-    const buf = new Uint8Array(await resp.arrayBuffer());
-    if (buf.byteLength > MAX_SNAPSHOT_ARTIFACT_BYTES) {
+    let buf: Uint8Array;
+    try {
+      buf = await readBoundedBytes(resp.body, MAX_SNAPSHOT_ARTIFACT_BYTES);
+    } catch {
       throw new SnapshotError(413, "snapshot_too_large", "snapshot artifact exceeded maximum size");
     }
     return buf;

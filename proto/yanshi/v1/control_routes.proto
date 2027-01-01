@@ -1,0 +1,595 @@
+syntax = "proto3";
+
+// Canonical HTTP v1 control-plane route table attached as a FileOptions extension.
+package yanshi.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1";
+
+// Authentication boundary for a control-plane HTTP route.
+enum ControlRouteAuth {
+  CONTROL_ROUTE_AUTH_UNSPECIFIED = 0;
+  CONTROL_ROUTE_AUTH_BUSINESS_JWT = 1;
+  CONTROL_ROUTE_AUTH_STEP_TOKEN = 2;
+  CONTROL_ROUTE_AUTH_PUBLIC = 3;
+}
+
+// Path, query, or header parameter metadata for a control-plane HTTP route.
+message ControlParamOption {
+  string name = 1;
+  string in = 2;
+  bool required = 3;
+  string schema_type = 4;
+  string description = 5;
+}
+
+// Response header metadata for a control-plane HTTP route.
+message ControlHeaderOption {
+  string name = 1;
+  string description = 2;
+  string schema_type = 3;
+}
+
+// Non-primary response metadata for a control-plane HTTP route.
+message ControlExtraResponseOption {
+  string code = 1;
+  string description = 2;
+  string response_message = 3;
+  string mime = 4;
+}
+
+// Canonical specification for a Yanshi v1 control-plane HTTP route.
+message ControlRouteOption {
+  string method = 1;
+  string path = 2;
+  string operation_id = 3;
+  string tag = 4;
+  string summary = 5;
+  ControlRouteAuth auth = 6;
+  string client_route_group = 7;
+  bool service_only = 8;
+  repeated ControlParamOption params = 9;
+  string request_message = 10;
+  string request_mime = 11;
+  string response_code = 12;
+  string response_message = 13;
+  string response_mime = 14;
+  repeated ControlHeaderOption response_headers = 15;
+  repeated ControlExtraResponseOption extra_responses = 16;
+}
+
+extend google.protobuf.FileOptions {
+  repeated ControlRouteOption control_routes = 50001;
+}
+
+// Sessions
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions"
+  operation_id: "createSession"
+  tag: "Sessions"
+  summary: "Create a new session (idempotent when idempotency_key is provided)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.create"
+  request_message: "CreateSessionRequest"
+  response_code: "201"
+  response_message: "CreateSessionResponse"
+  extra_responses: {
+    code: "200"
+    description: "Idempotent replay of existing session"
+    response_message: "CreateSessionResponse"
+  }
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions"
+  operation_id: "listSessions"
+  tag: "Sessions"
+  summary: "List sessions for the authenticated scope"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.read"
+  params: {name: "business_line" in: "query" schema_type: "string" description: "Business line (unrestricted dev mode only)"}
+  params: {name: "end_user" in: "query" schema_type: "string" description: "Filter by end user"}
+  params: {name: "cursor" in: "query" schema_type: "string" description: "Pagination cursor"}
+  params: {name: "limit" in: "query" schema_type: "integer" description: "Page size (1..200, default 50)"}
+  params: {name: "order" in: "query" schema_type: "string" description: "Ordering: recent or session_id"}
+  response_code: "200"
+  response_message: "ListSessionsResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}"
+  operation_id: "getSession"
+  tag: "Sessions"
+  summary: "Get session state and execution summary"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.read"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  response_code: "200"
+  response_message: "GetSessionResponse"
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/close"
+  operation_id: "closeSession"
+  tag: "Sessions"
+  summary: "Close a session"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.close"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  request_message: "CloseSessionRequest"
+  response_code: "204"
+};
+option (control_routes) = {
+  method: "DELETE"
+  path: "/v1/sessions/{id}"
+  operation_id: "deleteSession"
+  tag: "Lifecycle"
+  summary: "Request asynchronous session deletion or erasure"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.delete"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "reason" in: "query" schema_type: "string" description: "Optional explicit reason (erasure requires service token)"}
+  response_code: "202"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}/deletion"
+  operation_id: "getSessionDeletion"
+  tag: "Lifecycle"
+  summary: "Inspect session deletion tombstone progress (service token only)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  response_code: "200"
+  response_message: "SessionDeletionResponse"
+};
+option (control_routes) = {
+  method: "DELETE"
+  path: "/v1/end_users/{id}"
+  operation_id: "deleteEndUser"
+  tag: "Lifecycle"
+  summary: "Request asynchronous end-user deletion across all sessions (service token only)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "End-user ID"}
+  response_code: "202"
+  response_message: "DeleteEndUserResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/deletions/{id}"
+  operation_id: "getDeletionRequest"
+  tag: "Lifecycle"
+  summary: "Get batch end-user deletion request status (service token only)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Deletion request ID"}
+  response_code: "200"
+  response_message: "DeletionRequestResponse"
+};
+
+// Inputs, Events & Stream
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/inputs"
+  operation_id: "submitInput"
+  tag: "Inputs"
+  summary: "Submit user input, steer an active execution, or redo the last execution"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.input"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  request_message: "SubmitInputRequest"
+  response_code: "202"
+  response_message: "SubmitInputResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}/inputs"
+  operation_id: "getInputStatus"
+  tag: "Inputs"
+  summary: "Query idempotent acceptance status and effect evidence for an input_id"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.read"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "input_id" in: "query" required: true schema_type: "string" description: "Client-generated input ID"}
+  response_code: "200"
+  response_message: "InputStatusResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}/events"
+  operation_id: "listEvents"
+  tag: "Events"
+  summary: "Read paginated public events or a service-only audit projection"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.read"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "after" in: "query" schema_type: "integer" description: "Return events with seq > after"}
+  params: {name: "limit" in: "query" schema_type: "integer" description: "Page size (1..256)"}
+  params: {name: "event_view" in: "query" schema_type: "string" description: "Use audit.v1 with a service token for redacted audit events"}
+  params: {name: "audit_through" in: "query" schema_type: "integer" description: "Pin the audit view to the first page high-water mark"}
+  params: {name: "exclude_superseded" in: "query" schema_type: "boolean" description: "Exclude events from superseded redo branches"}
+  response_code: "200"
+  response_message: "ListEventsResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}/stream"
+  operation_id: "streamSession"
+  tag: "Events"
+  summary: "Stream committed session events and ephemeral live deltas over Server-Sent Events"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.stream"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "after" in: "query" schema_type: "integer" description: "Resume after sequence number"}
+  params: {name: "event_view" in: "query" schema_type: "string" description: "Optional view filter (interactions.v1)"}
+  params: {name: "Last-Event-ID" in: "header" schema_type: "string" description: "SSE resume cursor overriding after"}
+  response_code: "200"
+  response_mime: "text/event-stream"
+};
+
+// Execution control, approvals, effects, interactions
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/executions/{exec_id}/interrupt"
+  operation_id: "interruptExecution"
+  tag: "Executions"
+  summary: "Request cooperative interruption of an active execution"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.interrupt"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "exec_id" in: "path" required: true schema_type: "string" description: "Execution ID"}
+  response_code: "204"
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/approvals/{effect_id}"
+  operation_id: "decideApproval"
+  tag: "Effects"
+  summary: "Approve or reject a pending high-risk effect"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.approvals"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "effect_id" in: "path" required: true schema_type: "string" description: "Effect ID"}
+  request_message: "DecideApprovalRequest"
+  response_code: "204"
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/effects/{effect_id}/cancel"
+  operation_id: "cancelEffect"
+  tag: "Effects"
+  summary: "Request cancellation of a pending or running background effect"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.background"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "effect_id" in: "path" required: true schema_type: "string" description: "Effect ID"}
+  response_code: "204"
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/interactions/{interaction_id}/responses"
+  operation_id: "respondInteraction"
+  tag: "Effects"
+  summary: "Submit a response to a pending human/external interaction effect"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "sessions.answers"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "interaction_id" in: "path" required: true schema_type: "string" description: "Interaction effect ID"}
+  request_message: "RespondInteractionRequest"
+  response_code: "200"
+  response_message: "RespondInteractionResponse"
+};
+
+// Schedules
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/schedules"
+  operation_id: "createSchedule"
+  tag: "Schedules"
+  summary: "Create a scheduled wake-up input for a session"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "schedules"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  request_message: "CreateScheduleRequest"
+  response_code: "201"
+  response_message: "ScheduleView"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}/schedules"
+  operation_id: "listSchedules"
+  tag: "Schedules"
+  summary: "List active schedules for a session"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "schedules"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  response_code: "200"
+  response_message: "ListSchedulesResponse"
+};
+option (control_routes) = {
+  method: "DELETE"
+  path: "/v1/sessions/{id}/schedules/{schedule_id}"
+  operation_id: "cancelSchedule"
+  tag: "Schedules"
+  summary: "Cancel an active schedule"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "schedules"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "schedule_id" in: "path" required: true schema_type: "string" description: "Schedule ID"}
+  response_code: "204"
+};
+
+// Nodes & Targets
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/nodes"
+  operation_id: "listNodes"
+  tag: "Nodes"
+  summary: "List registered device nodes and their advertised capabilities"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "nodes"
+  params: {name: "business_line" in: "query" schema_type: "string" description: "Business line (unrestricted mode)"}
+  params: {name: "end_user" in: "query" schema_type: "string" description: "End user (service token)"}
+  response_code: "200"
+  response_message: "ListNodesResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/targets"
+  operation_id: "listTargets"
+  tag: "Targets"
+  summary: "List available execution targets for the business line (service token only)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "business_line" in: "query" schema_type: "string" description: "Business line (unrestricted mode)"}
+  response_code: "200"
+  response_message: "ListTargetsResponse"
+};
+
+// Artifacts
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/artifacts"
+  operation_id: "uploadArtifact"
+  tag: "Artifacts"
+  summary: "Upload a binary artifact bound to a session"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "artifacts"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "name" in: "query" schema_type: "string" description: "Artifact filename"}
+  request_mime: "application/octet-stream"
+  response_code: "201"
+  response_message: "ArtifactMetaView"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}/artifacts"
+  operation_id: "listArtifacts"
+  tag: "Artifacts"
+  summary: "List artifacts belonging to a session"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "artifacts"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  response_code: "200"
+  response_message: "ListArtifactsResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/artifacts/{id}"
+  operation_id: "downloadArtifact"
+  tag: "Artifacts"
+  summary: "Download artifact binary content"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "artifacts"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Artifact ID"}
+  response_code: "200"
+  response_mime: "application/octet-stream"
+  response_headers: {name: "X-Yanshi-Session" schema_type: "string" description: "Owning session ID"}
+  response_headers: {name: "X-Yanshi-Artifact-SHA256" schema_type: "string" description: "Lowercase hex SHA-256 of artifact bytes"}
+  response_headers: {name: "X-Yanshi-Artifact-Name" schema_type: "string" description: "URL-escaped untrusted artifact filename"}
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/artifacts/{id}/meta"
+  operation_id: "getArtifactMeta"
+  tag: "Artifacts"
+  summary: "Get artifact metadata without downloading content"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  client_route_group: "artifacts"
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Artifact ID"}
+  response_code: "200"
+  response_message: "ArtifactMetaView"
+};
+
+// Outbox
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/outbox/partitions"
+  operation_id: "discoverOutbox"
+  tag: "Outbox"
+  summary: "Discover outbox partitions and safe recovery handles (service token only)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "business_line" in: "query" schema_type: "string" description: "Business line (unrestricted dev mode)"}
+  params: {name: "kinds" in: "query" schema_type: "string" description: "Filter event kinds (comma-separated or repeatable)"}
+  response_code: "200"
+  response_message: "DiscoverOutboxResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/outbox/partitions/{handle}/events"
+  operation_id: "readOutbox"
+  tag: "Outbox"
+  summary: "Read outbox envelopes from a partition (service token only)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "handle" in: "path" required: true schema_type: "string" description: "Partition handle"}
+  params: {name: "business_line" in: "query" schema_type: "string" description: "Business line (unrestricted dev mode)"}
+  params: {name: "token" in: "query" schema_type: "string" description: "Opaque outbox cursor token (omit to start from partition origin)"}
+  params: {name: "kinds" in: "query" schema_type: "string" description: "Filter event kinds (comma-separated or repeatable)"}
+  params: {name: "limit" in: "query" schema_type: "integer" description: "Maximum envelopes per page"}
+  params: {name: "wait_ms" in: "query" schema_type: "integer" description: "Optional long-poll wait duration in milliseconds"}
+  response_code: "200"
+  response_message: "ReadOutboxResponse"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/outbox/partitions/{handle}/recovery"
+  operation_id: "recoverOutbox"
+  tag: "Outbox"
+  summary: "Recover missed facts for an account or session after cursor expiry (service token only)"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "handle" in: "path" required: true schema_type: "string" description: "Partition handle"}
+  params: {name: "business_line" in: "query" schema_type: "string" description: "Business line (unrestricted dev mode)"}
+  params: {name: "token" in: "query" required: true schema_type: "string" description: "Recovery token H"}
+  params: {name: "kinds" in: "query" schema_type: "string" description: "Filter event kinds (comma-separated or repeatable)"}
+  params: {name: "end_user" in: "query" schema_type: "string" description: "Account recovery end user"}
+  params: {name: "after_session" in: "query" schema_type: "string" description: "Account recovery session pagination cursor"}
+  params: {name: "session_id" in: "query" schema_type: "string" description: "Session recovery ID"}
+  params: {name: "after_seq" in: "query" schema_type: "integer" description: "Session recovery cursor"}
+  params: {name: "snapshot_seq" in: "query" schema_type: "integer" description: "Pinned session recovery snapshot sequence"}
+  params: {name: "limit" in: "query" schema_type: "integer" description: "Maximum entries per recovery page"}
+  response_code: "200"
+  response_message: "RecoverOutboxResponse"
+};
+
+// Execution Engine Protocol (service token only)
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/executions/negotiate"
+  operation_id: "negotiateExecution"
+  tag: "ExecutionProtocol"
+  summary: "Negotiate execution protocol capabilities and mandatory extensions"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  request_message: "NegotiateRequest"
+  response_code: "200"
+  response_message: "NegotiateResponse"
+  extra_responses: {
+    code: "422"
+    description: "Incompatible execution protocol negotiation"
+    response_message: "NegotiateResponse"
+  }
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/sessions/{id}/executions/{exec_id}"
+  operation_id: "getExecutionStatus"
+  tag: "ExecutionProtocol"
+  summary: "Inspect execution state for a business-line service"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "exec_id" in: "path" required: true schema_type: "string" description: "Execution ID"}
+  response_code: "200"
+  response_message: "ExecutionStatusResponse"
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/executions/{exec_id}/decide"
+  operation_id: "decideExecution"
+  tag: "ExecutionProtocol"
+  summary: "Fetch the current execution decision request"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "exec_id" in: "path" required: true schema_type: "string" description: "Execution ID"}
+  response_code: "200"
+  response_message: "DecideRequest"
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/sessions/{id}/executions/{exec_id}/proposals"
+  operation_id: "submitExecutionProposal"
+  tag: "ExecutionProtocol"
+  summary: "Submit an atomic execution proposal"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
+  params: {name: "exec_id" in: "path" required: true schema_type: "string" description: "Execution ID"}
+  request_message: "Proposal"
+  response_code: "200"
+  response_message: "SubmitProposalResponse"
+  extra_responses: {
+    code: "409"
+    description: "Proposal state_rev or barrier conflict with fresh facts"
+    response_message: "SubmitProposalResponse"
+  }
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/internal/effects/check-execution"
+  operation_id: "checkControlledExecution"
+  tag: "ExecutionProtocol"
+  summary: "Online single-shot execution proof verification and consumption for controlled adapters"
+  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
+  service_only: true
+  request_message: "ExecutionCheckRequest"
+  response_code: "200"
+  response_message: "ExecutionCheckResponse"
+};
+option (control_routes) = {
+  method: "POST"
+  path: "/v1/snapshots"
+  operation_id: "uploadExactSnapshot"
+  tag: "ExecutionProtocol"
+  summary: "Upload an exact snapshot spillover blob authenticated by a step_token"
+  auth: CONTROL_ROUTE_AUTH_STEP_TOKEN
+  request_mime: "application/octet-stream"
+  response_code: "201"
+  response_mime: "application/json"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/v1/snapshots/{id}"
+  operation_id: "downloadExactSnapshot"
+  tag: "ExecutionProtocol"
+  summary: "Download an exact snapshot spillover blob authenticated by a step_token"
+  auth: CONTROL_ROUTE_AUTH_STEP_TOKEN
+  params: {name: "id" in: "path" required: true schema_type: "string" description: "Snapshot artifact ID"}
+  response_code: "200"
+  response_mime: "application/octet-stream"
+};
+
+// Infrastructure / Auth endpoints
+option (control_routes) = {
+  method: "GET"
+  path: "/.well-known/yanshi-jwks.json"
+  operation_id: "getKernelJWKS"
+  tag: "Infrastructure"
+  summary: "Fetch kernel public JWKS for verifying controlled dispatch proofs"
+  auth: CONTROL_ROUTE_AUTH_PUBLIC
+  response_code: "200"
+  response_mime: "application/jwk-set+json"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/healthz"
+  operation_id: "healthz"
+  tag: "Infrastructure"
+  summary: "Liveness probe"
+  auth: CONTROL_ROUTE_AUTH_PUBLIC
+  response_code: "200"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/livez"
+  operation_id: "livez"
+  tag: "Infrastructure"
+  summary: "Gateway liveness probe"
+  auth: CONTROL_ROUTE_AUTH_PUBLIC
+  response_code: "200"
+};
+option (control_routes) = {
+  method: "GET"
+  path: "/readyz"
+  operation_id: "readyz"
+  tag: "Infrastructure"
+  summary: "Gateway readiness probe"
+  auth: CONTROL_ROUTE_AUTH_PUBLIC
+  response_code: "200"
+};

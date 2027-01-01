@@ -77,7 +77,8 @@ func isRegisteredHistogram(name string) bool {
 		"yanshi_queue_wait_seconds",
 		"yanshi_http_request_duration_seconds",
 		"yanshi_stream_cancel_gateway_seconds",
-		"yanshi_controlled_execution_check_duration_seconds":
+		"yanshi_controlled_execution_check_duration_seconds",
+		"yanshi_archive_compaction_duration_seconds":
 		return true
 	default:
 		return false

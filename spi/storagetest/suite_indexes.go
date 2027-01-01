@@ -450,14 +450,20 @@ func testArchiveStore(t *testing.T, factory Factory) {
 	if err := core.Archives.DeleteSession(ctx, sid); err != nil {
 		t.Fatalf("Archive.DeleteSession: %v", err)
 	}
+	if objs, err := core.Archives.FenceSessionArchiveObjects(ctx, sid, manifest.SealedAt.Add(time.Second)); err != nil {
+		t.Fatalf("FenceSessionArchiveObjects sid: %v", err)
+	} else {
+		for _, obj := range objs {
+			if err := core.Archives.CompleteArchiveObjectDelete(ctx, obj.BlobKey); err != nil {
+				t.Fatalf("CompleteArchiveObjectDelete %s: %v", obj.BlobKey, err)
+			}
+		}
+	}
 	if has, err := core.Archives.HasSession(ctx, sid); err != nil || has {
 		t.Fatalf("Archive.HasSession after delete = (%v, %v), want (false, nil)", has, err)
 	}
 
-	ledger, hasLedger := core.Archives.(storage.ArchiveObjectLedger)
-	if !hasLedger {
-		return
-	}
+	ledger := core.Archives
 	sid2 := h.sessionID("arch_ledger")
 	scope2 := storage.Scope{SessionID: sid2, BusinessLine: "acme", EndUser: "alice"}
 	if _, err := core.Log.Append(ctx, scope2, 0, nil, sessionCreatedEvent("acme", "alice"), outputEvent("l1"), outputEvent("l2")); err != nil {

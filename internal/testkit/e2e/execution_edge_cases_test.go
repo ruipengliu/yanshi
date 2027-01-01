@@ -303,7 +303,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 
 	stApproved, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	handled, err := core.DispatchPendingEffect(t.Context(), stApproved, sub.ExecID)
+	_, handled, err := core.DispatchPendingEffect(t.Context(), stApproved, sub.ExecID)
 	executionMust(t, err)
 	if !handled || highCalls.Load() != 1 {
 		t.Fatalf("expected DispatchPendingEffect to dispatch approved effect, handled=%v calls=%d", handled, highCalls.Load())
@@ -409,7 +409,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadline(t *testing.T) {
 	for range 2 {
 		stNow, loadErr := core.Service.Load(t.Context(), sid)
 		executionMust(t, loadErr)
-		handled, dErr := core.DispatchPendingEffect(t.Context(), stNow, sub.ExecID)
+		_, handled, dErr := core.DispatchPendingEffect(t.Context(), stNow, sub.ExecID)
 		executionMust(t, dErr)
 		if !handled {
 			break
@@ -505,7 +505,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		effID := prop.GetEffectIdsByIntent()["eff-u"]
 		st1, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		_, err = core.DispatchPendingEffect(t.Context(), st1, sub.ExecID)
+		_, _, err = core.DispatchPendingEffect(t.Context(), st1, sub.ExecID)
 		executionMust(t, err)
 
 		// 超时触发 FinishUnknown，日志追加失败时事务必须回滚且不能清空 NextReconcileAt。

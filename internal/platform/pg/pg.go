@@ -67,8 +67,9 @@ func writerConfig(dsn string, direct bool) (*pgxpool.Config, error) {
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.HealthCheckPeriod = 30 * time.Second
 	cfg.AfterConnect = verifyWriter
+	setDefaultParam(cfg.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
 	if direct {
-		cfg.MaxConns = 4 // LISTEN、批量投递、迁移与重连
+		cfg.MaxConns = 8 // LISTEN、pglive、批量投递、迁移与重连
 	}
 	return cfg, nil
 }

@@ -171,6 +171,15 @@ func validateRuntimeStructure(cfg *Config, roles map[spi.Role]bool, prod spi.Pro
 	if strings.TrimSpace(cfg.Strategies.EventBus.Provider) == "pg-listen" && strings.TrimSpace(cfg.Strategies.Storage.Provider) != "postgres" {
 		return errors.New("strategies.eventbus pg-listen requires strategies.storage postgres")
 	}
+	if strings.TrimSpace(cfg.Strategies.LiveBus.Provider) == "pg-live" && strings.TrimSpace(cfg.Strategies.Storage.Provider) != "postgres" {
+		var liveCfg struct {
+			DSN string `yaml:"dsn"`
+		}
+		_ = cfg.Strategies.LiveBus.Config.AsRawConfig().Decode(&liveCfg)
+		if bool(prod) && strings.TrimSpace(liveCfg.DSN) == "" && strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")) == "" {
+			return errors.New("production pg-live without postgres storage requires dsn in config or YANSHI_PG_DSN")
+		}
+	}
 
 	if bool(prod) && cfg.Runtime.Debug.InsecureRemote != nil && *cfg.Runtime.Debug.InsecureRemote {
 		return errors.New("production forbids runtime.debug.insecure_remote")

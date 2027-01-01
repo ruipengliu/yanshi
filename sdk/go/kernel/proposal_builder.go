@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -295,6 +296,70 @@ func NewCancelIntent(intentID, targetEffectID string) (*v1.EffectIntent, error) 
 	}, nil
 }
 
+func newBoundIntent(kind v1.EffectKind, intentID, capabilityID, capabilityVersion, recipient, resource string, params any, projection *v1.SafetyProjection) (*v1.EffectIntent, error) {
+	if intentID == "" {
+		return nil, errors.New("sdk/go/kernel: intentID is required")
+	}
+	raw, err := marshalParams(params)
+	if err != nil {
+		return nil, err
+	}
+	sha, err := jcs.ParamsSHA256(raw)
+	if err != nil {
+		return nil, err
+	}
+	proj := projection
+	if proj == nil {
+		proj = &v1.SafetyProjection{Recipient: recipient}
+	}
+	if proj.PayloadSha256 == "" {
+		proj.PayloadSha256 = sha
+	}
+	if proj.Recipient == "" {
+		proj.Recipient = recipient
+	}
+	return &v1.EffectIntent{
+		IntentId:          intentID,
+		Kind:              kind,
+		CapabilityId:      capabilityID,
+		CapabilityVersion: capabilityVersion,
+		Recipient:         recipient,
+		Resource:          resource,
+		ParamsJson:        raw,
+		SafetyProjection:  proj,
+	}, nil
+}
+
+// NewInteractionIntent builds an EFFECT_KIND_INTERACTION intent with an RFC 8785 JCS SHA-256 digest.
+func NewInteractionIntent(intentID, recipient, resource string, params any, projection *v1.SafetyProjection) (*v1.EffectIntent, error) {
+	if recipient == "" {
+		recipient = "end_user"
+	}
+	if resource == "" {
+		resource = "interaction://user"
+	}
+	return newBoundIntent(v1.EffectKind_EFFECT_KIND_INTERACTION, intentID, "interaction", "v1", recipient, resource, params, projection)
+}
+
+// NewScheduleIntent builds an EFFECT_KIND_SCHEDULE intent with an RFC 8785 JCS SHA-256 digest.
+func NewScheduleIntent(intentID, recipient, resource string, params any, projection *v1.SafetyProjection) (*v1.EffectIntent, error) {
+	if recipient == "" {
+		recipient = "schedule"
+	}
+	if resource == "" {
+		resource = "schedule://session"
+	}
+	return newBoundIntent(v1.EffectKind_EFFECT_KIND_SCHEDULE, intentID, "schedule", "v1", recipient, resource, params, projection)
+}
+
+// NewChildExecutionIntent builds an EFFECT_KIND_CHILD_EXECUTION intent targeting targetID.
+func NewChildExecutionIntent(intentID, targetID string, params any, projection *v1.SafetyProjection) (*v1.EffectIntent, error) {
+	if targetID == "" {
+		return nil, errors.New("sdk/go/kernel: targetID is required")
+	}
+	return newBoundIntent(v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, intentID, "child_execution", "v1", targetID, targetID, params, projection)
+}
+
 func marshalParams(params any) ([]byte, error) {
 	switch v := params.(type) {
 	case nil:
@@ -366,6 +431,36 @@ func (b *ProposalBuilder) SnapshotArtifactRef(ref, bizStateVersion string) *Prop
 	b.proposal.NewExactSnapshotArtifactRef = ref
 	b.proposal.BizStateVersion = bizStateVersion
 	return b
+}
+
+// ExactSnapshotSpill stores data inline when len(data) <= v1.MaxExactSnapshotBytes,
+// otherwise invokes spill(ctx, proposalID, data) to upload an immutable artifact reference.
+func (b *ProposalBuilder) ExactSnapshotSpill(
+	ctx context.Context,
+	data []byte,
+	bizStateVersion string,
+	spill func(ctx context.Context, proposalID string, data []byte) (string, error),
+) *ProposalBuilder {
+	if b.err != nil {
+		return b
+	}
+	if len(data) <= v1.MaxExactSnapshotBytes {
+		return b.Snapshot(data, bizStateVersion)
+	}
+	if spill == nil {
+		b.err = errors.New("sdk/go/kernel: exact snapshot exceeds 64 KiB and no artifact uploader is configured")
+		return b
+	}
+	ref, err := spill(ctx, b.proposal.GetProposalId(), data)
+	if err != nil {
+		b.err = err
+		return b
+	}
+	if !strings.HasPrefix(ref, "artifact://") || ref == "artifact://" {
+		b.err = errors.New("sdk/go/kernel: invalid snapshot artifact reference")
+		return b
+	}
+	return b.SnapshotArtifactRef(ref, bizStateVersion)
 }
 
 func (b *ProposalBuilder) AddIntent(intent *v1.EffectIntent) *ProposalBuilder {

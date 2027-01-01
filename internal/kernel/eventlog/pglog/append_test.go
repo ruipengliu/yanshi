@@ -7,7 +7,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -17,12 +16,12 @@ import (
 )
 
 type failingIndex struct {
-	pginteraction.Store
+	pglog.InteractionIndex
 	fail error
 }
 
 func (i *failingIndex) IndexAppend(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
-	if err := i.Store.IndexAppend(ctx, sid, after, events); err != nil {
+	if err := i.InteractionIndex.IndexAppend(ctx, sid, after, events); err != nil {
 		return err
 	}
 	return i.fail
@@ -33,7 +32,7 @@ func TestAppendRollsBackAfterIndexFailure(t *testing.T) {
 	ctx := t.Context()
 	id := "ses_v1_000_000_atomic"
 	failure := errors.New("index failed")
-	index := &failingIndex{Store: pginteraction.Store{Pool: pool}, fail: failure}
+	index := &failingIndex{InteractionIndex: pglog.NewInteractionIndex(pool), fail: failure}
 	log := pglog.New(pool, n).WithInteractionIndex(index)
 	queue := pgqueue.New(pool, clock.Real{}, pgqueue.Sessions).WithNotifier(n)
 	wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "biz", Priority: workqueue.Interactive}}

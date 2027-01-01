@@ -214,3 +214,153 @@ decider:
 		t.Fatalf("ServeConfig shutdown error: %v", err)
 	}
 }
+
+// TestFileStorageMigrateServeRestartAndDoctor verifies zero-Docker durable "file"
+// storage survives migrate, live serve, clean shutdown, read-only doctor,
+// outbox epoch rotation, and restart with session state preserved.
+func TestFileStorageMigrateServeRestartAndDoctor(t *testing.T) {
+	reg := server.NewRegistry()
+	builtins.RegisterAll(reg)
+
+	dataDir := t.TempDir()
+	blobDir := t.TempDir()
+	targetsDir := t.TempDir()
+	targetYAML := `business_line: dev
+id: assistant
+version: "1"
+default: true
+decider:
+  url: http://127.0.0.1:1/decide
+`
+	if err := os.WriteFile(filepath.Join(targetsDir, "assistant.yaml"), []byte(targetYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := server.LoadConfigBytes(nil, "local", nil, reg)
+	if err != nil {
+		t.Fatalf("LoadConfigBytes: %v", err)
+	}
+	cfg.Strategies.Storage = server.StrategySpec{
+		Provider: "file",
+		Config:   server.RawYAMLFromValue(map[string]string{"dir": dataDir}),
+	}
+	cfg.Strategies.Blob.Config = server.RawYAMLFromValue(map[string]string{"dir": blobDir})
+	cfg.Sources.Targets = server.SourceSpec{
+		Provider: "file",
+		Config:   server.RawYAMLFromValue(map[string]any{"dirs": []string{targetsDir}}),
+	}
+
+	var out bytes.Buffer
+	app := server.NewApp(reg)
+	app.SetOutput(&out, io.Discard)
+
+	// 1. Migrate initializes the durable file directory.
+	if err := app.MigrateConfig(t.Context(), cfg); err != nil {
+		t.Fatalf("MigrateConfig: %v", err)
+	}
+
+	startServe := func() (string, context.CancelFunc, <-chan error) {
+		addr := allocLoopbackAddr(t)
+		cfg.Runtime.Addr = addr
+		serveCtx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- app.ServeConfig(serveCtx, cfg) }()
+
+		client := &http.Client{Timeout: 2 * time.Second}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			resp, err := client.Get("http://" + addr + "/readyz")
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return addr, cancel, done
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		cancel()
+		t.Fatalf("file-storage server never became ready (err=%v)", <-done)
+		return "", nil, nil
+	}
+
+	client := &http.Client{Timeout: 2 * time.Second}
+
+	// 2. First serve creates a session and shuts down cleanly.
+	addr1, cancel1, done1 := startServe()
+	reqBody := `{"businessLine":"dev","endUser":"u-file","targetId":"assistant","targetVersion":"1"}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr1+"/v1/sessions", strings.NewReader(reqBody))
+	if err != nil {
+		cancel1()
+		<-done1
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer dev")
+	resp, err := client.Do(req)
+	if err != nil {
+		cancel1()
+		<-done1
+		t.Fatalf("POST /v1/sessions: %v", err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		cancel1()
+		<-done1
+		t.Fatalf("POST /v1/sessions status = %d body=%s", resp.StatusCode, string(bodyBytes))
+	}
+	var created struct {
+		SessionID string `json:"session_id"`
+		CamelID   string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(bodyBytes, &created)
+	sid := created.SessionID
+	if sid == "" {
+		sid = created.CamelID
+	}
+	if sid == "" {
+		cancel1()
+		<-done1
+		t.Fatalf("empty session id in response: %s", string(bodyBytes))
+	}
+	cancel1()
+	if err := <-done1; err != nil {
+		t.Fatalf("first ServeConfig shutdown error: %v", err)
+	}
+
+	// 3. Read-only doctor succeeds on persisted directory.
+	out.Reset()
+	rep := app.DoctorConfig(t.Context(), cfg, server.DoctorOptions{})
+	if !rep.OK {
+		t.Fatalf("DoctorConfig failed: %+v (out=%s)", rep, out.String())
+	}
+
+	// 4. Outbox epoch rotation works on persisted directory.
+	out.Reset()
+	if err := app.RotateOutboxEpoch(t.Context(), cfg, true, &out); err != nil {
+		t.Fatalf("RotateOutboxEpoch: %v", err)
+	}
+
+	// 5. Restart reads back the persisted session.
+	addr2, cancel2, done2 := startServe()
+	defer func() {
+		cancel2()
+		if err := <-done2; err != nil {
+			t.Fatalf("second ServeConfig shutdown error: %v", err)
+		}
+	}()
+	getReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+addr2+"/v1/sessions/"+sid, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getReq.Header.Set("Authorization", "Bearer dev")
+	getResp, err := client.Do(getReq)
+	if err != nil {
+		t.Fatalf("GET /v1/sessions/%s: %v", sid, err)
+	}
+	getBody, _ := io.ReadAll(getResp.Body)
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/sessions/%s after restart = %d body=%s", sid, getResp.StatusCode, string(getBody))
+	}
+}

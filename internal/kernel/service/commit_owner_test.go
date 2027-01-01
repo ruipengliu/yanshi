@@ -6,10 +6,14 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
@@ -18,9 +22,18 @@ func TestCommitRechecksOwnerAfterDecision(t *testing.T) {
 	for _, kind := range []string{"input", "fire", "skip"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			s, clk, sid := scheduleService(t)
-			s.Deletions = lifecycle.NewMemDeletions()
-			s.Store.Deletions = s.Deletions
+			clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
+			d := lifecycle.NewMemDeletions()
+			log, q := memlog.NewWithStores(d, eventlog.NewMemInputIndex()), memqueue.New(clk)
+			s := &service.Service{
+				Store:     &session.Store{Log: log, Waking: log.Waking(q), Deletions: d, Clock: clk, IDs: ids.Sequential("s")},
+				Deletions: d,
+				Targets:   serviceTargets(t, "a"),
+			}
+			sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			deleted := false
 			erase := func() {
 				if _, err := s.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
@@ -58,7 +71,7 @@ func TestCommitRechecksOwnerAfterDecision(t *testing.T) {
 					}
 					return spipolicy.Decision{Allow: true}
 				})}
-				if err := s.FireSchedule(ctx, st, "one"); !errors.Is(err, session.ErrGone) {
+				if _, err := s.FireSchedule(ctx, st, "one"); !errors.Is(err, session.ErrGone) {
 					t.Errorf("schedule err=%v", err)
 				}
 			}

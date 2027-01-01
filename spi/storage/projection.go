@@ -32,8 +32,8 @@ type LogProjectionDelta struct {
 }
 
 // ProjectionLoader is an optional single-RTT read extension on EventLog.
+// Implementations must verify deletion tombstones atomically within the read.
 type ProjectionLoader interface {
-	DeletionGuard
 	LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (LogProjection, error)
 	SyncProjection(ctx context.Context, scope Scope, afterSeq uint64) (LogProjectionDelta, error)
 }
@@ -41,14 +41,7 @@ type ProjectionLoader interface {
 // LiveHeadReader is an optional single-RTT extension on EventLog that verifies
 // the current log head, deletion tombstones, and slot ownership together.
 type LiveHeadReader interface {
-	DeletionGuard
 	CheckLiveHead(ctx context.Context, scope Scope, expected uint64) (deleted bool, err error)
-}
-
-// SnapshotLogIntegrator is an optional extension on SnapshotStore reporting
-// whether it shares a single storage boundary with log for fused reads.
-type SnapshotLogIntegrator interface {
-	IntegratedWithLog(log EventLog) bool
 }
 
 // ValidateEventPage verifies that every event in a backfill page belongs to sid

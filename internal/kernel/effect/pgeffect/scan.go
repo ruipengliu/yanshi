@@ -126,17 +126,12 @@ const reconcileDueSQL = `FROM effects
 			AND (reconcile_lease_until IS NULL OR reconcile_lease_until <= $1)
 		ORDER BY next_reconcile_at, session_id COLLATE "C", effect_id COLLATE "C"`
 
-func (b backend) PeekDue(ctx context.Context, now time.Time) (effect.Key, time.Time, error) {
-	if err := txscope.RequireOutside(ctx); err != nil {
-		return effect.Key{}, time.Time{}, err
-	}
-	var key effect.Key
-	var at time.Time
-	err := b.pool.QueryRow(ctx, `SELECT session_id,effect_id,next_reconcile_at `+reconcileDueSQL+` LIMIT 1`, now).Scan(&key.SessionID, &key.EffectID, &at)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = effect.ErrNotFound
-	}
-	return key, at, err
+func (b backend) GetProposalReceipt(ctx context.Context, sid, id string) (effect.ProposalReceipt, error) {
+	return (proposals{b}).GetProposalReceipt(ctx, sid, id)
+}
+
+func (b backend) PutProposalReceipt(ctx context.Context, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {
+	return (proposals{b}).PutProposalReceipt(ctx, in)
 }
 
 func (b backend) Claim(ctx context.Context, now, until time.Time, limit int) ([]effect.Effect, error) {

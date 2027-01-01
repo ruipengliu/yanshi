@@ -161,24 +161,14 @@ type OutboxStats struct {
 	Bytes             int64
 }
 
-// OutboxReader reads envelopes strictly below the safe watermark and establishes recovery heads.
-type OutboxReader interface {
-	Read(ctx context.Context, req OutboxRequest) (OutboxPage, error)
-	Head(ctx context.Context, req OutboxRequest) (string, error)
-	Subscribe(businessLine string) (<-chan struct{}, func())
-}
-
-// OutboxMaintainer records safe-watermark checkpoints and prunes expired outbox rows.
-type OutboxMaintainer interface {
-	Maintain(ctx context.Context, now func() time.Time, batch int) error
-	Stats(ctx context.Context) (OutboxStats, error)
-}
-
 // OutboxStore provides transactional outbox reading, maintenance, listing,
 // epoch rotation, and session cleanup (OutboxWatermark invariant).
 type OutboxStore interface {
-	OutboxReader
-	OutboxMaintainer
+	Read(ctx context.Context, req OutboxRequest) (OutboxPage, error)
+	Head(ctx context.Context, req OutboxRequest) (string, error)
+	Subscribe(businessLine string) (<-chan struct{}, func())
+	Maintain(ctx context.Context, now func() time.Time, batch int) error
+	Stats(ctx context.Context) (OutboxStats, error)
 	List(ctx context.Context, businessLine string) ([]OutboxEnvelope, error)
 	RotateEpoch(ctx context.Context) error
 	DeleteSession(ctx context.Context, sessionID string) error

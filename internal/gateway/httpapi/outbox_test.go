@@ -35,7 +35,8 @@ func TestOutboxWithoutV2Keys(t *testing.T) {
 
 func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 	e := newAuthzEnv(t)
-	store := e.api.Outbox.(*memoutbox.Store)
+	store := memoutbox.New()
+	e.api.Outbox = store
 	delivered := outbox.Envelope{
 		EnvelopeID: outbox.ID("ses_v1_000_000_o", 1, outbox.OutputDelivered), BusinessLine: "demo", EndUser: "u1",
 		SessionID: "ses_v1_000_000_o", Seq: 1, Kind: outbox.OutputDelivered,

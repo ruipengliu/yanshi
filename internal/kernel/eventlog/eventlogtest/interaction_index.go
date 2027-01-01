@@ -1,0 +1,110 @@
+package eventlogtest
+
+import (
+	"errors"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+)
+
+// RunInteractionIndex 运行交互索引实现共用的一致性套件。
+func RunInteractionIndex(t *testing.T, fresh func(*testing.T) eventlog.InteractionIndexStore) {
+	t.Helper()
+	for _, cold := range []bool{false, true} {
+		name := "append"
+		if cold {
+			name = "backfill"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s := fresh(t)
+			const sid, other = "ses_v1_000_000_interactions", "ses_v1_000_000_other"
+			const exec, effectID, effect2 = "exec\x00binding", "effect\x00id", "effect\x00second"
+			const kind, responseID = "confirm\x00v2", "old\x00response"
+			digest := strings.Repeat("a", 64)
+			scope := []string{"user/phone", "user/\x00tablet", ""}
+			deadline := time.Unix(1000, 987654321).UTC()
+			events := []*v1.Event{
+				{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 1}}},
+				{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 2}}},
+				{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: effectID,
+					ExecId: exec, Kind: kind, Version: math.MaxUint64, Deadline: timestamppb.New(deadline), ResponderScope: scope}}},
+				{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: effect2,
+					ExecId: exec, Kind: kind, Version: 1}}},
+				{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "new", RedoOf: exec}}},
+				{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
+					InteractionId: effectID, ResponseId: responseID, ResponseSha256: digest, Responder: scope[0], Version: math.MaxUint64,
+				}}},
+			}
+			for i, e := range events {
+				e.SessionId, e.Seq = sid, uint64(i+1)
+			}
+			lookup := func(id string, through uint64) eventlog.InteractionRecord {
+				t.Helper()
+				row, err := s.Lookup(ctx, sid, id, through)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return row
+			}
+			if _, err := s.Lookup(ctx, sid, effectID, 1); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+				t.Fatalf("empty index at positive seq: %v", err)
+			}
+			app := s.(indexAppender)
+			if cold {
+				if err := app.IndexAppend(ctx, sid, 3, events[3:4]); err != nil {
+					t.Fatal(err)
+				}
+				if err := app.IndexAppend(ctx, sid, 4, events[4:5]); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+					t.Fatalf("cold redo append: %v", err)
+				}
+				if _, err := s.Lookup(ctx, sid, effectID, 5); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+					t.Fatalf("append advanced a cold index: %v", err)
+				}
+				if err := s.BackfillPage(ctx, sid, 2, events[2:3]); !errors.Is(err, eventlog.ErrInteractionIndexGap) {
+					t.Fatalf("gap: %v", err)
+				}
+				if err := s.BackfillPage(ctx, other, 0, events[:1]); !errors.Is(err, eventlog.ErrInteractionIndexGap) {
+					t.Fatalf("wrong session: %v", err)
+				}
+				for _, page := range []struct {
+					after uint64
+					evs   []*v1.Event
+				}{{0, events[:3]}, {2, events[2:5]}, {4, events[4:]}, {0, events}} {
+					if err := s.BackfillPage(ctx, sid, page.after, page.evs); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				if err := app.IndexAppend(ctx, sid, 0, events[:3]); err != nil {
+					t.Fatal(err)
+				}
+				if err := app.IndexAppend(ctx, sid, 3, events[3:]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row := lookup(effectID, 5); row.ID != effectID || row.ExecID != exec || row.SourceExecID != exec ||
+				row.OpenedSeq != 3 || row.InvalidatedSeq != 5 || row.RespondedSeq != 0 || row.Version != math.MaxUint64 || !row.Deadline.Equal(deadline) ||
+				row.Kind != kind || !slices.Equal(row.ResponderScope, scope) {
+				t.Fatalf("structured interaction: %+v", row)
+			}
+			if row := lookup(effectID, 6); row.InvalidatedSeq != 5 || row.RespondedSeq != 6 ||
+				row.ResponseID != responseID || row.ResponseDigest != digest {
+				t.Fatalf("redo erased a response accepted by an old writer: %+v", row)
+			}
+			if row := lookup(effectID, 2); row.ID != "" {
+				t.Fatalf("opening leaked across as-of bound: %+v", row)
+			}
+			if row := lookup(effect2, 4); row.ID != effect2 || row.RespondedSeq != 0 || row.InvalidatedSeq != 0 {
+				t.Fatalf("unrelated interaction mutated: %+v", row)
+			}
+		})
+	}
+}

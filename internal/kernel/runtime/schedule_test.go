@@ -10,7 +10,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
@@ -55,7 +54,7 @@ func TestWorkerScheduleParkAndFire(t *testing.T) {
 	if _, err := w.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !k.Stores.Queue.(*memqueue.Queue).Has(sid) {
+	if has, err := k.Stores.Queue.(workqueue.Inspector).Contains(ctx, sid); err != nil || !has {
 		t.Fatal("future schedule left queue")
 	}
 	clk.Advance(time.Hour - time.Second)

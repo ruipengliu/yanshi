@@ -74,6 +74,11 @@ func (w *World) tick(ctx context.Context) error {
 		if _, err := w.stepJanitorDid(0); err != nil {
 			return err
 		}
+		if w.opts.Archives && w.archiveRNG.Float64() < 0.35 {
+			if err := w.stepArchive(ctx); err != nil {
+				return err
+			}
+		}
 	case x < 0.78:
 		if w.opts.Effects {
 			return w.stepEffects(false)
@@ -461,8 +466,17 @@ func (w *World) quiesce() error {
 	if err := w.drainOutbox(ctx); err != nil {
 		return err
 	}
+	if w.opts.Archives {
+		// 推进时钟越过 ArchiveStageTTL=5s，使所有未提交 staging 对象与废弃冷段完成围栏与物理回收。
+		w.clock.Advance(6 * time.Second)
+		for range 2 {
+			if err := w.janitors[0].Sweep(ctx); err != nil {
+				return err
+			}
+		}
+	}
 	for _, sid := range w.deleted {
-		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
+		events, err := eventlog.ReadAll(ctx, w.store.History(), sid, 0)
 		if err != nil {
 			return err
 		}

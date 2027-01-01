@@ -19,8 +19,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -37,8 +35,8 @@ type indexWriter interface {
 type Log struct {
 	pool         *pgxpool.Pool
 	notifier     *pg.Notifier
-	inputs       inputindex.Store
-	interactions interaction.Store
+	inputs       eventlog.InputIndexStore
+	interactions eventlog.InteractionIndexStore
 }
 
 func New(pool *pgxpool.Pool, n *pg.Notifier) *Log {
@@ -47,25 +45,37 @@ func New(pool *pgxpool.Pool, n *pg.Notifier) *Log {
 }
 
 // WithInputIndex 在装配日志时设置索引。
-func (l *Log) WithInputIndex(inputs inputindex.Store) *Log {
+func (l *Log) WithInputIndex(inputs eventlog.InputIndexStore) *Log {
 	l.inputs = inputs
 	return l
 }
 
-func (l *Log) WithInteractionIndex(index interaction.Store) *Log {
+func (l *Log) WithInteractionIndex(index eventlog.InteractionIndexStore) *Log {
 	l.interactions = index
 	return l
 }
 
-func (l *Log) InputIndex() inputindex.Store { return l.inputs }
+func (l *Log) InputIndex() eventlog.InputIndexStore { return l.inputs }
 
-func (l *Log) InteractionIndex() interaction.Store { return l.interactions }
+func (l *Log) InteractionIndex() eventlog.InteractionIndexStore { return l.interactions }
+
+// Pools returns the underlying SQL and notification pools so built-in
+// strategies such as pg-live can share connections without opening duplicates.
+func (l *Log) Pools() (sqlPool, listenPool *pgxpool.Pool) {
+	if l == nil {
+		return nil, nil
+	}
+	if l.notifier != nil && l.notifier.Pool() != nil {
+		return l.pool, l.notifier.Pool()
+	}
+	return l.pool, l.pool
+}
 
 func (l *Log) indexAppend(ctx context.Context, tx pgx.Tx, sid string, expected uint64, events []*v1.Event) error {
 	ctx = pg.WithTx(ctx, l.pool, tx)
-	for _, index := range []indexWriter{l.inputs, l.interactions} {
-		if index != nil {
-			if err := index.IndexAppend(ctx, sid, expected, events); err != nil {
+	for _, index := range []any{l.inputs, l.interactions} {
+		if w, ok := index.(indexWriter); ok {
+			if err := w.IndexAppend(ctx, sid, expected, events); err != nil {
 				return err
 			}
 		}
@@ -384,9 +394,9 @@ func (l *Log) Delete(ctx context.Context, sessionID string) error {
 			return err
 		}
 		ctx := pg.WithTx(ctx, l.pool, tx)
-		for _, index := range []indexWriter{l.inputs, l.interactions} {
-			if index != nil {
-				if err := index.DeleteSession(ctx, sessionID); err != nil {
+		for _, index := range []any{l.inputs, l.interactions} {
+			if w, ok := index.(indexWriter); ok {
+				if err := w.DeleteSession(ctx, sessionID); err != nil {
 					return err
 				}
 			}

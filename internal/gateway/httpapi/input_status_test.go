@@ -9,14 +9,14 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
 func TestInputStatusHTTP(t *testing.T) {
 	env := newAuthzFixture(t)
 	s := env.api.Service
-	s.InputAcceptances = inputindex.NewMem()
+	s.InputAcceptances = eventlog.NewMemInputIndex()
 	ctx := t.Context()
 	res, err := s.SubmitWithID(ctx, env.sid, "lookup", testTextBlocks("插话"))
 	if err != nil {
@@ -95,7 +95,7 @@ func TestInputStatusHTTP(t *testing.T) {
 	addSteered(5001, "")
 	get("/inputs?input_id=missing", "demo/", http.StatusOK)
 	get("/inputs?input_id=lookup", "demo/", http.StatusConflict)
-	s.InputAcceptances = inputindex.NewMem()
+	s.InputAcceptances = eventlog.NewMemInputIndex()
 	s.DisableInputBackfill = true
 	if got := get("/inputs?input_id=missing", "demo/", http.StatusServiceUnavailable); got["code"] != "input_index_not_ready" {
 		t.Fatalf("cold index: %v", got)

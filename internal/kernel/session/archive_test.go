@@ -153,6 +153,13 @@ func (l lostArchiveReply) CommitArchiveAndPrune(ctx context.Context, m storage.A
 	return context.DeadlineExceeded
 }
 
+func (l lostArchiveReply) CommitStagedArchiveAndPrune(ctx context.Context, m storage.ArchiveManifest, snap *v1.SessionSnapshot) error {
+	if err := l.ArchiveStore.CommitStagedArchiveAndPrune(ctx, m, snap); err != nil {
+		return err
+	}
+	return context.DeadlineExceeded
+}
+
 func TestArchiveLostCommitReply(t *testing.T) {
 	ctx := t.Context()
 	log := memlog.NewWithStores(lifecycle.NewMemDeletions(), nil)

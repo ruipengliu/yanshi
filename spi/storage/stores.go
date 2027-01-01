@@ -22,7 +22,6 @@ type CoreStores struct {
 	Deletions    DeletionStore
 	Outbox       OutboxStore
 	Effects      EffectBackend
-	Proposals    ProposalStore
 	SessionTx    SessionTx
 	Index        SessionIndex
 	ArtifactMeta ArtifactMetaStore
@@ -48,7 +47,7 @@ func (c CoreStores) ValidateForRoles(prod spi.ProductionMode, roles map[spi.Role
 		required bool
 	}{
 		{"Log", c.Log, true}, {"Waking", c.Waking, true}, {"SessionTx", c.SessionTx, true},
-		{"Effects", c.Effects, true}, {"Proposals", c.Proposals, true}, {"Deletions", c.Deletions, true},
+		{"Effects", c.Effects, true}, {"Deletions", c.Deletions, true},
 		{"Queue", c.Queue, true}, {"JanitorQueue", c.JanitorQueue, bool(prod) && roles[spi.RoleJanitor]},
 		{"Index", c.Index, true}, {"InputIndex", c.InputIndex, bool(prod)}, {"Interactions", c.Interactions, bool(prod)}, {"Snapshots", c.Snapshots, false},
 		{"Archives", c.Archives, false}, {"ArtifactMeta", c.ArtifactMeta, true},
@@ -71,12 +70,6 @@ func missing(store any) bool {
 	default:
 		return false
 	}
-}
-
-// DeletionGuard is optionally implemented by an EventLog or metadata store that
-// checks or serializes against deletion tombstones within the same storage boundary.
-type DeletionGuard interface {
-	CoversDeletions(TombstoneReader) bool
 }
 
 // EventLog is the append-only per-session event log contract.
@@ -226,9 +219,6 @@ type SessionView interface {
 	GetProposalReceipt(ctx context.Context, proposalID string) (ProposalReceipt, error)
 	LookupInteraction(ctx context.Context, interactionID string, throughSeq uint64) (InteractionRecord, error)
 	Blocked(ctx context.Context) (bool, error)
-	// CoversDeletions reports whether LoadProjection and SyncProjection on this
-	// view atomically verify tombstones from r within the same transaction boundary.
-	CoversDeletions(r TombstoneReader) bool
 }
 
 // ProposalCommit atomically writes an idempotent proposal receipt alongside its
@@ -276,11 +266,11 @@ func (c SessionCommit) Empty() bool {
 	return len(c.Events) == 0 && len(c.Outbox) == 0 && c.Wake == nil && c.Proposal == nil && len(c.Effects) == 0
 }
 
-// SessionCommitResult reports the committed log head sequence and whether the
-// backend serialized and verified deletion tombstones within the same boundary.
+// SessionCommitResult reports the committed log head sequence.
+// Backends must serialize and verify deletion tombstones within the same
+// atomic boundary as SessionTx.Transact.
 type SessionCommitResult struct {
-	HeadSeq          uint64
-	TombstoneGuarded bool
+	HeadSeq uint64
 }
 
 // SessionTx executes a read-only planning callback against a SessionView and

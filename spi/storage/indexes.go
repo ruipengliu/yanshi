@@ -84,9 +84,9 @@ type InputIndexState struct {
 	UpdatedAt         time.Time
 }
 
-// InputIndexStore persists the derived per-session input_id index.
+// InputIndexStore persists the derived per-session input_id index maintained
+// atomically by EventLog.Append / SessionTx.
 type InputIndexStore interface {
-	IndexAppend(ctx context.Context, sid string, expectedSeq uint64, events []*v1.Event) error
 	Lookup(ctx context.Context, sid, inputID string, throughSeq uint64) ([]InputAcceptance, error)
 	State(ctx context.Context, sid string) (InputIndexState, error)
 	BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error
@@ -127,11 +127,11 @@ func (r InteractionRecord) At(through uint64) InteractionRecord {
 	return r
 }
 
-// InteractionIndexStore persists the derived per-session human-in-the-loop interaction index.
+// InteractionIndexStore persists the derived per-session human-in-the-loop
+// interaction index maintained atomically by EventLog.Append / SessionTx.
 type InteractionIndexStore interface {
 	Lookup(ctx context.Context, sid, id string, through uint64) (InteractionRecord, error)
 	Watermark(ctx context.Context, sid string) (uint64, error)
-	IndexAppend(ctx context.Context, sid string, after uint64, events []*v1.Event) error
 	BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error
 	DeleteSession(ctx context.Context, sid string) error
 	HasSession(ctx context.Context, sid string) (bool, error)

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from http.client import HTTPResponse
 from typing import Any, Callable, Protocol
 
+from ._http import make_no_redirect_opener, read_bounded
 from .wire import decode_message, load_json
 
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -40,17 +41,12 @@ class OutboxDeletedError(OutboxError):
     """The owning partition confirmed this session is unavailable to this subscriber."""
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
+_NO_REDIRECT_OPENER = make_no_redirect_opener()
 
 
 def _read_body(response: HTTPResponse, limit: int) -> bytes:
     # 定长 read 可能在连接提前关闭时只返回前缀。即使前缀是合法 JSON 也不能认作完整回执。
-    raw = response.read(limit + 1)
-    if len(raw) > limit or response.length not in (0, None):
-        raise ValueError
-    return raw
+    return read_bounded(response, limit, check_length=True)
 
 
 def _http_error(exc: urllib.error.HTTPError, point_read: bool) -> OutboxError:
@@ -268,7 +264,7 @@ class OutboxClient:
                 raise OutboxError("outbox credential provider failed") from None
         try:
             req = urllib.request.Request(url, headers=headers, method="GET")
-            with urllib.request.build_opener(_NoRedirect).open(req, timeout=self._timeout) as resp:
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:
                 if resp.status != 200:
                     raise ValueError
                 raw = _read_body(resp, _MAX_BODY)

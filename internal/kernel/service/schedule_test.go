@@ -142,11 +142,12 @@ func TestScheduleFire(t *testing.T) {
 			}
 			clk.Advance(3 * time.Hour)
 			st, _ := s.Load(ctx, sid)
-			if err := s.FireSchedule(ctx, st, "one"); err != nil {
+			st, err := s.FireSchedule(ctx, st, "one")
+			if err != nil {
 				t.Fatal(err)
 			}
 			seq := st.Seq
-			if err := s.FireSchedule(ctx, st, "one"); err != nil || st.Seq != seq {
+			if next, err := s.FireSchedule(ctx, st, "one"); err != nil || next.Seq != seq {
 				t.Fatalf("repeat: %v", err)
 			}
 			events, _ := eventlog.ReadAll(ctx, s.Store.Log, sid, 0)
@@ -189,18 +190,18 @@ func TestScheduleWaitsForQueuedRun(t *testing.T) {
 	clk.Advance(time.Hour)
 	st, _ := s.Load(ctx, sid)
 	seq := st.Seq
-	if err := s.FireSchedule(ctx, st, "one"); err != nil || st.Seq != seq {
+	if next, err := s.FireSchedule(ctx, st, "one"); err != nil || next.Seq != seq {
 		t.Fatalf("queued run: %v", err)
 	}
 	if err := s.Interrupt(ctx, sid, res.ExecID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FireSchedule(ctx, st, "one"); err != nil {
+	if _, err := s.FireSchedule(ctx, st, "one"); err != nil {
 		t.Fatal(err)
 	}
 	// 外部中断后使用旧投影时先无操作，Worker 的下一步 Sync 再尝试。
 	st, _ = s.Load(ctx, sid)
-	if err := s.FireSchedule(ctx, st, "one"); err != nil || st.Active() == nil {
+	if next, err := s.FireSchedule(ctx, st, "one"); err != nil || next.Active() == nil {
 		t.Fatalf("after interrupt: %v", err)
 	}
 }
@@ -251,7 +252,8 @@ func TestScheduleOptimisticConflictReconsiders(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Advance(time.Hour)
-	if err := s.FireSchedule(ctx, stale, "one"); err != nil {
+	stale, err = s.FireSchedule(ctx, stale, "one")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if stale.Active() != nil || !stale.Schedules["one"].NextDue.IsZero() {
@@ -273,7 +275,8 @@ func TestScheduleFireAnchorsPersistedDueAt(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Advance(2 * time.Hour)
-	if err := s.FireSchedule(ctx, st, "history"); err != nil {
+	st, err = s.FireSchedule(ctx, st, "history")
+	if err != nil {
 		t.Fatal(err)
 	}
 	events, err := eventlog.ReadAll(ctx, s.Store.Log, sid, 0)
@@ -342,11 +345,13 @@ func TestScheduleDisclosureFreezesCeilingAndRechecksPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	allowed = false
-	if err := s.FireSchedule(ctx, st, "protected"); !errors.Is(err, policy.ErrDenied) || st.Active() != nil {
+	st, err = s.FireSchedule(ctx, st, "protected")
+	if !errors.Is(err, policy.ErrDenied) || st.Active() != nil {
 		t.Fatalf("firing revoked schedule: %v", err)
 	}
 	allowed = true
-	if err := s.FireSchedule(ctx, st, "protected2"); err != nil {
+	st, err = s.FireSchedule(ctx, st, "protected2")
+	if err != nil {
 		t.Fatal(err)
 	}
 	fired := st.ContextFacts[len(st.ContextFacts)-1].GetEnvelope()

@@ -1,0 +1,103 @@
+package workqueue
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+)
+
+// ErrOverloaded 表示交互工作积压过高，新 Run 暂不接受（HTTP 503，带 Retry-After）。
+var ErrOverloaded = tracing.NewError("overloaded", "overloaded: try again later")
+
+// OverloadedError 带上建议的重试时刻。
+type OverloadedError struct{ RetryAt time.Time }
+
+func (e *OverloadedError) Error() string { return ErrOverloaded.Error() }
+func (e *OverloadedError) Unwrap() error { return ErrOverloaded }
+
+// QueueAdmission 按交互工作的排队等待判定：业务线中等得最久的交互工作超过 MaxWait 时开始拒绝新 Run，
+// 回落到 ResumeWait 以下才恢复（滞回：在阈值附近不来回切换）。等待取自队列的积压统计（workqueue.Stats），
+// 本进程每 Refresh 至多查询一次。积压是排队时长的直接测量，不必另行估计处理速率。
+type QueueAdmission struct {
+	Stats               Stats
+	MaxWait, ResumeWait time.Duration
+	// Refresh 默认 2 秒。
+	Refresh time.Duration
+	Clock   clock.Clock
+
+	mu         sync.Mutex
+	refreshing bool
+	at         time.Time
+	sampled    bool
+	rejecting  map[string]bool
+}
+
+// refresh 是唯一的刷新者。快照发布后只读，慢查询和归并不占用互斥锁。
+// 查询失败时沿用上次决定并保留刷新间隔，避免放行已积压的业务线或反复访问故障库。
+func (a *QueueAdmission) refresh(ctx context.Context, previous map[string]bool) map[string]bool {
+	next := previous
+	defer func() {
+		a.mu.Lock()
+		a.at, a.sampled, a.refreshing = a.Clock.Now(), true, false
+		a.rejecting = next
+		a.mu.Unlock()
+	}()
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	depths, err := a.Stats.Depths(dctx)
+	if err != nil {
+		return previous
+	}
+	resume := a.ResumeWait
+	if resume <= 0 {
+		resume = max(time.Nanosecond, a.MaxWait/2)
+	}
+	rejecting := make(map[string]bool)
+	for _, d := range depths {
+		bl := d.Class.BusinessLine
+		if d.Class.Priority == Interactive && (d.OldestWait > a.MaxWait || previous[bl] && d.OldestWait >= resume) {
+			rejecting[bl] = true
+		}
+	}
+	next = rejecting
+	return next
+}
+
+func (a *QueueAdmission) Admit(ctx context.Context, req spipolicy.AdmissionRequest) error {
+	if a == nil || a.MaxWait <= 0 {
+		return nil
+	}
+	businessLine := req.Tenant.BusinessLine
+	refresh := a.Refresh
+	if refresh <= 0 {
+		refresh = 2 * time.Second
+	}
+	a.mu.Lock()
+	snapshot := a.rejecting
+	needRefresh := !a.refreshing && (!a.sampled || a.Clock.Now().Sub(a.at) >= refresh)
+	if needRefresh {
+		a.refreshing = true
+	}
+	a.mu.Unlock()
+	if needRefresh {
+		snapshot = a.refresh(ctx, snapshot)
+	}
+	if snapshot[businessLine] {
+		return Overloaded(businessLine, a.Clock.Now(), refresh)
+	}
+	return nil
+}
+
+var _ spipolicy.AdmissionController = (*QueueAdmission)(nil)
+
+// Overloaded 记录准入拒绝指标并返回带抖动 RetryAt 的 OverloadedError。
+func Overloaded(businessLine string, now time.Time, retry time.Duration) error {
+	metrics.AdmissionRejections.WithLabelValues(businessLine).Inc()
+	jitter := time.Duration(now.UnixNano()) % retry
+	return &OverloadedError{RetryAt: now.Add(retry).Add(max(0, jitter))}
+}

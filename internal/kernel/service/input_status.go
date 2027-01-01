@@ -7,7 +7,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -15,7 +15,7 @@ import (
 
 const inputStatusPageSize = 64
 
-var ErrInputIndexNotReady = inputindex.ErrNotReady
+var ErrInputIndexNotReady = eventlog.ErrInputIndexNotReady
 
 // ErrScanBudgetExceeded 保留给既有调用方。输入状态查询已改用接受索引。
 var ErrScanBudgetExceeded = tracing.NewError("input_status_scan_budget_exceeded", "input status scan budget exceeded")
@@ -95,10 +95,12 @@ func inputAcceptedMoreThanOnce() error {
 	return &ReasonError{Err: ErrConflict, Reason: "input_accepted_more_than_once"}
 }
 
-func (s *Service) inputAcceptances(ctx context.Context, st *session.State, inputID string) ([]inputindex.Acceptance, error) {
+func (s *Service) inputAcceptances(ctx context.Context, st *session.State, inputID string) ([]eventlog.InputAcceptance, error) {
 	index := s.InputAcceptances
 	if index == nil {
-		if log, ok := s.Store.Log.(interface{ InputIndex() inputindex.Store }); ok {
+		if log, ok := s.Store.Log.(interface {
+			InputIndex() eventlog.InputIndexStore
+		}); ok {
 			index = log.InputIndex()
 		}
 	}
@@ -113,8 +115,8 @@ func (s *Service) inputAcceptances(ctx context.Context, st *session.State, input
 	if err != nil {
 		return nil, err
 	}
-	if err := s.backfillDerived(ctx, index, st.SessionID, state.IndexedThroughSeq, st.Seq, inputindex.ErrGap); err != nil {
-		if errors.Is(err, inputindex.ErrGap) {
+	if err := s.backfillDerived(ctx, index, st.SessionID, state.IndexedThroughSeq, st.Seq, eventlog.ErrInputIndexGap); err != nil {
+		if errors.Is(err, eventlog.ErrInputIndexGap) {
 			return nil, errors.Join(ErrInputIndexNotReady, err)
 		}
 		return nil, err
@@ -167,7 +169,7 @@ func (s *Service) backfillDerived(ctx context.Context, index derivedIndex, sid s
 	return nil
 }
 
-func (s *Service) inputExecEvidence(ctx context.Context, st *session.State, hit inputindex.Acceptance) (InputStatus, error) {
+func (s *Service) inputExecEvidence(ctx context.Context, st *session.State, hit eventlog.InputAcceptance) (InputStatus, error) {
 	exec := st.Executions.Get(hit.ExecID)
 	if exec == nil || hit.CausalRootSeq == 0 || hit.CausalRootSeq > hit.AcceptedSeq {
 		return InputStatus{}, fmt.Errorf("input index points to an invalid Execution %s", hit.ExecID)
@@ -181,9 +183,9 @@ scan:
 			return InputStatus{}, err
 		}
 		if len(events) == 0 || events[len(events)-1].GetSeq() > st.Seq {
-			return InputStatus{}, inputindex.ErrGap
+			return InputStatus{}, eventlog.ErrInputIndexGap
 		}
-		if err := inputindex.ValidatePage(st.SessionID, after, events); err != nil {
+		if err := eventlog.ValidateInputPage(st.SessionID, after, events); err != nil {
 			return InputStatus{}, err
 		}
 		for _, e := range events {

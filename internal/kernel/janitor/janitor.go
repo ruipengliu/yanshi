@@ -70,10 +70,15 @@ type Janitor struct {
 	// BeforeStage 是测试钩子：每个清理阶段开始前调用，模拟测试在此注入崩溃。
 	BeforeStage func(ctx context.Context, stage string)
 
+	// OutboxSafety 返回当前最老未完成出站事务年龄，用于钳制自动冷归档截止时间。
+	OutboxSafety func(context.Context) (time.Duration, error)
+
 	// 按 ID 前进，长期有效的定时不能把后面的陈旧索引永久挡住。
-	scheduleCursors map[string]string
-	lease           *workqueue.Lease
-	renewed         time.Time
+	scheduleCursors      map[string]string
+	archiveClosedCursors map[string]string
+	archiveIdleCursors   map[string]string
+	lease                *workqueue.Lease
+	renewed              time.Time
 }
 
 func (j *Janitor) init() {

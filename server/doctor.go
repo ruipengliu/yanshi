@@ -321,8 +321,38 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 	report.add(a.diagnoseBlob(probeCtx, cfg, mgr, logger, opts.Offline))
 
 	// 9. Storage backend live readiness, durability, migrations, archive ledger, and outbox.
-	for _, check := range a.diagnoseStorage(probeCtx, cfg, roles, clk, logger, opts.Offline) {
+	storageChecks := a.diagnoseStorage(probeCtx, cfg, roles, clk, logger, opts.Offline)
+	for _, check := range storageChecks {
 		report.add(check)
+	}
+	if linesErr == nil && roles[spi.RoleJanitor] && hasArchiveRetention(lines) {
+		hasBlob := strings.TrimSpace(cfg.Strategies.Blob.Provider) != ""
+		hasStorageArchive := true
+		for _, chk := range storageChecks {
+			if strings.Contains(chk.Name, "archive") && chk.Status == spistorage.DiagnosticSkip {
+				hasStorageArchive = false
+			}
+		}
+		if err := validateArchiveRetention(roles, lines, hasBlob && hasStorageArchive, prod); err != nil {
+			report.add(DoctorCheck{
+				Name:    "retention.archive",
+				Status:  spistorage.DiagnosticFail,
+				Summary: err.Error(),
+				Hint:    "configure a storage backend with archive support and a durable blob store",
+			})
+		} else if !hasBlob || !hasStorageArchive {
+			report.add(DoctorCheck{
+				Name:    "retention.archive",
+				Status:  spistorage.DiagnosticWarn,
+				Summary: "archive retention configured without archive/blob support",
+			})
+		} else {
+			report.add(DoctorCheck{
+				Name:    "retention.archive",
+				Status:  spistorage.DiagnosticPass,
+				Summary: "archive retention policy verified",
+			})
+		}
 	}
 
 	// 10. External effect adapter descriptor verification (worker role + live mode).

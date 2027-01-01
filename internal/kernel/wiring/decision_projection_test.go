@@ -227,7 +227,7 @@ func TestProposalChecksOwnerInTransaction(t *testing.T) {
 				}
 				return start.Transact(ctx, scope, fn)
 			})
-			resp, write, err := k.Service.SubmitProposalWithState(ctx, st, projectionProposal(st), nil)
+			st, resp, write, err := k.Service.SubmitProposalWithState(ctx, st, projectionProposal(st), nil)
 			if !errors.Is(err, session.ErrGone) || resp != nil || write != nil {
 				t.Errorf("response=%v events=%d err=%v", resp != nil, len(write.Events()), err)
 			}
@@ -249,7 +249,7 @@ func TestProposalRechecksAccessInsideTransaction(t *testing.T) {
 	})
 	ctx := service.WithAccess(t.Context(), func(string, string) bool { return allowed })
 	before := st.Seq
-	resp, write, err := k.Service.SubmitProposalWithState(ctx, st, projectionProposal(st), nil)
+	st, resp, write, err := k.Service.SubmitProposalWithState(ctx, st, projectionProposal(st), nil)
 	if !errors.Is(err, service.ErrNotFound) || resp != nil || write != nil || st.Seq != before {
 		t.Fatalf("response=%v events=%d err=%v", resp != nil, len(write.Events()), err)
 	}

@@ -5,7 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"time"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 // InteractionEffectParams 是 EFFECT_KIND_INTERACTION 的规范参数视图。
@@ -137,4 +142,30 @@ func DecodeCancelEffectTarget(rawJSON, rowTargetID, fallbackResource string) (st
 		return wire.TargetEffectID, nil
 	}
 	return fallbackResource, nil
+}
+
+// CanonicalCancelIntentTarget 统一解析并校验取消意图的目标 effect_id。
+func CanonicalCancelIntentTarget(intent *v1.EffectIntent) (string, error) {
+	if intent == nil {
+		return "", ErrInvalid
+	}
+	target, err := DecodeCancelEffectTarget(string(intent.GetParamsJson()), intent.GetTargetEffectId(), "")
+	if err != nil {
+		return "", err
+	}
+	if target == "" {
+		return "", fmt.Errorf("%w: missing cancel target_effect_id", ErrInvalid)
+	}
+	return target, nil
+}
+
+// ActiveFactLabels 合并会话当前污点标签与本批新增事实信封上的标签。
+func ActiveFactLabels(st *session.State, facts []*v1.Event) ([]string, error) {
+	labels := st.SessionTaintContext().AppendLabels(nil)
+	for _, fact := range facts {
+		if envelope := fact.GetEnvelope(); envelope != nil {
+			labels = session.TaintFromEnvelope(envelope).AppendLabels(labels)
+		}
+	}
+	return policy.NormalizeLabels(slices.Compact(labels))
 }

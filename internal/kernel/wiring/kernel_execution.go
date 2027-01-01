@@ -120,11 +120,11 @@ func (a kernelExecutionAdapter) BuildDecideRequest(ctx context.Context, st *sess
 	return a.kernel.Service.BuildDecideRequest(ctx, st, execID, opts)
 }
 
-func (a kernelExecutionAdapter) SubmitProposalWithState(ctx context.Context, st *session.State, p *v1.Proposal) (*v1.SubmitProposalResponse, *service.CommittedProposal, error) {
+func (a kernelExecutionAdapter) SubmitProposalWithState(ctx context.Context, st *session.State, p *v1.Proposal) (*session.State, *v1.SubmitProposalResponse, *service.CommittedProposal, error) {
 	return a.kernel.Service.SubmitProposalWithState(ctx, st, p, a.kernel.opts.ExecutionMandatory)
 }
 
-func (a kernelExecutionAdapter) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v1.Event, error) {
+func (a kernelExecutionAdapter) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (*session.State, bool, []*v1.Event, error) {
 	return a.kernel.DispatchPendingEffectWithEvents(ctx, st, execID, fresh)
 }
 

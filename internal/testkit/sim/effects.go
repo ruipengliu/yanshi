@@ -301,7 +301,7 @@ func (w *World) dispatchSimEffect(ctx context.Context, e *simEffect, key effect.
 	lost := errors.New("sim: lost effect reply")
 	adapter := service.EffectDispatchAdapter{
 		ID: e.command.Audience, Command: e.command,
-		Dispatch: func(ctx context.Context, row effect.Effect, in effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(ctx context.Context, _ *session.State, row effect.Effect, in effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 			if row.ApprovalProofID != proof.ID || proof != e.proof || in.Key != key {
 				return nil, fmt.Errorf("invariant: first dispatch changed the approval or effect identity")
 			}

@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
@@ -66,7 +67,7 @@ func simulateControlled(t *testing.T, scenario string) string {
 	cmd, err := service.ApprovalInputFromEffect(st, row)
 	must(err)
 	must(s.DispatchEffect(ctx, sid, key.EffectID, service.EffectDispatchAdapter{ID: row.AdapterID, Command: cmd,
-		Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(context.Context, *session.State, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
 			return nil, nil
 		},
 	}, service.ApprovalProofFromEffect(row)))

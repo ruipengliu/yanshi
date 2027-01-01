@@ -5,19 +5,19 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 )
 
 type lookupTrace struct {
-	inputindex.Store
+	eventlog.InputIndexStore
 	through []uint64
 }
 
-func (i *lookupTrace) Lookup(ctx context.Context, sid, id string, through uint64) ([]inputindex.Acceptance, error) {
+func (i *lookupTrace) Lookup(ctx context.Context, sid, id string, through uint64) ([]eventlog.InputAcceptance, error) {
 	i.through = append(i.through, through)
-	return i.Store.Lookup(ctx, sid, id, through)
+	return i.InputIndexStore.Lookup(ctx, sid, id, through)
 }
 
 func TestSubmitReadsReceiptOncePerProjection(t *testing.T) {
@@ -33,7 +33,7 @@ func TestSubmitReadsReceiptOncePerProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			index := &lookupTrace{Store: s.Store.Log.(*memlog.Log).InputIndex()}
+			index := &lookupTrace{InputIndexStore: s.Store.Log.(*memlog.Log).InputIndex()}
 			s.InputAcceptances = index
 			input := testTextBlocks("next")
 			want := []uint64{st.Seq}

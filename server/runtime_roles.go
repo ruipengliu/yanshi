@@ -258,7 +258,7 @@ func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		if !ok {
 			return service.AdmissionOptions{}, nil, fmt.Errorf("admission.max_wait: storage %s work queue does not report its backlog", cfg.Strategies.Storage.Provider)
 		}
-		opts.Admission = &service.QueueAdmission{Stats: st, MaxWait: maxWait, ResumeWait: resumeWait, Clock: clk}
+		opts.Admission = &workqueue.QueueAdmission{Stats: st, MaxWait: maxWait, ResumeWait: resumeWait, Clock: clk}
 	}
 	return opts, nil, nil
 }

@@ -33,7 +33,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -591,7 +590,8 @@ func (p *plugpullRun) before(n int) {
 	switch n {
 	case 11:
 		p.clk.Advance(time.Second)
-		goldenMust(p.t, p.svc.FireSchedule(p.ctx, p.state(), plugpullSchedule))
+		_, err := p.svc.FireSchedule(p.ctx, p.state(), plugpullSchedule)
+		goldenMust(p.t, err)
 	case 13:
 		p.revokeSource()
 	case 16:
@@ -675,7 +675,7 @@ func (p *plugpullRun) after(n int, proposal *v1.Proposal, reply *v1.SubmitPropos
 		cmd, proof := p.approve(p.refund, proposal.Intents[0])
 		goldenMust(p.t, p.svc.DispatchEffect(p.ctx, p.sid, p.refund, service.EffectDispatchAdapter{
 			ID: cmd.Audience, Command: cmd,
-			Dispatch: func(ctx context.Context, row effect.Effect, cmd effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+			Dispatch: func(ctx context.Context, _ *session.State, row effect.Effect, cmd effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 				return p.receiver.deliver(ctx, row, cmd, proof, p.specFor("refund"))
 			},
 		}, proof))
@@ -695,7 +695,7 @@ func (p *plugpullRun) runModel(id string, intent *v1.EffectIntent) {
 	defer stop()
 	err := p.svc.DispatchEffect(worker, p.sid, id, service.EffectDispatchAdapter{ID: goldenAdapter,
 		Command: effect.ApprovalInput{ParamsJSON: intent.GetParamsJson(), Projection: intent.GetSafetyProjection()},
-		Dispatch: func(ctx context.Context, _ effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(ctx context.Context, _ *session.State, _ effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 			stop()
 			return nil, ctx.Err()
 		}}, effect.ApprovalProof{})
@@ -747,7 +747,7 @@ func (p *plugpullRun) dispatchPlain(sid, id string, intent *v1.EffectIntent, per
 	p.t.Helper()
 	err := p.svc.DispatchEffect(p.ctx, sid, id, service.EffectDispatchAdapter{ID: goldenAdapter,
 		Command: effect.ApprovalInput{ParamsJSON: intent.GetParamsJson(), Projection: intent.GetSafetyProjection()},
-		Dispatch: func(ctx context.Context, row effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(ctx context.Context, _ *session.State, row effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 			ref := ""
 			if perform != nil {
 				var err error
@@ -931,7 +931,7 @@ func (p *plugpullRun) startTransfer() {
 	go func() {
 		p.workerResult <- p.svc.DispatchEffect(ctx, p.sid, p.transfer, service.EffectDispatchAdapter{
 			ID: p.transferCommand.Audience, Command: p.transferCommand,
-			Dispatch: func(ctx context.Context, row effect.Effect, cmd effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+			Dispatch: func(ctx context.Context, _ *session.State, row effect.Effect, cmd effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 				close(p.dispatched)
 				if err := goldenWait(ctx, p.receive); err != nil {
 					return nil, err
@@ -1318,7 +1318,7 @@ func checkP2InputIndex(t *testing.T, core *wiring.Kernel) {
 		t.Fatalf("长历史索引未返回原输入，接受序号=%d，日志头=%d", status.AcceptedSeq, status.AsOfSeq)
 	}
 	cold := s
-	cold.InputAcceptances = inputindex.NewMem()
+	cold.InputAcceptances = eventlog.NewMemInputIndex()
 	_, err = cold.InputStatus(ctx, sid, "first")
 	goldenError(t, err, service.ErrInputIndexNotReady)
 	goldenMust(t, s.Close(ctx, sid, goldenUser, "completed"))

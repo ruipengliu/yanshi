@@ -30,13 +30,12 @@ var ErrSnapshotCorrupt = snapshotcodec.ErrCorrupt
 // Snapshots 存放每个 Session 最新的投影快照缓存（不是事实源）。
 type Snapshots = storage.SnapshotStore
 
-// CanRepairSnapshot 仅用于同序号冲突。旧进程不能覆盖新版本，兼容旧版（N-1）可原地升级到新版，重放结果也必须能再次恢复。
-func CanRepairSnapshot(data []byte, next *v1.SessionSnapshot) bool {
+// CanRepairDecodedSnapshot checks whether next may repair an existing decoded snapshot at the same seq.
+func CanRepairDecodedSnapshot(old, next *v1.SessionSnapshot) bool {
 	if next.GetVersion() != ProjectionVersion || next.GetCreated().GetBusinessLine() == "" || next.GetCreated().GetEndUser() == "" {
 		return false
 	}
-	old, err := snapshotcodec.Decode(data, next.GetSessionId(), next.GetSeq())
-	if err == nil {
+	if old != nil {
 		if old.GetVersion() > ProjectionVersion {
 			return false
 		}
@@ -46,8 +45,20 @@ func CanRepairSnapshot(data []byte, next *v1.SessionSnapshot) bool {
 			}
 		}
 	}
-	_, err = FromSnapshot(next)
+	_, err := FromSnapshot(next)
 	return err == nil
+}
+
+// CanRepairSnapshot 仅用于同序号冲突。旧进程不能覆盖新版本，兼容旧版（N-1）可原地升级到新版，重放结果也必须能再次恢复。
+func CanRepairSnapshot(data []byte, next *v1.SessionSnapshot) bool {
+	if next.GetVersion() != ProjectionVersion || next.GetCreated().GetBusinessLine() == "" || next.GetCreated().GetEndUser() == "" {
+		return false
+	}
+	old, err := snapshotcodec.Decode(data, next.GetSessionId(), next.GetSeq())
+	if err != nil {
+		old = nil
+	}
+	return CanRepairDecodedSnapshot(old, next)
 }
 
 func ts(t time.Time) *timestamppb.Timestamp {

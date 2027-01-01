@@ -270,7 +270,7 @@ func TestGoldenPath1(t *testing.T) {
 		goldenMust(t, err)
 		adapter := g.adapter(refund)
 		deliver := adapter.Dispatch
-		adapter.Dispatch = func(ctx context.Context, row effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+		adapter.Dispatch = func(ctx context.Context, dispatchSt *session.State, row effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, prior); !errors.Is(err, auth.ErrInvalidKernelToken) {
 				return nil, fmt.Errorf("ledger accepted another effect's proof: %w", err)
 			}
@@ -280,7 +280,7 @@ func TestGoldenPath1(t *testing.T) {
 			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, next); !errors.Is(err, effect.ErrReplay) {
 				return nil, fmt.Errorf("ledger accepted a repeated non-keyed proof: %w", err)
 			}
-			return deliver(ctx, row, command, proof)
+			return deliver(ctx, dispatchSt, row, command, proof)
 		}
 		goldenMust(t, g.svc.DispatchEffect(g.ctx, g.sid, refund.command.EffectID, adapter, refund.proof))
 		if g.row(refund).OutcomeKnowledge != effect.Succeeded || g.receiver.actionCount() != 2 ||
@@ -440,7 +440,7 @@ func (g *goldenPath) row(p goldenPayment) effect.Effect {
 
 func (g *goldenPath) adapter(p goldenPayment) service.EffectDispatchAdapter {
 	return service.EffectDispatchAdapter{ID: p.command.Audience, Command: p.command,
-		Dispatch: func(ctx context.Context, row effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(ctx context.Context, _ *session.State, row effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 			st, err := g.svc.Load(ctx, g.sid)
 			if err != nil {
 				return nil, err
@@ -461,8 +461,8 @@ func (g *goldenPath) dispatch(ctx context.Context, p goldenPayment, hold func(co
 	a := g.adapter(p)
 	if hold != nil {
 		deliver := a.Dispatch
-		a.Dispatch = func(ctx context.Context, row effect.Effect, in effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
-			if _, err := deliver(ctx, row, in, proof); err != nil {
+		a.Dispatch = func(ctx context.Context, dispatchSt *session.State, row effect.Effect, in effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+			if _, err := deliver(ctx, dispatchSt, row, in, proof); err != nil {
 				return nil, err
 			}
 			return nil, hold(ctx)

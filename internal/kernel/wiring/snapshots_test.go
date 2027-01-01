@@ -7,7 +7,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshottest"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
@@ -17,11 +16,11 @@ import (
 
 func TestSnapshotDeletionBarrier(t *testing.T) {
 	stores := wiring.Memory(clock.Real{})
-	s := stores.Snapshots.(*session.MemSnapshots)
+	s := stores.Snapshots
 	snapshottest.RunDeletionBarrier(t, s, stores.Deletions, func(t *testing.T, id string) {
 		t.Helper()
-		if s.Has(id) {
-			t.Error("snapshot still present after Complete")
+		if got, err := s.Get(t.Context(), id); err != nil || got != nil {
+			t.Errorf("snapshot still present after Complete: got=%v err=%v", got, err)
 		}
 	})
 }
@@ -49,9 +48,11 @@ func TestKnownProjectionAdvancesSnapshots(t *testing.T) {
 					ExpectedStateRev: uint64(i), ConsumedSeq: st.Seq, Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
 					NewExactSnapshot: []byte("fixture"), Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 				}
-				if _, _, err := k.Service.SubmitProposalWithState(ctx, st, p, nil); err != nil {
+				nextSt, _, _, err := k.Service.SubmitProposalWithState(ctx, st, p, nil)
+				if err != nil {
 					t.Fatal(err)
 				}
+				st = nextSt
 				if st.Seq != start+uint64(i+1) {
 					t.Fatalf("unexpected seq=%d after commit %d", st.Seq, i+1)
 				}

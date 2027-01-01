@@ -44,6 +44,7 @@ func newApp() *server.App {
 	app.RegisterCommand("token", "用业务线私钥签发令牌", func(_ context.Context, args []string) error { return tokenCmd(args) })
 	app.RegisterCommand("conformance", "运行 v1 Decider 协议一致性套件", func(_ context.Context, args []string) error { return conformanceCmd(args) })
 	app.RegisterCommand("inspect", "输出严格零 PII 的会话因果与副作用证据树", inspectCmd)
+	app.RegisterCommand("explain", "诊断会话屏障冲突、受阻输出与未知副作用对账（严格零 PII）", explainCmd)
 	return app
 }
 

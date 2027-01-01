@@ -37,7 +37,7 @@ func (w *World) expireApprovedEffect(ctx context.Context, e *simEffect) error {
 	w.effectSim.adapters[e.command.Audience] = e
 	w.clock.Advance(3 * time.Second)
 	for range 2 {
-		if _, err := w.effectSim.core.DispatchPendingEffect(ctx, st, e.proposal.ExecId); err != nil {
+		if _, _, err := w.effectSim.core.DispatchPendingEffect(ctx, st, e.proposal.ExecId); err != nil {
 			return err
 		}
 	}

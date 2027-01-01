@@ -18,8 +18,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -51,8 +49,8 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 	pool, notifier := pgtest.Fresh(b)
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	// 与生产装配一样，在同一事务里推进输入和交互索引，并唤醒队列。
-	log := pglog.New(pool, notifier).WithInputIndex(pginputindex.Store{Pool: pool}).
-		WithInteractionIndex(pginteraction.Store{Pool: pool})
+	log := pglog.New(pool, notifier).WithInputIndex(pglog.NewInputIndex(pool)).
+		WithInteractionIndex(pglog.NewInteractionIndex(pool))
 	waking := log.Waking(pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(notifier))
 	class := workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}
 
@@ -565,10 +563,10 @@ func (b *blockingExecService) BuildDecideRequest(_ context.Context, st *session.
 	return req, check(req)
 }
 
-func (b *blockingExecService) SubmitProposalWithState(context.Context, *session.State, *v1.Proposal) (*v1.SubmitProposalResponse, *service.CommittedProposal, error) {
-	return &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
+func (b *blockingExecService) SubmitProposalWithState(_ context.Context, st *session.State, _ *v1.Proposal) (*session.State, *v1.SubmitProposalResponse, *service.CommittedProposal, error) {
+	return st, &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
 }
 
-func (b *blockingExecService) DispatchPendingEffectWithEvents(context.Context, *session.State, string, *service.CommittedProposal) (bool, []*v1.Event, error) {
-	return false, nil, nil
+func (b *blockingExecService) DispatchPendingEffectWithEvents(_ context.Context, st *session.State, _ string, _ *service.CommittedProposal) (*session.State, bool, []*v1.Event, error) {
+	return st, false, nil, nil
 }

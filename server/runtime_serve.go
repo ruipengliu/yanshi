@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -86,13 +87,14 @@ func (c *jwksController) Stop() {
 	}
 }
 
-// Serve parses minimal CLI entry flags (-config / -profile / -roles) and runs
+// Serve parses minimal CLI entry flags (-config / -profile / -roles / -data-dir) and runs
 // the Yanshi server. Omitting all flags activates the default "local" Profile.
 func (a *App) Serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	configPath := cliflags.PrivateString(fs, "config", os.Getenv("YANSHI_CONFIG"), "YAML v1 声明式配置文件路径（留空则按默认 local 启动）")
 	profile := fs.String("profile", "", "覆盖部署 Profile（默认 local）")
 	rolesFlag := fs.String("roles", "", "覆盖本进程承担的角色，逗号分隔（gateway,worker,janitor 或 all）")
+	dataDir := fs.String("data-dir", "", "本地单机持久化数据目录（未指定 -config 时自动启用 file 存储与本地工件目录）")
 	if err := parseFlags(fs, args, a.stdout, a.stderr); err != nil {
 		return err
 	}
@@ -110,6 +112,16 @@ func (a *App) Serve(ctx context.Context, args []string) error {
 	}, a.reg)
 	if err != nil {
 		return err
+	}
+	if dir := strings.TrimSpace(*dataDir); dir != "" && strings.TrimSpace(*configPath) == "" {
+		cfg.Strategies.Storage = StrategySpec{
+			Provider: "file",
+			Config:   RawYAMLFromValue(map[string]any{"dir": filepath.Join(dir, "state")}),
+		}
+		cfg.Strategies.Blob = StrategySpec{
+			Provider: "fs",
+			Config:   RawYAMLFromValue(map[string]any{"dir": filepath.Join(dir, "blobs")}),
+		}
 	}
 	return a.ServeConfig(ctx, cfg)
 }
@@ -226,6 +238,14 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 	}
 
 	proc := ids.Random()()[:8]
+	prodMode := spi.ProductionMode(cfg.IsProduction())
+	canArchive := kernel.Store != nil && kernel.Store.Archives != nil && kernel.Store.Blobs != nil
+	if err := validateArchiveRetention(roles, setup.lines, canArchive, prodMode); err != nil {
+		return err
+	}
+	if roles[spi.RoleJanitor] && hasArchiveRetention(setup.lines) && !canArchive {
+		logger.Warn("archive retention configured without archive store and blob store; automatic cold archiving disabled")
+	}
 	var retention atomic.Pointer[map[string]lifecycle.Retention]
 	initRet := retentionMapFromLines(setup.lines)
 	retention.Store(&initRet)
@@ -236,7 +256,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		}
 		return nil
 	}, kernel, proc)
-	startHotReloadWatchers(runCtx, &wg, cs, cfg, roles, setup, jwks, &retention, logger)
+	startHotReloadWatchers(runCtx, &wg, cs, cfg, roles, setup, jwks, &retention, canArchive, prodMode, logger)
 
 	started.Store(true)
 	logServingStartup(logger, cfg, roles, proc)
@@ -304,6 +324,27 @@ func attachRuntimeDependencies(
 	return nil
 }
 
+func hasArchiveRetention(lines []auth.BusinessLine) bool {
+	for _, bl := range lines {
+		if bl.Retention.HasArchive() {
+			return true
+		}
+	}
+	return false
+}
+
+func validateArchiveRetention(roles map[spi.Role]bool, lines []auth.BusinessLine, canArchive bool, prod spi.ProductionMode) error {
+	for _, bl := range lines {
+		if err := bl.Retention.Validate(); err != nil {
+			return fmt.Errorf("businessline %q retention: %w", bl.Name, err)
+		}
+	}
+	if bool(prod) && roles[spi.RoleJanitor] && hasArchiveRetention(lines) && !canArchive {
+		return errors.New("production janitor with archive retention requires storage archive support and blob store")
+	}
+	return nil
+}
+
 func startHotReloadWatchers(
 	runCtx context.Context,
 	wg *sync.WaitGroup,
@@ -313,6 +354,8 @@ func startHotReloadWatchers(
 	setup *runtimeSetup,
 	jwks *jwksController,
 	retention *atomic.Pointer[map[string]lifecycle.Retention],
+	canArchive bool,
+	prod spi.ProductionMode,
 	logger *slog.Logger,
 ) {
 	var reloadMu sync.Mutex
@@ -348,6 +391,13 @@ func startHotReloadWatchers(
 			nextLines, err := decodeBusinessLinesSnapshot(doc)
 			if err != nil {
 				return err
+			}
+			if err := validateArchiveRetention(roles, nextLines, canArchive, prod); err != nil {
+				metrics.ReleaseReloadErrors.WithLabelValues().Inc()
+				return err
+			}
+			if roles[spi.RoleJanitor] && hasArchiveRetention(nextLines) && !canArchive {
+				logger.Warn("reloaded businesslines enable archive retention without archive/blob support")
 			}
 			if cfg.Strategies.Auth.Provider == "jwt" {
 				if len(nextLines) == 0 {

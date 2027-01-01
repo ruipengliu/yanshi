@@ -159,7 +159,7 @@ func runTransfer(t *testing.T, mode string) {
 	}
 	st, err = svc.Load(ctx, sid)
 	must(t, err)
-	handled, err := core.DispatchPendingEffect(ctx, st, input.ExecID)
+	st, handled, err := core.DispatchPendingEffect(ctx, st, input.ExecID)
 	must(t, err)
 	if handled || receiver.debits != 0 || st.EffectStates.Get(id).Approval == nil {
 		t.Fatal("approval gate bypassed")
@@ -174,7 +174,7 @@ func runTransfer(t *testing.T, mode string) {
 	if interrupted {
 		receiver.crash = stop
 	}
-	_, err = core.DispatchPendingEffect(worker, st, input.ExecID)
+	_, _, err = core.DispatchPendingEffect(worker, st, input.ExecID)
 	if interrupted {
 		if !errors.Is(err, context.Canceled) || receiver.debits != 1 {
 			t.Fatal("expected crash after debit")
@@ -288,7 +288,7 @@ func deliverAndReadLog(t *testing.T, core *wiring.Kernel, sid, execID, outputID,
 	ctx := t.Context()
 	st, err := core.Service.Load(ctx, sid)
 	must(t, err)
-	_, err = core.DispatchPendingEffect(ctx, st, execID)
+	_, _, err = core.DispatchPendingEffect(ctx, st, execID)
 	must(t, err)
 	st, err = core.Service.Load(ctx, sid)
 	must(t, err)

@@ -15,17 +15,14 @@ const DefaultEndUserGrace = 24 * time.Hour
 // Sessions 只记待清理的 Session ID，避免跨 EndUser 与 Session 键事务；逐个确认删除完成后才开始宽限期。
 type EndUserTombstone = storage.EndUserTombstone
 
-// EndUserDeletions 将屏障保留到清除完成后的宽限期结束，Session 删除记录仍独立保存。
-type EndUserDeletions = storage.EndUserDeletions
-
 // EndUserDeleted 报告该业务线的 EndUser 屏障是否仍在（执行期或宽限期）。
-func EndUserDeleted(ctx context.Context, d EndUserTombstoneReader, businessLine, endUser string) (bool, error) {
+func EndUserDeleted(ctx context.Context, d TombstoneReader, businessLine, endUser string) (bool, error) {
 	return storage.EndUserDeleted(ctx, d, businessLine, endUser)
 }
 
 // RecheckEndUser 是按 EndUser 写入的“先写、后查”：查到屏障后用不随请求取消的上下文撤回。
 // withdraw 得到屏障中的请求 ID，撤回的新 Session 因此与原注销一起等待清理完成。
-func RecheckEndUser(ctx context.Context, d EndUserTombstoneReader, businessLine, endUser string, withdraw func(context.Context, *EndUserTombstone) error) (bool, error) {
+func RecheckEndUser(ctx context.Context, d TombstoneReader, businessLine, endUser string, withdraw func(context.Context, *EndUserTombstone) error) (bool, error) {
 	if d == nil || endUser == "" {
 		return false, nil
 	}

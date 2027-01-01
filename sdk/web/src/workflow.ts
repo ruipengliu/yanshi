@@ -6,9 +6,10 @@
 // - Automatic intentId -> kernel effectId binding from ProposalAccepted receipts across crash recovery
 // - First-class EffectOutcome helpers surfacing UNKNOWN and FAILED_CONFIRMED explicitly
 
+import { base64ToBytes, bytesToBase64, sha256Hex, textDecoder, textEncoder } from "./_bytes.js";
 import {
   DeciderApp,
-  MAX_EXACT_SNAPSHOT_BYTES,
+  ProposalBuilder,
   jcsSha256,
   type DecideContext,
   type DeciderAppOptions,
@@ -19,10 +20,8 @@ import {
   type SafetyProjectionJSON,
   type WaitOrDoneJSON,
 } from "./decider.js";
+import { parseJsonRejectingDuplicateKeys } from "./jcs.js";
 import { type SnapshotClient } from "./snapshots.js";
-
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder("utf-8", { fatal: true });
 
 const CHECKPOINT_FIELDS = new Set(["cursor", "completed", "values", "effects", "pending", "proposal_id"]);
 
@@ -61,26 +60,6 @@ interface Checkpoint {
   proposal_id: string;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
-  return globalThis.btoa(bin);
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  const bin = globalThis.atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
-  copy.set(bytes);
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", copy));
-  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 async function stableId(prefix: string, ctx: DecideContext, ...keys: string[]): Promise<string> {
   const parts = [prefix, ctx.execId, ctx.stateRevBigInt.toString(), ...keys];
   let total = 0;
@@ -99,97 +78,6 @@ async function stableId(prefix: string, ctx: DecideContext, ...keys: string[]): 
     offset += body.byteLength;
   }
   return `${prefix}_${await sha256Hex(buf)}`;
-}
-
-// Strict JSON scanner rejecting duplicate keys in any nested object and trailing tokens.
-function assertNoDuplicateJSONKeys(src: string): void {
-  let i = 0;
-  const n = src.length;
-  const skipWS = (): void => {
-    while (i < n && (src[i] === " " || src[i] === "\t" || src[i] === "\n" || src[i] === "\r")) i++;
-  };
-  const parseString = (): string => {
-    if (src[i] !== '"') throw new Error("expected string");
-    const start = i;
-    i++;
-    while (i < n) {
-      const ch = src[i]!;
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === '"') {
-        i++;
-        return JSON.parse(src.slice(start, i)) as string;
-      }
-      i++;
-    }
-    throw new Error("unterminated string");
-  };
-  const parseValue = (depth: number): void => {
-    if (depth > 128) throw new Error("json depth limit exceeded");
-    skipWS();
-    if (i >= n) throw new Error("unexpected end of json");
-    const ch = src[i]!;
-    if (ch === "{") {
-      i++;
-      skipWS();
-      const seen = new Set<string>();
-      if (src[i] === "}") {
-        i++;
-        return;
-      }
-      while (true) {
-        skipWS();
-        const key = parseString();
-        if (seen.has(key)) throw new Error(`duplicate json object key "${key}"`);
-        seen.add(key);
-        skipWS();
-        if (src[i] !== ":") throw new Error("expected colon");
-        i++;
-        parseValue(depth + 1);
-        skipWS();
-        if (src[i] === ",") {
-          i++;
-          continue;
-        }
-        if (src[i] === "}") {
-          i++;
-          return;
-        }
-        throw new Error("unterminated json object");
-      }
-    } else if (ch === "[") {
-      i++;
-      skipWS();
-      if (src[i] === "]") {
-        i++;
-        return;
-      }
-      while (true) {
-        parseValue(depth + 1);
-        skipWS();
-        if (src[i] === ",") {
-          i++;
-          continue;
-        }
-        if (src[i] === "]") {
-          i++;
-          return;
-        }
-        throw new Error("unterminated json array");
-      }
-    } else if (ch === '"') {
-      parseString();
-    } else {
-      const start = i;
-      while (i < n && !",]} \t\n\r".includes(src[i]!)) i++;
-      if (i === start) throw new Error("invalid json token");
-    }
-  };
-  parseValue(0);
-  skipWS();
-  if (i !== n) throw new Error("unexpected trailing json token");
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -216,8 +104,7 @@ function encodeCheckpoint(cp: Checkpoint): Uint8Array {
 
 function decodeStrictCheckpoint(raw: Uint8Array): Checkpoint {
   const text = textDecoder.decode(raw);
-  assertNoDuplicateJSONKeys(text);
-  const parsed: unknown = JSON.parse(text);
+  const parsed: unknown = parseJsonRejectingDuplicateKeys(text);
   if (!isPlainObject(parsed)) throw new Error("invalid checkpoint object");
   for (const key of Object.keys(parsed)) {
     if (!CHECKPOINT_FIELDS.has(key)) throw new Error(`unknown checkpoint field "${key}"`);
@@ -372,8 +259,7 @@ export class StepContext {
   set(key: string, value: unknown): void {
     if (!key) throw new Error("workflow value key is required");
     const serialized = encodeStrictValue(value);
-    assertNoDuplicateJSONKeys(serialized);
-    this.#state.values[key] = JSON.parse(serialized);
+    this.#state.values[key] = parseJsonRejectingDuplicateKeys(serialized);
   }
 
   /** Reads a previously persisted workflow value (cloned to prevent accidental mutation). */
@@ -698,30 +584,32 @@ export class WorkflowRunner {
     state.pending = fin.intents.map((i) => i.intentId);
     const rawSnapshot = encodeCheckpoint(state);
 
-    const proposal: ProposalJSON = {
-      proposalId,
-      execId: ctx.execId,
-      execEpoch: ctx.execEpochBigInt.toString(),
-      expectedStateRev: ctx.stateRevBigInt.toString(),
-      consumedSeq: ctx.factsThroughBigInt.toString(),
-      barrier,
-      bizStateVersion: w.bizStateVersion,
-      control,
-    };
-    if (fin.intents.length > 0) {
-      proposal.intents = fin.intents;
+    const builder = new ProposalBuilder(ctx).proposalId(proposalId).barrier(barrier);
+    for (const intent of fin.intents) {
+      builder.addIntent(intent);
     }
-    if (rawSnapshot.byteLength <= MAX_EXACT_SNAPSHOT_BYTES) {
-      proposal.newExactSnapshot = bytesToBase64(rawSnapshot);
-      return proposal;
+    switch (control.kind) {
+      case "EXECUTION_CONTROL_KIND_CONTINUE":
+        builder.continueRun();
+        break;
+      case "EXECUTION_CONTROL_KIND_WAIT_EFFECTS":
+        builder.waitEffects(control.effectIds);
+        break;
+      case "EXECUTION_CONTROL_KIND_WAIT_TIMER":
+        builder.waitTimer(control.resumeAt);
+        break;
+      case "EXECUTION_CONTROL_KIND_DONE":
+        builder.done();
+        break;
+      case "EXECUTION_CONTROL_KIND_FAIL":
+        builder.fail(control.failureCode ?? "");
+        break;
     }
-
-    const ref = await this.#spillSnapshot(ctx, proposalId, rawSnapshot);
-    if (!ref.startsWith("artifact://") || ref === "artifact://") {
-      throw new Error("invalid snapshot artifact reference");
-    }
-    proposal.newExactSnapshotArtifactRef = ref;
-    return proposal;
+    await builder.exactSnapshotSpill(rawSnapshot, w.bizStateVersion, {
+      snapshots: this.#snapshots,
+      uploader: this.#uploader,
+    });
+    return builder.build();
   }
 
   async #restore(ctx: DecideContext, keys: Set<string>): Promise<Checkpoint> {
@@ -742,16 +630,6 @@ export class WorkflowRunner {
     }
     bindCheckpointEffects(state, ctx);
     return state;
-  }
-
-  async #spillSnapshot(ctx: DecideContext, proposalId: string, raw: Uint8Array): Promise<string> {
-    if (this.#uploader) {
-      return this.#uploader(ctx.sessionId, proposalId, raw);
-    }
-    if (this.#snapshots && ctx.stepToken) {
-      return this.#snapshots.putSnapshot(ctx.stepToken, raw, { traceparent: ctx.traceparent || undefined });
-    }
-    throw new Error("workflow snapshot exceeds 64 KiB and no artifact uploader is configured");
   }
 
   async #readSnapshot(ctx: DecideContext, ref: string): Promise<Uint8Array> {

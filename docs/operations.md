@@ -27,7 +27,7 @@ yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gate
 yanshi doctor -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gateway,worker,janitor] [-offline] [-json]
 ```
 
-- 内置角色为 `gateway`、`worker` 和 `janitor`。副作用对账随 `worker` 启动，没有独立的 `reconciler` 角色；冷归档对象账本对账随 `janitor` 周期运行。
+- 内置角色为 `gateway`、`worker` 和 `janitor`。副作用对账随 `worker` 启动，没有独立的 `reconciler` 角色；冷归档对象账本对账随 `janitor` 周期运行。单机无 PostgreSQL 持久化部署可通过 `yanshi serve -storage file -data-dir ./yanshi-data` 启用纯标准库 `spi/memstore`（Snapshot + CRC32C WAL）引擎，并支持 `yanshi doctor` 只读核验。
 - 通过 `spi/config` 动态源，`sources.targets` 与 `sources.businesslines` 支持原子快照热重载（包括 Kubernetes ConfigMap `..data` 软链轮询与 `SIGHUP` 立即触发）；校验失败时保留当前配置并累加 `yanshi_release_reload_errors_total`。已移除的 Target 版本保留为退役状态供在途会话收尾。`businesslines` 热重载会同步原子更新 `janitor` 持有的保留策略（`retention`），无需为此滚动重启 `janitor` 进程。
 - 外部策略评估通过统一的 `strategies.policy`（内置 `none` / `http`）接入，采用 Fail-Closed 语义：外部策略服务不可用时，执行与派发会挂起退避重试，绝不降级放行。
 
@@ -35,14 +35,14 @@ yanshi doctor -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gat
 
 ## 审计与证据范围
 
-设置服务令牌环境变量 `YANSHI_TOKEN` 后运行 `yanshi inspect -addr https://gateway -session "$SESSION_ID"`。只读视图 `event_view=audit.v1` 仅允许所属业务线的服务令牌。检视固定首页的 `audit_through`，沿 `next_after` 逐页核对会话指纹与序号，缺页、游标异常或旧网关缺少水位时拒绝出具报告。未进入因果树的事件仅保留序号等元数据。标识以指纹显示，不输出正文、审批摘要或自由文本原因。离线文件的覆盖范围标记为 `unverified`。
+设置服务令牌环境变量 `YANSHI_TOKEN` 后运行 `yanshi inspect -addr https://gateway -session "$SESSION_ID"` 或零 PII 诊断命令 `yanshi explain -addr https://gateway -session "$SESSION_ID" [-proposal "$PROPOSAL_ID"] [-json]`。只读视图 `event_view=audit.v1` 仅允许所属业务线的服务令牌。检视固定首页的 `audit_through`，沿 `next_after` 逐页核对会话指纹与序号，缺页、游标异常或旧网关缺少水位时拒绝出具报告。未进入因果树的事件仅保留序号等元数据。标识以指纹显示，原因码经受控闭集白名单校验（未知值统一脱敏为 `custom_redacted`），不输出正文、审批摘要、强制约束载荷或自由文本原因。离线 `-file` 即使输入未脱敏日志也会在诊断前强制经过 `feed.Audit` 投影，覆盖范围标记为 `unverified`。
 
 连续性仅说明该水位前的审计投影已读完。派发记录证明已分配投递尝试，不能证明接收端已执行。旧日志未记录的重投、能力标识或投影摘要无法补推。
 
 ### 封存冷归档启用边界与对象对账
 
-- **调用入口与对象生命周期账本**：当前服务端仍通过显式调用 `Store.ArchiveSession` 触发封存（不包含未经业务授权的后台自动冷归档触发器），但已落地持久化冷对象生命周期账本 `session_archive_objects`（`ArchiveObjectLedger`，由 `0003_archive_objects.sql` 引入）。`ArchiveSession` 在上传对象前先在单会话咨询锁内检查墓碑并登记 `staging` 租约（默认 `DefaultArchiveStageTTL` = 15 分钟）；提交时原子将新段转为 `active`、将旧段转为 `obsolete` 并拒绝已被围栏的迟到提交。
-- **崩溃回收与物理清除闭环**：`PurgeArchive` 会先对会话全部已追踪对象（`active` / `staging` / `obsolete`）执行原子围栏并逐一物理删除；若删除瞬间仍有未过期的并发 `staging` 上传，系统会立即尝试删除一次并保留围栏行，待租约到期后由 `Janitor.Sweep` 周期调用 `Store.ReconcileArchiveObjects` 完成二次清扫与账本摘除。上传中途崩溃、旧段删除失败与提交回包丢失（已提交保留 `active`，已回滚在租约到期后围栏回收）均由 `janitor` 自动收敛，并暴露 `yanshi_archive_objects`、`yanshi_archive_objects_reclaimed_total`、`yanshi_archive_reconcile_errors_total` 指标与 `yanshi doctor` 巡检。
+- **策略驱动自动封存与对象生命周期账本**：除了显式调用 `Store.ArchiveSession` 外，业务线保留策略支持配置 `archive_after_idle`、`archive_after_close` 与 `archive_hot_tail`（默认保留尾部 200 条事件，单次增量阈值 200 条），由 `janitor` 自动分批执行冷归档压缩，同时受 Outbox 安全水位钳制；在 `production: true` 下若配置了冷归档保留策略但缺少对象存储或归档账本，启动、热重载与 `yanshi doctor` 均 Fail-Closed 拒绝。持久化冷对象生命周期账本 `session_archive_objects`（`ArchiveObjectLedger`，由 `0003_archive_objects.sql` 引入）保证上传前先在单会话咨询锁内检查墓碑并登记 `staging` 租约（默认 `DefaultArchiveStageTTL` = 15 分钟）；提交时原子将新段转为 `active`、将旧段转为 `obsolete` 并拒绝已被围栏的迟到提交。
+- **崩溃回收与物理清除闭环**：`PurgeArchive` 会先对会话全部已追踪对象（`active` / `staging` / `obsolete`）执行原子围栏并逐一物理删除；若删除瞬间仍有未过期的并发 `staging` 上传，系统会立即尝试删除一次并保留围栏行，待租约到期后由 `Janitor.Sweep` 周期调用 `Store.ReconcileArchiveObjects` 完成二次清扫与账本摘除。上传中途崩溃、旧段删除失败与提交回包丢失（已提交保留 `active`，已回滚在租约到期后围栏回收）均由 `janitor` 自动收敛，并暴露 `yanshi_archive_compactions_total`、`yanshi_archive_compacted_events_total`、`yanshi_archive_compacted_bytes_total`、`yanshi_archive_compaction_duration_seconds`、`yanshi_archive_objects`、`yanshi_archive_objects_reclaimed_total`、`yanshi_archive_reconcile_errors_total` 指标与 `yanshi doctor` 巡检。
 - **冷段大小硬上限与升级盘点**：`Store.ArchiveSession` 与透明回放默认强制执行 `DefaultMaxArchiveSegmentBytes`（64 MiB，可通过 `Store.MaxArchiveSegmentBytes` 调整）硬上限并核验清单 `size_bytes` 与实测字节数。上线或收紧上限前，请先盘点既有冷段大小：
 
 ```sql

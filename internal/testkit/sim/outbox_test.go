@@ -4,9 +4,25 @@ import (
 	"context"
 	"testing"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 )
+
+type extraEnvelope struct {
+	outbox.Store
+	extra outbox.Envelope
+}
+
+func (s extraEnvelope) List(ctx context.Context, bl string) ([]outbox.Envelope, error) {
+	rows, err := s.Store.List(ctx, bl)
+	if err != nil {
+		return nil, err
+	}
+	if bl == s.extra.BusinessLine {
+		rows = append(rows, s.extra)
+	}
+	return rows, nil
+}
 
 func TestOutboxInvariantRejectsFailedCommitEnvelope(t *testing.T) {
 	w, err := New(Options{Seed: 1, Sessions: 1, Workers: 1, Ticks: 1})
@@ -15,9 +31,7 @@ func TestOutboxInvariantRejectsFailedCommitEnvelope(t *testing.T) {
 	}
 	sid := w.sessions[0]
 	e := outbox.Envelope{EnvelopeID: outbox.ID(sid, 100, outbox.ExecutionCompleted), BusinessLine: "bl", SessionID: sid, Seq: 100, Kind: outbox.ExecutionCompleted}
-	if err := w.stores.Outbox.(*memoutbox.Store).Commit(context.Background(), []outbox.Envelope{e}, func() error { return nil }); err != nil {
-		t.Fatal(err)
-	}
+	w.stores.Outbox = extraEnvelope{Store: w.stores.Outbox, extra: e}
 	if err := w.checkOutbox(); err == nil {
 		t.Fatal("accepted envelope without committed event")
 	}
@@ -60,7 +74,9 @@ func TestOutboxConsumerCrashReplayAndExactlyOnce(t *testing.T) {
 	}
 	ctx := context.Background()
 	e := outbox.Deleted("bl", "consumer-only", "service", "")
-	if err := w.stores.Outbox.(*memoutbox.Store).Commit(ctx, []outbox.Envelope{e}, func() error { return nil }); err != nil {
+	if _, err := w.stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
+		SessionID: "consumer-only", BusinessLine: "bl", Reason: "service", RequestedAt: w.clock.Now(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	w.outboxConsumer.steps = 4

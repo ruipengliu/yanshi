@@ -17,17 +17,17 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
-func (k *Kernel) dispatchReceiverEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v1.Event, error) {
+func (k *Kernel) dispatchReceiverEffect(ctx context.Context, st *session.State, row effect.Effect) (*session.State, []*v1.Event, error) {
 	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
-		return nil, err
+		return st, nil, err
 	}
 	tool, ok, err := k.findCatalogTool(ctx, st, row.CapabilityID, row.CapabilityVersion, row.Recipient)
 	if err != nil {
-		return nil, err
+		return st, nil, err
 	}
 	if !ok {
-		return nil, fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, row.CapabilityID)
+		return st, nil, fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, row.CapabilityID)
 	}
 	reconcileAt := row.ReconcileUntil
 	if row.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
@@ -38,8 +38,8 @@ func (k *Kernel) dispatchReceiverEffect(ctx context.Context, st *session.State, 
 		ID:                 row.AdapterID,
 		InitialReconcileAt: reconcileAt,
 		Command:            cmd,
-		Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-			return nil, k.sendReceiver(callCtx, st, sent, tool)
+		Dispatch: func(callCtx context.Context, dispatchSt *session.State, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+			return nil, k.sendReceiver(callCtx, dispatchSt, sent, tool)
 		},
 	}, service.ApprovalProofFromEffect(row))
 }

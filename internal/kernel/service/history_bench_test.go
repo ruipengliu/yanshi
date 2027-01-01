@@ -59,7 +59,7 @@ func recoveryHistory(t testing.TB, n int) []*v1.Event {
 			Taint: policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_USER_DIRECT},
 		}}
 		var err error
-		record.SHA256, err = record.digest(st, fx, inputs)
+		record.SHA256, err = record.Digest(st, fx, inputs)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -17,50 +17,19 @@ type ArchiveManifest struct {
 	SealedAt           time.Time
 }
 
-// ArchiveStore persists per-session cold-archive manifests and atomically commits
-// the sealed snapshot, updates the manifest, and prunes hot prefix events within a
-// single session transaction.
-// Pruning always retains the single anchor event at archived_through_seq so hot-path
-// Load/Sync/Append and zero-downtime upgrades remain seamless.
+// ArchiveStore persists per-session cold-archive manifests, tracks every cold
+// blob key before upload for crash-safe orphan reclamation and complete physical
+// deletion proof (SealedArchive invariant), and atomically commits the sealed
+// snapshot, updates the manifest, and prunes hot prefix events within a single
+// session transaction.
+// Pruning always retains the single anchor event at archived_through_seq so
+// hot-path Load/Sync/Append and zero-downtime upgrades remain seamless.
 type ArchiveStore interface {
 	GetManifest(ctx context.Context, sessionID string) (ArchiveManifest, bool, error)
 	CommitArchiveAndPrune(ctx context.Context, manifest ArchiveManifest, sealedSnapshot *v1.SessionSnapshot) error
 	DeleteSession(ctx context.Context, sessionID string) error
 	HasSession(ctx context.Context, sessionID string) (bool, error)
-}
 
-// ArchiveObjectState identifies the lifecycle state of a tracked cold archive blob.
-type ArchiveObjectState string
-
-const (
-	ArchiveObjectStaging  ArchiveObjectState = "staging"
-	ArchiveObjectActive   ArchiveObjectState = "active"
-	ArchiveObjectObsolete ArchiveObjectState = "obsolete"
-)
-
-// ArchiveObject describes a persisted cold archive blob tracked for crash-safe
-// orphan reclamation and complete physical deletion proof.
-type ArchiveObject struct {
-	BlobKey   string
-	SessionID string
-	State     ArchiveObjectState
-	ExpiresAt time.Time
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
-
-// ArchiveObjectStats summarizes tracked cold-archive object counts by state.
-type ArchiveObjectStats struct {
-	Staging  int64
-	Active   int64
-	Obsolete int64
-}
-
-// ArchiveObjectLedger is an optional extension implemented by ArchiveStore
-// backends that persist every cold-archive blob key before upload, transition
-// superseded blobs atomically on commit, and support safe background reclamation
-// of crashed uploads, lost commit replies, and failed deletes.
-type ArchiveObjectLedger interface {
 	// StageArchiveObject records blobKey as staging before Blobs.Put while
 	// checking session and end-user deletion tombstones under the session lock
 	// (returning ErrGone when deleted).
@@ -91,4 +60,31 @@ type ArchiveObjectLedger interface {
 
 	// ArchiveObjectStats reports tracked cold-archive object counts by state.
 	ArchiveObjectStats(ctx context.Context) (ArchiveObjectStats, error)
+}
+
+// ArchiveObjectState identifies the lifecycle state of a tracked cold archive blob.
+type ArchiveObjectState string
+
+const (
+	ArchiveObjectStaging  ArchiveObjectState = "staging"
+	ArchiveObjectActive   ArchiveObjectState = "active"
+	ArchiveObjectObsolete ArchiveObjectState = "obsolete"
+)
+
+// ArchiveObject describes a persisted cold archive blob tracked for crash-safe
+// orphan reclamation and complete physical deletion proof.
+type ArchiveObject struct {
+	BlobKey   string
+	SessionID string
+	State     ArchiveObjectState
+	ExpiresAt time.Time
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// ArchiveObjectStats summarizes tracked cold-archive object counts by state.
+type ArchiveObjectStats struct {
+	Staging  int64
+	Active   int64
+	Obsolete int64
 }

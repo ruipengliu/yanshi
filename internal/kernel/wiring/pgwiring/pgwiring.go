@@ -14,10 +14,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/pgartifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node/pgnode"
@@ -44,9 +42,9 @@ type pgSessionTx struct {
 	logView      storage.EventLog
 	waking       storage.WakingLog
 	effects      storage.EffectBackend
-	proposals    storage.ProposalStore
+	proposals    effect.ProposalReceipts
 	deletions    lifecycle.Deletions
-	interactions interaction.Store
+	interactions eventlog.InteractionIndexStore
 }
 
 func (m pgSessionTx) WithLogOverride(log storage.EventLog, waking storage.WakingLog) storage.SessionTx {
@@ -65,9 +63,9 @@ type pgSessionView struct {
 	log          *pglog.Log
 	logView      storage.EventLog
 	effects      storage.EffectBackend
-	proposals    storage.ProposalStore
+	proposals    effect.ProposalReceipts
 	deletions    lifecycle.Deletions
-	interactions interaction.Store
+	interactions eventlog.InteractionIndexStore
 }
 
 func (v pgSessionView) Scope() storage.Scope { return v.scope }
@@ -124,11 +122,14 @@ func (v pgSessionView) LookupInteraction(ctx context.Context, interactionID stri
 }
 
 func (v pgSessionView) Blocked(ctx context.Context) (bool, error) {
+	if (v.logView == nil || v.logView == v.log) && v.log.UsesPool(v.pool) {
+		if intg, ok := v.deletions.(interface{ IntegratedWithLog(storage.EventLog) bool }); ok && intg.IntegratedWithLog(v.log) {
+			if state := pg.SessionState(ctx, v.pool); state != nil && state.LiveSessions[v.scope.SessionID] {
+				return false, nil
+			}
+		}
+	}
 	return lifecycle.Blocked(ctx, v.deletions, v.scope)
-}
-
-func (v pgSessionView) CoversDeletions(d storage.TombstoneReader) bool {
-	return (v.logView == nil || v.logView == v.log) && v.log != nil && v.log.UsesPool(v.pool) && v.log.CoversDeletions(d)
 }
 
 func (m pgSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
@@ -228,11 +229,10 @@ func (m pgSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(
 	return res, err
 }
 
-func (m pgSessionTx) verifyTombstone(ctx context.Context, scope storage.Scope, logView storage.EventLog, res *storage.SessionCommitResult) error {
-	guarded := logView == m.log && m.log.UsesPool(m.pool) && m.log.CoversDeletions(m.deletions)
+func (m pgSessionTx) verifyTombstone(ctx context.Context, scope storage.Scope, logView storage.EventLog, _ *storage.SessionCommitResult) error {
+	guarded := logView == m.log && m.log.UsesPool(m.pool)
 	state := pg.SessionState(ctx, m.pool)
 	if guarded && state != nil && state.LiveSessions[scope.SessionID] {
-		res.TombstoneGuarded = true
 		return nil
 	}
 	return wiring.CheckScopeTombstone(ctx, m.deletions, scope)
@@ -241,8 +241,8 @@ func (m pgSessionTx) verifyTombstone(ctx context.Context, scope storage.Scope, l
 // Postgres 返回单库纯 L0 PostgreSQL 存储集合。
 func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) wiring.Stores {
 	o := pgoutbox.Store{Pool: pool, Notifier: n}
-	inputs := pginputindex.Store{Pool: pool}
-	l := pglog.New(pool, n).WithInputIndex(inputs).WithInteractionIndex(pginteraction.Store{Pool: pool})
+	inputs := pglog.NewInputIndex(pool)
+	l := pglog.New(pool, n).WithInputIndex(inputs).WithInteractionIndex(pglog.NewInteractionIndex(pool))
 	q := pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
 	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
 	effects, proposals := pgeffect.New(pool, clk, d)
@@ -271,7 +271,6 @@ func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) wiring.Stores
 		Deletions:    d,
 		Outbox:       o,
 		Effects:      effects.Backend(),
-		Proposals:    proposals.Backend(),
 		SessionTx:    sessionTx,
 		Index:        pglifecycle.Index{Pool: pool},
 		ArtifactMeta: pgartifact.Meta{Pool: pool, Notifier: n},

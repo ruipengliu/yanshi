@@ -49,7 +49,7 @@ func (w *World) syncSessionCache(ctx context.Context, sid string) (*simSessionCa
 		c = newSimSessionCache()
 		w.invCache[sid] = c
 	}
-	delta, err := eventlog.ReadAll(ctx, w.log, sid, c.seq)
+	delta, err := eventlog.ReadAll(ctx, w.store.History(), sid, c.seq)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +137,7 @@ func (w *World) CheckInvariants() error {
 			return err
 		}
 	}
+	liveManifests := map[string]bool{}
 	for _, sid := range w.known() {
 		if _, deleted := slices.BinarySearch(completed, sid); deleted {
 			continue
@@ -147,6 +148,34 @@ func (w *World) CheckInvariants() error {
 		}
 		if len(c.events) == 0 {
 			continue
+		}
+		if w.opts.Archives && w.store.Archives != nil && w.archiveBlobs != nil {
+			if manifest, has, err := w.store.Archives.GetManifest(ctx, sid); err != nil {
+				return fmt.Errorf("invariant(SealedArchive): get manifest %s: %w", sid, err)
+			} else if has {
+				if manifest.ArchivedThroughSeq == 0 || manifest.ArchivedThroughSeq > c.seq {
+					return fmt.Errorf("invariant(SealedArchive): session %s archivedThrough=%d out of [1..%d]", sid, manifest.ArchivedThroughSeq, c.seq)
+				}
+				if !w.archiveBlobs.hasKey(manifest.BlobKey) {
+					return fmt.Errorf("invariant(SealedArchive): session %s missing archive blob %s", sid, manifest.BlobKey)
+				}
+				readAfter := uint64(0)
+				if manifest.ArchivedThroughSeq > 0 {
+					readAfter = manifest.ArchivedThroughSeq - 1
+				}
+				hotFirst, err := w.log.Read(ctx, sid, readAfter, 1)
+				if err != nil {
+					return fmt.Errorf("invariant(SealedArchive): hot Read %s: %w", sid, err)
+				}
+				if len(hotFirst) == 0 || hotFirst[0].GetSeq() != manifest.ArchivedThroughSeq {
+					gotSeq := uint64(0)
+					if len(hotFirst) > 0 {
+						gotSeq = hotFirst[0].GetSeq()
+					}
+					return fmt.Errorf("invariant(SealedArchive): session %s hot anchor seq=%d want %d", sid, gotSeq, manifest.ArchivedThroughSeq)
+				}
+				liveManifests[sid] = true
+			}
 		}
 		loaded, err := w.store.Load(ctx, sid)
 		if err != nil {
@@ -187,6 +216,9 @@ func (w *World) CheckInvariants() error {
 		if err := checkExecutionBarrierInvariants(sid, c.events); err != nil {
 			return err
 		}
+	}
+	if err := w.checkArchiveInvariants(ctx, completed, liveManifests); err != nil {
+		return err
 	}
 	if err := w.checkOutbox(); err != nil {
 		return err

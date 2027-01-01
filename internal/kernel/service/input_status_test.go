@@ -11,7 +11,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -21,7 +20,7 @@ import (
 func inputStatusService(t *testing.T) (*service.Service, *clock.Fake, string) {
 	t.Helper()
 	s, clk, sid := scheduleService(t)
-	s.InputAcceptances = inputindex.NewMem()
+	s.InputAcceptances = eventlog.NewMemInputIndex()
 	return s, clk, sid
 }
 
@@ -127,7 +126,7 @@ func TestInputStatusPlatformIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FireSchedule(ctx, st, "tick"); err != nil {
+	if _, err := s.FireSchedule(ctx, st, "tick"); err != nil {
 		t.Fatal(err)
 	}
 	checkMissing := func(sid, id string) {
@@ -181,12 +180,12 @@ func (d *backfillDeletionCheck) Get(ctx context.Context, sid string) (*lifecycle
 }
 
 type inputIndexDeleteError struct {
-	inputindex.Store
+	eventlog.InputIndexStore
 	err error
 }
 
 func (s inputIndexDeleteError) DeleteSession(ctx context.Context, sid string) error {
-	return errors.Join(s.Store.DeleteSession(ctx, sid), s.err)
+	return errors.Join(s.InputIndexStore.DeleteSession(ctx, sid), s.err)
 }
 
 func TestInputStatusWithdrawsBackfillOnRecheckFailure(t *testing.T) {
@@ -198,7 +197,7 @@ func TestInputStatusWithdrawsBackfillOnRecheckFailure(t *testing.T) {
 	recheckErr, cleanupErr := errors.New("tombstone unavailable"), errors.New("cleanup response lost")
 	deletions := &backfillDeletionCheck{Deletions: lifecycle.NewMemDeletions()}
 	s.Deletions = deletions
-	s.InputAcceptances = inputIndexDeleteError{Store: inputindex.NewMem(), err: cleanupErr}
+	s.InputAcceptances = inputIndexDeleteError{InputIndexStore: eventlog.NewMemInputIndex(), err: cleanupErr}
 	log := s.Store.Log
 	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {
 		if limit > 0 {
@@ -453,7 +452,7 @@ func TestInputStatusLongHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.InputAcceptances = inputindex.NewMem()
+	s.InputAcceptances = eventlog.NewMemInputIndex()
 	log := s.Store.Log
 	reads := 0
 	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {

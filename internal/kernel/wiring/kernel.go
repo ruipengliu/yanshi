@@ -30,6 +30,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // SecurityOptions 汇集身份校验、密钥与统一外部策略配置。
@@ -271,7 +272,7 @@ func (k *Kernel) connectCapabilities() {
 		local = []capability.Capability{capability.ClockNow(opts.Clock)}
 	}
 	if !opts.Limits.DisableSchedules {
-		local = append(local, k.Service.ScheduleCapability())
+		local = append(local, newScheduleCapability(k.Service, opts.Clock))
 	}
 	k.Catalog.Local = capability.NewRegistry(local...)
 	k.Hub.Results = k.Service
@@ -293,6 +294,15 @@ func (k *Kernel) cancelChild(ctx context.Context, parentSession, effectID, endUs
 
 // Janitor 返回纯 L0 垃圾回收与生命周期清理器。
 func (k *Kernel) Janitor(id string, retention map[string]lifecycle.Retention) *janitor.Janitor {
+	var outboxSafety func(context.Context) (time.Duration, error)
+	if reader, ok := k.Stores.Outbox.(interface {
+		Stats(context.Context) (storage.OutboxStats, error)
+	}); ok {
+		outboxSafety = func(ctx context.Context) (time.Duration, error) {
+			st, err := reader.Stats(ctx)
+			return st.OldestTransaction, err
+		}
+	}
 	return &janitor.Janitor{
 		ID: id, Queue: k.Stores.JanitorQueue, Outbox: k.Stores.Outbox, Service: k.Service, Store: k.Store,
 		Data: SessionData(k.Stores, k.Artifacts), Artifacts: k.Artifacts,
@@ -300,6 +310,7 @@ func (k *Kernel) Janitor(id string, retention map[string]lifecycle.Retention) *j
 		WorkQueue: k.Stores.Queue,
 		Index:     k.Stores.Index, Deletions: k.Stores.Deletions, Retention: retention, Clock: k.opts.Clock, Logger: k.opts.Observability.Logger,
 		LeaseTTL: k.opts.Limits.LeaseTTL, EndUserGrace: k.opts.Limits.EndUserGrace, EndUserData: k.EndUserData,
+		OutboxSafety: outboxSafety,
 	}
 }
 

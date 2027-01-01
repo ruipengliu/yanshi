@@ -603,9 +603,9 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		effPollID := prop.GetEffectIdsByIntent()["eff-poll"]
 		stLoaded, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		_, err = core.DispatchPendingEffect(t.Context(), stLoaded, sub.ExecID)
+		_, _, err = core.DispatchPendingEffect(t.Context(), stLoaded, sub.ExecID)
 		executionMust(t, err)
-		_, err = core.DispatchPendingEffect(t.Context(), stLoaded, sub.ExecID)
+		_, _, err = core.DispatchPendingEffect(t.Context(), stLoaded, sub.ExecID)
 		executionMust(t, err)
 
 		// 幂等适配器去重窗内重投一次。
@@ -723,7 +723,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	// 高危效果初始必须为 AwaitingApproval，DispatchPendingEffect 绝不无凭证自动派发。
 	stLoaded, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	handled, err := core.DispatchPendingEffect(t.Context(), stLoaded, sub.ExecID)
+	_, handled, err := core.DispatchPendingEffect(t.Context(), stLoaded, sub.ExecID)
 	executionMust(t, err)
 	if handled || dispatched.Load() != 0 {
 		t.Fatalf("high-risk effect dispatched without approval: handled=%v count=%d", handled, dispatched.Load())
@@ -737,7 +737,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	adapter := service.EffectDispatchAdapter{
 		ID:      effect.CapabilityAdapterID,
 		Command: effect.ApprovalInput{ParamsJSON: intent.GetParamsJson(), Projection: intent.GetSafetyProjection()},
-		Dispatch: func(_ context.Context, row effect.Effect, _ effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(_ context.Context, _ *session.State, row effect.Effect, _ effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 			return &effect.Evidence{
 				Key: row.Key, AdapterID: row.AdapterID, Recipient: row.Recipient,
 				ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch,
@@ -810,7 +810,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	adapter2 := service.EffectDispatchAdapter{
 		ID:      effect.CapabilityAdapterID,
 		Command: effect.ApprovalInput{ParamsJSON: intent2.GetParamsJson(), Projection: intent2.GetSafetyProjection(), Approver: "user"},
-		Dispatch: func(_ context.Context, row effect.Effect, cmd effect.ApprovalInput, gotProof effect.ApprovalProof) (*effect.Evidence, error) {
+		Dispatch: func(_ context.Context, _ *session.State, row effect.Effect, cmd effect.ApprovalInput, gotProof effect.ApprovalProof) (*effect.Evidence, error) {
 			vExec, err := core.Service.EffectApproval.VerifyExecution(t.Context(), jwksVerifier, gotProof.Token, cmd)
 			if err != nil {
 				return nil, err
@@ -921,7 +921,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 
 		st1, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		handled, err := core.DispatchPendingEffect(t.Context(), st1, sub.ExecID)
+		_, handled, err := core.DispatchPendingEffect(t.Context(), st1, sub.ExecID)
 		executionMust(t, err)
 		if !handled {
 			t.Fatal("expected Node effect to be dispatched")
@@ -1097,7 +1097,7 @@ func TestPublicEffectApproval(t *testing.T) {
 					executionMust(t, err)
 					deadline := st.EffectStates.Get(effID).Approval.Deadline.AsTime()
 					clk.Advance(deadline.Sub(clk.Now()) - time.Microsecond)
-					handled, err := core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
+					_, handled, err := core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
 					executionMust(t, err)
 					if handled {
 						t.Fatal("premature timeout")
@@ -1106,7 +1106,7 @@ func TestPublicEffectApproval(t *testing.T) {
 					if mode == "late" {
 						clk.Advance(time.Hour)
 					}
-					handled, err = core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
+					_, handled, err = core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
 					executionMust(t, err)
 					if !handled {
 						t.Fatal("expired effect still pending")
@@ -1247,7 +1247,7 @@ func TestPublicEffectApproval(t *testing.T) {
 						clk.Advance(effect.MaxApprovalTTL + time.Second)
 					}
 					for range 2 {
-						_, err = core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
+						_, _, err = core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
 						executionMust(t, err)
 					}
 					row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
@@ -1264,7 +1264,7 @@ func TestPublicEffectApproval(t *testing.T) {
 					}
 					return
 				}
-				_, err = core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
+				_, _, err = core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
 				if mode == "retry" {
 					if !errors.Is(err, context.DeadlineExceeded) {
 						t.Fatalf("first dispatch: %v", err)

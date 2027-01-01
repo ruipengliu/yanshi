@@ -13,10 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-var (
-	_ storage.ArchiveStore        = (*Log)(nil)
-	_ storage.ArchiveObjectLedger = (*Log)(nil)
-)
+var _ storage.ArchiveStore = (*Log)(nil)
 
 func (l *Log) ensureArchiveObjectsLocked() {
 	if l.archiveObjects == nil {

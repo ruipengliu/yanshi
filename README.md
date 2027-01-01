@@ -111,9 +111,11 @@ go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi conformance -decider-url http://127.0.0.1:9090
 ```
 
-CLI subcommands cover operational essentials only: `init`, `serve`, `doctor`, `migrate`, `outbox`, `healthcheck`, `version`, `keygen`, `token`, `conformance`, and `inspect`. Online inspection requires a service token and checks every page of the redacted audit view through a fixed sequence number. Offline files have unverified coverage.
+CLI subcommands cover operational essentials only: `init`, `serve`, `doctor`, `migrate`, `outbox`, `healthcheck`, `version`, `keygen`, `token`, `conformance`, `inspect`, and `explain`. Online inspection and explanation require a service token and check every page of the redacted audit view through a fixed sequence number. `yanshi explain` summarizes barrier lags, blocked outputs, `UNKNOWN`/reconciled effects, and mandatory constraint/digest coverage with strict zero-PII redaction (`-proposal` filters by raw or hashed ID). Offline files have unverified coverage.
 
-Self-hosted and custom cloud deployments use the layered **YAML v1** schema (`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`). Run `yanshi migrate -config yanshi.yaml` ahead of rollout, configure `sources` (`targets`, `businesslines`, `adapter_catalog` via local files or custom `spi/config` providers) and `strategies` (`storage`, `eventbus`, `livebus`, `blob`, `auth`, `kms`, `secrets`, `policy`, `ratelimit`, `admission`, `adapters`, `observability`). External `spi/storage` backends never silently fall back to in-memory stores: omitting optional stores returns HTTP `501 Not Implemented`. Dynamic `spi/config` sources atomically hot-reload `targets` and `businesslines` (including `janitor` retention rules) without dropping in-flight sessions. Run `yanshi outbox rotate-epoch -config yanshi.yaml -yes` after PITR recovery before reopening traffic. See the [operations and verification guide](docs/operations.md) (Chinese).
+For single-node durable restarts without PostgreSQL, run `yanshi serve -storage file -data-dir ./yanshi-data` backed by the stdlib-only `spi/memstore` Snapshot + CRC32C WAL engine.
+
+Self-hosted and custom cloud deployments use the layered **YAML v1** schema (`yanshi serve -config yanshi.yaml [-profile selfhost|<custom>] [-roles ...]`). Run `yanshi migrate -config yanshi.yaml` ahead of rollout, configure `sources` (`targets`, `businesslines`, `adapter_catalog` via local files or custom `spi/config` providers) and `strategies` (`storage`, `eventbus`, `livebus`, `blob`, `auth`, `kms`, `secrets`, `policy`, `ratelimit`, `admission`, `adapters`, `observability`). Business-line retention policies support automatic sealed cold archive compaction (`archive_after_idle`, `archive_after_close`, `archive_hot_tail`) enforced by `janitor` with `yanshi_archive_compaction*` metrics and fail-closed startup/hot-reload/doctor validation. External `spi/storage` backends never silently fall back to in-memory stores: omitting optional stores returns HTTP `501 Not Implemented`. Dynamic `spi/config` sources atomically hot-reload `targets` and `businesslines` (including `janitor` retention rules) without dropping in-flight sessions. Run `yanshi outbox rotate-epoch -config yanshi.yaml -yes` after PITR recovery before reopening traffic. See the [operations and verification guide](docs/operations.md) (Chinese).
 
 Custom distributions can keep this repository open-source and neutral by importing `spi/` and `server/` in an external Go module, registering custom strategies and a custom `Profile` onto `server.Registry`, and invoking `server.Main`.
 
@@ -135,9 +137,9 @@ Explore the repository directly — code, protocol definitions, and tests are th
 
 | Path | Purpose |
 | --- | --- |
-| `proto/` | Wire protocol definitions (source of truth for `yanshi.v1` execution, events, control-plane HTTP API, sealed archives, and adapters) |
+| `proto/` | Wire protocol definitions (source of truth for `yanshi.v1` execution, events, control-plane HTTP API and `control_routes.proto` route table, sealed archives, and adapters) |
 | `api/` | Generated Go contract types (`api/yanshi/v1`), OpenAPI 3.1 spec (`api/openapi/yanshi.v1.yaml`), and RFC 8785 JCS canonicalization helpers |
-| `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib + `api/` only; unified `spi/storage` without built-in backdoors) |
+| `spi/` | Neutral public strategy and dynamic config-source contracts (stdlib + `api/` only; unified `spi/storage` without built-in backdoors and canonical `spi/memstore` in-memory/WAL engine) |
 | `server/` | Embeddable `Registry`, built-in `local` & `selfhost` profiles (`postgres`, `pg-listen`, `pg-live`, `s3`, optional `otlp-http`), YAML v1 loader, Fail-Closed preflight, and CLI runner |
 | `sdk/go/` | Go SDK for v1 Deciders (`DeciderHandler`, `ProposalBuilder`, optional `orchestrator.Workflow`), `Client`, `AgentClient`, `SimpleDecider`, guarded adapters (`adapter.NewProtectedHandler`), device nodes (`sdk/go/node`), and outbox consumers |
 | `sdk/python/` | Python SDK for async v1 Deciders (`DeciderApp`, `SimpleAgent`, `ProposalBuilder`), control-plane clients, zero-dependency device nodes (`NodeClient`), guarded adapters, and outbox consumers |
@@ -160,7 +162,7 @@ make test-examples                # Verify all runnable examples (Python, Go, TS
 make fuzz-smoke                   # Bounded fuzz smoke pass across core boundaries
 make bench-gate                   # Run allocation and RTT regression gates
 make specs                        # Run TLC model checking on all TLA+ formal specs
-make trace-validate               # Replay real Go/PG kernel traces against TLA+ specs in TLC
+make trace-validate               # Replay real Go/PG kernel traces against all 5 TLA+ specs in TLC
 make test                         # Race tests and deterministic simulation suite
 ```
 

@@ -10,8 +10,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -22,8 +20,8 @@ type WakingStores struct {
 	Log          eventlog.Log
 	Queue        workqueue.Queue
 	Waking       eventlog.WakingLog
-	Inputs       inputindex.Store
-	Interactions interaction.Store
+	Inputs       eventlog.InputIndexStore
+	Interactions eventlog.InteractionIndexStore
 }
 
 // RunWaking 是 eventlog.WakingLog 的组合套件：追加与入队同时生效或同时不生效，
@@ -276,7 +274,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		redo := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
 			ExecId: "new", RedoOf: "old", InputId: "redo",
 		}}}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, redo); !errors.Is(err, interaction.ErrNotReady) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, redo); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
 			t.Fatalf("cold redo: %v", err)
 		}
 		events, err := s.Log.Read(ctx, sid, 1, 1)

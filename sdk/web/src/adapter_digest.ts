@@ -1,5 +1,6 @@
 // Digest binding and canonical safety-projection hashing for Yanshi v1 controlled adapters.
 
+import { base64ToBytes, sha256Hex } from "./_bytes.js";
 import {
   AdapterAuthError,
   SURROGATE_RE,
@@ -20,16 +21,10 @@ function validDigest(value: unknown): value is string {
 
 function b64Decode(raw: string): Uint8Array<ArrayBuffer> {
   if (!raw) throw new AdapterAuthError("missing base64 payload");
-  const bin = globalThis.atob(raw);
-  const out = new Uint8Array(new ArrayBuffer(bin.length));
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+  return base64ToBytes(raw);
 }
 
-export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
-  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
-}
+export { sha256Hex };
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
