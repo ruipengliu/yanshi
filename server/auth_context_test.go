@@ -36,9 +36,10 @@ func TestSPIAuthenticatorReceivesCanceledRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			authz := newDynamicAuthz(v, n, nil, true, false, nil)
 			switch path {
 			case "http":
-				handler := auth.Middleware(newDynamicVerifier(v), http.NotFoundHandler())
+				handler := auth.Middleware(authz, http.NotFoundHandler())
 				r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/sessions", nil)
 				r.Header.Set("Authorization", "Bearer test")
 				w := httptest.NewRecorder()
@@ -47,7 +48,7 @@ func TestSPIAuthenticatorReceivesCanceledRequest(t *testing.T) {
 					t.Fatalf("status = %d", w.Code)
 				}
 			case "node":
-				if _, err := newDynamicNodeAuth(n).Authenticate(ctx, &v1.Hello{Token: "test"}); !errors.Is(err, auth.ErrUnauthenticated) {
+				if _, err := authz.Authenticate(ctx, &v1.Hello{Token: "test"}); !errors.Is(err, auth.ErrUnauthenticated) {
 					t.Fatalf("Authenticate = %v", err)
 				}
 			}

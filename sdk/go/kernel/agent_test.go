@@ -59,7 +59,7 @@ func (d *draftText) SendDelta(text, _ string) error {
 }
 
 func TestSimpleDecider(t *testing.T) {
-	var legacy *SimpleAgent = NewAgentClient(&Client{}, "bot")
+	legacy := NewSimpleAgent(&Client{}, "bot")
 	if legacy.TargetID != "bot" {
 		t.Fatal("session client alias")
 	}

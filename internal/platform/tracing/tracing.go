@@ -174,15 +174,26 @@ func TraceID(runID string) string {
 	return nonzeroHex(sum[:16])
 }
 
+func ensureNonzero(id []byte) {
+	for _, b := range id {
+		if b != 0 {
+			return
+		}
+	}
+	// W3C Trace Context 保留全零 ID。
+	id[len(id)-1] = 1
+}
+
 func nonzeroHex(id []byte) string {
 	for _, b := range id {
 		if b != 0 {
 			return hex.EncodeToString(id)
 		}
 	}
-	// W3C Trace Context 保留全零 ID。
-	id[len(id)-1] = 1
-	return hex.EncodeToString(id)
+	// 不原地改写调用方切片，避免在读锁下产生数据竞态。
+	cp := slices.Clone(id)
+	cp[len(cp)-1] = 1
+	return hex.EncodeToString(cp)
 }
 
 // Tracer 与其零值均可并发使用。nil 与零值关闭追踪。
@@ -283,15 +294,30 @@ func (t *Tracer) start(name Name, start time.Time, attrs []Attribute) *Span {
 	}
 	var fallback [16]byte
 	_, _ = rand.Read(fallback[:])
+	ensureNonzero(fallback[:])
+	return t.startWithFallback(name, start, hex.EncodeToString(fallback[:]), attrs)
+}
+
+func (t *Tracer) startWithFallback(name Name, start time.Time, fallbackTraceID string, attrs []Attribute) *Span {
+	if int(name) >= len(names) {
+		return nil
+	}
+	if fallbackTraceID == "" {
+		var fallback [16]byte
+		_, _ = rand.Read(fallback[:])
+		ensureNonzero(fallback[:])
+		fallbackTraceID = hex.EncodeToString(fallback[:])
+	}
 	s := &Span{
 		tracer:          t,
 		name:            name,
 		start:           start,
-		fallbackTraceID: nonzeroHex(fallback[:]),
+		fallbackTraceID: fallbackTraceID,
 		traceFlags:      1,
 	}
 	// 与 Event 的 ID 生成器分开，追踪开关不改变持久 ID 序列。
 	_, _ = rand.Read(s.id[:])
+	ensureNonzero(s.id[:])
 	s.Set(attrs...)
 	return s
 }
@@ -320,15 +346,15 @@ func (s *Span) Child(name Name) *Span {
 		}
 	}
 	s.mu.RUnlock()
-	child := tr.Start(name)
+	if !tr.Enabled() {
+		return nil
+	}
+	child := tr.startWithFallback(name, time.Now(), fallback, nil)
 	if child == nil {
 		return nil
 	}
 	child.mu.Lock()
 	child.traceID = tid
-	if fallback != "" {
-		child.fallbackTraceID = fallback
-	}
 	child.parent = parentID
 	child.remoteTrace = remote
 	child.traceFlags = flags

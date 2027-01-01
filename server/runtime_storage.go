@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -82,11 +83,13 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles m
 		nowFn = clk.Now
 	}
 	backend, err := provider.Open(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
-		Logger:   logger,
-		Now:      nowFn,
-		EventBus: customBus,
+		Logger:     logger,
+		Now:        nowFn,
+		EventBus:   customBus,
+		Production: spi.ProductionMode(cfg.IsProduction()),
 	})
 	if err != nil {
+		closeCustomBus(customBus)
 		return nil, nil, err
 	}
 	stores, err := storesFromBackend(backend, clk, spi.ProductionMode(cfg.IsProduction()), roles)
@@ -94,9 +97,10 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles m
 		if backend != nil {
 			_ = backend.Close()
 		}
+		closeCustomBus(customBus)
 		return nil, nil, err
 	}
-	if customBus != nil && stores.EventBus == nil {
+	if customBus != nil {
 		stores.EventBus = customBus
 	}
 	rt := &storageRuntime{
@@ -105,8 +109,24 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles m
 	}
 	cleanup := func() {
 		_ = backend.Close()
+		closeCustomBus(customBus)
 	}
 	return rt, cleanup, nil
+}
+
+func closeCustomBus(bus eventbus.Bus) {
+	if bus == nil {
+		return
+	}
+	if c, ok := bus.(io.Closer); ok {
+		_ = c.Close()
+		return
+	}
+	if c, ok := bus.(spi.Closer); ok {
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = c.Close(cctx)
+	}
 }
 
 func openArtifacts(ctx context.Context, reg *Registry, cfg *Config, logger *slog.Logger) (artifact.BlobStore, error) {
@@ -121,7 +141,7 @@ func openArtifacts(ctx context.Context, reg *Registry, cfg *Config, logger *slog
 	if err != nil {
 		return nil, fmt.Errorf("strategies.blob %q: %w", cfg.Strategies.Blob.Provider, err)
 	}
-	return adaptSPIBlobStore(st), nil
+	return st, nil
 }
 
 type readiness struct {
@@ -160,8 +180,21 @@ func (r *readiness) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := r.check(req.Context()); err != nil {
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		http.Error(w, safeReadinessMessage(err), http.StatusServiceUnavailable)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func safeReadinessMessage(err error) string {
+	var spiErr *spi.Error
+	if errors.As(err, &spiErr) && spiErr != nil {
+		if spiErr.Message != "" {
+			return spiErr.Message
+		}
+		if spiErr.Code != "" {
+			return spiErr.Code
+		}
+	}
+	return "not ready"
 }

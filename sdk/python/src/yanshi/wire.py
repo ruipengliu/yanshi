@@ -1,4 +1,4 @@
-"""Strict JSON loader and schema validator for Yanshi v2 wire messages."""
+"""Strict JSON loader and schema validator for Yanshi v1 wire messages."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def load_json(body: bytes) -> Any:
 
 
 def decode_message(value: Any, name: str) -> dict[str, Any]:
-    """Validate a decoded Yanshi v2 message and normalize its fields against the generated wire schema."""
+    """Validate a decoded Yanshi v1 message and normalize its fields against the generated wire schema."""
     fields = MESSAGES[name]
     if not isinstance(value, dict):
         raise ValueError("invalid contract message")

@@ -2,12 +2,23 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
+	"runtime"
 	"strings"
+	"time"
+)
+
+// BuildVersion and BuildCommit are injected at link time via -ldflags
+// (see deploy/Dockerfile) and reported by `yanshi version`.
+var (
+	BuildVersion = "dev"
+	BuildCommit  = "unknown"
 )
 
 // ErrInvalidFlags is returned when CLI flags fail parsing.
@@ -21,6 +32,7 @@ type extraCommand struct {
 
 // App is the embeddable Yanshi server and operations CLI builder.
 type App struct {
+	name   string
 	reg    *Registry
 	extra  map[string]extraCommand
 	order  []string
@@ -31,10 +43,19 @@ type App struct {
 // NewApp creates an App backed by reg.
 func NewApp(reg *Registry) *App {
 	return &App{
+		name:   "yanshi",
 		reg:    reg,
 		extra:  make(map[string]extraCommand),
 		stdout: os.Stdout,
 		stderr: os.Stderr,
+	}
+}
+
+// SetBinaryName overrides the binary name rendered in Usage and ExitCode diagnostics
+// for custom distributions embedding server.App.
+func (a *App) SetBinaryName(name string) {
+	if trimmed := strings.TrimSpace(name); trimmed != "" {
+		a.name = trimmed
 	}
 }
 
@@ -46,6 +67,19 @@ func (a *App) SetOutput(stdout, stderr io.Writer) {
 	if stderr != nil {
 		a.stderr = stderr
 	}
+}
+
+// Stdout returns the configured standard output writer.
+func (a *App) Stdout() io.Writer { return a.stdout }
+
+// Stderr returns the configured standard error writer.
+func (a *App) Stderr() io.Writer { return a.stderr }
+
+func (a *App) binaryName() string {
+	if a != nil && a.name != "" {
+		return a.name
+	}
+	return "yanshi"
 }
 
 // RegisterCommand registers an additional CLI subcommand (such as keygen,
@@ -63,14 +97,17 @@ func (a *App) RegisterCommand(name, summary string, fn func(context.Context, []s
 
 // Usage renders the top-level CLI usage summary.
 func (a *App) Usage() string {
+	bin := a.binaryName()
 	var b strings.Builder
-	b.WriteString("usage: yanshi <command> [flags]\n\n")
+	fmt.Fprintf(&b, "usage: %s <command> [flags]\n\n", bin)
 	b.WriteString("运行与初始化:\n")
 	b.WriteString("  init [flags]               生成 YAML v1 最小配置脚手架（yanshi.yaml、targets/、businesslines/）\n")
 	b.WriteString("  serve [flags]              启动 L0 服务（-config / -profile / -roles；无参默认启用 local）\n")
 	b.WriteString("\n数据与运维:\n")
 	b.WriteString("  migrate [flags]            应用存储迁移（使用 -config / -profile 解析目标存储）\n")
 	b.WriteString("  outbox <subcommand>        出站事件流运维（例如 rotate-epoch）\n")
+	b.WriteString("  healthcheck [flags]        探活 /readyz 或 /livez 端点（适用于 Distroless 容器健康检查）\n")
+	b.WriteString("  version [flags]            打印构建版本、提交号与 Go 运行时版本\n")
 	if len(a.order) > 0 {
 		b.WriteString("\n工具:\n")
 		for _, name := range a.order {
@@ -78,8 +115,66 @@ func (a *App) Usage() string {
 			fmt.Fprintf(&b, "  %-26s %s\n", cmd.name+" [flags]", cmd.summary)
 		}
 	}
-	b.WriteString("\n运行 yanshi <command> -h 查看参数。")
+	fmt.Fprintf(&b, "\n运行 %s <command> -h 查看参数。", bin)
 	return b.String()
+}
+
+// Version prints build metadata (supports -json).
+func (a *App) Version(args []string) error {
+	fs := flag.NewFlagSet("version", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "以 JSON 格式输出构建信息")
+	if err := parseFlags(fs, args, a.stdout, a.stderr); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%w: version accepts flags only", ErrInvalidFlags)
+	}
+	if *asJSON {
+		return json.NewEncoder(a.stdout).Encode(map[string]string{
+			"binary":  a.binaryName(),
+			"version": BuildVersion,
+			"commit":  BuildCommit,
+			"go":      runtime.Version(),
+		})
+	}
+	_, err := fmt.Fprintf(a.stdout, "%s %s (commit %s, %s)\n", a.binaryName(), BuildVersion, BuildCommit, runtime.Version())
+	return err
+}
+
+// Healthcheck probes an HTTP health/readiness endpoint and exits 0 only on HTTP 200.
+func (a *App) Healthcheck(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("healthcheck", flag.ContinueOnError)
+	endpoint := fs.String("url", "http://127.0.0.1:9090/readyz", "健康检查 HTTP URL（如 /readyz 或 /livez）")
+	timeout := fs.Duration("timeout", 3*time.Second, "探测超时时间")
+	if err := parseFlags(fs, args, a.stdout, a.stderr); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("%w: healthcheck accepts flags only", ErrInvalidFlags)
+	}
+	if *timeout <= 0 {
+		return fmt.Errorf("%w: -timeout must be positive", ErrInvalidFlags)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, strings.TrimSpace(*endpoint), nil)
+	if err != nil {
+		return errors.New("healthcheck: invalid url")
+	}
+	client := &http.Client{
+		Timeout:       *timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return errors.New("healthcheck: endpoint unreachable")
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck: http status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // Run dispatches a CLI invocation.
@@ -100,6 +195,10 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.Migrate(ctx, args[1:])
 	case "outbox":
 		return a.Outbox(ctx, args[1:])
+	case "healthcheck":
+		return a.Healthcheck(ctx, args[1:])
+	case "version", "--version":
+		return a.Version(args[1:])
 	default:
 		if extra, ok := a.extra[args[0]]; ok {
 			return extra.fn(ctx, args[1:])
@@ -124,7 +223,7 @@ func ExitCode(app *App, err error) int {
 	if app != nil && app.stderr != nil {
 		stderr = app.stderr
 	}
-	_, _ = fmt.Fprintln(stderr, "yanshi:", err)
+	_, _ = fmt.Fprintf(stderr, "%s: %v\n", app.binaryName(), err)
 	if errors.Is(err, ErrInvalidFlags) {
 		return 2
 	}

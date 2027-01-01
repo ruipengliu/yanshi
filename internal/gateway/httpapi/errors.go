@@ -73,7 +73,7 @@ var (
 )
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
-	res := errclass.Classify(err)
+	res := errclass.ClassifyWith(err, s.IsUnavailable)
 	if res.StorageUnavailable {
 		if s.Logger != nil {
 			s.Logger.Warn("storage request unavailable", "err_code", tracing.ErrorCode(err))

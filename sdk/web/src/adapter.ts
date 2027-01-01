@@ -1,4 +1,4 @@
-// Effect adapter verifier SDK for Yanshi v2 controlled dispatch.
+// Effect adapter verifier SDK for Yanshi v1 controlled dispatch.
 // Re-exports the public adapter verification API from focused submodules.
 
 export * from "./adapter_common.js";

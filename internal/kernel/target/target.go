@@ -17,11 +17,13 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 var (
-	ErrNotFound = errors.New("target: not found")
-	ErrInvalid  = errors.New("target: invalid configuration")
+	ErrNotFound = tracing.NewError("target_not_found", "target: not found")
+	ErrInvalid  = tracing.NewError("target_invalid", "target: invalid configuration")
 )
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)

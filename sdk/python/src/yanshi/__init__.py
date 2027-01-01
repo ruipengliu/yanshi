@@ -28,6 +28,7 @@ from .adapter import (
     TokenLifetime,
     compute_data_labels_sha256,
     compute_digest_binding,
+    compute_keyset_sha256,
 )
 try:
     from .adapter_http import AdapterApp
@@ -155,6 +156,7 @@ __all__ = [
     "child_execution_intent",
     "compute_data_labels_sha256",
     "compute_digest_binding",
+    "compute_keyset_sha256",
     "decode_message",
     "interaction_intent",
     "jcs_sha256",
@@ -164,4 +166,4 @@ __all__ = [
     "tool",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

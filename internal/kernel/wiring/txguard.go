@@ -36,9 +36,8 @@ type outputFastCompleter interface {
 // GuardSessionTx 为单会话事务内的 TxStores 施加统一作用域与生命周期约束：
 //   - 事务结束后拒绝一切读写（防过期上下文或保留句柄泄漏）；
 //   - 拒绝跨会话读写与跨 EndUser 写入；
-//   - 拒绝事务内调用 Deletions 写方法、Log.Delete、Log.Wait 与 Effects 全局扫描；
-//   - 透传底层只读加速接口（ProjectionLoader、LiveHeadReader、DeletionGuard、InsertWithProposalReceipt），
-//     保证单次往返（RTT）热路径零退化；
+//   - 拒绝事务内调用 Deletions 写方法、Log.Delete 与 Effects 全局扫描；
+//   - 通过可组合混入（mixin）透传底层只读加速接口，保证单次往返（RTT）热路径零退化且无方法重复实现；
 //   - 可选在首次交互索引写入前回调 onInteractionWrite（用于内存后端惰性快照回滚）。
 func GuardSessionTx(scope storage.Scope, closed *atomic.Bool, tx storage.TxStores, onInteractionWrite func()) storage.TxStores {
 	g := &sessionTxGuard{
@@ -56,11 +55,21 @@ func GuardSessionTx(scope storage.Scope, closed *atomic.Bool, tx storage.TxStore
 		lhr, hasLHR := tx.Log.(eventlog.LiveHeadReader)
 		switch {
 		case hasPL && hasLHR:
-			out.Log = guardedTxFullLog{guardedTxLog: base, pl: pl, lhr: lhr}
+			out.Log = struct {
+				guardedTxLog
+				guardedProjectionLoader
+				guardedLiveHeadReader
+			}{base, guardedProjectionLoader{g: g, pl: pl}, guardedLiveHeadReader{g: g, lhr: lhr}}
 		case hasPL:
-			out.Log = guardedTxProjectionLog{guardedTxLog: base, pl: pl}
+			out.Log = struct {
+				guardedTxLog
+				guardedProjectionLoader
+			}{base, guardedProjectionLoader{g: g, pl: pl}}
 		case hasLHR:
-			out.Log = guardedTxLiveHeadLog{guardedTxLog: base, lhr: lhr}
+			out.Log = struct {
+				guardedTxLog
+				guardedLiveHeadReader
+			}{base, guardedLiveHeadReader{g: g, lhr: lhr}}
 		default:
 			out.Log = base
 		}
@@ -74,11 +83,21 @@ func GuardSessionTx(scope storage.Scope, closed *atomic.Bool, tx storage.TxStore
 		fc, hasFC := tx.Effects.(outputFastCompleter)
 		switch {
 		case hasPW && hasFC:
-			out.Effects = guardedTxFullEffects{guardedTxEffects: base, pw: pw, fc: fc}
+			out.Effects = struct {
+				guardedTxEffects
+				guardedProposalBatchWriter
+				guardedOutputFastCompleter
+			}{base, guardedProposalBatchWriter{g: g, pw: pw}, guardedOutputFastCompleter{g: g, fc: fc}}
 		case hasPW:
-			out.Effects = guardedTxBatchEffects{guardedTxEffects: base, pw: pw}
+			out.Effects = struct {
+				guardedTxEffects
+				guardedProposalBatchWriter
+			}{base, guardedProposalBatchWriter{g: g, pw: pw}}
 		case hasFC:
-			out.Effects = guardedTxFastOutputEffects{guardedTxEffects: base, fc: fc}
+			out.Effects = struct {
+				guardedTxEffects
+				guardedOutputFastCompleter
+			}{base, guardedOutputFastCompleter{g: g, fc: fc}}
 		default:
 			out.Effects = base
 		}
@@ -146,6 +165,8 @@ func (g *sessionTxGuard) checkScope(sc storage.Scope) error {
 	return nil
 }
 
+// --- EventLog & optional fast-path mixins ---
+
 type guardedTxLog struct {
 	g     *sessionTxGuard
 	inner storage.EventLog
@@ -165,8 +186,11 @@ func (l guardedTxLog) Read(ctx context.Context, sessionID string, afterSeq uint6
 	return l.inner.Read(ctx, sessionID, afterSeq, limit)
 }
 
-func (l guardedTxLog) Wait(context.Context, string, uint64) (uint64, error) {
-	return 0, fmt.Errorf("%w: cannot wait on event log inside session transaction", storage.ErrInvalid)
+func (l guardedTxLog) Wait(ctx context.Context, sessionID string, afterSeq uint64) (uint64, error) {
+	if err := l.g.checkSession(sessionID); err != nil {
+		return 0, err
+	}
+	return l.inner.Wait(ctx, sessionID, afterSeq)
 }
 
 func (l guardedTxLog) Delete(context.Context, string) error {
@@ -182,72 +206,49 @@ func (l guardedTxLog) CoversDeletions(d lifecycle.Deletions) bool {
 	return false
 }
 
-type guardedTxProjectionLog struct {
-	guardedTxLog
+type guardedProjectionLoader struct {
+	g  *sessionTxGuard
 	pl eventlog.ProjectionLoader
 }
 
-var _ eventlog.ProjectionLoader = guardedTxProjectionLog{}
-
-func (l guardedTxProjectionLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (eventlog.Projection, error) {
+func (l guardedProjectionLoader) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (eventlog.Projection, error) {
 	if err := l.g.checkSession(sessionID); err != nil {
 		return eventlog.Projection{}, err
 	}
 	return l.pl.LoadProjection(ctx, sessionID, includeSnapshot, skipIfDeleted)
 }
 
-func (l guardedTxProjectionLog) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (eventlog.ProjectionDelta, error) {
+func (l guardedProjectionLoader) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (eventlog.ProjectionDelta, error) {
 	if err := l.g.checkScope(scope); err != nil {
 		return eventlog.ProjectionDelta{}, err
 	}
 	return l.pl.SyncProjection(ctx, scope, afterSeq)
 }
 
-type guardedTxLiveHeadLog struct {
-	guardedTxLog
+type guardedLiveHeadReader struct {
+	g   *sessionTxGuard
 	lhr eventlog.LiveHeadReader
 }
 
-var _ eventlog.LiveHeadReader = guardedTxLiveHeadLog{}
-
-func (l guardedTxLiveHeadLog) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
+func (l guardedLiveHeadReader) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
 	if err := l.g.checkScope(scope); err != nil {
 		return false, err
 	}
 	return l.lhr.CheckLiveHead(ctx, scope, expected)
-}
-
-type guardedTxFullLog struct {
-	guardedTxLog
-	pl  eventlog.ProjectionLoader
-	lhr eventlog.LiveHeadReader
 }
 
 var (
-	_ eventlog.ProjectionLoader = guardedTxFullLog{}
-	_ eventlog.LiveHeadReader   = guardedTxFullLog{}
+	_ eventlog.ProjectionLoader = struct {
+		guardedTxLog
+		guardedProjectionLoader
+	}{}
+	_ eventlog.LiveHeadReader = struct {
+		guardedTxLog
+		guardedLiveHeadReader
+	}{}
 )
 
-func (l guardedTxFullLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (eventlog.Projection, error) {
-	if err := l.g.checkSession(sessionID); err != nil {
-		return eventlog.Projection{}, err
-	}
-	return l.pl.LoadProjection(ctx, sessionID, includeSnapshot, skipIfDeleted)
-}
-
-func (l guardedTxFullLog) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (eventlog.ProjectionDelta, error) {
-	if err := l.g.checkScope(scope); err != nil {
-		return eventlog.ProjectionDelta{}, err
-	}
-	return l.pl.SyncProjection(ctx, scope, afterSeq)
-}
-
-func (l guardedTxFullLog) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
-	if err := l.g.checkScope(scope); err != nil {
-		return false, err
-	}
-	return l.lhr.CheckLiveHead(ctx, scope, expected)
-}
+// --- WakingLog ---
 
 type guardedTxWaking struct {
 	g     *sessionTxGuard
@@ -268,6 +269,8 @@ func (w guardedTxWaking) CoversDeletions(d lifecycle.Deletions) bool {
 	return false
 }
 
+// --- EffectBackend & optional fast-path mixins ---
+
 type guardedTxEffects struct {
 	g     *sessionTxGuard
 	inner storage.EffectBackend
@@ -285,7 +288,7 @@ func (e guardedTxEffects) HasSession(ctx context.Context, sessionID string) (boo
 }
 
 func (e guardedTxEffects) Insert(ctx context.Context, row storage.Effect) error {
-	if err := e.g.checkSession(row.Key.SessionID); err != nil {
+	if err := e.g.checkSession(row.SessionID); err != nil {
 		return err
 	}
 	return e.inner.Insert(ctx, row)
@@ -320,12 +323,12 @@ func (e guardedTxEffects) DeleteSession(ctx context.Context, sessionID string) e
 	return e.inner.DeleteSession(ctx, sessionID)
 }
 
-type guardedTxBatchEffects struct {
-	guardedTxEffects
+type guardedProposalBatchWriter struct {
+	g  *sessionTxGuard
 	pw proposalBatchWriter
 }
 
-func (e guardedTxBatchEffects) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
+func (e guardedProposalBatchWriter) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
 	if err := e.g.checkSession(in.SessionID); err != nil {
 		return err
 	}
@@ -340,12 +343,12 @@ func (e guardedTxBatchEffects) InsertWithProposalReceipt(ctx context.Context, ot
 	return e.pw.InsertWithProposalReceipt(ctx, other, rows, in)
 }
 
-type guardedTxFastOutputEffects struct {
-	guardedTxEffects
+type guardedOutputFastCompleter struct {
+	g  *sessionTxGuard
 	fc outputFastCompleter
 }
 
-func (e guardedTxFastOutputEffects) CompleteOutputFast(ctx context.Context, expected, updated effect.Effect, receiptID string, now time.Time) error {
+func (e guardedOutputFastCompleter) CompleteOutputFast(ctx context.Context, expected, updated effect.Effect, receiptID string, now time.Time) error {
 	if err := e.g.checkSession(expected.SessionID); err != nil {
 		return err
 	}
@@ -355,36 +358,7 @@ func (e guardedTxFastOutputEffects) CompleteOutputFast(ctx context.Context, expe
 	return e.fc.CompleteOutputFast(ctx, expected, updated, receiptID, now)
 }
 
-type guardedTxFullEffects struct {
-	guardedTxEffects
-	pw proposalBatchWriter
-	fc outputFastCompleter
-}
-
-func (e guardedTxFullEffects) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
-	if err := e.g.checkSession(in.SessionID); err != nil {
-		return err
-	}
-	for _, row := range rows {
-		if err := e.g.checkSession(row.SessionID); err != nil {
-			return err
-		}
-	}
-	if gp, ok := other.(guardedTxProposals); ok {
-		other = gp.inner
-	}
-	return e.pw.InsertWithProposalReceipt(ctx, other, rows, in)
-}
-
-func (e guardedTxFullEffects) CompleteOutputFast(ctx context.Context, expected, updated effect.Effect, receiptID string, now time.Time) error {
-	if err := e.g.checkSession(expected.SessionID); err != nil {
-		return err
-	}
-	if err := e.g.checkSession(updated.SessionID); err != nil {
-		return err
-	}
-	return e.fc.CompleteOutputFast(ctx, expected, updated, receiptID, now)
-}
+// --- ProposalStore ---
 
 type guardedTxProposals struct {
 	g     *sessionTxGuard
@@ -418,6 +392,8 @@ func (p guardedTxProposals) DeleteSession(ctx context.Context, sessionID string)
 	}
 	return p.inner.DeleteSession(ctx, sessionID)
 }
+
+// --- DeletionStore (read-only inside session tx) ---
 
 type guardedTxDeletions struct {
 	g     *sessionTxGuard
@@ -487,6 +463,8 @@ func (d guardedTxDeletions) Request(ctx context.Context, id string) (*storage.De
 	}
 	return d.inner.Request(ctx, id)
 }
+
+// --- InteractionIndexStore ---
 
 type guardedTxInteractions struct {
 	g     *sessionTxGuard

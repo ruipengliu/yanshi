@@ -433,26 +433,32 @@ class KernelClient:
             cur_id = ""
             cur_event = "message"
             cur_data: list[str] = []
+            cur_bytes = 0
             try:
                 with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
                     holder["resp"] = resp
+                    ctype = str(resp.headers.get("Content-Type", "")).split(";", 1)[0].strip().lower()
+                    if ctype != "text/event-stream":
+                        raise KernelTransportError("unexpected stream content-type")
                     while not stop.is_set():
-                        raw_line = resp.readline()
+                        raw_line = resp.readline(self.max_body_bytes + 1)
                         if not raw_line:
                             break
+                        if len(raw_line) > self.max_body_bytes:
+                            raise KernelTransportError("stream event exceeds max_body_bytes")
                         line = raw_line.decode("utf-8").rstrip("\r\n")
                         if not line:
                             if cur_data:
                                 raw_data = "\n".join(cur_data)
-                                parsed: Any = raw_data
                                 try:
-                                    parsed = json.loads(raw_data)
-                                except Exception:
-                                    pass
+                                    parsed: Any = json.loads(raw_data)
+                                except Exception as exc:
+                                    raise KernelTransportError("invalid stream event json") from exc
                                 emit("event", {"id": cur_id, "event": cur_event, "data": parsed})
                                 cur_id = ""
                                 cur_event = "message"
                                 cur_data = []
+                                cur_bytes = 0
                             continue
                         if line.startswith(":"):
                             continue
@@ -461,7 +467,11 @@ class KernelClient:
                         elif line.startswith("event:"):
                             cur_event = line[6:].lstrip(" ")
                         elif line.startswith("data:"):
-                            cur_data.append(line[5:].lstrip(" "))
+                            piece = line[5:].lstrip(" ")
+                            cur_bytes += len(piece.encode("utf-8"))
+                            if cur_bytes > self.max_body_bytes:
+                                raise KernelTransportError("stream event exceeds max_body_bytes")
+                            cur_data.append(piece)
             except urllib.error.HTTPError as exc:
                 error = _status_error(exc, min(4096, self.max_body_bytes))
                 if not stop.is_set():

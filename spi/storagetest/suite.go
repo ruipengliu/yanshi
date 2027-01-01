@@ -68,6 +68,10 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("SnapshotCacheMonotonicity", func(t *testing.T) { testSnapshotCache(t, factory) })
 	t.Run("DeletionLifecycleAndEndUser", func(t *testing.T) { testDeletionLifecycle(t, factory) })
 	t.Run("NodeDirectoryAndInbox", func(t *testing.T) { testNodeDirectoryAndInbox(t, factory) })
+	t.Run("InputIndexAppendLookupAndBackfill", func(t *testing.T) { testInputIndex(t, factory) })
+	t.Run("InteractionIndexLifecycleAndWatermark", func(t *testing.T) { testInteractionIndex(t, factory) })
+	t.Run("JanitorQueueLeases", func(t *testing.T) { testJanitorQueue(t, factory) })
+	t.Run("ArchiveStoreManifestAndPrune", func(t *testing.T) { testArchiveStore(t, factory) })
 }
 
 func (h Harness) now() time.Time {
@@ -829,13 +833,31 @@ func testOutboxAndEpoch(t *testing.T, factory Factory) {
 	if err != nil || len(listed) != 1 || listed[0].EnvelopeID != env.EnvelopeID {
 		t.Fatalf("Outbox.List = (%+v, %v)", listed, err)
 	}
-	page, err := core.Outbox.Read(ctx, storage.OutboxRequest{
-		BusinessLine: "bl",
-		Kinds:        []storage.OutboxKind{storage.OutboxExecutionCompleted},
-		Limit:        10,
-	})
-	if err != nil || len(page.Events) != 1 || page.Next == "" {
-		t.Fatalf("Outbox.Read = (%+v, %v)", page, err)
+	// Under shared PostgreSQL instances (e.g. parallel test packages), pg_snapshot_xmin
+	// may briefly trail the just-committed xid8 until unrelated transactions finish.
+	// Advance with Wait/cursor just like a real Outbox consumer until the envelope becomes visible.
+	var page storage.OutboxPage
+	var cursor string
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var err error
+		page, err = core.Outbox.Read(ctx, storage.OutboxRequest{
+			BusinessLine: "bl",
+			After:        cursor,
+			Kinds:        []storage.OutboxKind{storage.OutboxExecutionCompleted},
+			Limit:        10,
+		})
+		if err != nil {
+			t.Fatalf("Outbox.Read = (%+v, %v)", page, err)
+		}
+		if len(page.Events) > 0 || time.Now().After(deadline) {
+			break
+		}
+		cursor = page.Next
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(page.Events) != 1 || page.Next == "" {
+		t.Fatalf("Outbox.Read = (%+v, <nil>)", page)
 	}
 
 	// OutboxWatermark invariant: RotateEpoch must invalidate prior cursors with ErrEpoch.

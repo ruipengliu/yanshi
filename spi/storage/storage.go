@@ -62,6 +62,8 @@ type OpenOptions struct {
 	Now func() time.Time
 	// EventBus optionally supplies a pre-configured control-plane EventBus.
 	EventBus eventbus.Bus
+	// Production reports whether the server is running in production mode.
+	Production spi.ProductionMode
 }
 
 // NowTime returns opts.Now() or time.Now() if unset.

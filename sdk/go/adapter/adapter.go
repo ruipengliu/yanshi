@@ -2,7 +2,7 @@
 // HTTP handlers, and zero-internal-dependency Ed25519 approval/execution proof verification (ProofGuard)
 // for Yanshi v1.
 //
-// Yanshi's L0 kernel invokes external HTTP v2 capability adapters on
+// Yanshi's L0 kernel invokes external HTTP v1 capability adapters on
 // /v1/adapter/{descriptors,prepare,controlled-dispatch,reconcile,cancel}. Prefer NewProtectedHandler
 // with GuardedControlledAdapter when exposing an adapter over a network so X-Yanshi-Adapter-Token
 // verification, GET /readyz, Cache-Control: no-store, legacy /dispatch blocking, and ProofGuard
@@ -47,7 +47,7 @@ type Descriptor struct {
 	Spec          *v1.AdapterCapabilitySpec `json:"spec"`
 }
 
-// Adapter implements a capability endpoint compatible with the Yanshi v2 side-effect ledger.
+// Adapter implements a capability endpoint compatible with the Yanshi v1 side-effect ledger.
 type Adapter interface {
 	// Spec returns the capability contract declaring idempotency, reconciliation, and cancel modes.
 	Spec() *v1.AdapterCapabilitySpec
@@ -336,5 +336,6 @@ func writeAdapterResponse(w http.ResponseWriter, msg proto.Message, err error, w
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	_, _ = w.Write(b)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(b) //nolint:gosec // G705: serialized protobuf/protojson response with nosniff
 }

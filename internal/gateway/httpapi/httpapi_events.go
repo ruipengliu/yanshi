@@ -37,7 +37,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, service.ErrInvalid)
 		return
 	}
-	if audit && !principal(r).Service() {
+	if audit && !principal(r).Service() && !principal(r).Unrestricted {
 		s.fail(w, errForbidden)
 		return
 	}

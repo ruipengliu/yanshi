@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -78,7 +79,7 @@ func (s *Server) executionProposal(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			http.Error(w, "proposal too large", http.StatusRequestEntityTooLarge)
+			s.fail(w, artifact.ErrTooLarge)
 			return
 		}
 		s.fail(w, service.ErrInvalid)
@@ -108,6 +109,7 @@ func (s *Server) executionJSON(w http.ResponseWriter, status int, data proto.Mes
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }

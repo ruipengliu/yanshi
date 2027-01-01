@@ -2,12 +2,9 @@ package builtins
 
 import (
 	"context"
-	"errors"
-	"io"
 	"os"
 	"strings"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/fsblob"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/s3blob"
 	"github.com/ruipengliu/yanshi/server"
@@ -25,7 +22,7 @@ func fsBlobFactory(_ context.Context, raw spi.RawConfig, _ spiblob.BuildOptions)
 	if dir == "" {
 		dir = "data/artifacts"
 	}
-	return kernelBlobToSPI{s: fsblob.Store{Dir: dir}}, nil
+	return fsblob.Store{Dir: dir}, nil
 }
 
 // s3BlobFactory constructs the zero-SDK S3-compatible blob store.
@@ -63,36 +60,4 @@ func s3BlobFactory(_ context.Context, raw spi.RawConfig, _ spiblob.BuildOptions)
 		PathStyle:       cfg.PathStyle,
 		Timeout:         timeout,
 	})
-}
-
-type kernelBlobToSPI struct {
-	s artifact.BlobStore
-}
-
-func (a kernelBlobToSPI) Put(ctx context.Context, key string, r io.Reader) error {
-	return a.s.Put(ctx, key, r)
-}
-
-func (a kernelBlobToSPI) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	rc, err := a.s.Get(ctx, key)
-	if errors.Is(err, artifact.ErrNotFound) {
-		return nil, spiblob.ErrNotFound
-	}
-	return rc, err
-}
-
-func (a kernelBlobToSPI) Copy(ctx context.Context, src, dst string) error {
-	err := a.s.Copy(ctx, src, dst)
-	if errors.Is(err, artifact.ErrNotFound) {
-		return spiblob.ErrNotFound
-	}
-	return err
-}
-
-func (a kernelBlobToSPI) Delete(ctx context.Context, key string) error {
-	err := a.s.Delete(ctx, key)
-	if errors.Is(err, artifact.ErrNotFound) {
-		return spiblob.ErrNotFound
-	}
-	return err
 }

@@ -9,10 +9,12 @@ import (
 	"log/slog"
 
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // ErrNotFound indicates the requested blob key does not exist.
-var ErrNotFound = spi.NewError("blob_not_found", "blob: object not found", nil)
+// It wraps storage.ErrNotFound so callers checking either sentinel match uniformly.
+var ErrNotFound = spi.NewError("blob_not_found", "blob: object not found", storage.ErrNotFound)
 
 // Store is the binary artifact storage contract.
 type Store interface {

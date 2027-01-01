@@ -13,10 +13,10 @@
 ## 规约要点
 
 - **`EventLogTombstone`**：建模多并发写入者（`Writers = {w1, w2}`）与并发 `MarkSessionTombstone`、`MarkEndUserTombstone`、`JanitorPurge`。`JanitorPurge` 不依赖全知 `~inFlightWrite[s]` 守卫，仅持有单事务级会话咨询锁；对应实现的 `SessionTx` 单 CTE 提交与独立写入后的 `RecheckTombstone` 复查墓碑并撤回物理行，墓碑写入即刻使可见日志为空。
-- **`EffectLifecycle`**：将派发与执行拆分为 `Approve`、`TamperAttempt`、`KernelStartDispatch`、`WorkerCrashAndEpochTakeover`、`AdapterOnlineCheckAndConsume`、`ReceiverExecuteWithJTILedger`、`NetworkDropReceipt`、`ReconcileRetry`、`CancelBeforeDispatch`、`RecordOutcome` 与 `ConflictingLateReceipt`。重投不硬编码 `UNCHANGED executions`，单次副作用上界由在线 `exec_epoch`/投递号消费与接收方持久 `effect_id`/JTI 去重账本共同证明。
+- **`EffectLifecycle`**：将派发与执行拆分为 `Approve`、`TamperAttempt`、`KernelStartDispatch`、`WorkerCrashAndEpochTakeover`、`AdapterOnlineCheckAndConsume`、`ReceiverExecuteWithJTILedger`、`NetworkDropReceipt`、`ReconcileRetry`、`CancelBeforeDispatch`、`RequestCancelAfterDispatch`、`AcknowledgeCancel`、`RecordOutcome` 与 `ConflictingLateReceipt`。重投不硬编码 `UNCHANGED executions`，且显式建模派发后取消与在途已授权包的并发交错，单次副作用上界由在线 `exec_epoch`/投递号消费与接收方持久 `effect_id`/JTI 去重账本共同证明。
 - **`OutboxWatermark`**：建模基于 `xid8` 与 `REPEATABLE READ` 快照下限的无间隙水位流、`StartPrune`/`FinishPrune` 清理与 `RotateEpoch` 世代轮换。模型将 `cursorXID` 上界修正为 `MaxXID + 1`（与排他 `xmin` 水位一致），并在 `.cfg` 中通过 `CONSTRAINT EpochBound` 约束有限检验状态空间。
 - **`ExecutionBarrier`**：建模多 Worker 并发租约接管（`exec_epoch` 围栏）、内存决策草稿、外部控制面/非控制面事实并发插入、外部中断、三类 `CommitBarrier`（`STATE_ONLY`/`CONTROL`/`ALL`）与幂等 `proposal_id` 重放，并与 `internal/testkit/sim` 中的轨迹不变量校验一一对应。
-- **`SealedArchive`**：建模封存冷归档（先上传冷段并回读校验 SHA-256，再在会话咨询锁事务内核验墓碑、写入锚点快照并执行保留单条锚点 `seq = N` 的热前缀裁剪）与并发 `MarkTombstone`/`JanitorPurge` 的交错，证明冷热拼接线性历史、热路径零冷读锚点不变量、Outbox 安全水位约束与防复活不变量。
+- **`SealedArchive`**：建模封存冷归档（调用方先满足安全水位前置条件、上传冷段并回读校验 SHA-256，再在会话咨询锁事务内核验墓碑、写入锚点快照并执行保留单条锚点 `seq = N` 的热前缀裁剪）与并发 `MarkTombstone`/`AbortArchive`/`JanitorPurge` 的交错。模型如实保留崩溃可能遗留未引用孤儿冷对象（需对象存储生命周期策略回收），同时证明冷热拼接线性历史、热路径零冷读锚点不变量、Outbox 安全水位前置约束与防复活不变量。
 
 ## 本地模型检验
 

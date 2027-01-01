@@ -46,6 +46,10 @@ services:
 
   yanshi-gateway:
     image: ghcr.io/ruipengliu/yanshi:latest
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
     command: ["serve", "-config", "/etc/yanshi/yanshi.selfhost.yaml", "-roles", "gateway"]
     depends_on:
       postgres:
@@ -55,20 +59,26 @@ services:
     environment:
       YANSHI_PG_DSN: postgres://yanshi@postgres:5432/yanshi?sslmode=disable
       PGPASSWORD: ${YANSHI_PG_PASSWORD:-change-me-in-production}
-      SSL_CERT_FILE: /etc/yanshi/tls.crt
+      YANSHI_SESSION_KEY_SECRET: ${YANSHI_SESSION_KEY_SECRET:-replace-with-32-byte-production-session-key-secret}
+      SSL_CERT_DIR: /etc/ssl/certs:/etc/yanshi/certs
       YANSHI_S3_ACCESS_KEY_ID: ${YANSHI_S3_ACCESS_KEY_ID:-yanshi-minio}
       YANSHI_S3_SECRET_ACCESS_KEY: ${YANSHI_S3_SECRET_ACCESS_KEY:-change-me-in-production}
     ports:
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./yanshi.selfhost.yaml:/etc/yanshi/yanshi.selfhost.yaml:ro
       - ./keys:/etc/yanshi/keys:ro
       - ./businesslines:/etc/yanshi/businesslines:ro
       - ./targets:/etc/yanshi/targets:ro
-      - ./tls/tls.crt:/etc/yanshi/tls.crt:ro
+      - ./tls/tls.crt:/etc/yanshi/certs/local-ca.crt:ro
 
   yanshi-worker:
     image: ghcr.io/ruipengliu/yanshi:latest
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
     command: ["serve", "-config", "/etc/yanshi/yanshi.selfhost.yaml", "-roles", "worker,janitor"]
     depends_on:
       postgres:
@@ -78,7 +88,8 @@ services:
     environment:
       YANSHI_PG_DSN: postgres://yanshi@postgres:5432/yanshi?sslmode=disable
       PGPASSWORD: ${YANSHI_PG_PASSWORD:-change-me-in-production}
-      SSL_CERT_FILE: /etc/yanshi/tls.crt
+      YANSHI_SESSION_KEY_SECRET: ${YANSHI_SESSION_KEY_SECRET:-replace-with-32-byte-production-session-key-secret}
+      SSL_CERT_DIR: /etc/ssl/certs:/etc/yanshi/certs
       YANSHI_S3_ACCESS_KEY_ID: ${YANSHI_S3_ACCESS_KEY_ID:-yanshi-minio}
       YANSHI_S3_SECRET_ACCESS_KEY: ${YANSHI_S3_SECRET_ACCESS_KEY:-change-me-in-production}
     volumes:
@@ -86,7 +97,7 @@ services:
       - ./keys:/etc/yanshi/keys:ro
       - ./businesslines:/etc/yanshi/businesslines:ro
       - ./targets:/etc/yanshi/targets:ro
-      - ./tls/tls.crt:/etc/yanshi/tls.crt:ro
+      - ./tls/tls.crt:/etc/yanshi/certs/local-ca.crt:ro
 
 volumes:
   pgdata:

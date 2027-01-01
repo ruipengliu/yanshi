@@ -189,3 +189,48 @@ class ExecutionWireTest(unittest.TestCase):
         ):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 decode_raw(raw, "NegotiateRequest")
+
+    def test_binary_proto3_optional_presence_and_strict_envelope(self):
+        from yanshi._proto_wire import decode_message_binary, encode_message
+
+        # proto3 optional bool=False must be encoded on wire and preserved on decode.
+        raw = encode_message(
+            "ControlledDispatch",
+            {
+                "protocolVersion": 1,
+                "request": {
+                    "effectId": "eff-1",
+                    "deliveryNo": 1,
+                    "dispatchEpoch": 1,
+                    "capabilityId": "cap.x",
+                    "capabilityVersion": "1",
+                    "paramsSha256": "a" * 64,
+                    "deadline": "2026-01-01T00:01:00.123456789Z",
+                },
+            },
+        )
+        decoded = decode_message_binary("ControlledDispatch", raw)
+        self.assertEqual(decoded["request"]["deadline"], "2026-01-01T00:01:00.123456789Z")
+
+        # Strict binary envelope rejects unknown field tags (field 15 varint = 1).
+        unknown_tag = raw + bytes([(15 << 3) | 0, 1])
+        with self.assertRaises(ValueError):
+            decode_message_binary("ControlledDispatch", unknown_tag)
+
+        # Strict binary envelope rejects duplicate scalar fields (protocolVersion = 1 repeated).
+        dup_scalar = raw + bytes([(1 << 3) | 0, 1])
+        with self.assertRaises(ValueError):
+            decode_message_binary("ControlledDispatch", dup_scalar)
+
+        # Explicit proto3 optional bool=False round-trips via has_presence.
+        opt_raw = encode_message(
+            "CapabilitySpec",
+            {
+                "capabilityId": "cap.x",
+                "capabilityVersion": "1",
+                "readOnly": False,
+            },
+        )
+        opt_dec = decode_message_binary("CapabilitySpec", opt_raw)
+        self.assertIn("readOnly", opt_dec)
+        self.assertIs(opt_dec["readOnly"], False)

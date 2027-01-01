@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -34,13 +35,31 @@ func executePlan(root string, p plan, dryRun bool) error {
 			return err
 		}
 	}
+	if p.needCheckModules {
+		if err := run(nil, "make", "check-modules"); err != nil {
+			return err
+		}
+	}
+	if p.needSpecs {
+		if err := run(nil, "scripts/check-specs.sh"); err != nil {
+			return err
+		}
+	}
 	if p.needBufLint {
 		gopathBytes, err := exec.Command("go", "env", "GOPATH").Output()
 		if err != nil {
 			return err
 		}
 		gobin := filepath.Join(strings.TrimSpace(string(gopathBytes)), "bin")
-		if err := run([]string{"PATH=" + gobin + string(os.PathListSeparator) + os.Getenv("PATH")}, "buf", "lint"); err != nil {
+		bufEnv := []string{"PATH=" + gobin + string(os.PathListSeparator) + os.Getenv("PATH")}
+		if err := run(bufEnv, "buf", "lint"); err != nil {
+			return err
+		}
+		against := os.Getenv("BUF_BREAKING_AGAINST")
+		if against == "" {
+			against = ".git#branch=main"
+		}
+		if err := run(bufEnv, "buf", "breaking", "--against", against); err != nil {
 			return err
 		}
 	}
@@ -82,11 +101,33 @@ func executePlan(root string, p plan, dryRun bool) error {
 		}
 	}
 
+	pgDSN := ""
+	if p.needPG {
+		pgDSN = strings.TrimSpace(os.Getenv("YANSHI_TEST_PG"))
+		if pgDSN == "" {
+			pgDSN = defaultPGDSN
+		}
+	}
 	testEnv := []string{
-		"YANSHI_TEST_PG=" + boolValue(p.needPG, defaultPGDSN),
+		"YANSHI_TEST_PG=" + pgDSN,
 		"YANSHI_TEST_NODE=" + boolValue(p.needNode, "1"),
 	}
-	overlapSim := p.needSim && !p.simPGOnly && len(p.racePkgs) >= 4 && !dryRun
+	// 与 Makefile 对齐：先独占运行 pgqueue，避免并发建删表导致 PG 系统目录缓存失效。
+	const pgQueuePkg = "./internal/kernel/workqueue/pgqueue"
+	racePkgs := p.racePkgs
+	if slices.Contains(racePkgs, pgQueuePkg) {
+		if err := run(testEnv, "go", "test", "-race", "-count=1", pgQueuePkg); err != nil {
+			return err
+		}
+		filtered := make([]string, 0, len(racePkgs)-1)
+		for _, pkg := range racePkgs {
+			if pkg != pgQueuePkg {
+				filtered = append(filtered, pkg)
+			}
+		}
+		racePkgs = filtered
+	}
+	overlapSim := p.needSim && !p.simPGOnly && len(racePkgs) >= 4 && !dryRun
 	var simBuf bytes.Buffer
 	var simCmd *exec.Cmd
 	if overlapSim {
@@ -101,8 +142,8 @@ func executePlan(root string, p plan, dryRun bool) error {
 		}
 	}
 	var raceErr error
-	if len(p.racePkgs) > 0 {
-		args := append([]string{"test", "-p", "6", "-race"}, p.racePkgs...)
+	if len(racePkgs) > 0 {
+		args := append([]string{"test", "-p", "6", "-race"}, racePkgs...)
 		raceErr = run(testEnv, "go", args...)
 	}
 	if overlapSim {
@@ -120,6 +161,15 @@ func executePlan(root string, p plan, dryRun bool) error {
 			"YANSHI_TEST_NODE=1",
 		}
 		if err := run(webEnv, "go", "test", "-race", "./internal/testkit/e2e", "-run", "^TestWebSDK$"); err != nil {
+			return err
+		}
+	}
+	if p.e2ePythonOnly && !p.e2eFull {
+		pyEnv := []string{
+			"YANSHI_TEST_PG=",
+			"YANSHI_TEST_NODE=",
+		}
+		if err := run(pyEnv, "go", "test", "-race", "./internal/testkit/e2e", "-run", "^TestPolyglot"); err != nil {
 			return err
 		}
 	}

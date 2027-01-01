@@ -13,6 +13,7 @@ import (
 func TestSelfhostProfileProductionPreflight(t *testing.T) {
 	reg := newTestRegistry()
 
+	t.Setenv("YANSHI_PG_DSN", "postgres://yanshi@db.example.com:5432/yanshi?sslmode=require")
 	t.Setenv("YANSHI_S3_ACCESS_KEY_ID", "test-access")
 	t.Setenv("YANSHI_S3_SECRET_ACCESS_KEY", "test-secret")
 
@@ -74,6 +75,12 @@ strategies:
 	}
 	if _, err := server.Preflight(cfgOTLP, reg); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("expected production http otlp-http to fail closed, got: %v", err)
+	}
+
+	// Fail-closed: missing PostgreSQL DSN rejected in production (no silent DevPGDSN fallback).
+	t.Setenv("YANSHI_PG_DSN", "")
+	if _, err := server.Preflight(cfg, reg); err == nil || !strings.Contains(err.Error(), "YANSHI_PG_DSN") {
+		t.Fatalf("expected production postgres without DSN to fail closed, got: %v", err)
 	}
 }
 

@@ -1,4 +1,4 @@
-// Digest binding and canonical safety-projection hashing for Yanshi v2 controlled adapters.
+// Digest binding and canonical safety-projection hashing for Yanshi v1 controlled adapters.
 
 import {
   AdapterAuthError,
@@ -26,7 +26,7 @@ function b64Decode(raw: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }

@@ -1,4 +1,4 @@
-// EdDSA (Ed25519) JWKS and proof JWT verifier for Yanshi v2 controlled adapters.
+// EdDSA (Ed25519) JWKS and proof JWT verifier for Yanshi v1 controlled adapters.
 
 import {
   AdapterAuthError,
@@ -15,23 +15,39 @@ import {
   type JwksDocument,
   type TokenLifetime,
 } from "./adapter_common.js";
+import { sha256Hex } from "./adapter_digest.js";
+import { canonicalizeJSON } from "./jcs.js";
+
+/** Compute the canonical JCS SHA-256 fingerprint of a kernel JWKS sorted by kid. */
+export async function computeKeysetSha256(jwks: JwksDocument): Promise<string> {
+  const verifier = await JwksVerifier.fromJwks(jwks);
+  return verifier.keysetSha256;
+}
 
 export class JwksVerifier {
   readonly #keys: Map<string, { purpose: string; domain: string; cryptoKey: CryptoKey }>;
+  readonly #keysetSha256: string;
   readonly #nowMs: () => number;
   readonly #approvalMaxTtlSec: number;
   readonly #executionMaxTtlSec: number;
 
   private constructor(
     keys: Map<string, { purpose: string; domain: string; cryptoKey: CryptoKey }>,
+    keysetSha256: string,
     nowMs: () => number,
     approvalMaxTtlSec: number,
     executionMaxTtlSec: number,
   ) {
     this.#keys = keys;
+    this.#keysetSha256 = keysetSha256;
     this.#nowMs = nowMs;
     this.#approvalMaxTtlSec = approvalMaxTtlSec;
     this.#executionMaxTtlSec = executionMaxTtlSec;
+  }
+
+  /** Canonical JCS SHA-256 fingerprint of this JWKS snapshot sorted by kid. */
+  get keysetSha256(): string {
+    return this.#keysetSha256;
   }
 
   static async fromJwks(
@@ -42,6 +58,16 @@ export class JwksVerifier {
     if (!Array.isArray(jwks.keys)) throw new AdapterAuthError("JWKS missing keys array");
     const map = new Map<string, { purpose: string; domain: string; cryptoKey: CryptoKey }>();
     const seenPub = new Set<string>();
+    const canonicalKeys: Array<{
+      kty: string;
+      crv: string;
+      alg: string;
+      use: string;
+      kid: string;
+      x: string;
+      yanshi_purpose: string;
+      yanshi_domain: string;
+    }> = [];
     for (const k of jwks.keys) {
       if (k.kty !== "OKP" || k.crv !== "Ed25519" || k.alg !== "EdDSA") continue;
       if (k.use !== undefined && k.use !== "sig") throw new AdapterAuthError("unsupported JWK use");
@@ -56,13 +82,25 @@ export class JwksVerifier {
       seenPub.add(pubHex);
       const cryptoKey = await globalThis.crypto.subtle.importKey("raw", rawKey, { name: "Ed25519" }, false, ["verify"]);
       map.set(k.kid, { purpose: purpose!, domain: domain!, cryptoKey });
+      canonicalKeys.push({
+        kty: "OKP",
+        crv: "Ed25519",
+        alg: "EdDSA",
+        use: "sig",
+        kid: k.kid,
+        x: k.x,
+        yanshi_purpose: purpose!,
+        yanshi_domain: domain!,
+      });
     }
+    canonicalKeys.sort((a, b) => (a.kid < b.kid ? -1 : a.kid > b.kid ? 1 : 0));
+    const keysetSha256 = await sha256Hex(bytesOf(canonicalizeJSON(JSON.stringify({ keys: canonicalKeys }))));
     const appMax = opts?.approvalMaxTtlSec && opts.approvalMaxTtlSec > 0 ? opts.approvalMaxTtlSec : DEFAULT_APPROVAL_PROOF_MAX_TTL_SEC;
     const execMax =
       opts?.executionMaxTtlSec && opts.executionMaxTtlSec > 0 && opts.executionMaxTtlSec <= DEFAULT_EXECUTION_PROOF_MAX_TTL_SEC
         ? opts.executionMaxTtlSec
         : DEFAULT_EXECUTION_PROOF_MAX_TTL_SEC;
-    return new JwksVerifier(map, nowMs, appMax, execMax);
+    return new JwksVerifier(map, keysetSha256, nowMs, appMax, execMax);
   }
 
   async #verifyJwt(

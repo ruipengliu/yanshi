@@ -4,6 +4,7 @@ package pglifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type Index struct {
@@ -130,7 +132,7 @@ func (x Index) ListStableVisible(ctx context.Context, businessLine, endUser, cur
 
 func (x Index) listStableFiltered(ctx context.Context, businessLine, endUser, cursor string, limit int, excludeHidden bool) ([]*lifecycle.Session, string, error) {
 	if businessLine == "" || endUser == "" || limit < 1 || limit > 200 {
-		return nil, "", errors.New("lifecycle: invalid stable list scope or limit")
+		return nil, "", fmt.Errorf("%w: invalid stable list scope or limit", storage.ErrInvalid)
 	}
 	q := `SELECT ` + columns + ` FROM sessions WHERE business_line=$1 AND end_user=$2 AND session_id COLLATE "C">$3`
 	if excludeHidden {

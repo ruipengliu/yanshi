@@ -10,12 +10,14 @@ const testMod = "github.com/ruipengliu/yanshi"
 func fixturePkgs() []pkgInfo {
 	const m = testMod + "/"
 	return []pkgInfo{
+		{ImportPath: m + "api/yanshi/v1", Dir: "api/yanshi/v1"},
+		{ImportPath: m + "sdk/go/kernel", Dir: "sdk/go/kernel", Imports: []string{m + "api/yanshi/v1"}},
 		{ImportPath: m + "internal/extensions/httpadapter", Dir: "internal/extensions/httpadapter"},
 		{ImportPath: m + "internal/extensions/cli", Dir: "internal/extensions/cli", Imports: []string{m + "internal/extensions/httpadapter"}},
 		{ImportPath: m + "cmd/yanshi", Dir: "cmd/yanshi", Imports: []string{m + "internal/extensions/cli"}},
 		{ImportPath: m + "internal/platform/pg", Dir: "internal/platform/pg"},
 		{ImportPath: m + "internal/platform/pg/pgtest", Dir: "internal/platform/pg/pgtest", Imports: []string{m + "internal/platform/pg"}},
-		{ImportPath: m + "internal/kernel/session", Dir: "internal/kernel/session"},
+		{ImportPath: m + "internal/kernel/session", Dir: "internal/kernel/session", Imports: []string{m + "api/yanshi/v1"}},
 		{ImportPath: m + "internal/kernel/wiring", Dir: "internal/kernel/wiring", Imports: []string{m + "internal/platform/pg", m + "internal/kernel/session"}},
 		{ImportPath: m + "internal/testkit/e2e", Dir: "internal/testkit/e2e", TestImports: []string{m + "internal/kernel/wiring"}},
 		{ImportPath: m + "internal/testkit/sim", Dir: "internal/testkit/sim", TestImports: []string{m + "internal/kernel/wiring"}},
@@ -77,8 +79,29 @@ func TestBuildPlan(t *testing.T) {
 
 	t.Run("python sdk edit", func(t *testing.T) {
 		p := buildPlan([]string{"sdk/python/src/yanshi/adapter.py"}, pkgs, testMod)
-		if !p.needPython || !p.needLintGo || p.needPG || p.needSim || p.needWeb {
+		if !p.needPython || !p.needLintGo || !p.e2ePythonOnly || p.needPG || p.needSim || p.needWeb {
 			t.Fatalf("unexpected python plan: %+v", p)
+		}
+	})
+
+	t.Run("api and proto edits trigger workspace reverse deps and module check", func(t *testing.T) {
+		for _, f := range []string{"api/yanshi/v1/strict_decode.go", "proto/yanshi/v1/control.proto"} {
+			p := buildPlan([]string{f}, pkgs, testMod)
+			if !p.needCheckModules || !p.needBufLint || !p.needSim || !p.e2eFull {
+				t.Fatalf("%s unexpected plan: %+v", f, p)
+			}
+			for _, want := range []string{"./api/yanshi/v1", "./sdk/go/kernel", "./internal/kernel/session", "./internal/testkit/e2e"} {
+				if !slices.Contains(p.racePkgs, want) {
+					t.Fatalf("%s missing %s in racePkgs %v", f, want, p.racePkgs)
+				}
+			}
+		}
+	})
+
+	t.Run("tla spec edit triggers specs check", func(t *testing.T) {
+		p := buildPlan([]string{"docs/specs/EffectLifecycle.tla"}, pkgs, testMod)
+		if !p.needSpecs || p.fullCheck || p.docsOnly {
+			t.Fatalf("unexpected spec plan: %+v", p)
 		}
 	})
 

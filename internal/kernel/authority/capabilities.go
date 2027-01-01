@@ -1,4 +1,4 @@
-package runtime
+package authority
 
 import (
 	"context"
@@ -10,11 +10,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 )
-
-// ToolVersion 返回目录能力在执行契约中对应的权威版本描述（按声明与目标确定性计算指纹）。
-func ToolVersion(tool capability.Tool) *v1.CapabilityVersion {
-	return capability.ToolVersion(tool)
-}
 
 // AvailableCapabilityScope 返回目标在当前会话目录中可见的能力版本清单。
 func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, targets target.Registry, st *session.State) ([]*v1.CapabilityVersion, error) {
@@ -34,7 +29,7 @@ func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, 
 	}
 	out := make([]*v1.CapabilityVersion, 0, len(tools))
 	for _, tool := range tools {
-		out = append(out, ToolVersion(tool))
+		out = append(out, capability.ToolVersion(tool))
 	}
 	return out, nil
 }
@@ -79,7 +74,7 @@ func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, st 
 	for _, tool := range tools {
 		summaries = append(summaries, &v1.CapabilitySummary{
 			CapabilityId:      tool.Spec.Name,
-			CapabilityVersion: ToolVersion(tool).GetCapabilityVersion(),
+			CapabilityVersion: capability.ToolVersion(tool).GetCapabilityVersion(),
 			Description:       tool.Spec.Description,
 			ParamsSchemaJson:  tool.Spec.InputSchema,
 		})
@@ -90,7 +85,7 @@ func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, st 
 func filterToolsByScope(tools []capability.Tool, scope []*v1.CapabilityVersion) []capability.Tool {
 	var out []capability.Tool
 	for _, tool := range tools {
-		v := ToolVersion(tool)
+		v := capability.ToolVersion(tool)
 		if len(policy.IntersectCapabilityScope([]*v1.CapabilityVersion{v}, scope)) > 0 {
 			out = append(out, tool)
 		}

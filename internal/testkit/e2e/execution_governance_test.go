@@ -24,6 +24,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
@@ -697,7 +698,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 
 	tgt, err := targets.Resolve(st0.Created.GetBusinessLine(), st0.Target.GetTargetId(), st0.Target.GetVersion())
 	executionMust(t, err)
-	caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
+	caps, err := authority.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
 	executionMust(t, err)
 	var transferVer string
 	for _, cp := range caps {
@@ -896,7 +897,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 		}}))
 		tgt, err := targets.Resolve(st0.Created.GetBusinessLine(), st0.Target.GetTargetId(), st0.Target.GetVersion())
 		executionMust(t, err)
-		caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
+		caps, err := authority.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
 		executionMust(t, err)
 		var camVer string
 		for _, cp := range caps {
@@ -1024,7 +1025,7 @@ func TestPublicEffectApproval(t *testing.T) {
 
 				tgt, err := targets.Resolve(st0.Created.GetBusinessLine(), st0.Target.GetTargetId(), st0.Target.GetVersion())
 				executionMust(t, err)
-				caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
+				caps, err := authority.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
 				executionMust(t, err)
 				var transferVer string
 				for _, cp := range caps {

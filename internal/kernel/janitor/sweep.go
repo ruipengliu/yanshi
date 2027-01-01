@@ -87,7 +87,11 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 				return err
 			}
 		}
-		for bl, retention := range j.Retention {
+		retentions := j.Retention
+		if j.RetentionLookup != nil {
+			retentions = j.RetentionLookup()
+		}
+		for bl, retention := range retentions {
 			if err := j.reconcileSchedules(ctx, bl); err != nil {
 				return err
 			}

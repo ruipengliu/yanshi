@@ -120,6 +120,27 @@ test("PendingTracker tracks approvals, interactions, and 3-state effect ledger",
   );
   assert.equal(tracker.effects.find((e) => e.effectId === "eff-2")?.cancelled, true);
 
+  // Closing the session clears any remaining pending approvals or interactions.
+  tracker.onEvent(
+    create(EventSchema, {
+      sessionId: "s1",
+      seq: 7n,
+      payload: { case: "approvalRequested", value: { effectId: "eff-3", summary: "pending before close" } },
+    }),
+  );
+  assert.equal(tracker.items.length, 1);
+  assert.equal(
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq: 8n,
+        payload: { case: "sessionClosed", value: { reason: "done" } },
+      }),
+    ),
+    true,
+  );
+  assert.equal(tracker.items.length, 0);
+
   tracker.close();
   assert.deepEqual(tracker.items, []);
   assert.deepEqual(tracker.effects, []);

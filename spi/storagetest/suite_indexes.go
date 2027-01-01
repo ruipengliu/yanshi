@@ -302,3 +302,154 @@ func testNodeDirectoryAndInbox(t *testing.T, factory Factory) {
 		t.Fatalf("Get after DeleteScope = %v, want ErrNodeNotFound", err)
 	}
 }
+
+func testInputIndex(t *testing.T, factory Factory) {
+	h, core := openHarness(t, factory)
+	if core.InputIndex == nil {
+		t.Skip("backend does not provide InputIndexStore")
+	}
+	ctx := t.Context()
+	sid := h.sessionID("inidx")
+	ev1 := &v1.Event{
+		Id:        "e1",
+		SessionId: sid,
+		Seq:       1,
+		Payload:   &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}},
+	}
+	ev2 := &v1.Event{
+		Id:        "e2",
+		SessionId: sid,
+		Seq:       2,
+		Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+			ExecId:  "exec-1",
+			InputId: "in-1",
+		}},
+	}
+	if err := core.InputIndex.BackfillPage(ctx, sid, 0, []*v1.Event{ev1, ev2}); err != nil {
+		t.Fatalf("BackfillPage: %v", err)
+	}
+	// Querying past watermark returns ErrNotReady.
+	if _, err := core.InputIndex.Lookup(ctx, sid, "in-1", 3); !errors.Is(err, storage.ErrNotReady) {
+		t.Fatalf("Lookup past watermark err = %v, want ErrNotReady", err)
+	}
+	hits, err := core.InputIndex.Lookup(ctx, sid, "in-1", 2)
+	if err != nil || len(hits) != 1 || hits[0].ExecID != "exec-1" || hits[0].AcceptedSeq != 2 || hits[0].CausalRootSeq != 2 {
+		t.Fatalf("Lookup(in-1) = (%+v, %v)", hits, err)
+	}
+	st, err := core.InputIndex.State(ctx, sid)
+	if err != nil || st.IndexedThroughSeq != 2 || st.CurrentExecID != "exec-1" {
+		t.Fatalf("State = (%+v, %v)", st, err)
+	}
+	// Non-contiguous backfill rejects with ErrGap.
+	if err := core.InputIndex.BackfillPage(ctx, sid, 5, []*v1.Event{{Id: "e6", SessionId: sid, Seq: 6}}); !errors.Is(err, storage.ErrGap) {
+		t.Fatalf("gapped BackfillPage err = %v, want ErrGap", err)
+	}
+	if has, err := core.InputIndex.HasSession(ctx, sid); err != nil || !has {
+		t.Fatalf("HasSession = (%v, %v), want (true, nil)", has, err)
+	}
+	if err := core.InputIndex.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if has, err := core.InputIndex.HasSession(ctx, sid); err != nil || has {
+		t.Fatalf("HasSession after delete = (%v, %v), want (false, nil)", has, err)
+	}
+}
+
+func testInteractionIndex(t *testing.T, factory Factory) {
+	h, core := openHarness(t, factory)
+	if core.Interactions == nil {
+		t.Skip("backend does not provide InteractionIndexStore")
+	}
+	ctx := t.Context()
+	sid := h.sessionID("intidx")
+	events := []*v1.Event{
+		{Id: "e1", SessionId: sid, Seq: 1, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}},
+		{Id: "e2", SessionId: sid, Seq: 2, Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec-1"}}},
+		{Id: "e3", SessionId: sid, Seq: 3, Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
+			InteractionId: "int-1", ExecId: "exec-1", Kind: "form", Version: 1, ResponderScope: []string{"alice"},
+		}}},
+		{Id: "e4", SessionId: sid, Seq: 4, Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
+			InteractionId: "int-1", ResponseId: "resp-1", ResponseSha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}}},
+	}
+	if err := core.Interactions.BackfillPage(ctx, sid, 0, events); err != nil {
+		t.Fatalf("BackfillPage: %v", err)
+	}
+	if wm, err := core.Interactions.Watermark(ctx, sid); err != nil || wm != 4 {
+		t.Fatalf("Watermark = (%d, %v), want (4, nil)", wm, err)
+	}
+	// Historical read at seq=3 must hide seq=4 response.
+	at3, err := core.Interactions.Lookup(ctx, sid, "int-1", 3)
+	if err != nil || at3.OpenedSeq != 3 || at3.RespondedSeq != 0 {
+		t.Fatalf("Lookup(through=3) = (%+v, %v)", at3, err)
+	}
+	at4, err := core.Interactions.Lookup(ctx, sid, "int-1", 4)
+	if err != nil || at4.RespondedSeq != 4 || at4.ResponseID != "resp-1" {
+		t.Fatalf("Lookup(through=4) = (%+v, %v)", at4, err)
+	}
+	if err := core.Interactions.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if has, err := core.Interactions.HasSession(ctx, sid); err != nil || has {
+		t.Fatalf("HasSession after delete = (%v, %v), want (false, nil)", has, err)
+	}
+}
+
+func testJanitorQueue(t *testing.T, factory Factory) {
+	h, core := openHarness(t, factory)
+	if core.JanitorQueue == nil {
+		t.Skip("backend does not provide optional JanitorQueue")
+	}
+	ctx := t.Context()
+	sid := h.sessionID("janq")
+	if err := core.JanitorQueue.Enqueue(ctx, sid, storage.WorkClass{BusinessLine: "acme", Priority: storage.PriorityBackground}); err != nil {
+		t.Fatalf("JanitorQueue.Enqueue: %v", err)
+	}
+	lease, err := core.JanitorQueue.Claim(ctx, "jan-1", 10*time.Second, storage.WorkPool{SessionID: sid})
+	if err != nil || lease.SessionID != sid {
+		t.Fatalf("JanitorQueue.Claim = (%+v, %v)", lease, err)
+	}
+	if err := core.JanitorQueue.Release(ctx, lease, true); err != nil {
+		t.Fatalf("JanitorQueue.Release: %v", err)
+	}
+}
+
+func testArchiveStore(t *testing.T, factory Factory) {
+	h, core := openHarness(t, factory)
+	if core.Archives == nil {
+		t.Skip("backend does not provide optional ArchiveStore")
+	}
+	ctx := t.Context()
+	sid := h.sessionID("arch")
+	scope := storage.Scope{SessionID: sid, BusinessLine: "acme", EndUser: "alice"}
+	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("acme", "alice"), outputEvent("e1"), outputEvent("e2")); err != nil {
+		t.Fatalf("seed log: %v", err)
+	}
+	manifest := storage.ArchiveManifest{
+		SessionID:          sid,
+		ArchivedThroughSeq: 2,
+		BlobKey:            "archives/test/1-2.yseg",
+		SHA256:             "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		SizeBytes:          128,
+		SealedAt:           h.now().UTC().Truncate(time.Microsecond),
+	}
+	snap := &v1.SessionSnapshot{Version: 62, SessionId: sid, Seq: 2, Created: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}
+	if err := core.Archives.CommitArchiveAndPrune(ctx, manifest, snap); err != nil {
+		t.Fatalf("CommitArchiveAndPrune: %v", err)
+	}
+	got, ok, err := core.Archives.GetManifest(ctx, sid)
+	if err != nil || !ok || got.ArchivedThroughSeq != 2 || got.BlobKey != manifest.BlobKey {
+		t.Fatalf("GetManifest = (%+v, %v, %v)", got, ok, err)
+	}
+	// Anchor at archived_through_seq (2) and tail event (3) must remain readable.
+	tail, err := core.Log.Read(ctx, sid, 1, 0)
+	if err != nil || len(tail) != 2 || tail[0].GetSeq() != 2 || tail[1].GetSeq() != 3 {
+		t.Fatalf("Read after prune = (%d, %v), want seqs [2, 3]", len(tail), err)
+	}
+	if err := core.Archives.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("Archive.DeleteSession: %v", err)
+	}
+	if has, err := core.Archives.HasSession(ctx, sid); err != nil || has {
+		t.Fatalf("Archive.HasSession after delete = (%v, %v), want (false, nil)", has, err)
+	}
+}

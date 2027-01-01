@@ -1,8 +1,13 @@
 package negotiation
 
 import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
@@ -64,5 +69,18 @@ func TestProfileOptionalMandatorySubsetNegotiation(t *testing.T) {
 		!v.Accepts(&v1.MandatoryConstraint{Kind: "tenant_acl", Version: 1}) ||
 		v.Accepts(&v1.MandatoryConstraint{Kind: "other", Version: 1}) {
 		t.Fatal("Validator did not enforce Mandatory ∪ OptionalMandatory boundary")
+	}
+
+	// 5. HTTPHandler 必须固化 OptionalMandatory 副本，调用方后续修改原切片不得影响线上协商。
+	h := p.HTTPHandler()
+	p.OptionalMandatory[0] = "tampered"
+	body, err := protojson.Marshal(newReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/negotiate", bytes.NewReader(body)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("mutated caller OptionalMandatory broke HTTPHandler: status=%d body=%s", w.Code, w.Body.String())
 	}
 }

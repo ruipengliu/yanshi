@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -442,7 +441,7 @@ func recordEffectEvidence(e *Effect, evidence Evidence, put PutReceipt, now time
 	}
 	switch {
 	case e.OutcomeKnowledge == ConflictedReview:
-	case (e.AdapterID == NodeAdapterID || e.AdapterID == SandboxAdapterID) && e.OutcomeKnowledge == Pending && evidence.Outcome == Unknown:
+	case e.AdapterID == NodeAdapterID && e.OutcomeKnowledge == Pending && evidence.Outcome == Unknown:
 		e.OutcomeKnowledge = Unknown
 		e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
 	case e.OutcomeKnowledge.Terminal() && evidence.Outcome.Terminal() && e.OutcomeKnowledge != evidence.Outcome:
@@ -455,32 +454,6 @@ func recordEffectEvidence(e *Effect, evidence Evidence, put PutReceipt, now time
 		clearEffectPayload(e)
 	}
 	return true, nil
-}
-
-// ReconcileOrder 只用于比较模拟队列的顺序。实际返回动作仍须经过认领和删除复查。
-type ReconcileOrder struct {
-	key Key
-	at  time.Time
-}
-
-func (a ReconcileOrder) Compare(b ReconcileOrder) int {
-	if c := a.at.Compare(b.at); c != 0 {
-		return c
-	}
-	if c := strings.Compare(a.key.SessionID, b.key.SessionID); c != 0 {
-		return c
-	}
-	return strings.Compare(a.key.EffectID, b.key.EffectID)
-}
-
-// ReconcilePeeker 不改变认领次数或租约。只在单线程确定性模拟中由分片路由使用。
-type ReconcilePeeker interface {
-	PeekDueReconcile(context.Context) (ReconcileOrder, error)
-}
-
-func (l *Ledger) PeekDueReconcile(ctx context.Context) (ReconcileOrder, error) {
-	k, at, err := l.backend.PeekDue(ctx, storageTime(l.clock.Now()))
-	return ReconcileOrder{key: k, at: at}, err
 }
 
 func (l *Ledger) ClaimDueReconciles(ctx context.Context, lease time.Duration, limit int) ([]Effect, error) {

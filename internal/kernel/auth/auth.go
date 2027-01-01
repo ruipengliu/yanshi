@@ -307,7 +307,7 @@ func parseBusinessLine(label string, b []byte) (BusinessLine, error) {
 
 // validateIdentityDomain 校验业务线的身份域声明：为空表示独占身份域；
 // 非空时不得含空白或控制字符，避免前后空格或不可见字符导致意外隔离或误配。
-var ErrIdentityDomain = errors.New("identity_domain must not contain whitespace or control characters")
+var ErrIdentityDomain = tracing.NewError("auth_invalid_identity_domain", "identity_domain must not contain whitespace or control characters")
 
 func validateIdentityDomain(domain string) error {
 	if strings.ContainsFunc(domain, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {

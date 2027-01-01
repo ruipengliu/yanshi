@@ -2,6 +2,8 @@
 package interaction
 
 import (
+	"errors"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/storage"
@@ -13,64 +15,25 @@ var (
 )
 
 type (
-	Row   = storage.InteractionRecord
-	Store = storage.InteractionIndexStore
+	Row     = storage.InteractionRecord
+	Store   = storage.InteractionIndexStore
+	Changes = storage.InteractionChanges
 )
 
 // RequiresWatermark 报告该批追加是否要在提交时完成旧交互的失效。
 func RequiresWatermark(events []*v1.Event) bool {
-	for _, e := range events {
-		if e.GetInputAccepted().GetRedoOf() != "" {
-			return true
-		}
-	}
-	return false
-}
-
-type Changes interface {
-	BindRun(execID, runID string)
-	Open(Row)
-	Settle(id, responseID, digest string, seq uint64, consume bool)
-	Invalidate(runID, kind string, seq uint64)
+	return storage.InteractionRequiresWatermark(events)
 }
 
 // Apply 解释交互生命周期事件（InteractionOpened、InteractionResponded、取消、重答与关闭）。
 func Apply(changes Changes, seq uint64, e *v1.Event) {
-	switch p := e.GetPayload().(type) {
-	case *v1.Event_ExecutionStarted:
-		m := p.ExecutionStarted
-		sourceRun := m.GetParentExecId()
-		if sourceRun == "" {
-			sourceRun = m.GetExecId()
-		}
-		changes.BindRun(m.GetExecId(), sourceRun)
-	case *v1.Event_InteractionOpened:
-		m := p.InteractionOpened
-		row := Row{ID: m.GetInteractionId(), ExecID: m.GetExecId(), Kind: m.GetKind(),
-			Version: m.GetVersion(), ResponderScope: m.GetResponderScope(), OpenedSeq: seq}
-		if m.GetDeadline() != nil {
-			row.Deadline = m.GetDeadline().AsTime()
-		}
-		changes.Open(row)
-	case *v1.Event_InteractionResponded:
-		m := p.InteractionResponded
-		changes.Settle(m.GetInteractionId(), m.GetResponseId(), m.GetResponseSha256(), seq, true)
-	case *v1.Event_EffectCancelRequested:
-		changes.Settle(p.EffectCancelRequested.GetEffectId(), "", "", seq, false)
-	case *v1.Event_InputAccepted:
-		if old := p.InputAccepted.GetRedoOf(); old != "" {
-			changes.Invalidate(old, "", seq)
-		}
-	case *v1.Event_SessionClosed:
-		changes.Invalidate("", "", seq)
-	}
+	storage.ApplyInteractionEvent(changes, seq, e)
 }
 
 func ValidatePage(sid string, after uint64, events []*v1.Event) error {
-	for i, e := range events {
-		if e.GetSessionId() != sid || e.GetSeq() != after+uint64(i)+1 {
-			return ErrGap
-		}
+	err := storage.ValidateEventPage(sid, after, events)
+	if errors.Is(err, storage.ErrGap) {
+		return ErrGap
 	}
-	return nil
+	return err
 }

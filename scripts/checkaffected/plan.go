@@ -23,19 +23,34 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 		switch {
 		case isPureDocOrMeta(f):
 			// 仅触发文档引用检查。
-		case f == "go.mod" || f == "go.sum" || f == "docker-compose.yml":
+		case f == "go.mod" || f == "go.sum" || f == "go.work" || f == "go.work.sum" ||
+			f == "api/go.mod" || f == "api/go.sum" || f == "sdk/go/go.mod" || f == "sdk/go/go.sum" ||
+			f == "docker-compose.yml":
 			allNonDoc = true
 			p.fullCheck = true
+		case f == "scripts/check-specs.sh" || (strings.HasPrefix(f, "docs/specs/") && (strings.HasSuffix(f, ".tla") || strings.HasSuffix(f, ".cfg"))):
+			allNonDoc = true
+			p.needSpecs = true
 		case f == "buf.yaml" || f == "buf.gen.yaml" || strings.HasPrefix(f, "proto/") || strings.HasPrefix(f, "api/"):
 			allNonDoc = true
 			p.needLintGo = true
 			p.needBufLint = true
+			p.needCheckModules = true
 			p.needWeb = true
 			p.needPython = true
 			if strings.HasPrefix(f, "api/") {
 				if pkg, ok := matchLongestPkg(f, pkgs); ok {
 					prodChanged[pkg.ImportPath] = true
 				}
+			} else if strings.HasPrefix(f, "proto/") {
+				prodChanged[prefix+"api/yanshi/v1"] = true
+			}
+		case strings.HasPrefix(f, "sdk/go/"):
+			allNonDoc = true
+			p.needLintGo = true
+			p.needCheckModules = true
+			if !markFileInPkg(f, pkgs, prodChanged, testOnlyChanged) {
+				p.fullCheck = true
 			}
 		case strings.HasPrefix(f, "sdk/web/"):
 			allNonDoc = true
@@ -47,6 +62,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			allNonDoc = true
 			p.needLintGo = true
 			p.needPython = true
+			p.e2ePythonOnly = true
 		case strings.HasPrefix(f, "scripts/") && strings.HasSuffix(f, ".sh"):
 			allNonDoc = true
 			p.needLintGo = true
@@ -63,7 +79,6 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			p.needLintGo = true
 			p.e2eFull = true
 			testOnlyChanged[prefix+"cmd/yanshi"] = true
-			testOnlyChanged[prefix+"internal/kernel/replay"] = true
 			testOnlyChanged[prefix+"internal/testkit/e2e"] = true
 		default:
 			if markFileInPkg(f, pkgs, prodChanged, testOnlyChanged) {
@@ -86,6 +101,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 	if p.fullCheck {
 		p.needLintGo = true
 		p.needBufLint = true
+		p.needCheckModules = true
 		p.needWeb = true
 		p.needPython = true
 		p.needPG = true
@@ -298,7 +314,7 @@ func toRelPkg(importPath, module string) string {
 }
 
 func printSummary(base string, files []string, p plan) {
-	fmt.Printf("checkaffected: base=%s files=%d docsOnly=%v full=%v racePkgs=%d PG=%v Node=%v Web=%v Buf=%v Sim=%v simPGOnly=%v e2eFull=%v e2eWebOnly=%v\n",
+	fmt.Printf("checkaffected: base=%s files=%d docsOnly=%v full=%v racePkgs=%d PG=%v Node=%v Web=%v Py=%v Modules=%v Buf=%v Specs=%v Sim=%v simPGOnly=%v e2eFull=%v e2eWebOnly=%v e2ePyOnly=%v\n",
 		base, len(files), p.docsOnly, p.fullCheck, len(p.racePkgs),
-		p.needPG, p.needNode, p.needWeb, p.needBufLint, p.needSim, p.simPGOnly, p.e2eFull, p.e2eWebOnly)
+		p.needPG, p.needNode, p.needWeb, p.needPython, p.needCheckModules, p.needBufLint, p.needSpecs, p.needSim, p.simPGOnly, p.e2eFull, p.e2eWebOnly, p.e2ePythonOnly)
 }

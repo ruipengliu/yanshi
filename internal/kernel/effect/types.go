@@ -41,7 +41,6 @@ const (
 	ChildExecutionAdapterID = "child_execution"
 	CancelAdapterID         = "cancel"
 	NodeAdapterID           = "node"
-	SandboxAdapterID        = "sandbox"
 )
 
 type DispatchStage = storage.EffectDispatchStage

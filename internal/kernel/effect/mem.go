@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -245,8 +246,23 @@ func effectReconcileDue(e Effect, now time.Time) bool {
 		!now.Before(e.NextReconcileAt) && !now.Before(e.ReconcileLeaseUntil)
 }
 
-func effectReconcileOrder(e Effect) ReconcileOrder {
-	return ReconcileOrder{key: e.Key, at: e.NextReconcileAt}
+type reconcileOrder struct {
+	key Key
+	at  time.Time
+}
+
+func (a reconcileOrder) compare(b reconcileOrder) int {
+	if c := a.at.Compare(b.at); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.key.SessionID, b.key.SessionID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.key.EffectID, b.key.EffectID)
+}
+
+func effectReconcileOrder(e Effect) reconcileOrder {
+	return reconcileOrder{key: e.Key, at: e.NextReconcileAt}
 }
 
 func (m *memEffects) PeekDue(ctx context.Context, now time.Time) (Key, time.Time, error) {
@@ -258,9 +274,9 @@ func (m *memEffects) PeekDue(ctx context.Context, now time.Time) (Key, time.Time
 	if err := ctx.Err(); err != nil {
 		return Key{}, time.Time{}, err
 	}
-	var first ReconcileOrder
+	var first reconcileOrder
 	for _, e := range m.effects {
-		if effectReconcileDue(e, now) && (first.at.IsZero() || effectReconcileOrder(e).Compare(first) < 0) {
+		if effectReconcileDue(e, now) && (first.at.IsZero() || effectReconcileOrder(e).compare(first) < 0) {
 			first = effectReconcileOrder(e)
 		}
 	}
@@ -286,7 +302,7 @@ func (m *memEffects) Claim(ctx context.Context, now, until time.Time, limit int)
 		}
 	}
 	slices.SortFunc(rows, func(a, b Effect) int {
-		return effectReconcileOrder(a).Compare(effectReconcileOrder(b))
+		return effectReconcileOrder(a).compare(effectReconcileOrder(b))
 	})
 	rows = rows[:min(limit, len(rows))]
 	for i := range rows {

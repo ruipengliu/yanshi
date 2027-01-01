@@ -56,7 +56,7 @@ func TestSessionStreamCommitsOnlyCompleteFrames(t *testing.T) {
 				if e.GetSeq() != 42 || e.GetOutputDelivered().GetExecId() != "e" {
 					t.Errorf("invalid event")
 				}
-				if tc.err == refused {
+				if errors.Is(tc.err, refused) {
 					return refused
 				}
 				return nil

@@ -248,7 +248,7 @@ func FuzzVerifyProofsAndDigests(f *testing.F) {
 		}
 
 		if sum, err := adapter.ComputeDataLabelsSHA256([]string{labelA, labelB}); err == nil {
-			if labelA == "" || labelB == "" || !utf8.ValidString(labelA) || !utf8.ValidString(labelB) || !(labelA < labelB) {
+			if labelA == "" || labelB == "" || !utf8.ValidString(labelA) || !utf8.ValidString(labelB) || labelA >= labelB {
 				t.Fatalf("ComputeDataLabelsSHA256 accepted invalid labels (%q, %q)", labelA, labelB)
 			}
 			if !isLowerHex64(sum) {

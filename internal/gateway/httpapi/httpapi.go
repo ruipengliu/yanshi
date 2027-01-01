@@ -67,7 +67,9 @@ type Server struct {
 	DisableSchedules bool
 	// RateLimiter 非 nil 时对已鉴权的业务请求施加每用户/每业务线令牌桶与并发流上限。
 	RateLimiter Limiter
-	Logger      *slog.Logger
+	// IsUnavailable 非 nil 时识别第三方存储后端的瞬时不可用错误，映射为 HTTP 503。
+	IsUnavailable func(error) bool
+	Logger        *slog.Logger
 
 	streamsMu     sync.Mutex
 	activeStreams map[*sseStream]struct{}
@@ -103,6 +105,18 @@ func (s *Server) DisconnectBusinessLines(changed map[string]bool) {
 		if entry.businessLine != "" && changed[entry.businessLine] {
 			entry.cancel()
 		}
+	}
+	s.streamsMu.Unlock()
+}
+
+// DisconnectAll 在网关优雅停机时主动结束所有活跃 SSE 流，避免阻塞 HTTP Server 排空。
+func (s *Server) DisconnectAll() {
+	if s == nil {
+		return
+	}
+	s.streamsMu.Lock()
+	for entry := range s.activeStreams {
+		entry.cancel()
 	}
 	s.streamsMu.Unlock()
 }
@@ -365,6 +379,10 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func decode(r *http.Request, v any) error {
 	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 8<<20))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return artifact.ErrTooLarge
+		}
 		return service.ErrInvalid
 	}
 	return decodeObject(body, v)

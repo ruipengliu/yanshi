@@ -40,6 +40,8 @@ type Gateway struct {
 	HandshakeWait time.Duration
 	// AcquireStream 非 nil 时为每个带 EndUser 的 WebSocket 会话占用并发流槽位（与 SSE 共享上限）。
 	AcquireStream func(businessLine, endUser string) (func(), bool)
+	// AcquireStreamContext 优先于 AcquireStream，透传握手上下文给外部限流策略。
+	AcquireStreamContext func(ctx context.Context, businessLine, endUser string) (func(), bool)
 
 	once  sync.Once
 	slots chan struct{}
@@ -260,8 +262,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.bindBusinessLine(c, nc.BusinessLine)
-	if g.AcquireStream != nil && nc.EndUser != "" {
-		releaseStream, allowed := g.AcquireStream(nc.BusinessLine, nc.EndUser)
+	if (g.AcquireStreamContext != nil || g.AcquireStream != nil) && nc.EndUser != "" {
+		var releaseStream func()
+		var allowed bool
+		if g.AcquireStreamContext != nil {
+			releaseStream, allowed = g.AcquireStreamContext(ctx, nc.BusinessLine, nc.EndUser)
+		} else {
+			releaseStream, allowed = g.AcquireStream(nc.BusinessLine, nc.EndUser)
+		}
 		if !allowed {
 			offline, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			g.Hub.Disconnect(offline, nc)

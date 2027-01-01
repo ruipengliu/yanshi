@@ -201,3 +201,55 @@ test("NodeAgent executes capabilities with call_id dedup, cancel, and forget_ses
 
   agent.close();
 });
+
+test("MemoryNodeLedger enforces atomic monotonic (dispatchEpoch, deliveryNo) fencing", () => {
+  const ledger = new MemoryNodeLedger();
+  const c1 = ledger.claimStarted("call-fence", {
+    state: "started",
+    sessionId: "s1",
+    updatedAtMs: 100,
+    firstStartedAtMs: 100,
+    dispatchEpoch: 2n,
+    deliveryNo: 2n,
+    commandBindingSha256: "h1",
+  });
+  assert.equal(c1.claimed, true);
+
+  // Stale (dispatchEpoch, deliveryNo) cannot reclaim or overwrite completion.
+  const stale = ledger.claimStarted("call-fence", {
+    state: "started",
+    sessionId: "s1",
+    updatedAtMs: 110,
+    dispatchEpoch: 2n,
+    deliveryNo: 1n,
+    commandBindingSha256: "h1",
+  });
+  assert.equal(stale.claimed, false);
+  assert.equal(stale.existing?.deliveryNo, 2n);
+
+  // Stale completeStarted is fenced off fail-closed.
+  assert.throws(
+    () =>
+      ledger.completeStarted("call-fence", {
+        state: "done",
+        sessionId: "s1",
+        updatedAtMs: 115,
+        dispatchEpoch: 1n,
+        deliveryNo: 9n,
+        commandBindingSha256: "h1",
+      }),
+    /node ledger claim lost/,
+  );
+  assert.equal(ledger.get("call-fence")?.state, "started");
+
+  // Matching delivery completes cleanly.
+  ledger.completeStarted("call-fence", {
+    state: "done",
+    sessionId: "s1",
+    updatedAtMs: 120,
+    dispatchEpoch: 2n,
+    deliveryNo: 2n,
+    commandBindingSha256: "h1",
+  });
+  assert.equal(ledger.get("call-fence")?.state, "done");
+});

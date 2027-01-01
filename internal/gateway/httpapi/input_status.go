@@ -27,7 +27,7 @@ func (s *Server) inputStatus(w http.ResponseWriter, r *http.Request) {
 		out.Calls = &v1.InputCallEvidence{
 			WritesWithoutResult:      clampUint32(status.Calls.WritesWithoutResult),
 			WritesWithError:          clampUint32(status.Calls.WritesWithError),
-			WritesBackgrounded:       clampUint32(status.Calls.WritesBackgrounded),
+			WritesBackgrounded:       clampUint32(status.Calls.WritesBackgrounded), //nolint:staticcheck // SA1019: wire compatibility with v1 clients
 			ResumesWithPendingWrites: clampUint32(status.Calls.ResumesWithPendingWrites),
 		}
 		if status.SinceAcceptance != nil {
@@ -36,7 +36,7 @@ func (s *Server) inputStatus(w http.ResponseWriter, r *http.Request) {
 				Calls: &v1.InputCallEvidence{
 					WritesWithoutResult:      clampUint32(status.SinceAcceptance.Calls.WritesWithoutResult),
 					WritesWithError:          clampUint32(status.SinceAcceptance.Calls.WritesWithError),
-					WritesBackgrounded:       clampUint32(status.SinceAcceptance.Calls.WritesBackgrounded),
+					WritesBackgrounded:       clampUint32(status.SinceAcceptance.Calls.WritesBackgrounded), //nolint:staticcheck // SA1019: wire compatibility with v1 clients
 					ResumesWithPendingWrites: clampUint32(status.SinceAcceptance.Calls.ResumesWithPendingWrites),
 				},
 			}

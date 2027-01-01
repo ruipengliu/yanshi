@@ -10,7 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/platform/cliflags"
+	"github.com/ruipengliu/yanshi/spi"
 	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -22,13 +23,13 @@ const (
 // Migrate applies pending storage migrations using YAML v1 -config / -profile.
 func (a *App) Migrate(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
-	configPath := cli.PrivateString(fs, "config", os.Getenv("YANSHI_CONFIG"), "YAML v1 配置文件路径")
+	configPath := cliflags.PrivateString(fs, "config", os.Getenv("YANSHI_CONFIG"), "YAML v1 配置文件路径")
 	profile := fs.String("profile", "", "覆盖配置中的部署 Profile")
 	if err := parseFlags(fs, args, a.stdout, a.stderr); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("unexpected argument: migrate accepts flags only")
+		return fmt.Errorf("%w: migrate accepts flags only", ErrInvalidFlags)
 	}
 	cfg, err := LoadConfig(LoadOptions{ConfigPath: *configPath, ProfileOverride: *profile}, a.reg)
 	if err != nil {
@@ -48,7 +49,9 @@ func (a *App) MigrateConfig(ctx context.Context, cfg *Config) error {
 	if !ok {
 		return fmt.Errorf("migrate: storage provider %q is not registered", cfg.Strategies.Storage.Provider)
 	}
-	return provider.Migrate(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{}, a.stdout)
+	return provider.Migrate(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
+		Production: spi.ProductionMode(cfg.IsProduction()),
+	}, a.stdout)
 }
 
 // Outbox runs outbox operational subcommands (rotate-epoch).
@@ -69,7 +72,7 @@ func (a *App) Outbox(ctx context.Context, args []string) error {
 
 func (a *App) outboxRotateEpochCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("outbox rotate-epoch", flag.ContinueOnError)
-	configPath := cli.PrivateString(fs, "config", os.Getenv("YANSHI_CONFIG"), "YAML v1 配置文件路径")
+	configPath := cliflags.PrivateString(fs, "config", os.Getenv("YANSHI_CONFIG"), "YAML v1 配置文件路径")
 	profile := fs.String("profile", "", "覆盖配置中的部署 Profile")
 	yes := fs.Bool("yes", false, "确认轮转 outbox_stream 世代（会使既有消费游标失效，仅在 PITR 恢复后执行）")
 	if err := parseFlags(fs, args, a.stdout, a.stderr); err != nil {
@@ -79,7 +82,7 @@ func (a *App) outboxRotateEpochCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("unexpected argument: outbox rotate-epoch accepts flags only")
+		return fmt.Errorf("%w: outbox rotate-epoch accepts flags only", ErrInvalidFlags)
 	}
 	if !*yes {
 		return errors.New("outbox rotate-epoch invalidates all consumer cursors; re-run with -yes after PITR recovery and before reopening traffic")
@@ -105,5 +108,7 @@ func (a *App) RotateOutboxEpoch(ctx context.Context, cfg *Config, confirmed bool
 	if !ok {
 		return fmt.Errorf("outbox rotate-epoch: storage provider %q is not registered", cfg.Strategies.Storage.Provider)
 	}
-	return provider.RotateOutboxEpoch(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{}, out)
+	return provider.RotateOutboxEpoch(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
+		Production: spi.ProductionMode(cfg.IsProduction()),
+	}, out)
 }

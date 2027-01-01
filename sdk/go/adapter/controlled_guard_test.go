@@ -169,7 +169,7 @@ func TestControlledDispatch(t *testing.T) {
 			if err != nil || got.Replay || got.ExecutionJTI != "exec-1" || got.ApprovalJTI != f.binding.ApprovalJTI || got.RevocationEpoch != 3 || !got.ValidUntil.Equal(f.now.Add(2*time.Second)) {
 				t.Fatal(got, err)
 			}
-			if _, err = f.authorize(t); err != adapter.ErrReplayConflict {
+			if _, err = f.authorize(t); !errors.Is(err, adapter.ErrReplayConflict) {
 				t.Fatal("execution replay", err)
 			}
 			f.issue(t, 2)
@@ -185,7 +185,7 @@ func TestControlledDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.issue(t, 2)
-	if _, err := f.authorize(t); err != adapter.ErrReplayConflict {
+	if _, err := f.authorize(t); !errors.Is(err, adapter.ErrReplayConflict) {
 		t.Fatal("non-idempotent approval replay", err)
 	}
 }
@@ -282,7 +282,7 @@ func TestStaticExecutionStrict(t *testing.T) {
 	}
 	for _, field := range []string{`"crit":[]`, `"b64":true`, `"kid":"worker"`, `"KID":"worker"`, `"typ":"JWT"`, `"extra":null`} {
 		bad := append([]byte("{"+field+","), header[1:]...)
-		if err := verify(f.sign(bad, claims)); err != adapter.ErrInvalidToken {
+		if err := verify(f.sign(bad, claims)); !errors.Is(err, adapter.ErrInvalidToken) {
 			t.Fatal(field, err)
 		}
 	}
@@ -295,21 +295,21 @@ func TestStaticExecutionStrict(t *testing.T) {
 		bytes.ReplaceAll(claims, []byte(`"session_seq":0`), []byte(`"session_seq":null`)),
 		bytes.ReplaceAll(claims, []byte(`"deadline_nanos":7`), []byte(`"deadline_nanos":1000000000`)),
 	} {
-		if err := verify(f.sign(header, bad)); err != adapter.ErrInvalidToken {
+		if err := verify(f.sign(header, bad)); !errors.Is(err, adapter.ErrInvalidToken) {
 			t.Fatal("bad claims accepted", err)
 		}
 	}
-	if err := verify(f.d.Authorization.ExecutionProof + "\n"); err != adapter.ErrInvalidToken {
+	if err := verify(f.d.Authorization.ExecutionProof + "\n"); !errors.Is(err, adapter.ErrInvalidToken) {
 		t.Fatal(err)
 	}
 	f.now = f.now.Add(time.Minute)
-	if err := verify(f.d.Authorization.ExecutionProof); err != adapter.ErrExecutionExpired {
+	if err := verify(f.d.Authorization.ExecutionProof); !errors.Is(err, adapter.ErrExecutionExpired) {
 		t.Fatal(err)
 	}
 	for field, value := range map[string]any{"iat": f.now.Unix() - 91, "exp": f.binding.Deadline.Unix() + 1, "purpose": "step_token"} {
 		orig := f.claims[field]
 		f.claims[field] = value
-		if err := verify(f.sign(header, encodeJSON(t, f.claims))); err != adapter.ErrInvalidToken {
+		if err := verify(f.sign(header, encodeJSON(t, f.claims))); !errors.Is(err, adapter.ErrInvalidToken) {
 			t.Fatal(field, err)
 		}
 		f.claims[field] = orig
@@ -353,7 +353,7 @@ func TestJWKSAgeAndRetirement(t *testing.T) {
 		t.Fatal("fingerprint mismatch")
 	}
 	v.SetExecutionProofMaxTTL(29 * time.Second)
-	if err := verify(); err != adapter.ErrInvalidToken {
+	if err := verify(); !errors.Is(err, adapter.ErrInvalidToken) {
 		t.Fatal("max TTL", err)
 	}
 	v.SetExecutionProofMaxTTL(0)
@@ -368,10 +368,10 @@ func TestJWKSAgeAndRetirement(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := verify(); err != adapter.ErrStaleJWKS {
+			if err := verify(); !errors.Is(err, adapter.ErrStaleJWKS) {
 				t.Errorf("execution: %v", err)
 			}
-			if err := approval(); err != adapter.ErrStaleJWKS {
+			if err := approval(); !errors.Is(err, adapter.ErrStaleJWKS) {
 				t.Errorf("approval: %v", err)
 			}
 		}()
@@ -383,7 +383,7 @@ func TestJWKSAgeAndRetirement(t *testing.T) {
 	endpoint.failed = false
 	endpoint.body = encodeJSON(t, adapter.JWKS{Keys: f.keys.Keys[1:]})
 	f.now = f.now.Add(2 * time.Second)
-	if err := verify(); err != adapter.ErrInvalidToken || v.KeysetSHA256() == fp {
+	if err := verify(); !errors.Is(err, adapter.ErrInvalidToken) || v.KeysetSHA256() == fp {
 		t.Fatal("retired key", err)
 	}
 	if err := approval(); err != nil {
@@ -391,7 +391,7 @@ func TestJWKSAgeAndRetirement(t *testing.T) {
 	}
 	endpoint.body = encodeJSON(t, adapter.JWKS{Keys: []adapter.JWK{}})
 	f.now = f.now.Add(time.Second)
-	if err := approval(); err != adapter.ErrInvalidToken {
+	if err := approval(); !errors.Is(err, adapter.ErrInvalidToken) {
 		t.Fatal("retired approval", err)
 	}
 	if endpoint.calls.Load() != 4 {
@@ -407,7 +407,7 @@ func TestJWKSUnknownKeyAndDefaultAge(t *testing.T) {
 		_, err := v.VerifyExecutionProof(f.d.Authorization.ExecutionProof, "prod", f.binding)
 		return err
 	}
-	if err := verify(); err != adapter.ErrInvalidToken || endpoint.calls.Load() != 1 {
+	if err := verify(); !errors.Is(err, adapter.ErrInvalidToken) || endpoint.calls.Load() != 1 {
 		t.Fatal(err)
 	}
 	endpoint.body = encodeJSON(t, f.keys)
@@ -418,11 +418,11 @@ func TestJWKSUnknownKeyAndDefaultAge(t *testing.T) {
 	fetched := f.now
 	endpoint.failed = true
 	f.now = fetched.Add(5*time.Minute - time.Nanosecond)
-	if err := verify(); err != adapter.ErrExecutionExpired || endpoint.calls.Load() != 2 {
+	if err := verify(); !errors.Is(err, adapter.ErrExecutionExpired) || endpoint.calls.Load() != 2 {
 		t.Fatal(err)
 	}
 	f.now = fetched.Add(5 * time.Minute)
-	if err := verify(); err != adapter.ErrStaleJWKS || endpoint.calls.Load() != 3 {
+	if err := verify(); !errors.Is(err, adapter.ErrStaleJWKS) || endpoint.calls.Load() != 3 {
 		t.Fatal(err)
 	}
 }

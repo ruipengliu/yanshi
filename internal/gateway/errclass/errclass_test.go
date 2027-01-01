@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestClassifyScrubsSensitiveMarkersAndHandlesBareOverloaded(t *testing.T) {
@@ -47,5 +48,16 @@ func TestClassifyScrubsSensitiveMarkersAndHandlesBareOverloaded(t *testing.T) {
 	withRetry := Classify(&service.OverloadedError{RetryAt: retryAt})
 	if withRetry.HTTPStatus != 503 || withRetry.HTTPCode != HTTPOverloaded || withRetry.WSCode != WSUnavailable || !withRetry.HasRetryAt || !withRetry.RetryAt.Equal(retryAt) {
 		t.Fatalf("OverloadedError = %+v", withRetry)
+	}
+
+	// storage.ErrUnavailable 与自定义 IsUnavailable 均映射为 503 + Retry-After。
+	unavail := Classify(fmt.Errorf("driver: %w", storage.ErrUnavailable))
+	if unavail.HTTPStatus != 503 || unavail.HTTPCode != HTTPUnavailable || !unavail.StorageUnavailable || !unavail.RetryAfter1s {
+		t.Fatalf("storage.ErrUnavailable = %+v", unavail)
+	}
+	customErr := errors.New("custom_backend_timeout")
+	custom := ClassifyWith(customErr, func(err error) bool { return errors.Is(err, customErr) })
+	if custom.HTTPStatus != 503 || custom.HTTPCode != HTTPUnavailable || !custom.StorageUnavailable || !custom.RetryAfter1s {
+		t.Fatalf("ClassifyWith custom = %+v", custom)
 	}
 }

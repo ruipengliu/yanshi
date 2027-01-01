@@ -12,8 +12,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/platform/cliflags"
 )
 
 // keygen 生成开发用的业务线密钥对：私钥文件给扮演业务线的工具使用，公钥配置登记到 serve。
@@ -21,7 +21,7 @@ func keygen(args []string) error {
 	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
 	bl := fs.String("business-line", "demo", "业务线名")
 	keyOut := fs.String("key-out", "", "私钥输出路径，默认 <业务线>.key")
-	dir := fs.String("businesslines", "businesslines", "业务线配置目录（serve -businesslines）")
+	dir := fs.String("businesslines", "businesslines", "业务线配置目录（sources.businesslines）")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func writeKeyPair(keyPath, cfgPath string, priv, conf []byte) (err error) {
 // tokenCmd 用业务线私钥签发一个令牌并打印。
 func tokenCmd(args []string) error {
 	fs := flag.NewFlagSet("token", flag.ContinueOnError)
-	key := cli.PrivateString(fs, "key", os.Getenv("YANSHI_KEY"), "业务线私钥文件")
+	key := cliflags.PrivateString(fs, "key", os.Getenv("YANSHI_KEY"), "业务线私钥文件")
 	user := fs.String("user", "", "终端用户；为空时签发服务令牌")
 	audience := fs.String("audience", "yanshi", "令牌的 aud")
 	ttl := fs.Duration("ttl", time.Hour, "有效期")

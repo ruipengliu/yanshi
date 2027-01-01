@@ -102,6 +102,21 @@ class MemoryNodeLedger:
             if existing.state == "done":
                 return False, NodeLedgerRecord(**existing.__dict__)
             if existing.state == "started":
+                same_binding = (
+                    existing.session_id == record.session_id
+                    and existing.effect_id == record.effect_id
+                    and existing.command_binding_sha256 == record.command_binding_sha256
+                )
+                monotonic = (
+                    record.dispatch_epoch > existing.dispatch_epoch
+                    or (
+                        record.dispatch_epoch == existing.dispatch_epoch
+                        and record.delivery_no > existing.delivery_no
+                    )
+                    or (existing.dispatch_epoch == 0 and record.dispatch_epoch == 0)
+                )
+                if not same_binding or not monotonic:
+                    return False, NodeLedgerRecord(**existing.__dict__)
                 merged = NodeLedgerRecord(**record.__dict__)
                 if existing.first_started_at is not None:
                     merged.first_started_at = existing.first_started_at
@@ -111,6 +126,20 @@ class MemoryNodeLedger:
         return True, None
 
     def complete_started(self, call_id: str, record: NodeLedgerRecord) -> None:
+        existing = self._records.get(call_id)
+        if existing is not None:
+            if existing.state == "done":
+                raise RuntimeError("node ledger claim lost")
+            if existing.state == "started":
+                same_owner = (
+                    existing.session_id == record.session_id
+                    and existing.effect_id == record.effect_id
+                    and existing.dispatch_epoch == record.dispatch_epoch
+                    and existing.delivery_no == record.delivery_no
+                    and existing.command_binding_sha256 == record.command_binding_sha256
+                )
+                if not same_owner:
+                    raise RuntimeError("node ledger claim lost")
         self._records[call_id] = NodeLedgerRecord(**record.__dict__)
 
     def put(self, call_id: str, record: NodeLedgerRecord) -> None:
@@ -450,6 +479,12 @@ class NodeClient:
                     verifier = HTTPJWKSVerifier(self._controlled.jwks_url, now=self._now)
                 if verifier is None:
                     raise RuntimeError("controlled mode requires verifier or jwks_url")
+                expected_fp = str(sel.get("keysetSha256") or "")
+                if expected_fp:
+                    if isinstance(verifier, HTTPJWKSVerifier) and not verifier.keyset_sha256():
+                        await asyncio.to_thread(verifier.refresh, force=True)
+                    if verifier.keyset_sha256() != expected_fp:
+                        raise RuntimeError("JWKS keyset_sha256 mismatch")
                 loop = asyncio.get_running_loop()
 
                 async def send_check(req: dict[str, Any]) -> dict[str, Any]:

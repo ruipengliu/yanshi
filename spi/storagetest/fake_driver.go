@@ -813,7 +813,7 @@ func (e fakeTxEffects) HasSession(ctx context.Context, sid string) (bool, error)
 	return e.inner.HasSession(ctx, sid)
 }
 func (e fakeTxEffects) Insert(ctx context.Context, row storage.Effect) error {
-	if err := e.g.checkSession(row.Key.SessionID); err != nil {
+	if err := e.g.checkSession(row.SessionID); err != nil {
 		return err
 	}
 	return e.inner.Insert(ctx, row)

@@ -8,8 +8,9 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"net"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/ruipengliu/yanshi/server"
 	"github.com/ruipengliu/yanshi/server/builtins"
@@ -35,18 +36,6 @@ func parseFlags(fs *flag.FlagSet, args []string) error {
 	return errInvalidFlags
 }
 
-func loopback(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
 func newApp() *server.App {
 	reg := server.NewRegistry()
 	builtins.RegisterAll(reg)
@@ -58,7 +47,13 @@ func newApp() *server.App {
 	return app
 }
 
-func main() {
+func runMain() int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	app := newApp()
-	os.Exit(server.ExitCode(app, app.Run(context.Background(), os.Args[1:])))
+	return server.ExitCode(app, app.Run(ctx, os.Args[1:]))
+}
+
+func main() {
+	os.Exit(runMain())
 }

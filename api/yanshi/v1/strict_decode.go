@@ -271,6 +271,7 @@ func unmarshalContractProto(raw []byte, msg proto.Message) error {
 // 严格模式在反序列化前拒绝未知字段、重复标量、冲突 oneof 以及越界 int32/bool。
 func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor) error {
 	seen := make(map[protoreflect.Descriptor]bool)
+	seenMapKeys := make(map[protoreflect.FieldNumber]map[string]bool)
 	for len(raw) > 0 {
 		number, wireType, n := protowire.ConsumeField(raw)
 		if n < 0 {
@@ -296,9 +297,51 @@ func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor) error 
 		if err := checkContractField(field, wireType, value); err != nil {
 			return err
 		}
+		if field.IsMap() {
+			body, _ := protowire.ConsumeBytes(value)
+			mapKey, err := extractMapEntryKeyBytes(body)
+			if err != nil {
+				return err
+			}
+			keys := seenMapKeys[number]
+			if keys == nil {
+				keys = make(map[string]bool)
+				seenMapKeys[number] = keys
+			}
+			if keys[mapKey] {
+				return fmt.Errorf("duplicate map key in %s", field.FullName())
+			}
+			keys[mapKey] = true
+		}
 		raw = raw[n:]
 	}
 	return nil
+}
+
+// extractMapEntryKeyBytes 提取 map entry 中 field #1（key）的原始线字节作为去重键（缺省零值键归一化为空串）。
+func extractMapEntryKeyBytes(entry []byte) (string, error) {
+	var keyBytes []byte
+	for len(entry) > 0 {
+		num, wt, n := protowire.ConsumeField(entry)
+		if n < 0 {
+			return "", protowire.ParseError(n)
+		}
+		if num == 1 {
+			_, _, tagSize := protowire.ConsumeTag(entry)
+			val := entry[tagSize:n]
+			if wt == protowire.BytesType {
+				b, m := protowire.ConsumeBytes(val)
+				if m < 0 {
+					return "", protowire.ParseError(m)
+				}
+				keyBytes = b
+			} else {
+				keyBytes = val
+			}
+		}
+		entry = entry[n:]
+	}
+	return string(keyBytes), nil
 }
 
 func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.Type, value []byte) error {
@@ -388,8 +431,8 @@ func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.T
 		}
 		switch field.Kind() {
 		case protoreflect.EnumKind:
-			enum := protoreflect.EnumNumber(v)
-			if uint64(int64(enum)) != v || field.Enum().Values().ByNumber(enum) == nil {
+			iv, ok := int32FromVarint(v)
+			if !ok || field.Enum().Values().ByNumber(protoreflect.EnumNumber(iv)) == nil {
 				return fmt.Errorf("unknown enum value for %s", field.FullName())
 			}
 		case protoreflect.Uint32Kind, protoreflect.Sint32Kind:
@@ -397,7 +440,7 @@ func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.T
 				return fmt.Errorf("integer out of range for %s", field.FullName())
 			}
 		case protoreflect.Int32Kind:
-			if uint64(int64(int32(v))) != v {
+			if _, ok := int32FromVarint(v); !ok {
 				return fmt.Errorf("integer out of range for %s", field.FullName())
 			}
 		case protoreflect.BoolKind:
@@ -408,4 +451,14 @@ func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.T
 		value = value[n:]
 	}
 	return nil
+}
+
+func int32FromVarint(v uint64) (int32, bool) {
+	if v <= math.MaxInt32 {
+		return int32(v), true
+	}
+	if diff := math.MaxUint64 - v; diff <= math.MaxInt32 {
+		return -int32(diff) - 1, true
+	}
+	return 0, false
 }

@@ -57,8 +57,6 @@ type Reconciler struct {
 	// FinishUnknown 在截止时间到达或无法继续对账时原子完成向 Unknown 的转移及事件发布。
 	// 返回非 nil 错误时不得吞错或清除对账调度。
 	FinishUnknown func(context.Context, Effect, int64) (Effect, error)
-	// ReconcileBudgets 独立核对未结预留，效果已终结时也要运行。
-	ReconcileBudgets func(context.Context, int) error
 	// OnOutcome 接收新增未知或终局知识以及已验证的取消处置。
 	OnOutcome func(context.Context, Effect, bool)
 }
@@ -92,9 +90,6 @@ func (r Reconciler) Step(ctx context.Context, limit int) error {
 				errs = append(errs, err)
 			}
 		}
-	}
-	if r.ReconcileBudgets != nil {
-		errs = append(errs, r.ReconcileBudgets(ctx, limit))
 	}
 	return errors.Join(errs...)
 }

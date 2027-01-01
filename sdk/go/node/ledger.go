@@ -216,7 +216,8 @@ func decodeRecord(id string, b []byte, modTime time.Time) (*Record, error) {
 			return nil, errors.New("corrupt ledger record " + id)
 		}
 		r.State = State(b[2])
-		r.UpdatedAt = time.Unix(0, int64(binary.BigEndian.Uint64(b[3:11])))
+		ts := binary.BigEndian.Uint64(b[3:11])
+		r.UpdatedAt = time.Unix(0, int64(ts)) //nolint:gosec // G115: legacy Y2 format encodes UnixNano as big-endian uint64
 		n := int(binary.BigEndian.Uint16(b[11:13]))
 		if len(b) < 13+n {
 			return nil, errors.New("corrupt ledger record " + id)
@@ -260,7 +261,7 @@ func readRecord(path string) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
@@ -385,7 +386,7 @@ func (l FileLedger) write(id string, r *Record) error {
 	if r == nil || (r.State != StateStarted && r.State != StateDone) || (r.State == StateDone && (r.Result == nil || r.Result.CallId != id)) {
 		return errors.New("node: invalid ledger record")
 	}
-	b := append([]byte(fileMagic), byte(r.State))
+	b := append([]byte(fileMagic), byte(r.State)) //nolint:gosec // G115: r.State validated above to be StateStarted or StateDone
 	b = binary.BigEndian.AppendUint64(b, r.DispatchEpoch)
 	b = binary.BigEndian.AppendUint64(b, r.DeliveryNo)
 	for _, ts := range []time.Time{r.UpdatedAt, r.FirstStartedAt} {
@@ -409,13 +410,13 @@ func (l FileLedger) write(id string, r *Record) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	if _, err := f.Write(b); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {

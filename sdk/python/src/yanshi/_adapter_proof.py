@@ -1,4 +1,4 @@
-"""Receipt deduplication, online execution checker, and ProofGuard for Yanshi v2 adapters."""
+"""Receipt deduplication, online execution checker, and ProofGuard for Yanshi v1 adapters."""
 
 from __future__ import annotations
 

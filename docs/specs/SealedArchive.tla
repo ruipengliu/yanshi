@@ -11,8 +11,9 @@ EXTENDS Naturals, Sequences, FiniteSets
      无缝拼接后与逻辑完整日志完全一致，无空洞、无重复。
   2. SnapshotAnchorInvariant：一旦 archivedSeq = N > 0，热库快照 snapshotSeq >= N，且热库
      events 仍保留 seq = N 处的单条锚点，保证热路径 O(tail) 恢复及旧版进程零停机兼容。
-  3. OutboxSafety：只有当 Outbox 安全水位 outboxWatermark >= N 时才允许封存并裁剪 seq < N。
-  4. NonResurrection：一旦写入墓碑并完成 Janitor 清理，冷对象存储、归档清单与热事件不得残留或复活。
+  3. OutboxSafety：归档调度器前置约束——仅在通过安全水位 outboxWatermark >= N 后才触发封存与裁剪 seq < N。
+  4. NonResurrection：一旦写入墓碑并完成 Janitor 清理，已提交的归档清单、热事件与快照不得残留或复活；
+     归档器在对象上传后崩溃可能留下未引用孤儿冷对象（需由对象存储生命周期策略回收），但绝不可成为活跃历史。
 *)
 
 CONSTANTS
@@ -109,13 +110,12 @@ CommitArchiveAndPrune ==
                /\ archiverTarget' = 0
                /\ UNCHANGED <<logicalLog, outboxWatermark, tombstone, purged>>
 
-\* 5. 归档器在写完对象后崩溃/取消（撤回未提交冷对象）。
+\* 5. 归档器在写完对象后崩溃/取消：现实中对象存储可能留下未提交的孤儿冷对象，不掩盖孤儿残留，只确保清单绝不引用它。
 AbortArchive ==
     /\ archiverState = "blob_written"
-    /\ coldBlobs' = IF archiverTarget = archivedSeq THEN coldBlobs ELSE coldBlobs \ {archiverTarget}
     /\ archiverState' = "idle"
     /\ archiverTarget' = 0
-    /\ UNCHANGED <<logicalLog, hotEvents, snapshotSeq, archivedSeq, outboxWatermark, tombstone, purged>>
+    /\ UNCHANGED <<logicalLog, hotEvents, snapshotSeq, archivedSeq, coldBlobs, outboxWatermark, tombstone, purged>>
 
 \* 6. 写入会话墓碑。
 MarkTombstone ==
@@ -124,13 +124,13 @@ MarkTombstone ==
     /\ UNCHANGED <<logicalLog, hotEvents, snapshotSeq, archivedSeq, coldBlobs, outboxWatermark,
                    purged, archiverState, archiverTarget>>
 
-\* 7. Janitor 清理：要求已标墓碑，并删除热事件、快照、冷对象与归档清单。
+\* 7. Janitor 清理：要求已标墓碑，并删除热事件、快照、清单引用的冷对象与归档清单。
 JanitorPurge ==
     /\ tombstone
     /\ hotEvents' = {}
     /\ snapshotSeq' = 0
     /\ archivedSeq' = 0
-    /\ coldBlobs' = {}
+    /\ coldBlobs' = IF archivedSeq > 0 THEN coldBlobs \ {archivedSeq} ELSE coldBlobs
     /\ purged' = TRUE
     /\ UNCHANGED <<logicalLog, outboxWatermark, tombstone, archiverState, archiverTarget>>
 

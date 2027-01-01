@@ -16,7 +16,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -209,12 +208,12 @@ func (r *Resolver) FindCatalogTool(ctx context.Context, st *session.State, capID
 	if err != nil {
 		return capability.Tool{}, false, nil
 	}
-	tools, err := runtime.DispatchableExecutionTools(ctx, r.Catalog, st, t, r.CurrentScope)
+	tools, err := DispatchableExecutionTools(ctx, r.Catalog, st, t, r.CurrentScope)
 	if err != nil {
 		return capability.Tool{}, false, err
 	}
 	for _, tool := range tools {
-		if capVer != "" && runtime.ToolVersion(tool).GetCapabilityVersion() != capVer {
+		if capVer != "" && capability.ToolVersion(tool).GetCapabilityVersion() != capVer {
 			continue
 		}
 		if tool.NodeID != "" {
@@ -275,7 +274,7 @@ func SupportsCatalogRetry(tool capability.Tool) bool {
 
 // CapabilityScope 合并目标的工具与适配器版本，供服务计算祖先授权交集。
 func (r *Resolver) CapabilityScope(ctx context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
-	tools, err := runtime.AvailableCapabilityScope(ctx, r.Catalog, r.TargetRegistry, st)
+	tools, err := AvailableCapabilityScope(ctx, r.Catalog, r.TargetRegistry, st)
 	if err != nil || r.AdapterCatalog == nil || st == nil {
 		return tools, err
 	}
@@ -302,7 +301,7 @@ func (r *Resolver) ExecutionCapabilities(ctx context.Context, st *session.State,
 		return nil, err
 	}
 	if len(regs) == 0 {
-		return runtime.ExecutionCapabilities(ctx, r.Catalog, st, t, r.CurrentScope)
+		return ExecutionCapabilities(ctx, r.Catalog, st, t, r.CurrentScope)
 	}
 	registered := make(map[string]bool, len(regs))
 	for _, reg := range regs {
@@ -313,7 +312,7 @@ func (r *Resolver) ExecutionCapabilities(ctx context.Context, st *session.State,
 	if err != nil {
 		return nil, err
 	}
-	caps, err := runtime.ExecutionCapabilities(ctx, r.Catalog, st, t, func(context.Context, *session.State) (policy.CapabilityScope, error) {
+	caps, err := ExecutionCapabilities(ctx, r.Catalog, st, t, func(context.Context, *session.State) (policy.CapabilityScope, error) {
 		return scope, nil
 	})
 	if err != nil {

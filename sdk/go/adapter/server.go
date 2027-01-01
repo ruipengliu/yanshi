@@ -68,7 +68,7 @@ type GuardedControlledAdapter struct {
 func (g *GuardedControlledAdapter) Descriptor() Descriptor {
 	desc := g.Desc
 	if desc.Spec == nil && g.Adapter != nil {
-		desc.Spec = g.Adapter.Spec()
+		desc.Spec = g.Spec()
 	}
 	return desc
 }

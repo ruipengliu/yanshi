@@ -16,14 +16,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 	"github.com/ruipengliu/yanshi/internal/extensions/httpadapter"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/cliflags"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
@@ -61,14 +62,14 @@ type runtimeSetup struct {
 // the Yanshi server. Omitting all flags activates the default "local" Profile.
 func (a *App) Serve(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	configPath := cli.PrivateString(fs, "config", os.Getenv("YANSHI_CONFIG"), "YAML v1 声明式配置文件路径（留空则按默认 local 启动）")
+	configPath := cliflags.PrivateString(fs, "config", os.Getenv("YANSHI_CONFIG"), "YAML v1 声明式配置文件路径（留空则按默认 local 启动）")
 	profile := fs.String("profile", "", "覆盖部署 Profile（默认 local）")
 	rolesFlag := fs.String("roles", "", "覆盖本进程承担的角色，逗号分隔（gateway,worker,janitor 或 all）")
 	if err := parseFlags(fs, args, a.stdout, a.stderr); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("unexpected argument: serve accepts flags only")
+		return fmt.Errorf("%w: serve accepts flags only", ErrInvalidFlags)
 	}
 	var rolesOverride []string
 	if strings.TrimSpace(*rolesFlag) != "" {
@@ -119,6 +120,9 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 	lifecycleMgr := &LifecycleManager{}
 	for _, cl := range setup.closers {
 		lifecycleMgr.RegisterCloser(cl.name, cl.fn)
+	}
+	if setup.opts.Security.ExternalPolicy != nil {
+		lifecycleMgr.Register("policy", setup.opts.Security.ExternalPolicy)
 	}
 	if setup.spiSpanExporter != nil {
 		lifecycleMgr.RegisterCloser("tracing-spi", func(c context.Context) error {
@@ -211,6 +215,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	lifecycleMgr.Register("blob", blobs)
 	opts.Blobs = blobs
 	proc := ids.Random()()[:8]
 
@@ -226,17 +231,24 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		return err
 	}
 	if closeLiveBus != nil {
+		if _, hasCloser := liveBus.(spi.Closer); !hasCloser {
+			lifecycleMgr.Register("livebus", liveBus)
+		}
 		lifecycleMgr.RegisterCloser("livebus", closeLiveBus)
+	} else {
+		lifecycleMgr.Register("livebus", liveBus)
 	}
 	opts.Observability.Live = liveBus
 	if listeners.metrics != nil {
 		servers = append(servers, roleServer{"metrics", listeners.metrics, buildMetricsServer(storageCtx, ready, metricsHandler)})
 	}
 
-	opts.Admission, err = buildAdmission(runCtx, a.reg, cfg, roles, b.Queue, opts.Clock, logger)
+	var admissionComp any
+	opts.Admission, admissionComp, err = buildAdmission(runCtx, a.reg, cfg, roles, b.Queue, opts.Clock, logger)
 	if err != nil {
 		return err
 	}
+	lifecycleMgr.Register("admission", admissionComp)
 	kernel, err := wiring.Build(b.Stores, *opts)
 	if err != nil {
 		return err
@@ -244,10 +256,11 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 
 	var wg sync.WaitGroup
 	if listeners.gateway != nil {
-		srv, gw, err := buildGatewayServer(runCtx, a.reg, cfg, kernel, ready, opts.Clock, logger)
+		srv, gw, rlComp, err := buildGatewayServer(runCtx, a.reg, cfg, kernel, ready, opts.Clock, logger)
 		if err != nil {
 			return err
 		}
+		lifecycleMgr.Register("ratelimit", rlComp)
 		servers = append(servers, roleServer{"gateway", listeners.gateway, srv})
 		if setup.authz != nil {
 			setup.authz.OnReload(gw.DisconnectBusinessLines)
@@ -257,8 +270,19 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 			gw.Shutdown()
 		})
 	}
+	if err := lifecycleMgr.StartAll(runCtx); err != nil {
+		return err
+	}
+	var retention atomic.Pointer[map[string]lifecycle.Retention]
+	initRet := retentionMapFromLines(setup.lines)
+	retention.Store(&initRet)
 	startWorkers(runCtx, &wg, cfg, roles, kernel, proc)
-	startMaintenance(runCtx, &wg, roles, setup, kernel, proc)
+	startMaintenance(runCtx, &wg, roles, func() map[string]lifecycle.Retention {
+		if m := retention.Load(); m != nil {
+			return *m
+		}
+		return nil
+	}, kernel, proc)
 
 	// Start fail-closed dynamic watchers for hot-reloadable sources.
 	var reloadMu sync.Mutex
@@ -325,6 +349,8 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 				setup.authz.UpdateDomains(nextLines)
 			}
 			setup.lines = nextLines
+			nextRet := retentionMapFromLines(nextLines)
+			retention.Store(&nextRet)
 			logger.Info("businesslines config reloaded", "count", len(nextLines))
 			return nil
 		},

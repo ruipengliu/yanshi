@@ -1,4 +1,4 @@
-"""Tool schema inference, RFC 8785 JCS digests, and Yanshi v2 EffectIntent builders."""
+"""Tool schema inference, RFC 8785 JCS digests, and Yanshi v1 EffectIntent builders."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def jcs_sha256(payload: dict[str, Any] | bytes | str) -> tuple[bytes, str]:
 
 @dataclass(frozen=True)
 class ToolSpec:
-    """Declarative metadata for a Python capability exposed to Yanshi v2."""
+    """Declarative metadata for a Python capability exposed to Yanshi v1."""
 
     name: str
     description: str
@@ -94,7 +94,7 @@ def tool(
     version: str = "v1",
     idempotent: bool = False,
 ) -> Any:
-    """Decorate a Python function with inferred JSON Schema and Yanshi v2 ``ToolSpec`` metadata."""
+    """Decorate a Python function with inferred JSON Schema and Yanshi v1 ``ToolSpec`` metadata."""
 
     def wrap(target: Callable[..., Any]) -> Callable[..., Any]:
         sig = inspect.signature(target)

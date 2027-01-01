@@ -54,7 +54,7 @@ func (c *Client) StreamSession(ctx context.Context, sessionID string, after uint
 	if err != nil {
 		return after, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || media != "text/event-stream" {
 		return after, ErrInvalidResponse

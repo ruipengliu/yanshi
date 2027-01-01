@@ -1,4 +1,4 @@
-"""Resumable Outbox v2 HTTP client and consumer for Python."""
+"""Resumable Yanshi v1 Outbox HTTP client and consumer for Python."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ _MAX_BODY = 64 << 20
 
 
 class OutboxError(RuntimeError):
-    """Base error for Outbox v2 HTTP operations."""
+    """Base error for Yanshi v1 Outbox HTTP operations."""
 
 
 class OutboxEpochError(OutboxError):
@@ -166,7 +166,7 @@ def _check_facts(page: dict[str, Any], sid: str, after: int, pinned: int, limit:
 
 
 class OutboxClient:
-    """HTTP client for Outbox v2 partition discovery, reads, and recovery.
+    """HTTP client for Yanshi v1 Outbox partition discovery, reads, and recovery.
 
     An empty filter selects execution completion and failure, approval requests,
     session closure and deletion. An unexpected kind invalidates the entire page.
@@ -197,7 +197,7 @@ class OutboxClient:
         self._timeout = timeout
 
     def discover(self) -> dict[str, Any]:
-        """List available and temporarily unavailable Outbox v2 partitions."""
+        """List available and temporarily unavailable Yanshi v1 Outbox partitions."""
         return self._get("", "", [])
 
     def read(self, handle: str, token: str = "", limit: int = 0) -> dict[str, Any]:
@@ -231,7 +231,7 @@ class OutboxClient:
     def facts(
         self, handle: str, head: str, session_id: str, after_seq: int = 0, snapshot_seq: int = 0, limit: int = 0
     ) -> dict[str, Any]:
-        """Read point-in-time session events for Outbox v2 recovery."""
+        """Read point-in-time session events for Yanshi v1 Outbox recovery."""
         if any(type(seq) is not int or not 0 <= seq < 2**64 for seq in (after_seq, snapshot_seq)):
             raise OutboxError("invalid outbox sequence")
         params: list[tuple[str, str]] = [("session_id", session_id), ("after_seq", str(after_seq))]
@@ -320,7 +320,7 @@ class AsyncOutboxClient:
         return client
 
     async def discover(self) -> dict[str, Any]:
-        """List available and temporarily unavailable Outbox v2 partitions."""
+        """List available and temporarily unavailable Yanshi v1 Outbox partitions."""
         return await asyncio.to_thread((await self._client()).discover)
 
     async def read(self, handle: str, token: str = "", limit: int = 0) -> dict[str, Any]:
@@ -336,7 +336,7 @@ class AsyncOutboxClient:
     async def facts(
         self, handle: str, head: str, session_id: str, after_seq: int = 0, snapshot_seq: int = 0, limit: int = 0
     ) -> dict[str, Any]:
-        """Read point-in-time session events for Outbox v2 recovery."""
+        """Read point-in-time session events for Yanshi v1 Outbox recovery."""
         return await asyncio.to_thread((await self._client()).facts, handle, head, session_id, after_seq, snapshot_seq, limit)
 
 

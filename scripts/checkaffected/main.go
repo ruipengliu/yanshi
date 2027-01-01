@@ -34,19 +34,22 @@ type pkgInfo struct {
 }
 
 type plan struct {
-	docsOnly    bool
-	fullCheck   bool
-	needLintGo  bool
-	needBufLint bool
-	needWeb     bool
-	needPython  bool
-	needSim     bool
-	simPGOnly   bool
-	e2eFull     bool
-	e2eWebOnly  bool
-	needPG      bool
-	needNode    bool
-	racePkgs    []string
+	docsOnly         bool
+	fullCheck        bool
+	needLintGo       bool
+	needBufLint      bool
+	needCheckModules bool
+	needSpecs        bool
+	needWeb          bool
+	needPython       bool
+	needSim          bool
+	simPGOnly        bool
+	e2eFull          bool
+	e2eWebOnly       bool
+	e2ePythonOnly    bool
+	needPG           bool
+	needNode         bool
+	racePkgs         []string
 }
 
 func main() {
@@ -141,11 +144,12 @@ func splitUniqueLines(blocks ...string) []string {
 }
 
 func loadPackages(root string) (string, []pkgInfo, error) {
-	cmd := exec.Command("go", "list", "-json", "./...")
+	// 工作区包含根模块与 api / sdk/go 子模块，须一并展开，否则修改 api/** 或 sdk/go/** 无法触发反向依赖回归。
+	cmd := exec.Command("go", "list", "-json", "./...", "./api/...", "./sdk/go/...")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
-		return "", nil, fmt.Errorf("go list -json ./...: %w", err)
+		return "", nil, fmt.Errorf("go list -json ./... ./api/... ./sdk/go/...: %w", err)
 	}
 	var module string
 	var pkgs []pkgInfo
@@ -159,6 +163,7 @@ func loadPackages(root string) (string, []pkgInfo, error) {
 			XTestImports []string
 			Module       *struct {
 				Path string
+				Dir  string
 			}
 		}
 		if err := dec.Decode(&raw); err != nil {
@@ -167,8 +172,12 @@ func loadPackages(root string) (string, []pkgInfo, error) {
 			}
 			return "", nil, err
 		}
-		if module == "" && raw.Module != nil {
-			module = raw.Module.Path
+		if raw.Module != nil {
+			if modRel, relErr := filepath.Rel(root, raw.Module.Dir); relErr == nil && filepath.ToSlash(modRel) == "." {
+				module = raw.Module.Path
+			} else if module == "" {
+				module = raw.Module.Path
+			}
 		}
 		rel, err := filepath.Rel(root, raw.Dir)
 		if err != nil {

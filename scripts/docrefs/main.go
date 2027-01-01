@@ -19,7 +19,7 @@ import (
 )
 
 // skipDirs 不含仓库自己的 Go 代码或文档（含 .gitignore 忽略的结果快照目录）。
-var skipDirs = map[string]bool{".git": true, ".claude": true, "node_modules": true, "build": true, "bin": true, "eval-results": true, "bench-results": true}
+var skipDirs = map[string]bool{".git": true, ".agents": true, ".claude": true, "node_modules": true, "build": true, "bin": true, "eval-results": true, "bench-results": true}
 
 type pkgDecls struct {
 	names   map[string]bool            // 顶层声明
@@ -183,10 +183,11 @@ var (
 	pkgRef = regexp.MustCompile(`^(?:[\w-]+/)*([a-z][a-z0-9]*)\.([A-Z]\w*)(?:\.([A-Z]\w*))?(?:\(\))?$`)
 	// Type.Member，可带 "()"。
 	typeRef = regexp.MustCompile(`^([A-Z]\w*)\.([A-Z]\w*)(?:\(\))?$`)
-	// 仓库路径，可带 ":行号" 或 ":起-止"。
-	pathRef  = regexp.MustCompile(`^((?:spi|server|internal|cmd|sdk|proto|docs|deploy|scripts|examples)/[\w./-]*?)/?(?::\d+(?:-\d+)?)?$`)
-	mdLink   = regexp.MustCompile(`\]\(([^)\s]+)\)`)
-	fenceTag = "```"
+	// 仓库路径，可带 ":行号" 或 ":起-止"；跳过 Git 子模块发布标签（如 api/v0.2.0）。
+	pathRef     = regexp.MustCompile(`^((?:api|spi|server|internal|cmd|sdk|proto|docs|deploy|scripts|examples)/[\w./-]*?)/?(?::\d+(?:-\d+)?)?$`)
+	moduleTagRe = regexp.MustCompile(`/v\d+\.\d+\.\d+(?:[-+][\w.-]+)?$`)
+	mdLink      = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+	fenceTag    = "```"
 )
 
 func (ix *index) checkSpan(s string) string {
@@ -210,7 +211,7 @@ func (ix *index) checkSpan(s string) string {
 		}
 		return ""
 	}
-	if m := pathRef.FindStringSubmatch(s); m != nil && !strings.ContainsAny(s, "*<>{}") {
+	if m := pathRef.FindStringSubmatch(s); m != nil && !strings.ContainsAny(s, "*<>{}") && !moduleTagRe.MatchString(m[1]) {
 		if _, err := os.Stat(m[1]); err != nil {
 			return fmt.Sprintf("路径 %s 不存在", m[1])
 		}
@@ -267,24 +268,26 @@ func docFiles() ([]string, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if _, err := os.Stat("sdk"); err == nil {
-		err = filepath.WalkDir("sdk", func(path string, d fs.DirEntry, err error) error {
+	for _, readmeRoot := range []string{"sdk", "examples"} {
+		if _, err := os.Stat(readmeRoot); err == nil {
+			err = filepath.WalkDir(readmeRoot, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.IsDir() && (skipDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+					return filepath.SkipDir
+				}
+				if !d.IsDir() && d.Name() == "README.md" {
+					files = append(files, filepath.ToSlash(path))
+				}
+				return nil
+			})
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if d.IsDir() && (skipDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
-				return filepath.SkipDir
-			}
-			if !d.IsDir() && d.Name() == "README.md" {
-				files = append(files, filepath.ToSlash(path))
-			}
-			return nil
-		})
-		if err != nil {
+		} else if !os.IsNotExist(err) {
 			return nil, err
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
 	}
 	sort.Strings(files)
 	return files, nil
@@ -333,6 +336,11 @@ func main() {
 					bad++
 				}
 			}
+		}
+		if err := sc.Err(); err != nil {
+			_ = f.Close()
+			fmt.Fprintf(os.Stderr, "docrefs: read %s: %v\n", path, err)
+			os.Exit(2)
 		}
 		_ = f.Close()
 	}

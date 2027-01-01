@@ -50,7 +50,7 @@ func (c *HTTPExecutionChecker) CheckExecution(ctx context.Context, req *v1.Execu
 	if err != nil {
 		return nil, err
 	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body)) //nolint:gosec // G704: c.endpoint validated in NewHTTPExecutionChecker
 	if err != nil {
 		return nil, err
 	}
@@ -59,11 +59,11 @@ func (c *HTTPExecutionChecker) CheckExecution(ctx context.Context, req *v1.Execu
 	if c.token != "" {
 		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	res, err := c.client.Do(r)
+	res, err := c.client.Do(r) //nolint:gosec // G704: c.endpoint validated in NewHTTPExecutionChecker
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: execution check HTTP %d", ErrExecutionDenied, res.StatusCode)
 	}

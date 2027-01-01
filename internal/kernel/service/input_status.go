@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const inputStatusPageSize = 64
@@ -17,7 +18,7 @@ const inputStatusPageSize = 64
 var ErrInputIndexNotReady = inputindex.ErrNotReady
 
 // ErrScanBudgetExceeded 保留给既有调用方。输入状态查询已改用接受索引。
-var ErrScanBudgetExceeded = errors.New("input status scan budget exceeded")
+var ErrScanBudgetExceeded = tracing.NewError("input_status_scan_budget_exceeded", "input status scan budget exceeded")
 
 type InputStatus struct {
 	Found           bool

@@ -6,11 +6,11 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -100,7 +100,7 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 			seedRunningExecution(t, core, sid, sub.ExecID)
 			st, err := core.Service.Load(ctx, sid)
 			executionMust(t, err)
-			caps, err := runtime.ExecutionCapabilities(ctx, core.Catalog, st, tgt, core.Service.CurrentCapabilityScope)
+			caps, err := authority.ExecutionCapabilities(ctx, core.Catalog, st, tgt, core.Service.CurrentCapabilityScope)
 			executionMust(t, err)
 			if len(caps) != 1 || caps[0].GetCapabilityId() != "pc__send" {
 				t.Fatalf("unexpected capabilities: %v", caps)

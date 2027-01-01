@@ -372,11 +372,16 @@ func mergeStrategies(base, over StrategiesConfig) StrategiesConfig {
 
 func mergeAdapters(base, over AdaptersConfig) AdaptersConfig {
 	out := base
-	if len(over.Endpoints) > 0 {
-		out.Endpoints = make(map[string]string, len(over.Endpoints))
-		for k, v := range over.Endpoints {
-			out.Endpoints[k] = v
-		}
+	if len(base.Endpoints) == 0 && len(over.Endpoints) == 0 {
+		out.Endpoints = nil
+		return out
+	}
+	out.Endpoints = make(map[string]string, len(base.Endpoints)+len(over.Endpoints))
+	for k, v := range base.Endpoints {
+		out.Endpoints[k] = v
+	}
+	for k, v := range over.Endpoints {
+		out.Endpoints[k] = v
 	}
 	return out
 }

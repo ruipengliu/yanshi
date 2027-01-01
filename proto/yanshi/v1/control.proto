@@ -51,7 +51,7 @@ message ExecutionView {
   bool active = 5;
   // Compatibility projection of the first pending approval by effect_id.
   // Use waiting_all for the complete set of pending approvals.
-  WaitingView waiting = 6;
+  WaitingView waiting = 6 [deprecated = true];
   repeated WaitingView waiting_all = 7;
   string failure_code = 8;
 }
@@ -124,7 +124,7 @@ message InputCallEvidence {
   uint32 writes_without_result = 1;
   uint32 writes_with_error = 2;
   // Retained for compatibility. A zero value cannot rule out a background transfer.
-  uint32 writes_backgrounded = 3;
+  uint32 writes_backgrounded = 3 [deprecated = true];
   uint32 resumes_with_pending_writes = 4;
 }
 

@@ -131,7 +131,7 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 		if err != nil {
 			return session.Decision{}, err
 		}
-		reconcileAt := stores.Store.Clock.Now().Add(effectCallTimeout)
+		reconcileAt := stores.Store.Clock.Now().Add(s.effectCallTimeout())
 		if !adapter.InitialReconcileAt.IsZero() {
 			reconcileAt = adapter.InitialReconcileAt
 		}
@@ -161,7 +161,7 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 	if remaining <= 0 {
 		return nil, effect.ErrTransition
 	}
-	callCtx, cancel := context.WithTimeout(span.Context(ctx), min(remaining, effectCallTimeout))
+	callCtx, cancel := context.WithTimeout(span.Context(ctx), min(remaining, s.effectCallTimeout()))
 	proof.ID = sent.ApprovalProofID
 	ev, callErr := adapter.Dispatch(callCtx, sent, command, proof)
 	cancel()
@@ -373,6 +373,13 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 }
 
 const effectCallTimeout = 5 * time.Second
+
+func (s *Service) effectCallTimeout() time.Duration {
+	if s != nil && s.EffectCallTimeout > 0 {
+		return s.EffectCallTimeout
+	}
+	return effectCallTimeout
+}
 
 func (s *Service) authorizeEffectDispatch(ctx context.Context, ledger effect.Effects, row effect.Effect,
 	command effect.ApprovalInput, proof effect.ApprovalProof) (effect.VerifiedApproval, error) {

@@ -78,7 +78,7 @@ func (c *Client) Run(ctx context.Context) error {
 		if connected {
 			backoff = 500 * time.Millisecond
 		}
-		wait := backoff + time.Duration(rand.Int64N(int64(backoff/2)))
+		wait := backoff + time.Duration(rand.Int64N(int64(backoff/2))) //nolint:gosec // G404: non-cryptographic reconnect backoff jitter
 		var busy *busyError
 		if errors.As(err, &busy) {
 			wait = max(wait, busy.retryAfter)
@@ -130,7 +130,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		}
 		return false, err
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(16 << 20)
 
 	var wmu sync.Mutex

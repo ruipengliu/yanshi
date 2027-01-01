@@ -53,6 +53,10 @@ type Handler struct {
 	AuthzChecker auth.AuthzVersionChecker
 	// AllowRequest 非 nil 时在处理客户端请求（NodeMessage_Request）前执行限流检查。
 	AllowRequest func(businessLine, endUser string) bool
+	// AllowRequestContext 优先于 AllowRequest，透传连接上下文给外部限流策略。
+	AllowRequestContext func(ctx context.Context, businessLine, endUser string) bool
+	// IsUnavailable 非 nil 时识别第三方存储后端的瞬时不可用错误。
+	IsUnavailable func(error) bool
 }
 
 var errForbidden = errclass.ErrForbidden
@@ -122,10 +126,16 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 	case *v1.NodeMessage_Unsubscribe:
 		c.unsubscribe(m.Unsubscribe.GetSessionId())
 	case *v1.NodeMessage_Request:
-		if c.h.AllowRequest != nil && !c.h.AllowRequest(c.id.BusinessLine, c.id.EndUser) {
+		allowed := true
+		if c.h.AllowRequestContext != nil {
+			allowed = c.h.AllowRequestContext(c.ctx, c.id.BusinessLine, c.id.EndUser)
+		} else if c.h.AllowRequest != nil {
+			allowed = c.h.AllowRequest(c.id.BusinessLine, c.id.EndUser)
+		}
+		if !allowed {
 			_ = c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Response{Response: &v1.ClientResponse{
 				RequestId: m.Request.GetRequestId(),
-				Error:     &v1.ClientError{Code: "rate_limited", Message: "rate limit exceeded"},
+				Error:     &v1.ClientError{Code: errclass.WSRateLimited, Message: "rate limit exceeded"},
 			}}})
 			return true
 		}
@@ -136,7 +146,11 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 		}
 		c.wg.Go(func() {
 			defer func() { <-c.inflight }()
-			_ = c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Response{Response: c.h.Request(c.ctx, c.id, m.Request)}})
+			resp := c.h.Request(c.ctx, c.id, m.Request)
+			_ = c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Response{Response: resp}})
+			if resp.GetError().GetCode() == errclass.WSUnauthenticated {
+				c.cancel()
+			}
 		})
 	default:
 		return false
@@ -148,7 +162,7 @@ func (c *Conn) subscribe(sub *v1.Subscribe) {
 	sid := sub.GetSessionId()
 	p := clientPrincipal(c.id)
 	if c.h.AuthzChecker != nil && !c.h.AuthzChecker.IsAuthzCurrent(p) {
-		c.ended(sid, "unauthenticated")
+		c.ended(sid, errclass.WSUnauthenticated)
 		c.cancel()
 		return
 	}

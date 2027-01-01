@@ -204,13 +204,16 @@ func registerBuiltinStrategies(reg *server.Registry) {
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: true}, nil
 		},
-		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
+		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg PostgresStorageConfig
 			if err := raw.Decode(&cfg); err != nil {
 				return err
 			}
 			if cfg.NotifyShards < 0 {
 				return errors.New("notify_shards must be non-negative")
+			}
+			if prod && cfg.explicitDSN() == "" {
+				return errors.New("production postgres storage requires dsn in config or YANSHI_PG_DSN")
 			}
 			return nil
 		},
@@ -223,13 +226,16 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	// LiveBus: memory & pg-live (cross-instance PostgreSQL LISTEN/NOTIFY)
 	reg.MustRegisterLiveBus("memory", server.StrategyMeta{}, memoryLiveBusFactory)
 	reg.MustRegisterLiveBus("pg-live", server.StrategyMeta{
-		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
+		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg PGLiveBusConfig
 			if err := raw.Decode(&cfg); err != nil {
 				return err
 			}
 			if cfg.Shards < 0 {
 				return errors.New("pg-live shards must be non-negative")
+			}
+			if prod && strings.TrimSpace(cfg.DSN) == "" && strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")) == "" {
+				return errors.New("production pg-live requires dsn in config or YANSHI_PG_DSN")
 			}
 			return nil
 		},

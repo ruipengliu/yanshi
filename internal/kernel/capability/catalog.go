@@ -3,7 +3,6 @@ package capability
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -15,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // AgentDef 白名单中的前缀条目：
@@ -53,7 +53,7 @@ const agentSchema = `{"type":"object","properties":{"task":{"type":"string","des
 
 // ErrConfig 表示 AgentDef 的能力白名单本身有误（未知能力、非法的通配）：与查询设备目录、MCP Server 的
 // 暂时性故障不同，重试不会成功。Tools 返回的此类错误满足 errors.Is(err, ErrConfig)，错误文本不变。
-var ErrConfig = errors.New("invalid capability configuration")
+var ErrConfig = tracing.NewError("capability_config_invalid", "invalid capability configuration")
 
 type configError struct{ err error }
 

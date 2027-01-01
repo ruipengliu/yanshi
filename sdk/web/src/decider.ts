@@ -753,10 +753,11 @@ export class DeciderApp {
     if (request.method !== "POST") {
       return new Response("method not allowed", { status: 405, headers: { Allow: "POST" } });
     }
-    if (url.pathname.endsWith("/negotiate")) {
+    const pathname = url.pathname.length > 1 && url.pathname.endsWith("/") ? url.pathname.slice(0, -1) : url.pathname;
+    if (pathname === "/negotiate" || pathname.endsWith("/negotiate")) {
       return this.handleNegotiate(request);
     }
-    if (url.pathname.endsWith("/decide")) {
+    if (pathname === "/decide" || pathname.endsWith("/decide")) {
       return this.handleDecide(request);
     }
     return new Response("not found", { status: 404 });
@@ -865,10 +866,59 @@ export class DeciderApp {
     }
 
     const wantStream = acceptsNDJSON(request.headers.get("accept"));
-    const deltaLines: string[] = [];
     let streamBytes = 0;
     let sealed = false;
     let streamFailed = false;
+    let streamStarted = false;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let resolveResponse!: (resp: Response) => void;
+    const responsePromise = new Promise<Response>((resolve) => {
+      resolveResponse = resolve;
+    });
+    let responseSettled = false;
+    const settleResponse = (resp: Response) => {
+      if (!responseSettled) {
+        responseSettled = true;
+        resolveResponse(resp);
+      }
+    };
+
+    const ensureStream = () => {
+      if (streamStarted) return;
+      streamStarted = true;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+        cancel() {
+          streamFailed = true;
+        },
+      });
+      settleResponse(
+        new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": CONTENT_TYPE_NDJSON },
+        }),
+      );
+    };
+
+    const enqueueStream = (chunk: Uint8Array) => {
+      if (!streamController) {
+        throw new Error("draft stream is closed");
+      }
+      streamController.enqueue(chunk);
+    };
+
+    const closeStream = () => {
+      if (!streamStarted || !streamController) return;
+      try {
+        streamController.close();
+      } catch {
+        // stream already closed or cancelled
+      }
+      streamController = null;
+    };
+
     const draft: DraftStream = {
       sendDelta(text: string, reasoning = "") {
         if (sealed || streamFailed) {
@@ -878,63 +928,86 @@ export class DeciderApp {
         const frame: DraftDeltaJSON = {};
         if (text) frame.text = text;
         if (reasoning) frame.reasoning = reasoning;
-        const line = JSON.stringify({ delta: frame }) + "\n";
-        const lineBytes = textEncoder.encode(line).byteLength;
-        if (streamBytes + lineBytes > MAX_DECIDE_BODY_BYTES) {
+        const encoded = textEncoder.encode(JSON.stringify({ delta: frame }) + "\n");
+        if (streamBytes + encoded.byteLength > MAX_DECIDE_BODY_BYTES) {
           streamFailed = true;
           throw new RangeError("draft stream exceeds 8 MiB limit");
         }
-        deltaLines.push(line);
-        streamBytes += lineBytes;
+        ensureStream();
+        streamBytes += encoded.byteLength;
+        try {
+          enqueueStream(encoded);
+        } catch {
+          streamFailed = true;
+          throw new Error("draft stream is closed");
+        }
       },
     };
 
-    let result: ProposalJSON | ProposalBuilder;
-    try {
-      result = await this.decideFn(ctx, draft);
-    } catch {
-      sealed = true;
-      return new Response("decision failed", { status: 500 });
-    } finally {
-      sealed = true;
-    }
-
-    let proposal: unknown;
-    let proposalJSON: string;
-    let proposalWire: unknown;
-    try {
-      proposal = result instanceof ProposalBuilder ? await result.build() : result;
-      proposalJSON = JSON.stringify(proposal);
-      if (typeof proposalJSON !== "string") {
-        return new Response("invalid proposal", { status: 500 });
+    void (async () => {
+      let result: ProposalJSON | ProposalBuilder;
+      try {
+        result = await this.decideFn(ctx, draft);
+      } catch {
+        sealed = true;
+        closeStream();
+        settleResponse(new Response("decision failed", { status: 500 }));
+        return;
+      } finally {
+        sealed = true;
       }
-      proposalWire = JSON.parse(proposalJSON);
-    } catch {
-      return new Response("invalid proposal", { status: 500 });
-    }
 
-    const validated = await this.validateProposal(ctx, proposalWire);
-    if (!validated) {
-      return new Response("invalid proposal", { status: 500 });
-    }
+      let proposal: unknown;
+      let proposalJSON: string;
+      let proposalWire: unknown;
+      try {
+        proposal = result instanceof ProposalBuilder ? await result.build() : result;
+        proposalJSON = JSON.stringify(proposal);
+        if (typeof proposalJSON !== "string") {
+          closeStream();
+          settleResponse(new Response("invalid proposal", { status: 500 }));
+          return;
+        }
+        proposalWire = JSON.parse(proposalJSON);
+      } catch {
+        closeStream();
+        settleResponse(new Response("invalid proposal", { status: 500 }));
+        return;
+      }
 
-    if (wantStream && deltaLines.length > 0) {
-      const terminalLine = `{"proposal":${proposalJSON}}\n`;
-      const terminalBytes = textEncoder.encode(terminalLine).byteLength;
-      const body =
-        !streamFailed && streamBytes + terminalBytes <= MAX_DECIDE_BODY_BYTES ? deltaLines.join("") + terminalLine : deltaLines.join("");
-      return new Response(body, {
-        status: 200,
-        headers: { "Content-Type": CONTENT_TYPE_NDJSON },
-      });
-    }
-    if (textEncoder.encode(proposalJSON).byteLength > MAX_DECIDE_BODY_BYTES) {
-      return new Response("invalid proposal", { status: 500 });
-    }
-    return new Response(proposalJSON, {
-      status: 200,
-      headers: { "Content-Type": CONTENT_TYPE_JSON },
-    });
+      const validated = await this.validateProposal(ctx, proposalWire);
+      if (!validated) {
+        closeStream();
+        settleResponse(new Response("invalid proposal", { status: 500 }));
+        return;
+      }
+
+      if (streamStarted) {
+        const terminalBytes = textEncoder.encode(`{"proposal":${proposalJSON}}\n`);
+        if (!streamFailed && streamBytes + terminalBytes.byteLength <= MAX_DECIDE_BODY_BYTES) {
+          try {
+            enqueueStream(terminalBytes);
+          } catch {
+            // client cancelled stream
+          }
+        }
+        closeStream();
+        return;
+      }
+
+      if (textEncoder.encode(proposalJSON).byteLength > MAX_DECIDE_BODY_BYTES) {
+        settleResponse(new Response("invalid proposal", { status: 500 }));
+        return;
+      }
+      settleResponse(
+        new Response(proposalJSON, {
+          status: 200,
+          headers: { "Content-Type": CONTENT_TYPE_JSON },
+        }),
+      );
+    })();
+
+    return responsePromise;
   }
 }
 

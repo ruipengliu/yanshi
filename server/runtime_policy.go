@@ -261,12 +261,6 @@ func shouldStartDevDecider(cfg *Config, roles map[spi.Role]bool, targets *target
 	return !targetsFound && (targets == nil || len(targets.ListAll("")) == 0)
 }
 
-// StartDevDecider starts the built-in loopback HTTP v1 echo Decider for local
-// zero-config development.
-func StartDevDecider() (*target.Target, func(), error) {
-	return startDevDecider()
-}
-
 func startDevDecider() (*target.Target, func(), error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

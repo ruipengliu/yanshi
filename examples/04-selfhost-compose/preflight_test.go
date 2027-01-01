@@ -11,6 +11,7 @@ import (
 
 // 核验示例与生产预检契约，保留对明文端点的拒绝。
 func TestSelfhostExampleConfigPassesProductionPreflight(t *testing.T) {
+	t.Setenv("YANSHI_PG_DSN", "postgres://yanshi@postgres:5432/yanshi?sslmode=disable")
 	t.Setenv("YANSHI_S3_ACCESS_KEY_ID", "ci-access-key")
 	t.Setenv("YANSHI_S3_SECRET_ACCESS_KEY", "ci-secret-key")
 
@@ -58,7 +59,12 @@ func TestComposeWiring(t *testing.T) {
 			t.Fatalf("missing roles %s", roles)
 		}
 	}
-	for _, setting := range []string{"postgres://yanshi@postgres:5432/yanshi?sslmode=disable", "PGPASSWORD: ${YANSHI_PG_PASSWORD:-change-me-in-production}", "SSL_CERT_FILE: /etc/yanshi/tls.crt"} {
+	for _, setting := range []string{
+		"postgres://yanshi@postgres:5432/yanshi?sslmode=disable",
+		"PGPASSWORD: ${YANSHI_PG_PASSWORD:-change-me-in-production}",
+		"YANSHI_SESSION_KEY_SECRET: ${YANSHI_SESSION_KEY_SECRET:-replace-with-32-byte-production-session-key-secret}",
+		"SSL_CERT_DIR: /etc/ssl/certs:/etc/yanshi/certs",
+	} {
 		if strings.Count(compose, setting) != 2 {
 			t.Fatalf("inconsistent environment: %s", setting)
 		}

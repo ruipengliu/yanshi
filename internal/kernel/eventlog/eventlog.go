@@ -11,6 +11,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -22,7 +23,7 @@ var ErrConflict error = spi.NewError("eventlog_conflict", "eventlog: append conf
 var ErrInvalidPage = storage.ErrInvalidPage
 
 // ErrPruned 表示批量创建事实查询遇到已裁剪的前缀，须从逻辑历史核实。
-var ErrPruned = errors.New("eventlog: pruned prefix")
+var ErrPruned = tracing.NewError("eventlog_pruned", "eventlog: pruned prefix")
 
 // ErrGone 表示会话已被删除，不能再追加新事件。
 var ErrGone = storage.ErrGone

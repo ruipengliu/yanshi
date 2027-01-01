@@ -17,6 +17,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
@@ -183,7 +184,7 @@ func TestExecutionV2CodexP1CapabilitiesAndDelegation(t *testing.T) {
 	}}))
 	tgt, err := targets.Resolve(st.Created.GetBusinessLine(), st.Target.GetTargetId(), st.Target.GetVersion())
 	executionMust(t, err)
-	caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, st, tgt, core.Service.CurrentCapabilityScope)
+	caps, err := authority.ExecutionCapabilities(t.Context(), core.Catalog, st, tgt, core.Service.CurrentCapabilityScope)
 	executionMust(t, err)
 	var safeVer string
 	for _, cp := range caps {
@@ -281,7 +282,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 	}}))
 	tgt, err := targets.Resolve(st0.Created.GetBusinessLine(), st0.Target.GetTargetId(), st0.Target.GetVersion())
 	executionMust(t, err)
-	caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
+	caps, err := authority.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
 	executionMust(t, err)
 	highVer := caps[0].GetCapabilityVersion()
 
@@ -388,7 +389,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadline(t *testing.T) {
 
 	tgt, err := targets.Resolve(st0.Created.GetBusinessLine(), st0.Target.GetTargetId(), st0.Target.GetVersion())
 	executionMust(t, err)
-	caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
+	caps, err := authority.ExecutionCapabilities(t.Context(), core.Catalog, st0, tgt, core.Service.CurrentCapabilityScope)
 	executionMust(t, err)
 	vers := map[string]string{}
 	for _, cp := range caps {

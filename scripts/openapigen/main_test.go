@@ -24,9 +24,24 @@ func TestOpenAPICoversAllHTTPAPIRoutes(t *testing.T) {
 	for _, op := range operations() {
 		docRoutes[op.Method+" "+op.Path] = true
 	}
+	knownServerRoutes := map[string]bool{
+		"POST /v1/internal/effects/check-execution": true,
+		"POST /v1/snapshots":                        true,
+		"GET /v1/snapshots/{id}":                    true,
+		"GET /.well-known/yanshi-jwks.json":         true,
+		"GET /healthz":                              true,
+		"GET /livez":                                true,
+		"GET /readyz":                               true,
+	}
 	for _, route := range srv.Routes() {
+		knownServerRoutes[route] = true
 		if !docRoutes[route] {
 			t.Errorf("httpapi route %q missing from scripts/openapigen", route)
+		}
+	}
+	for route := range docRoutes {
+		if !knownServerRoutes[route] {
+			t.Errorf("openapigen route %q not served by httpapi/gateway", route)
 		}
 	}
 }

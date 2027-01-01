@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"time"
 
@@ -10,7 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func (w *Worker) authorizeDecideDisclosure(ctx context.Context, tgt *target.Target, req *v1.DecideRequest) error {
@@ -35,7 +37,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v1.Deci
 	}
 	base, err := st.DecisionDisclosure(ctx, evaluator)
 	if err != nil {
-		if failure := decideCheckFailure(ctx, err); failure != nil {
+		if failure := decideCheckFailure(ctx, err, evaluator.IsUnavailable); failure != nil {
 			return failure
 		}
 		return policy.ErrDenied
@@ -56,7 +58,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v1.Deci
 		allReq := base
 		allReq.ArtifactRefs = append(slices.Clip(base.ArtifactRefs), extraRefs...)
 		d, err := evaluator.AuthorizeDisclosure(ctx, allReq)
-		if failure := decideCheckFailure(ctx, err); failure != nil {
+		if failure := decideCheckFailure(ctx, err, evaluator.IsUnavailable); failure != nil {
 			return failure
 		}
 		if err == nil && d.Decision == policy.Allow {
@@ -64,7 +66,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v1.Deci
 		}
 	}
 	d, err := evaluator.AuthorizeDisclosure(ctx, base)
-	if failure := decideCheckFailure(ctx, err); failure != nil {
+	if failure := decideCheckFailure(ctx, err, evaluator.IsUnavailable); failure != nil {
 		return failure
 	}
 	if err != nil || d.Decision != policy.Allow {
@@ -84,7 +86,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v1.Deci
 		checkReq.Resource = view.GetEvidenceRef()
 		checkReq.ArtifactRefs = append(slices.Clip(base.ArtifactRefs), view.GetEvidenceRef())
 		d, err := evaluator.AuthorizeDisclosure(ctx, checkReq)
-		if failure := decideCheckFailure(ctx, err); failure != nil {
+		if failure := decideCheckFailure(ctx, err, evaluator.IsUnavailable); failure != nil {
 			return failure
 		}
 		if errors.Is(err, policy.ErrSnapshotUnavailable) {
@@ -99,7 +101,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v1.Deci
 }
 
 // 核验故障也带有 ErrDenied，须先取回原始错误，避免误报策略拒绝或省略证据。
-func decideCheckFailure(ctx context.Context, err error) error {
+func decideCheckFailure(ctx context.Context, err error, isUnavailable func(error) bool) error {
 	if cause := ctx.Err(); cause != nil {
 		return cause
 	}
@@ -110,7 +112,13 @@ func decideCheckFailure(ctx context.Context, err error) error {
 		err = failure.Cause
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, policy.ErrCheckUnavailable) || pg.IsUnavailable(err) {
+		errors.Is(err, policy.ErrCheckUnavailable) || errors.Is(err, storage.ErrUnavailable) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		(isUnavailable != nil && isUnavailable(err)) {
+		return err
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
 		return err
 	}
 	return nil

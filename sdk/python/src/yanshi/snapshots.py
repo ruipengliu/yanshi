@@ -15,33 +15,38 @@ MAX_SNAPSHOT_ARTIFACT_BYTES = 16 * 1024 * 1024
 class SnapshotError(RuntimeError):
     """Raised when the gateway rejects a snapshot request or redirects."""
 
-    def __init__(self, status: int, code: str = "", message: str = "") -> None:
+    def __init__(self, status: int, code: str = "", reason: str = "") -> None:
         self.status = status
         self.code = code
-        self.message = message
-        detail = f"snapshot gateway error (status={status}, code={code}): {message}" if code else f"snapshot gateway HTTP status {status}: {message}"
+        self.reason = reason
+        if code and reason:
+            detail = f"snapshot gateway error (status={status}, code={code}, reason={reason})"
+        elif code:
+            detail = f"snapshot gateway error (status={status}, code={code})"
+        else:
+            detail = f"snapshot gateway HTTP status {status}"
         super().__init__(detail)
 
 
-def _raise_http_error(exc: urllib.error.HTTPError, default_code: str, default_msg: str) -> None:
+def _raise_http_error(exc: urllib.error.HTTPError, default_code: str, _default_msg: str) -> None:
     code = default_code
-    message = default_msg
+    reason = ""
     try:
         raw = exc.read(16 * 1024)
         body = json.loads(raw.decode("utf-8")) if raw else {}
-        err = body.get("error") if isinstance(body, dict) else None
-        if isinstance(err, dict):
-            code = str(err.get("code") or code)
-            message = str(err.get("message") or message)
-        elif isinstance(err, str) and err:
-            message = err
+        if isinstance(body, dict):
             if isinstance(body.get("code"), str) and body["code"]:
                 code = body["code"]
+            if isinstance(body.get("reason"), str):
+                reason = body["reason"]
+            err = body.get("error")
+            if isinstance(err, dict) and isinstance(err.get("code"), str) and err["code"]:
+                code = err["code"]
     except Exception:
         pass
     finally:
         exc.close()
-    raise SnapshotError(exc.code, code, message) from exc
+    raise SnapshotError(exc.code, code, reason) from exc
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):

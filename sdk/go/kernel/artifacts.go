@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"hash"
 	"io"
 	"net/http"
@@ -37,7 +38,7 @@ func (r *artifactReader) Read(p []byte) (int, error) {
 		_, _ = r.hash.Write(p[:n])
 		r.size += uint64(n)
 	}
-	if err == io.EOF {
+	if errors.Is(err, io.EOF) {
 		if verify := r.end(artifactProof{r.size, hex.EncodeToString(r.hash.Sum(nil))}); verify != nil {
 			err = verify
 		}
@@ -67,7 +68,7 @@ func (c *Client) UploadArtifact(ctx context.Context, sessionID, name, mimeType s
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var m struct {
 		ID        string  `json:"id"`
 		URI       string  `json:"uri"`
@@ -119,11 +120,12 @@ func (c *Client) DownloadArtifact(ctx context.Context, sessionID, id string) (io
 	if len(h.Values("X-Yanshi-Session")) != 1 || h.Get("X-Yanshi-Session") != sessionID ||
 		len(h.Values("X-Yanshi-Artifact-SHA256")) != 1 || hashErr != nil || len(raw) != sha256.Size ||
 		nameErr != nil || name == "" || resp.ContentLength < 0 {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, "", ErrInvalidResponse
 	}
+	contentLen := uint64(resp.ContentLength)
 	verified := &artifactReader{src: resp.Body, hash: sha256.New(), end: func(p artifactProof) error {
-		if p.digest != digest || p.size != uint64(resp.ContentLength) {
+		if p.digest != digest || p.size != contentLen {
 			return ErrInvalidResponse
 		}
 		return nil

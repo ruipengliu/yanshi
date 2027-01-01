@@ -22,6 +22,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway/wsgateway"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
@@ -263,7 +264,7 @@ func (d *traceDecider) decide(ctx context.Context, req *v1.DecideRequest) (*v1.P
 	if err != nil {
 		return nil, err
 	}
-	tools, err := runtime.DispatchableExecutionTools(ctx, k.Catalog, st, tgt, k.Service.CurrentCapabilityScope)
+	tools, err := authority.DispatchableExecutionTools(ctx, k.Catalog, st, tgt, k.Service.CurrentCapabilityScope)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +273,7 @@ func (d *traceDecider) decide(ctx context.Context, req *v1.DecideRequest) (*v1.P
 		for _, tool := range tools {
 			if tool.Spec.Name == name || strings.EqualFold(tool.Spec.Name, name) {
 				name = tool.Spec.Name
-				ver = runtime.ToolVersion(tool).GetCapabilityVersion()
+				ver = capability.ToolVersion(tool).GetCapabilityVersion()
 				recipient = tool.NodeID
 				if recipient == "" {
 					recipient = name

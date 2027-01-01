@@ -180,7 +180,7 @@ func (c *Client) get(ctx context.Context, handle, operation string, q url.Values
 		}
 		return errors.New("outbox: HTTP transport failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return responseError(resp, q.Has("session_id"))
 	}

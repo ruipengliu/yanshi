@@ -18,9 +18,24 @@ else
       "https://raw.githubusercontent.com/tlaplus/vscode-tlaplus/$revision/tools/tla2tools.jar" -o "$jar"
   fi
 fi
-printf '%s  %s\n' "$digest" "$jar" | sha256sum -c -
+if command -v sha256sum >/dev/null 2>&1; then
+  printf '%s  %s\n' "$digest" "$jar" | sha256sum -c -
+else
+  printf '%s  %s\n' "$digest" "$jar" | shasum -a 256 -c -
+fi
 cp ./*.tla ./*.cfg "$work/"
 cd "$work"
-for model in EventLogTombstone EffectLifecycle OutboxWatermark ExecutionBarrier SealedArchive; do
+shopt -s nullglob
+cfgs=(./*.cfg)
+if [[ ${#cfgs[@]} -eq 0 ]]; then
+  echo "check-specs: no .cfg models found in docs/specs" >&2
+  exit 1
+fi
+for cfg in "${cfgs[@]}"; do
+  model=$(basename "$cfg" .cfg)
+  if [[ ! -f "$model.tla" ]]; then
+    echo "check-specs: missing $model.tla for $cfg" >&2
+    exit 1
+  fi
   java -Xmx768m -XX:+UseParallelGC -cp "$jar" tlc2.TLC -metadir "$work/$model" -config "$model.cfg" "$model.tla"
 done

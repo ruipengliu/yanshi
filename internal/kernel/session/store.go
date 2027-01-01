@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi/blob"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -49,8 +50,6 @@ type Store struct {
 	Blobs    blob.Store
 	// MaxArchiveSegmentBytes 限制单个冷归档段的读写硬上限；<= 0 时使用 DefaultMaxArchiveSegmentBytes。
 	MaxArchiveSegmentBytes int64
-	// 仅事务视图可绑定路由层已核验的异库用户，不能把凭据沿用到其它会话。
-	remoteOwner lifecycle.Scope
 }
 
 // TransactionView 让事务内的读写共用日志和快照源，写回快照与删除复查由事务边界负责。
@@ -61,13 +60,6 @@ func (s *Store) TransactionView() *Store {
 	view := *s
 	view.DisableSnapshotWrite = true
 	view.Interactions, view.Outbox = nil, nil
-	return &view
-}
-
-// WithRemoteOwner 只在路由器已验证完整身份的事务中使用。用户库的后置核验由事务外层完成。
-func (s *Store) WithRemoteOwner(verified lifecycle.Scope) *Store {
-	view := *s.TransactionView()
-	view.remoteOwner = verified
 	return &view
 }
 
@@ -368,7 +360,7 @@ func replay(st *State, events []*v1.Event) error {
 
 // ErrInvalid 表示事件违反状态机（如调用已有结果、Run 已终态）：与存储故障不同，同样的写入重试也不会成功。
 // Commit 返回的校验错误满足 errors.Is(err, ErrInvalid)，错误文本不变。
-var ErrInvalid = errors.New("invalid event")
+var ErrInvalid = tracing.NewError("session_invalid_event", "invalid event")
 
 type invalidError struct{ err error }
 
@@ -399,7 +391,7 @@ func (s *Store) Commit(ctx context.Context, st *State, events ...*v1.Event) erro
 }
 
 // ErrNoWaking 表示 Store 没有配置 Waking：CommitAndWake 不退回"先追加、再入队"两步。
-var ErrNoWaking = errors.New("session: store has no waking log")
+var ErrNoWaking = tracing.NewError("session_no_waking_log", "session: store has no waking log")
 
 // CommitAndWake 与 Commit 相同，并在追加的同一事务中把 Session 以写入后的工作类别入队。
 // 用于需要 Worker 随后推进的外部写入：输入、审批、回答、Node 结果。Worker 自己的提交不用它：Worker 提交
@@ -413,13 +405,7 @@ func (s *Store) commitScope(st *State) (lifecycle.Scope, error) {
 	if scope.BusinessLine == "" || scope.EndUser == "" || scope.SessionID == "" {
 		return lifecycle.Scope{}, invalidError{errors.New("append requires an owner")}
 	}
-	if s.remoteOwner == (lifecycle.Scope{}) {
-		return scope, nil
-	}
-	if s.remoteOwner != scope {
-		return lifecycle.Scope{}, invalidError{errors.New("mismatched remote owner")}
-	}
-	return lifecycle.SessionOnly(scope.SessionID), nil
+	return scope, nil
 }
 
 func (s *Store) checkCommit(ctx context.Context, scope lifecycle.Scope) error {
@@ -530,7 +516,7 @@ type Decision struct {
 const MaxCommitRetries = 16
 
 // ErrTooManyConflicts 表示连续 MaxCommitRetries 次冲突（包装时带 Session ID）。
-var ErrTooManyConflicts = errors.New("too many commit conflicts")
+var ErrTooManyConflicts = tracing.NewError("session_too_many_conflicts", "too many commit conflicts")
 
 // Update 以 st 为起点执行"决策-提交"循环：decide 看着当前投影决定事件；提交遇到 eventlog.ErrConflict 时
 // SyncAfterConflict 后重新 decide。decide 返回 error 时立即停止并原样返回；返回零个事件时不写、返回 nil。

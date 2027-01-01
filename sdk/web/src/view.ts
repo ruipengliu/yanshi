@@ -1,4 +1,4 @@
-// Pure yanshi.v2 session view helpers: live streaming drafts, pending approvals,
+// Pure yanshi.v1 session view helpers: live streaming drafts, pending approvals,
 // pending interactions, and 3-state effect ledger projection.
 
 import { textOf, type Client } from "./client.js";
@@ -149,7 +149,7 @@ export class Draft {
   }
 }
 
-/** Pending human-in-the-loop interaction opened by a v2 execution. */
+/** Pending human-in-the-loop interaction opened by a v1 execution. */
 export interface PendingInteraction {
   kind: "interaction";
   sessionId: string;
@@ -162,7 +162,7 @@ export interface PendingInteraction {
   deadlineMs: number;
 }
 
-/** Pending effect approval requested by a v2 execution. */
+/** Pending effect approval requested by a v1 execution. */
 export interface PendingApproval {
   kind: "approval";
   sessionId: string;
@@ -289,6 +289,14 @@ export class PendingTracker {
           this.#interactions.delete(v.effectId);
         }
         changed = true;
+        break;
+      }
+      case "sessionClosed": {
+        if (this.#approvals.size > 0 || this.#interactions.size > 0) {
+          this.#approvals.clear();
+          this.#interactions.clear();
+          changed = true;
+        }
         break;
       }
     }

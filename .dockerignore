@@ -2,7 +2,11 @@
 .github
 .agents
 .claude
+.local
 .venv
+.pytest_cache
+.env
+.env.*
 __pycache__
 *.pyc
 *.pyo
@@ -15,5 +19,9 @@ businesslines
 node_modules
 .pnpm-store
 docs
+examples
+testdata
+sdk/web
+sdk/python
 *.key
 .DS_Store

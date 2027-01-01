@@ -166,6 +166,7 @@ func (p Profile) Validator(validate v1.MandatoryValidator) v1.MandatoryValidator
 // HTTPHandler serves the negotiation endpoint with a fixed copy of the profile.
 func (p Profile) HTTPHandler() http.Handler {
 	p.Mandatory = slices.Clone(p.Mandatory)
+	p.OptionalMandatory = slices.Clone(p.OptionalMandatory)
 	p.Semantics = slices.Clone(p.Semantics)
 	p.Required = slices.Clone(p.Required)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

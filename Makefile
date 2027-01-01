@@ -4,7 +4,7 @@ export YANSHI_TEST_PG ?= postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode
 # TypeScript SDK 与真实网关的互通测试（internal/testkit/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go test test-race test-pgqueue test-sim test-recovery test-public-example test-examples sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
+.PHONY: check check-affected check-no-sim check-docs check-modules check-local fuzz-smoke gen lint lint-go specs test test-race test-pgqueue test-python test-sim test-recovery test-public-example test-examples sim sim-quick bench-gate build build-yanshi tools deps-up deps-down web web-deps
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -62,6 +62,9 @@ lint-go: check-docs
 	done
 	go run ./scripts/archlint
 	PATH=$(GOBIN):$$PATH golangci-lint run --max-issues-per-linter=0 --max-same-issues=0
+	@for mod in api sdk/go; do \
+		(cd $$mod && GOWORK=off PATH=$(GOBIN):$$PATH golangci-lint run --config "$(CURDIR)/.golangci.yml" --max-issues-per-linter=0 --max-same-issues=0) || exit 1; \
+	done
 
 # 校验各公开子模块在 GOWORK=off 下可独立构建测试、无服务端重依赖泄漏。
 check-modules:
@@ -120,6 +123,14 @@ test-sim: deps-up
 
 web-deps:
 	cd sdk/web && env -u PNPM_CONFIG_ALLOW_BUILDS pnpm install --frozen-lockfile --silent
+
+# 运行全部 TLA+ 形式化规约的 TLC 模型检验。
+specs:
+	scripts/check-specs.sh
+
+# Python SDK 单元测试（含可选 cryptography 快速路径）。
+test-python:
+	cd sdk/python && uv run pytest -v tests
 
 # TypeScript SDK：类型检查、单元测试与互通测试脚本构建。
 web: web-deps

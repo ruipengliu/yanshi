@@ -1,25 +1,46 @@
 {
   "name": "@yanshi/client",
-  "version": "0.1.0",
-  "description": "Yanshi v1 session client SDK for browsers and JavaScript runtimes",
+  "version": "0.2.0",
+  "description": "Yanshi v1 session client, Decider, device node, adapter, and outbox SDK for browsers and JavaScript runtimes",
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
+    },
+    "./decider": {
+      "types": "./dist/src/decider.d.ts",
+      "default": "./dist/src/decider.js"
+    },
+    "./adapter": {
+      "types": "./dist/src/adapter.d.ts",
+      "default": "./dist/src/adapter.js"
+    },
+    "./node": {
+      "types": "./dist/src/node.d.ts",
+      "default": "./dist/src/node.js"
+    },
+    "./outbox": {
+      "types": "./dist/src/outbox.d.ts",
+      "default": "./dist/src/outbox.js"
+    },
+    "./snapshots": {
+      "types": "./dist/src/snapshots.d.ts",
+      "default": "./dist/src/snapshots.js"
     }
   },
   "files": [
     "dist/src"
   ],
   "scripts": {
-    "build": "tsc -p .",
+    "build": "tsc -p tsconfig.build.json && tsc -p .",
     "lint": "prettier --check .",
     "format": "prettier --write .",
-    "test": "tsc -p . && node --test dist/test/*.test.js"
+    "test": "tsc -p tsconfig.build.json && tsc -p . && node --test dist/test/*.test.js"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.16.0"

@@ -146,7 +146,7 @@ func DecodeCursor(c string) (time.Time, string, error) {
 	n, id, ok := strings.Cut(c, ":")
 	ns, err := strconv.ParseInt(n, 10, 64)
 	if !ok || err != nil {
-		return time.Time{}, "", fmt.Errorf("lifecycle: invalid cursor %q", c)
+		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", storage.ErrInvalid)
 	}
 	return time.Unix(0, ns).UTC(), id, nil
 }

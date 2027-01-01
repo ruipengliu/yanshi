@@ -50,12 +50,13 @@ type SecurityOptions struct {
 
 // LimitOptions 汇集并发、超时与生命周期边界配置。
 type LimitOptions struct {
-	DefaultTimeout   time.Duration
-	NodeCacheTTL     time.Duration
-	EndUserGrace     time.Duration
-	LeaseTTL         time.Duration
-	DrainTimeout     time.Duration
-	DisableSchedules bool
+	DefaultTimeout    time.Duration
+	NodeCacheTTL      time.Duration
+	EndUserGrace      time.Duration
+	LeaseTTL          time.Duration
+	DrainTimeout      time.Duration
+	EffectCallTimeout time.Duration
+	DisableSchedules  bool
 }
 
 // ObservabilityOptions 汇集日志、追踪与实时总线配置。
@@ -203,7 +204,8 @@ func (k *Kernel) initService() error {
 	*svc = service.Service{
 		Store: k.Store, Targets: k.targets, Tracer: opts.Observability.Tracer,
 		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, Artifacts: k.Artifacts,
-		SessionKeySecret: opts.Security.SessionKeySecret,
+		SessionKeySecret:  opts.Security.SessionKeySecret,
+		EffectCallTimeout: opts.Limits.EffectCallTimeout,
 		ExecutionDependencies: service.ExecutionDependencies{
 			ExecutionTransaction: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects,
 		},
@@ -227,7 +229,12 @@ func (k *Kernel) initService() error {
 
 func (k *Kernel) disclosurePolicy(svc *service.Service) *policy.Evaluator {
 	stores, opts := &k.Stores, &k.opts
-	evaluator := &policy.Evaluator{Clock: opts.Clock, External: opts.Security.ExternalPolicy, WatchAuthority: opts.Security.WatchAuthority}
+	evaluator := &policy.Evaluator{
+		Clock:          opts.Clock,
+		External:       opts.Security.ExternalPolicy,
+		WatchAuthority: opts.Security.WatchAuthority,
+		IsUnavailable:  stores.IsUnavailable,
+	}
 	if stores.ArtifactMeta != nil {
 		evaluator.ArtifactBlocked = k.Artifacts.Stat
 		evaluator.CheckSnapshotSource = svc.CheckSnapshotSource

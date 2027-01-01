@@ -200,6 +200,9 @@ func (r *KernelKeyring) addKey(scope kernelScope, kid string, private ed25519.Pr
 }
 
 func (r *KernelKeyring) register(scope kernelScope, kid string, private ed25519.PrivateKey, public ed25519.PublicKey) error {
+	if r == nil || r.remote != nil {
+		return errors.New("auth: cannot mutate remote KMS keyring")
+	}
 	if !scope.valid() || !validKernelText(kid) {
 		return errors.New("auth: valid kernel key purpose, domain and kid are required")
 	}
@@ -221,6 +224,9 @@ func (r *KernelKeyring) register(scope kernelScope, kid string, private ed25519.
 
 // PromoteKey 切换签发密钥。在各验签进程取得新公钥后调用，旧密钥仍可验签。
 func (r *KernelKeyring) PromoteKey(purpose Purpose, domain, kid string) error {
+	if r == nil || r.remote != nil {
+		return errors.New("auth: cannot mutate remote KMS keyring")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	keys := r.buckets[kernelScope{purpose, domain}]
@@ -236,6 +242,9 @@ func (r *KernelKeyring) PromoteKey(purpose Purpose, domain, kid string) error {
 
 // RetireKey 从签发、验签与 JWKS 中下线指定 kid。下线首把后由下一把签发。
 func (r *KernelKeyring) RetireKey(purpose Purpose, domain, kid string) error {
+	if r == nil || r.remote != nil {
+		return errors.New("auth: cannot mutate remote KMS keyring")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	scope := kernelScope{purpose, domain}
@@ -252,9 +261,13 @@ func (r *KernelKeyring) RetireKey(purpose Purpose, domain, kid string) error {
 	return nil
 }
 
+const remoteKMSTimeout = 5 * time.Second
+
 func (r *KernelKeyring) lookup(scope kernelScope, kid string) ed25519.PublicKey {
 	if r.remote != nil {
-		keys, err := r.remote.PublicKeys(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), remoteKMSTimeout)
+		defer cancel()
+		keys, err := r.remote.PublicKeys(ctx)
 		if err != nil {
 			return nil
 		}
@@ -340,16 +353,24 @@ type JWKS struct {
 	Keys []JWK `json:"keys"`
 }
 
-// JWKS 返回当前活跃公钥，按 kid 排序以便分发与对比变化。
-func (r *KernelKeyring) JWKS() JWKS {
+// JWKSContext 按请求上下文读取当前活跃公钥，远端 KMS 不可用时显式报错（Fail-Closed）。
+func (r *KernelKeyring) JWKSContext(ctx context.Context) (JWKS, error) {
 	if r == nil {
-		return JWKS{Keys: make([]JWK, 0)}
+		return JWKS{Keys: make([]JWK, 0)}, nil
 	}
 	if r.remote != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, remoteKMSTimeout)
+			defer cancel()
+		}
 		set := JWKS{Keys: make([]JWK, 0)}
-		keys, err := r.remote.PublicKeys(context.Background())
+		keys, err := r.remote.PublicKeys(ctx)
 		if err != nil {
-			return set
+			return JWKS{}, fmt.Errorf("auth: load kernel public keys: %w", err)
 		}
 		for _, key := range keys {
 			if len(key.Key) != ed25519.PublicKeySize {
@@ -365,7 +386,7 @@ func (r *KernelKeyring) JWKS() JWKS {
 			})
 		}
 		sort.Slice(set.Keys, func(i, j int) bool { return set.Keys[i].KID < set.Keys[j].KID })
-		return set
+		return set, nil
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -379,6 +400,15 @@ func (r *KernelKeyring) JWKS() JWKS {
 		}
 	}
 	sort.Slice(set.Keys, func(i, j int) bool { return set.Keys[i].KID < set.Keys[j].KID })
+	return set, nil
+}
+
+// JWKS 返回当前活跃公钥，按 kid 排序以便分发与对比变化。
+func (r *KernelKeyring) JWKS() JWKS {
+	set, err := r.JWKSContext(context.Background())
+	if err != nil {
+		return JWKS{Keys: make([]JWK, 0)}
+	}
 	return set
 }
 
@@ -501,11 +531,20 @@ func NewKernelVerifierFromJWKS(c clock.Clock, approvalProofMaxTTL time.Duration,
 }
 
 // JWKSHandler 在每次请求时读当前活跃公钥，使下线结果立即反映在端点上。
+// 远端 KMS 故障时返回 503 而非空密钥集，防止验签端清空受信公钥。
 func (r *KernelKeyring) JWKSHandler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/jwk-set+json")
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(r.JWKS())
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		set, err := r.JWKSContext(req.Context())
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"keyset unavailable","code":"unavailable"}` + "\n"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/jwk-set+json")
+		_ = json.NewEncoder(w).Encode(set)
 	})
 }
 

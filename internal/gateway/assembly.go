@@ -55,14 +55,15 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		authzChecker = checker
 	}
 	ch := &channel.Handler{
-		Service:      k.Service,
-		Live:         kopts.Observability.Live,
-		Feeds:        feeds,
-		Clock:        kopts.Clock,
-		IDs:          kopts.IDs("conn"),
-		Logger:       kopts.Observability.Logger,
-		ClientAccess: kopts.Security.ClientAccess,
-		AuthzChecker: authzChecker,
+		Service:       k.Service,
+		Live:          kopts.Observability.Live,
+		Feeds:         feeds,
+		Clock:         kopts.Clock,
+		IDs:           kopts.IDs("conn"),
+		Logger:        kopts.Observability.Logger,
+		ClientAccess:  kopts.Security.ClientAccess,
+		AuthzChecker:  authzChecker,
+		IsUnavailable: k.Stores.IsUnavailable,
 	}
 	ws := &wsgateway.Gateway{
 		CheckExecution: func(ctx context.Context, nc *node.Conn, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
@@ -111,6 +112,7 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		Targets:              kopts.Targets,
 		Feeds:                feeds,
 		DisableSchedules:     opts.DisableSchedules || kopts.Limits.DisableSchedules,
+		IsUnavailable:        k.Stores.IsUnavailable,
 		Logger:               kopts.Observability.Logger,
 	}
 	return &Runtime{
@@ -134,23 +136,42 @@ func (r *Runtime) SetRateLimiter(rl httpapi.Limiter) {
 	if rl == nil {
 		if r.Channels != nil {
 			r.Channels.AllowRequest = nil
+			r.Channels.AllowRequestContext = nil
 		}
 		if r.WS != nil {
 			r.WS.AcquireStream = nil
+			r.WS.AcquireStreamContext = nil
 		}
 		return
 	}
-	if r.Channels != nil && r.Channels.AllowRequest == nil {
-		r.Channels.AllowRequest = func(businessLine, endUser string) bool {
-			release, ok := rl.Acquire(businessLine, endUser, false)
-			if ok {
-				release()
+	cl, hasCtx := rl.(httpapi.ContextLimiter)
+	if r.Channels != nil && r.Channels.AllowRequest == nil && r.Channels.AllowRequestContext == nil {
+		if hasCtx {
+			r.Channels.AllowRequestContext = func(ctx context.Context, businessLine, endUser string) bool {
+				release, ok := cl.AcquireContext(ctx, businessLine, endUser, false)
+				if ok {
+					release()
+				}
+				return ok
 			}
-			return ok
+		} else {
+			r.Channels.AllowRequest = func(businessLine, endUser string) bool {
+				release, ok := rl.Acquire(businessLine, endUser, false)
+				if ok {
+					release()
+				}
+				return ok
+			}
 		}
 	}
 	if r.WS != nil {
-		r.WS.AcquireStream = rl.AcquireStream
+		if hasCtx {
+			r.WS.AcquireStreamContext = cl.AcquireStreamContext
+			r.WS.AcquireStream = nil
+		} else {
+			r.WS.AcquireStream = rl.AcquireStream
+			r.WS.AcquireStreamContext = nil
+		}
 	}
 }
 
@@ -194,10 +215,15 @@ func (r *Runtime) Handler() http.Handler {
 	return mux
 }
 
-// Shutdown 停止接受新 WebSocket 握手并排空现有连接。
+// Shutdown 停止接受新 WebSocket 握手并排空现有 WS 与 SSE 长连接。
 func (r *Runtime) Shutdown() {
-	if r == nil || r.WS == nil {
+	if r == nil {
 		return
 	}
-	r.WS.Shutdown()
+	if r.HTTP != nil {
+		r.HTTP.DisconnectAll()
+	}
+	if r.WS != nil {
+		r.WS.Shutdown()
+	}
 }

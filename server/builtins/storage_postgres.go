@@ -40,20 +40,40 @@ func decodePGConfig(raw spi.RawConfig) (PostgresStorageConfig, error) {
 	return cfg, nil
 }
 
-func (c PostgresStorageConfig) effectiveDSN() string {
-	return cmp.Or(strings.TrimSpace(c.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")), DevPGDSN)
+func (c PostgresStorageConfig) explicitDSN() string {
+	return cmp.Or(strings.TrimSpace(c.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")))
+}
+
+func (c PostgresStorageConfig) effectiveDSN(prod spi.ProductionMode) (string, error) {
+	if dsn := c.explicitDSN(); dsn != "" {
+		return dsn, nil
+	}
+	if bool(prod) {
+		return "", errors.New("production postgres storage requires dsn in config or YANSHI_PG_DSN")
+	}
+	return DevPGDSN, nil
 }
 
 func (c PostgresStorageConfig) effectiveListenDSN() string {
 	return cmp.Or(strings.TrimSpace(c.ListenDSN), strings.TrimSpace(os.Getenv("YANSHI_PG_LISTEN_DSN")))
 }
 
-func (c PostgresStorageConfig) effectiveDirectDSN() string {
-	return cmp.Or(strings.TrimSpace(c.ListenDSN), strings.TrimSpace(c.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_LISTEN_DSN")), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")), DevPGDSN)
+func (c PostgresStorageConfig) effectiveDirectDSN(prod spi.ProductionMode) (string, error) {
+	if dsn := cmp.Or(c.effectiveListenDSN(), c.explicitDSN()); dsn != "" {
+		return dsn, nil
+	}
+	if bool(prod) {
+		return "", errors.New("production postgres storage requires dsn in config or YANSHI_PG_DSN")
+	}
+	return DevPGDSN, nil
 }
 
 func (PostgresStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts storage.OpenOptions) (storage.Backend, error) {
 	pgCfg, err := decodePGConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	dsn, err := pgCfg.effectiveDSN(opts.Production)
 	if err != nil {
 		return nil, err
 	}
@@ -62,15 +82,19 @@ func (PostgresStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts
 		migrateOnStart = *pgCfg.MigrateOnStart
 	}
 	clk := clockFromOpenOptions(opts)
-	return openSinglePostgres(ctx, pgCfg.effectiveDSN(), pgCfg.effectiveListenDSN(), pgCfg.NotifyShards, migrateOnStart, clk, opts.Logger)
+	return openSinglePostgres(ctx, dsn, pgCfg.effectiveListenDSN(), pgCfg.NotifyShards, migrateOnStart, clk, opts.Logger, opts.EventBus)
 }
 
-func (PostgresStorageProvider) Migrate(ctx context.Context, raw spi.RawConfig, _ storage.OpenOptions, out io.Writer) error {
+func (PostgresStorageProvider) Migrate(ctx context.Context, raw spi.RawConfig, opts storage.OpenOptions, out io.Writer) error {
 	pgCfg, err := decodePGConfig(raw)
 	if err != nil {
 		return err
 	}
-	pool, err := pg.OpenDirect(ctx, pgCfg.effectiveDirectDSN())
+	dsn, err := pgCfg.effectiveDirectDSN(opts.Production)
+	if err != nil {
+		return err
+	}
+	pool, err := pg.OpenDirect(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("connect postgres: %w", err)
 	}
@@ -117,6 +141,7 @@ type postgresBackend struct {
 	clk      clock.Clock
 	pool     *pgxpool.Pool
 	notifier *pg.Notifier
+	logger   *slog.Logger
 	closeFn  func()
 
 	healthMu sync.Mutex
@@ -142,10 +167,13 @@ func (b *postgresBackend) CheckHealth(ctx context.Context, _ map[spi.Role]bool) 
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := b.pool.Ping(probeCtx); err != nil {
-		return storage.HealthReport{Ready: false, Err: fmt.Errorf("database unreachable: %w", err)}
+		if b.logger != nil {
+			b.logger.Warn("postgres health check failed", "err_code", "storage_unavailable")
+		}
+		return storage.HealthReport{Ready: false, Err: spi.NewError("storage_unavailable", "storage backend unreachable", nil)}
 	}
 	if b.notifier != nil && !b.notifier.Ready() {
-		return storage.HealthReport{Ready: false, Err: errors.New("notification listener not connected")}
+		return storage.HealthReport{Ready: false, Err: spi.NewError("storage_listener_not_ready", "notification listener not connected", nil)}
 	}
 	b.healthMu.Lock()
 	defer b.healthMu.Unlock()
@@ -154,16 +182,19 @@ func (b *postgresBackend) CheckHealth(ctx context.Context, _ map[spi.Role]bool) 
 	}
 	pending, err := pg.Pending(probeCtx, b.pool)
 	if err != nil {
-		return storage.HealthReport{Ready: false, Err: fmt.Errorf("check migrations: %w", err)}
+		if b.logger != nil {
+			b.logger.Warn("postgres migration check failed", "err_code", "storage_migrations_check_failed")
+		}
+		return storage.HealthReport{Ready: false, Err: spi.NewError("storage_migrations_check_failed", "migration status unavailable", nil)}
 	}
 	if len(pending) > 0 {
-		return storage.HealthReport{Ready: false, Err: fmt.Errorf("%d migrations not applied", len(pending))}
+		return storage.HealthReport{Ready: false, Err: spi.NewError("storage_migrations_pending", "database migrations pending", nil)}
 	}
 	b.migrated = time.Now()
 	return storage.HealthReport{Ready: true}
 }
 
-func openSinglePostgres(ctx context.Context, dsn, listenDSN string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger) (*postgresBackend, error) {
+func openSinglePostgres(ctx context.Context, dsn, listenDSN string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger, customBus eventbus.Bus) (*postgresBackend, error) {
 	pool, err := pg.Open(ctx, dsn, "")
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
@@ -200,11 +231,16 @@ func openSinglePostgres(ctx context.Context, dsn, listenDSN string, notifyShards
 		defer close(notifierDone)
 		n.Run(nctx)
 	}()
+	stores := pgwiring.Postgres(pool, n, clk)
+	if customBus != nil {
+		stores.EventBus = customBus
+	}
 	return &postgresBackend{
-		stores:   pgwiring.Postgres(pool, n, clk),
+		stores:   stores,
 		clk:      clk,
 		pool:     pool,
 		notifier: n,
+		logger:   logger,
 		closeFn: func() {
 			cancel()
 			unregisterPool()

@@ -171,6 +171,7 @@ type BuildOptions struct {
 	Log          EventLogReader
 	SelfEndpoint string
 	PeerToken    string
+	Production   spi.ProductionMode
 	Logger       *slog.Logger
 }
 

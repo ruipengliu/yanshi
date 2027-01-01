@@ -1,8 +1,12 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -309,5 +313,48 @@ func TestFileByteSourceLoadAndPollWatch(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for file watch update")
+	}
+}
+
+func TestAppVersionAndHealthcheck(t *testing.T) {
+	reg := newTestRegistry()
+	app := server.NewApp(reg)
+	app.SetBinaryName("acme-yanshi")
+	var out, errBuf bytes.Buffer
+	app.SetOutput(&out, &errBuf)
+
+	if err := app.Run(t.Context(), []string{"version", "-json"}); err != nil {
+		t.Fatalf("version -json failed: %v", err)
+	}
+	var meta map[string]string
+	if err := json.Unmarshal(out.Bytes(), &meta); err != nil {
+		t.Fatalf("unmarshal version json: %v", err)
+	}
+	if meta["binary"] != "acme-yanshi" || meta["version"] == "" || meta["go"] == "" {
+		t.Fatalf("unexpected version metadata: %+v", meta)
+	}
+
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/readyz", http.StatusFound)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+
+	if err := app.Run(t.Context(), []string{"healthcheck", "-url", srv.URL + "/readyz", "-timeout", "2s"}); err != nil {
+		t.Fatalf("healthcheck 200 failed: %v", err)
+	}
+	status = http.StatusServiceUnavailable
+	if err := app.Run(t.Context(), []string{"healthcheck", "-url", srv.URL + "/readyz"}); err == nil {
+		t.Fatal("expected healthcheck to fail on 503")
+	}
+	if err := app.Run(t.Context(), []string{"healthcheck", "-url", srv.URL + "/redirect"}); err == nil {
+		t.Fatal("expected healthcheck to reject redirect fail-closed")
+	}
+	if code := server.ExitCode(app, app.Run(t.Context(), []string{"version", "extra"})); code != 2 {
+		t.Fatalf("invalid-flag exit code = %d, want 2", code)
 	}
 }

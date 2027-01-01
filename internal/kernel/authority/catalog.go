@@ -15,14 +15,15 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 var (
-	ErrAdapterNotFound              = errors.New("adapter not found")
-	ErrAdapterDestinationMismatch   = errors.New("adapter destination mismatch")
-	ErrAdapterVersionMismatch       = errors.New("adapter capability version mismatch")
-	ErrAmbiguousAdapterRegistration = errors.New("ambiguous adapter registration")
-	ErrInvalidAdapterRegistration   = errors.New("invalid adapter registration")
+	ErrAdapterNotFound              = tracing.NewError("adapter_not_found", "adapter not found")
+	ErrAdapterDestinationMismatch   = tracing.NewError("adapter_destination_mismatch", "adapter destination mismatch")
+	ErrAdapterVersionMismatch       = tracing.NewError("adapter_version_mismatch", "adapter capability version mismatch")
+	ErrAmbiguousAdapterRegistration = tracing.NewError("adapter_ambiguous_registration", "ambiguous adapter registration")
+	ErrInvalidAdapterRegistration   = tracing.NewError("adapter_invalid_registration", "invalid adapter registration")
 )
 
 type ApprovalMode uint8

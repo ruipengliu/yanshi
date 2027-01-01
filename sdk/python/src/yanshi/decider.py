@@ -226,7 +226,7 @@ class DecideContext:
 
 @dataclass
 class ProposalBuilder:
-    """Fluent builder producing wire-compliant Yanshi v2 ``Proposal`` dicts."""
+    """Fluent builder producing wire-compliant Yanshi v1 ``Proposal`` dicts."""
 
     ctx: DecideContext
     control_kind: str = "EXECUTION_CONTROL_KIND_DONE"
@@ -432,7 +432,7 @@ DecideHandler = Callable[..., dict[str, Any] | ProposalBuilder | Awaitable[dict[
 
 
 class DeciderApp:
-    """Starlette-backed ASGI server implementing the Yanshi v2 Decider contract."""
+    """Starlette-backed ASGI server implementing the Yanshi v1 Decider contract."""
 
     def __init__(
         self,

@@ -281,7 +281,7 @@ func stableID(prefix string, req *v1.DecideRequest, keys ...string) string {
 	parts := append([]string{prefix, req.GetExecId(), strconv.FormatUint(req.GetStateRev(), 10)}, keys...)
 	h := sha256.New()
 	for _, part := range parts {
-		fmt.Fprintf(h, "%d:%s", len(part), part)
+		_, _ = fmt.Fprintf(h, "%d:%s", len(part), part)
 	}
 	return prefix + "_" + hex.EncodeToString(h.Sum(nil))
 }

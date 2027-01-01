@@ -43,8 +43,6 @@ type Stores struct {
 	SessionTx storage.SessionTxManager
 	// ExecutionTx 允许测试直接注入单会话执行事务。
 	ExecutionTx service.ExecutionTransaction
-	// ExecutionTxFactory 允许存储后端按 session.Store 构造绑定事务视图的单会话执行事务。
-	ExecutionTxFactory func(base *session.Store) service.ExecutionTransaction
 	// AuthorityWatch 允许存储后端覆盖默认的权威变更订阅工厂。
 	AuthorityWatch policy.AuthorityWatcher
 
@@ -289,9 +287,6 @@ func (s Stores) BuildExecutionTx(base *session.Store) service.ExecutionTransacti
 	}
 	if s.Log == nil || s.Effects == nil || s.ProposalReceipts == nil {
 		return nil
-	}
-	if s.ExecutionTxFactory != nil {
-		return s.ExecutionTxFactory(base)
 	}
 	if s.SessionTx == nil {
 		return nil

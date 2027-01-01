@@ -15,12 +15,12 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -117,8 +117,8 @@ func TestDelegationDisclosureCeilingCannotExpand(t *testing.T) {
 	clk := clock.NewFake(time.Unix(100, 0))
 	targets := pairTargets(t, "read")
 	readV1 := capability.Func{S: capability.Spec{Name: "read", Description: "v1"}}
-	read := runtime.ToolVersion(capability.Tool{Spec: readV1.Spec()})
-	readV2 := runtime.ToolVersion(capability.Tool{Spec: capability.Spec{Name: "read", Description: "v2"}})
+	read := capability.ToolVersion(capability.Tool{Spec: readV1.Spec()})
+	readV2 := capability.ToolVersion(capability.Tool{Spec: capability.Spec{Name: "read", Description: "v2"}})
 	core := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Targets: targets, Local: []capability.Capability{readV1}})
 	svc := core.Service
 	late := &v1.CapabilityVersion{CapabilityId: "late", CapabilityVersion: "1"}
@@ -183,10 +183,10 @@ func TestDelegationDisclosureCeilingCannotExpand(t *testing.T) {
 	if !ceiling.RestrictCapabilities || len(policy.IntersectCapabilityScope(ceiling.CapabilityScope, []*v1.CapabilityVersion{read})) != 1 {
 		t.Fatalf("child lost read@1 from its creation ceiling: %+v", ceiling)
 	}
-	if caps, err := runtime.ExecutionCapabilities(ctx, core.Catalog, child, tgt, svc.CurrentCapabilityScope); err != nil || len(caps) != 0 {
+	if caps, err := authority.ExecutionCapabilities(ctx, core.Catalog, child, tgt, svc.CurrentCapabilityScope); err != nil || len(caps) != 0 {
 		t.Errorf("capabilities after rotation = %v, %v", caps, err)
 	}
-	if tools, err := runtime.DispatchableExecutionTools(ctx, core.Catalog, child, tgt, svc.CurrentCapabilityScope); err != nil || len(tools) != 0 {
+	if tools, err := authority.DispatchableExecutionTools(ctx, core.Catalog, child, tgt, svc.CurrentCapabilityScope); err != nil || len(tools) != 0 {
 		t.Errorf("dispatchable tools after rotation = %v, %v", tools, err)
 	}
 	if _, err := core.ResolveEffect(ctx, child, intent); !errors.Is(err, service.ErrInvalid) || !strings.Contains(err.Error(), "capability_unavailable") {

@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 )
 
 type Store struct{ Dir string }
@@ -64,7 +64,7 @@ func (s Store) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	}
 	f, err := os.Open(p)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, artifact.ErrNotFound
+		return nil, spiblob.ErrNotFound
 	}
 	return f, err
 }

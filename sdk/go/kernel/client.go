@@ -152,7 +152,7 @@ func (c *Client) send(req *http.Request, statuses ...int) (*http.Response, error
 		return nil, &TransportError{cause: err}
 	}
 	if !slices.Contains(statuses, resp.StatusCode) {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil, ErrInvalidResponse
 		}
@@ -181,7 +181,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any, s
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	return readJSON(resp.Body, out)
 }
 

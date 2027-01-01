@@ -21,7 +21,7 @@ func (l FileLedger) transaction(fn func() error) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if _, err = lockFile(f, true); err != nil {
 		return err
 	}
@@ -47,7 +47,7 @@ func (l FileLedger) tryBeginCall(id string) (func(), error) {
 		}
 		ok, err := lockFile(f, false)
 		if err != nil || !ok {
-			f.Close()
+			_ = f.Close()
 			return err
 		}
 		held = f

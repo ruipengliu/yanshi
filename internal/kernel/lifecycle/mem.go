@@ -2,14 +2,14 @@ package lifecycle
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"sort"
 	"sync"
-
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // MemIndex 是 Index 的进程内实现。
@@ -125,7 +125,7 @@ func (x *MemIndex) ListStableVisible(_ context.Context, businessLine, endUser, c
 
 func (x *MemIndex) listStableFiltered(businessLine, endUser, cursor string, limit int, excludeHidden bool) ([]*Session, string, error) {
 	if businessLine == "" || endUser == "" || limit < 1 || limit > 200 {
-		return nil, "", errors.New("lifecycle: invalid stable list scope or limit")
+		return nil, "", fmt.Errorf("%w: invalid stable list scope or limit", storage.ErrInvalid)
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()

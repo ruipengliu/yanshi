@@ -3,18 +3,15 @@ package server
 import (
 	"context"
 	"errors"
-	"io"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/spi"
 	spiauth "github.com/ruipengliu/yanshi/spi/auth"
-	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
@@ -225,45 +222,4 @@ func (a spiAdmissionAdapter) Admit(ctx context.Context, businessLine string) err
 		return service.ErrOverloaded
 	}
 	return nil
-}
-
-// --- Blob adapter ---
-
-type spiBlobStoreAdapter struct {
-	s spiblob.Store
-}
-
-func adaptSPIBlobStore(s spiblob.Store) artifact.BlobStore {
-	if s == nil {
-		return nil
-	}
-	return spiBlobStoreAdapter{s: s}
-}
-
-func (a spiBlobStoreAdapter) Put(ctx context.Context, key string, r io.Reader) error {
-	return a.s.Put(ctx, key, r)
-}
-
-func (a spiBlobStoreAdapter) Get(ctx context.Context, key string) (io.ReadCloser, error) {
-	rc, err := a.s.Get(ctx, key)
-	if errors.Is(err, spiblob.ErrNotFound) {
-		return nil, errors.Join(artifact.ErrNotFound, spiblob.ErrNotFound)
-	}
-	return rc, err
-}
-
-func (a spiBlobStoreAdapter) Copy(ctx context.Context, src, dst string) error {
-	err := a.s.Copy(ctx, src, dst)
-	if errors.Is(err, spiblob.ErrNotFound) {
-		return errors.Join(artifact.ErrNotFound, spiblob.ErrNotFound)
-	}
-	return err
-}
-
-func (a spiBlobStoreAdapter) Delete(ctx context.Context, key string) error {
-	err := a.s.Delete(ctx, key)
-	if errors.Is(err, spiblob.ErrNotFound) {
-		return errors.Join(artifact.ErrNotFound, spiblob.ErrNotFound)
-	}
-	return err
 }

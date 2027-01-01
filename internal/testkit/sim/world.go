@@ -361,12 +361,6 @@ func (w *World) newWorker(slot int) *runtime.Worker {
 		Interactions: w.core.Store.Interactions,
 	}
 	cfg.Queue = poolQueue{Queue: w.queue, w: w}
-	cfg.Catalog = &capability.Catalog{
-		Nodes:          flakyDirectory{Directory: w.stores.Dir, w: w},
-		Agents:         w.core.Catalog.Agents,
-		DefaultTimeout: 15 * time.Second,
-		Clock:          w.clock,
-	}
 	cfg.LeaseTTL = simLeaseTTL
 	cfg.MaxTakeovers = 6
 	cfg.MaxModelErrors = 4

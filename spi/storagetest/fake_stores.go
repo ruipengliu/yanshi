@@ -1553,52 +1553,14 @@ func (o fakeOutbox) Stats(ctx context.Context) (storage.OutboxStats, error) {
 
 type fakeInputIndex struct{ b *FakeBackend }
 
-func (b *FakeBackend) applyInputEventLocked(sid string, seq uint64, e *v1.Event) {
-	st := b.inputState[sid]
-	st.IndexedThroughSeq = seq
-	if e.GetTime() != nil {
-		st.UpdatedAt = e.GetTime().AsTime()
-	}
-	m := e.GetInputAccepted()
-	if m != nil {
-		if !m.GetSteered() {
-			st.CurrentExecID, st.CurrentExecSeq = m.GetExecId(), seq
-		}
-		if m.GetFromCall() == "" && m.GetInputId() != "" {
-			kind := "requested"
-			if m.GetSteered() {
-				kind = "steered"
-			}
-			hit := storage.InputAcceptance{
-				SessionID:   sid,
-				InputID:     m.GetInputId(),
-				EventID:     e.GetId(),
-				ExecID:      m.GetExecId(),
-				Kind:        kind,
-				AcceptedSeq: seq,
-				CreatedAt:   st.UpdatedAt,
-			}
-			if hit.ExecID == st.CurrentExecID {
-				hit.CausalRootSeq = st.CurrentExecSeq
-			}
-			b.inputRows[sid] = append(b.inputRows[sid], hit)
-		}
-	}
-	b.inputState[sid] = st
-}
-
 func (b *FakeBackend) indexInputLocked(sid string, after uint64, events []*v1.Event) error {
-	st := b.inputState[sid]
-	if after > st.IndexedThroughSeq {
-		return storage.ErrGap
+	next, rows, err := storage.ApplyInputPage(b.inputState[sid], sid, after, events)
+	if err != nil {
+		return err
 	}
-	for i, e := range events {
-		seq := after + uint64(i) + 1
-		if seq <= st.IndexedThroughSeq {
-			continue
-		}
-		b.applyInputEventLocked(sid, seq, e)
-		st = b.inputState[sid]
+	b.inputState[sid] = next
+	if len(rows) > 0 {
+		b.inputRows[sid] = append(b.inputRows[sid], rows...)
 	}
 	return nil
 }
@@ -1619,10 +1581,8 @@ func (idx fakeInputIndex) BackfillPage(ctx context.Context, sid string, after ui
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for i, e := range events {
-		if e.GetSessionId() != sid || e.GetSeq() != after+uint64(i)+1 {
-			return storage.ErrGap
-		}
+	if err := storage.ValidateEventPage(sid, after, events); err != nil {
+		return err
 	}
 	idx.b.mu.Lock()
 	defer idx.b.mu.Unlock()
@@ -1684,71 +1644,55 @@ func (idx fakeInputIndex) HasSession(ctx context.Context, sid string) (bool, err
 
 type fakeInteractionIndex struct{ b *FakeBackend }
 
-func (b *FakeBackend) applyInteractionEventLocked(sid string, seq uint64, e *v1.Event) {
-	if b.interRows[sid] == nil {
-		b.interRows[sid] = make(map[string]storage.InteractionRecord)
+type fakeInteractionChanges struct {
+	b   *FakeBackend
+	sid string
+}
+
+func (c fakeInteractionChanges) BindRun(execID, runID string) {
+	c.b.interRuns[c.sid][execID] = runID
+}
+
+func (c fakeInteractionChanges) Open(row storage.InteractionRecord) {
+	row.SourceExecID = c.b.interRuns[c.sid][row.ExecID]
+	if row.SourceExecID == "" {
+		row.SourceExecID = row.ExecID
 	}
-	if b.interRuns[sid] == nil {
-		b.interRuns[sid] = make(map[string]string)
+	row.ResponderScope = slices.Clone(row.ResponderScope)
+	c.b.interRows[c.sid][row.ID] = row
+}
+
+func (c fakeInteractionChanges) Settle(id, responseID, digest string, seq uint64, consume bool) {
+	row, ok := c.b.interRows[c.sid][id]
+	if !ok {
+		return
 	}
-	switch p := e.GetPayload().(type) {
-	case *v1.Event_ExecutionStarted:
-		m := p.ExecutionStarted
-		src := m.GetParentExecId()
-		if src == "" {
-			src = m.GetExecId()
-		}
-		b.interRuns[sid][m.GetExecId()] = src
-	case *v1.Event_InteractionOpened:
-		m := p.InteractionOpened
-		row := storage.InteractionRecord{
-			ID:             m.GetInteractionId(),
-			ExecID:         m.GetExecId(),
-			Kind:           m.GetKind(),
-			SourceExecID:   b.interRuns[sid][m.GetExecId()],
-			Version:        m.GetVersion(),
-			ResponderScope: slices.Clone(m.GetResponderScope()),
-			OpenedSeq:      seq,
-		}
-		if row.SourceExecID == "" {
-			row.SourceExecID = row.ExecID
-		}
-		if m.GetDeadline() != nil {
-			row.Deadline = m.GetDeadline().AsTime()
-		}
-		b.interRows[sid][row.ID] = row
-	case *v1.Event_InteractionResponded:
-		m := p.InteractionResponded
-		if row, ok := b.interRows[sid][m.GetInteractionId()]; ok && row.RespondedSeq == 0 {
+	if consume {
+		if row.RespondedSeq == 0 {
 			row.RespondedSeq = seq
-			row.ResponseID = m.GetResponseId()
-			row.ResponseDigest = m.GetResponseSha256()
-			b.interRows[sid][row.ID] = row
+			row.ResponseID = responseID
+			row.ResponseDigest = digest
 		}
-	case *v1.Event_EffectCancelRequested:
-		id := p.EffectCancelRequested.GetEffectId()
-		if row, ok := b.interRows[sid][id]; ok && row.InvalidatedSeq == 0 {
-			row.InvalidatedSeq = seq
-			b.interRows[sid][id] = row
-		}
-	case *v1.Event_InputAccepted:
-		if old := p.InputAccepted.GetRedoOf(); old != "" {
-			for id, row := range b.interRows[sid] {
-				if row.SourceExecID == old && row.InvalidatedSeq == 0 {
-					row.InvalidatedSeq = seq
-					b.interRows[sid][id] = row
-				}
-			}
-		}
-	case *v1.Event_SessionClosed:
-		for id, row := range b.interRows[sid] {
-			if row.InvalidatedSeq == 0 {
-				row.InvalidatedSeq = seq
-				b.interRows[sid][id] = row
-			}
-		}
+	} else if row.InvalidatedSeq == 0 {
+		row.InvalidatedSeq = seq
 	}
-	b.interWatermark[sid] = seq
+	c.b.interRows[c.sid][id] = row
+}
+
+func (c fakeInteractionChanges) Invalidate(runID, kind string, seq uint64) {
+	for id, row := range c.b.interRows[c.sid] {
+		if row.InvalidatedSeq != 0 {
+			continue
+		}
+		if runID != "" && row.SourceExecID != runID {
+			continue
+		}
+		if kind != "" && row.Kind != kind {
+			continue
+		}
+		row.InvalidatedSeq = seq
+		c.b.interRows[c.sid][id] = row
+	}
 }
 
 func (b *FakeBackend) indexInteractionsLocked(sid string, after uint64, events []*v1.Event) error {
@@ -1756,13 +1700,21 @@ func (b *FakeBackend) indexInteractionsLocked(sid string, after uint64, events [
 	if after > wm {
 		return storage.ErrGap
 	}
+	if b.interRows[sid] == nil {
+		b.interRows[sid] = make(map[string]storage.InteractionRecord)
+	}
+	if b.interRuns[sid] == nil {
+		b.interRuns[sid] = make(map[string]string)
+	}
+	changes := fakeInteractionChanges{b: b, sid: sid}
 	for i, e := range events {
 		seq := after + uint64(i) + 1
 		if seq <= wm {
 			continue
 		}
-		b.applyInteractionEventLocked(sid, seq, e)
-		wm = b.interWatermark[sid]
+		storage.ApplyInteractionEvent(changes, seq, e)
+		b.interWatermark[sid] = seq
+		wm = seq
 	}
 	return nil
 }
@@ -1780,15 +1732,10 @@ func (idx fakeInteractionIndex) Lookup(ctx context.Context, sid, id string, thro
 		return storage.InteractionRecord{}, nil
 	}
 	row, ok := idx.b.interRows[sid][id]
-	if !ok || row.OpenedSeq > through {
+	if !ok {
 		return storage.InteractionRecord{}, nil
 	}
-	if row.RespondedSeq > through {
-		row.RespondedSeq, row.ResponseID, row.ResponseDigest = 0, "", ""
-	}
-	if row.InvalidatedSeq > through {
-		row.InvalidatedSeq = 0
-	}
+	row = row.At(through)
 	row.ResponderScope = slices.Clone(row.ResponderScope)
 	return row, nil
 }
@@ -1809,6 +1756,9 @@ func (idx fakeInteractionIndex) IndexAppend(ctx context.Context, sid string, aft
 	idx.b.mu.Lock()
 	defer idx.b.mu.Unlock()
 	if after > idx.b.interWatermark[sid] {
+		if storage.InteractionRequiresWatermark(events) {
+			return storage.ErrNotReady
+		}
 		return nil
 	}
 	return idx.b.indexInteractionsLocked(sid, after, events)
@@ -1818,10 +1768,8 @@ func (idx fakeInteractionIndex) BackfillPage(ctx context.Context, sid string, af
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for i, e := range events {
-		if e.GetSessionId() != sid || e.GetSeq() != after+uint64(i)+1 {
-			return storage.ErrGap
-		}
+	if err := storage.ValidateEventPage(sid, after, events); err != nil {
+		return err
 	}
 	idx.b.mu.Lock()
 	defer idx.b.mu.Unlock()

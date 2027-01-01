@@ -1,4 +1,4 @@
-// Shared constants, types, validators, and deduper for Yanshi v2 adapters.
+// Shared constants, types, validators, and deduper for Yanshi v1 adapters.
 
 import { fromJson, type JsonValue } from "@bufbuild/protobuf";
 import { ExecutionCheckResponseSchema, IdempotencyMode } from "./gen/yanshi/v1/adapter_pb.js";

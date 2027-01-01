@@ -3,6 +3,7 @@ package builtins
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -33,7 +34,13 @@ func pgLiveBusFactory(ctx context.Context, raw spi.RawConfig, opts livebus.Build
 	if err := raw.Decode(&cfg); err != nil {
 		return livebus.BuildResult{}, err
 	}
-	dsn := cmp.Or(strings.TrimSpace(cfg.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")), DevPGDSN)
+	dsn := cmp.Or(strings.TrimSpace(cfg.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")))
+	if dsn == "" {
+		if bool(opts.Production) {
+			return livebus.BuildResult{}, errors.New("production pg-live requires dsn in config or YANSHI_PG_DSN")
+		}
+		dsn = DevPGDSN
+	}
 	listenDSN := cmp.Or(strings.TrimSpace(cfg.ListenDSN), strings.TrimSpace(os.Getenv("YANSHI_PG_LISTEN_DSN")))
 	pool, err := pg.Open(ctx, dsn, "")
 	if err != nil {

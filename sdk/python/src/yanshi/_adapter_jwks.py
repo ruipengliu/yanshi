@@ -1,7 +1,9 @@
-"""JWKS and EdDSA proof JWT verification for Yanshi v2 controlled adapters."""
+"""JWKS and EdDSA proof JWT verification for Yanshi v1 controlled adapters."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 import time
 import urllib.request
@@ -23,7 +25,38 @@ from ._adapter_common import (
     _valid_text,
 )
 from .ed25519 import verify_ed25519
+from .jcs import canonicalize_json
 from .wire import load_json
+
+
+class _JWKSNoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        raise InvalidTokenError("JWKS redirects are not allowed")
+
+
+_JWKS_OPENER = urllib.request.build_opener(_JWKSNoRedirectHandler())
+
+
+def _canonical_keyset_sha256(keys: dict[str, tuple["JWK", bytes]]) -> str:
+    canonical = [
+        {
+            "kty": "OKP",
+            "crv": "Ed25519",
+            "alg": "EdDSA",
+            "use": "sig",
+            "kid": jwk.kid,
+            "x": jwk.x,
+            "yanshi_purpose": jwk.purpose,
+            "yanshi_domain": jwk.domain,
+        }
+        for _, (jwk, _) in sorted(keys.items(), key=lambda kv: kv[0])
+    ]
+    return hashlib.sha256(canonicalize_json(json.dumps({"keys": canonical}, ensure_ascii=False))).hexdigest()
+
+
+def compute_keyset_sha256(jwks: dict[str, Any]) -> str:
+    """Validate a kernel JWKS document and compute its canonical JCS SHA-256 sorted by kid."""
+    return JWKSVerifier.from_jwks(jwks).keyset_sha256()
 
 
 @dataclass(frozen=True)
@@ -59,6 +92,11 @@ class JWKSVerifier:
             if 0 < execution_max_ttl <= DEFAULT_EXECUTION_PROOF_MAX_TTL
             else DEFAULT_EXECUTION_PROOF_MAX_TTL
         )
+        self._fingerprint = _canonical_keyset_sha256(self._keys) if self._keys else ""
+
+    def keyset_sha256(self) -> str:
+        """Return the canonical JCS SHA-256 fingerprint of this JWKS snapshot sorted by kid."""
+        return self._fingerprint
 
     @classmethod
     def from_jwks(
@@ -301,11 +339,15 @@ class HTTPJWKSVerifier(JWKSVerifier):
     @staticmethod
     def _default_fetch(url: str, timeout: float) -> dict[str, Any]:
         req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+        with _JWKS_OPENER.open(req, timeout=timeout) as resp:  # noqa: S310
             doc = load_json(resp.read(1 << 20))
         if not isinstance(doc, dict):
             raise InvalidTokenError("JWKS response must be a JSON object")
         return doc
+
+    def keyset_sha256(self) -> str:
+        with self._lock:
+            return self._fingerprint
 
     def refresh(self, *, force: bool = False) -> None:
         """Fetch and atomically replace cached JWKS keys."""
@@ -326,6 +368,7 @@ class HTTPJWKSVerifier(JWKSVerifier):
             except Exception as exc:
                 raise InvalidTokenError("JWKS refresh failed") from exc
             self._keys = dict(parsed._keys)
+            self._fingerprint = parsed._fingerprint
             self._last_refresh = now
 
     def _lookup_key(self, kid: str) -> tuple[JWK, bytes] | None:

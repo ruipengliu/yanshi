@@ -16,9 +16,10 @@ import (
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
+	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
@@ -355,11 +356,11 @@ func (d *scriptedV2Decider) buildCallIntent(ctx context.Context, req *v1.DecideR
 	if d.kernel != nil && req.GetSessionId() != "" {
 		if st, err := d.kernel.Store.Load(ctx, req.GetSessionId()); err == nil && st.Created != nil && st.Target != nil {
 			if tgt, err := d.kernel.Options().Targets.Resolve(st.Created.GetBusinessLine(), st.Target.GetTargetId(), st.Target.GetVersion()); err == nil {
-				if tools, err := runtime.DispatchableExecutionTools(ctx, d.kernel.Catalog, st, tgt, d.kernel.Service.CurrentCapabilityScope); err == nil {
+				if tools, err := authority.DispatchableExecutionTools(ctx, d.kernel.Catalog, st, tgt, d.kernel.Service.CurrentCapabilityScope); err == nil {
 					for _, tool := range tools {
 						if tool.Spec.Name == capName || tool.Capability == capName || tool.Capability == "device:"+capName || strings.EqualFold(tool.Spec.Name, capName) {
 							capID = tool.Spec.Name
-							capVer = runtime.ToolVersion(tool).GetCapabilityVersion()
+							capVer = capability.ToolVersion(tool).GetCapabilityVersion()
 							if tool.NodeID != "" {
 								recipient = tool.NodeID
 							} else if tool.Spec.ApprovalRecipient != "" {

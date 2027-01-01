@@ -26,9 +26,6 @@ import (
 // waitRetryMin 与 waitRetryMax 是日志等待出错后重试的退避范围。
 var waitRetryMin, waitRetryMax = 500 * time.Millisecond, 5 * time.Second
 
-// streamDeletionLease 只在可信推送监听生效时短周期复用删除屏障检查，避免逐 token 查库。
-const streamDeletionLease = 2 * time.Second
-
 // ErrDeleted 表示 Session 在订阅期间被删除。
 var ErrDeleted = tracing.NewError("feed_deleted", "feed: session deleted")
 
@@ -145,12 +142,9 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 	var authWatch policy.AuthorityWatch
 	if s.WatchAuthority != nil && s.Deletions != nil {
 		authWatch = s.WatchAuthority(ctx, scope.SessionID, scope.EndUser)
-		if authWatch.Stop != nil {
-			defer authWatch.Stop()
-		}
 	}
-	watchingAuth := authWatch.Trusted && authWatch.Poll != nil
-	var leaseUntil time.Time
+	authLease := policy.NewAuthorityLease(authWatch, clk, policy.DefaultStreamAuthorityLease)
+	defer authLease.Close()
 	checkDelivery := func() error {
 		if err := stopped(); err != nil {
 			return err
@@ -158,36 +152,19 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 		if s.Deletions == nil {
 			return nil
 		}
-		if watchingAuth && clk.Now().Before(leaseUntil) && !authWatch.Poll() {
-			return nil
-		}
-		for range 2 {
-			start := clk.Now()
+		return authLease.Check(ctx, func(ctx context.Context) (time.Time, error) {
 			gone, err := lifecycle.Blocked(ctx, s.Deletions, scope)
 			if err != nil {
-				return err
+				return time.Time{}, err
 			}
 			if gone {
-				return ErrDeleted
+				return time.Time{}, ErrDeleted
 			}
 			if err := stopped(); err != nil {
-				return err
+				return time.Time{}, err
 			}
-			if !watchingAuth {
-				return nil
-			}
-			if authWatch.Poll() {
-				// 断链或收到权威变更信号：立即放弃租约并重核，之后回退至逐帧直查。
-				if authWatch.Stop != nil {
-					authWatch.Stop()
-				}
-				watchingAuth = false
-				continue
-			}
-			leaseUntil = start.Add(streamDeletionLease)
-			return nil
-		}
-		return ErrDeleted
+			return time.Time{}, nil
+		})
 	}
 	ds := newDrafts(st, deltas)
 	ds.emit = func(d live.Delta) error {

@@ -11,9 +11,15 @@ export class SnapshotError extends Error {
   constructor(
     readonly status: number,
     readonly code: string = "",
-    readonly detail: string = "",
+    readonly reason: string = "",
   ) {
-    super(code ? `snapshot gateway error (status=${status}, code=${code}): ${detail}` : `snapshot gateway HTTP status ${status}`);
+    super(
+      code
+        ? reason
+          ? `snapshot gateway error (status=${status}, code=${code}, reason=${reason})`
+          : `snapshot gateway error (status=${status}, code=${code})`
+        : `snapshot gateway HTTP status ${status}`,
+    );
     this.name = "SnapshotError";
   }
 }
@@ -25,12 +31,12 @@ export interface SnapshotCallOptions {
 
 async function decodeGatewayError(resp: Response, fallbackCode = ""): Promise<SnapshotError> {
   try {
-    const body = (await resp.json()) as { error?: SnapshotErrorBody | string; code?: string };
-    if (body && typeof body.error === "object" && body.error) {
-      return new SnapshotError(resp.status, body.error.code || fallbackCode, body.error.message || "");
+    const body = (await resp.json()) as { error?: SnapshotErrorBody | string; code?: string; reason?: string };
+    if (body && typeof body.code === "string" && body.code) {
+      return new SnapshotError(resp.status, body.code, typeof body.reason === "string" ? body.reason : "");
     }
-    if (body && typeof body.error === "string") {
-      return new SnapshotError(resp.status, body.code || fallbackCode, body.error);
+    if (body && typeof body.error === "object" && body.error) {
+      return new SnapshotError(resp.status, body.error.code || fallbackCode, "");
     }
   } catch {
     // ignore non-JSON bodies

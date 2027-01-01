@@ -47,8 +47,13 @@ type testState struct {
 }
 
 func verifyJSONStream(r io.Reader, out io.Writer, required []requiredTarget) error {
+	return verifyJSONStreamWithBench(r, out, required, false)
+}
+
+func verifyJSONStreamWithBench(r io.Reader, out io.Writer, required []requiredTarget, requireBench bool) error {
 	states := make(map[requiredTarget]*testState)
 	var skippedSubtests []string
+	benchMatched := false
 
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
@@ -61,8 +66,13 @@ func verifyJSONStream(r io.Reader, out io.Writer, required []requiredTarget) err
 			}
 			continue
 		}
-		if ev.Action == "output" && out != nil {
-			_, _ = io.WriteString(out, ev.Output)
+		if ev.Action == "output" {
+			if out != nil {
+				_, _ = io.WriteString(out, ev.Output)
+			}
+			if strings.HasPrefix(strings.TrimSpace(ev.Output), "Benchmark") {
+				benchMatched = true
+			}
 		}
 		if ev.Package == "" || ev.Test == "" {
 			continue
@@ -108,10 +118,22 @@ func verifyJSONStream(r io.Reader, out io.Writer, required []requiredTarget) err
 	for _, sub := range skippedSubtests {
 		errs = append(errs, fmt.Sprintf("subtest of required gate was skipped: %s", sub))
 	}
+	if requireBench && !benchMatched {
+		errs = append(errs, "benchmark flag set but zero benchmarks ran")
+	}
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+func hasFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name || strings.HasPrefix(a, name+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 func main() {
@@ -123,7 +145,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: benchgatecheck -require pkg=TestName [--] <go test args...>")
 		os.Exit(2)
 	}
-	cmdArgs := append([]string{"test", "-json"}, args...)
+	cmdArgs := []string{"test", "-json"}
+	if !hasFlag(args, "-count") {
+		cmdArgs = append(cmdArgs, "-count=1")
+	}
+	cmdArgs = append(cmdArgs, args...)
+	requireBench := hasFlag(args, "-bench")
 	cmd := exec.Command("go", cmdArgs...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -135,14 +162,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, "benchgatecheck:", err)
 		os.Exit(2)
 	}
-	verifyErr := verifyJSONStream(stdout, os.Stdout, required)
+	verifyErr := verifyJSONStreamWithBench(stdout, os.Stdout, required, requireBench)
 	waitErr := cmd.Wait()
+	if verifyErr != nil {
+		fmt.Fprintln(os.Stderr, "benchgatecheck:", verifyErr)
+	}
 	if waitErr != nil {
 		fmt.Fprintln(os.Stderr, "benchgatecheck: go test failed:", waitErr)
 		os.Exit(1)
 	}
 	if verifyErr != nil {
-		fmt.Fprintln(os.Stderr, "benchgatecheck:", verifyErr)
 		os.Exit(1)
 	}
 }

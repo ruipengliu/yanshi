@@ -1,4 +1,4 @@
-"""Effect adapter verifier SDK for Yanshi v2 controlled dispatch.
+"""Effect adapter verifier SDK for Yanshi v1 controlled dispatch.
 
 Re-exports the public adapter verification API from focused internal submodules.
 """
@@ -22,7 +22,7 @@ from ._adapter_common import (
     compute_data_labels_sha256,
     compute_digest_binding,
 )
-from ._adapter_jwks import HTTPJWKSVerifier, JWK, JWKSVerifier
+from ._adapter_jwks import HTTPJWKSVerifier, JWK, JWKSVerifier, compute_keyset_sha256
 from ._adapter_proof import (
     ControlledDecision,
     ControlledExpectation,
@@ -59,4 +59,5 @@ __all__ = [
     "TokenLifetime",
     "compute_data_labels_sha256",
     "compute_digest_binding",
+    "compute_keyset_sha256",
 ]

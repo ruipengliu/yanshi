@@ -20,6 +20,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi/blob"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -37,10 +38,10 @@ func (archiveTooLargeError) Unwrap() error { return ErrArchiveUnavailable }
 
 // 封存冷归档错误哨兵（Fail-Closed：摘要失配或冷段丢失绝不静默返回残缺历史）。
 var (
-	ErrArchiveCorrupt       = errors.New("session: sealed archive corrupt")
-	ErrArchiveUnavailable   = errors.New("session: sealed archive unavailable")
+	ErrArchiveCorrupt       = tracing.NewError("archive_corrupt", "session: sealed archive corrupt")
+	ErrArchiveUnavailable   = tracing.NewError("archive_unavailable", "session: sealed archive unavailable")
 	ErrArchiveTooLarge      = error(archiveTooLargeError{})
-	ErrArchiveNotConfigured = errors.New("session: cold archive not configured")
+	ErrArchiveNotConfigured = tracing.NewError("archive_not_configured", "session: cold archive not configured")
 )
 
 func (s *Store) maxArchiveSegmentBytes() int64 {

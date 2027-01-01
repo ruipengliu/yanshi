@@ -220,3 +220,91 @@ def test_node_client_dispatch_dedup_cancel_and_forget() -> None:
         await node.close()
 
     asyncio.run(scenario())
+
+
+def test_memory_node_ledger_fencing() -> None:
+    ledger = MemoryNodeLedger()
+    claimed, _ = ledger.claim_started(
+        "c-fence",
+        NodeLedgerRecord(
+            state="started",
+            session_id="s1",
+            updated_at=10.0,
+            first_started_at=10.0,
+            dispatch_epoch=2,
+            delivery_no=3,
+            command_binding_sha256="b1",
+        ),
+    )
+    assert claimed is True
+
+    # Older delivery cannot claim or complete over a newer epoch/delivery.
+    stale_claimed, existing = ledger.claim_started(
+        "c-fence",
+        NodeLedgerRecord(
+            state="started",
+            session_id="s1",
+            updated_at=11.0,
+            dispatch_epoch=2,
+            delivery_no=2,
+            command_binding_sha256="b1",
+        ),
+    )
+    assert stale_claimed is False
+    assert existing is not None and existing.delivery_no == 3
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="node ledger claim lost"):
+        ledger.complete_started(
+            "c-fence",
+            NodeLedgerRecord(
+                state="done",
+                session_id="s1",
+                updated_at=12.0,
+                dispatch_epoch=1,
+                delivery_no=9,
+                command_binding_sha256="b1",
+            ),
+        )
+    rec = ledger.get("c-fence")
+    assert rec is not None and rec.state == "started"
+
+    ledger.complete_started(
+        "c-fence",
+        NodeLedgerRecord(
+            state="done",
+            session_id="s1",
+            updated_at=13.0,
+            dispatch_epoch=2,
+            delivery_no=3,
+            command_binding_sha256="b1",
+        ),
+    )
+    rec = ledger.get("c-fence")
+    assert rec is not None and rec.state == "done"
+
+
+def test_ws_xor_mask_and_rfc6455_control_frame_validation() -> None:
+    import pytest
+    from yanshi._ws import AsyncWebSocket, WebSocketError, _xor_mask
+
+    mask = b"\x37\xfa\x21\x3d"
+    for payload in (b"", b"a", b"Hello", b"0123456789abcdef" * 1024):
+        masked = _xor_mask(payload, mask)
+        expected = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        assert masked == expected
+        assert _xor_mask(masked, mask) == payload
+
+    # Fragmented Ping control frame (FIN=0, opcode=0x9) must be rejected per RFC 6455.
+    async def check_invalid(raw_frame: bytes) -> None:
+        reader = asyncio.StreamReader()
+        reader.feed_data(raw_frame)
+        reader.feed_eof()
+        ws = AsyncWebSocket(reader, None)  # type: ignore[arg-type]
+        with pytest.raises(WebSocketError):
+            await ws.recv_binary()
+
+    asyncio.run(check_invalid(bytes([0x09, 0x00])))
+    # Non-zero RSV1 bit must be rejected.
+    asyncio.run(check_invalid(bytes([0xC2, 0x00])))

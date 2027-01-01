@@ -168,6 +168,10 @@ func validateRuntimeStructure(cfg *Config, roles map[spi.Role]bool, prod spi.Pro
 		}
 	}
 
+	if strings.TrimSpace(cfg.Strategies.EventBus.Provider) == "pg-listen" && strings.TrimSpace(cfg.Strategies.Storage.Provider) != "postgres" {
+		return errors.New("strategies.eventbus pg-listen requires strategies.storage postgres")
+	}
+
 	if bool(prod) && cfg.Runtime.Debug.InsecureRemote != nil && *cfg.Runtime.Debug.InsecureRemote {
 		return errors.New("production forbids runtime.debug.insecure_remote")
 	}

@@ -1,4 +1,4 @@
-// Package nodesdk is the device-side SDK embedded in a HostApp to expose local capabilities as a yanshi Node.
+// Package node is the device-side SDK embedded in a HostApp to expose local capabilities as a yanshi Node.
 //
 // A HostApp declares Capabilities with handler functions; the SDK manages connections, reconnection,
 // and call_id-deduplicated execution so duplicate deliveries do not execute twice.
@@ -281,7 +281,7 @@ func (e *Executor) begin(ctx context.Context, id, sid string) (context.Context, 
 
 func runHandler(ctx context.Context, h Handler, inv *v1.DispatchInvoke) (*v1.InvokeResult, error) {
 	id := inv.CallId
-	content, err := invokeHandler(h, context.WithValue(ctx, invocationKey{}, inv), string(inv.GetParamsJson()))
+	content, err := invokeHandler(context.WithValue(ctx, invocationKey{}, inv), h, string(inv.GetParamsJson()))
 	if err == nil {
 		return &v1.InvokeResult{CallId: id, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: validUTF8(content)}, nil
 	}
@@ -300,7 +300,7 @@ func runHandler(ctx context.Context, h Handler, inv *v1.DispatchInvoke) (*v1.Inv
 }
 
 // 宿主处理函数可能在动作生效后异常退出，仍须落盘并阻止重复执行。
-func invokeHandler(h Handler, ctx context.Context, args string) (content []*v1.ContentBlock, err error) {
+func invokeHandler(ctx context.Context, h Handler, args string) (content []*v1.ContentBlock, err error) {
 	defer func() {
 		if recover() != nil {
 			err = errors.New("capability handler panicked")

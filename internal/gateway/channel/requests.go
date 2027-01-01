@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -26,7 +27,7 @@ func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, re
 	by := "end_user:" + id.EndUser
 	p := clientPrincipal(id)
 	if h.AuthzChecker != nil && !h.AuthzChecker.IsAuthzCurrent(p) {
-		return fmt.Errorf("%w: authorization version invalidated", errForbidden)
+		return auth.ErrUnauthenticated
 	}
 	switch op := req.GetOp().(type) {
 	case *v1.ClientRequest_CreateSession:
@@ -90,9 +91,12 @@ func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, re
 	return fmt.Errorf("%w: unknown request", service.ErrInvalid)
 }
 
-// clientError 与 HTTP API 共用受控错误分类表（errclass.Classify），绝不透传包装后的原始错误文本。
+// clientError 与 HTTP API 共用受控错误分类表（errclass.ClassifyWith），绝不透传包装后的原始错误文本。
 func (h *Handler) clientError(err error) *v1.ClientError {
-	res := errclass.Classify(err)
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return &v1.ClientError{Code: errclass.WSUnauthenticated, Message: auth.ErrUnauthenticated.Error()}
+	}
+	res := errclass.ClassifyWith(err, h.IsUnavailable)
 	e := &v1.ClientError{Code: res.WSCode, Message: res.WSMessage}
 	if res.HasRetryAt {
 		e.RetryAt = timestamppb.New(res.RetryAt)

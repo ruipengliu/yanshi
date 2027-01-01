@@ -21,6 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -77,15 +78,8 @@ func HumanSize(n int64) string {
 
 type MetaStore = storage.ArtifactMetaStore
 
-type BlobStore interface {
-	Put(ctx context.Context, key string, r io.Reader) error
-	// Get 返回内容；不存在时返回 ErrNotFound。
-	Get(ctx context.Context, key string) (io.ReadCloser, error)
-	// Copy 把 src 的内容复制到 dst（委托交接）；src 不存在时返回 ErrNotFound。对象存储用服务端复制，
-	// 其余实现流式复制；失败时不留下部分写入的 dst。
-	Copy(ctx context.Context, src, dst string) error
-	Delete(ctx context.Context, key string) error
-}
+// BlobStore 直接复用公开 SPI 契约，避免装配层双向包装损耗。
+type BlobStore = spiblob.Store
 
 // DefaultMaxSize 是单个工件的大小上限。
 const DefaultMaxSize = 512 << 20

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // session 读取 Session 并要求它属于调用方；否则按不存在处理。
@@ -128,7 +130,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 		}
 		if pending := pendingByExec[ex.ExecID]; len(pending) > 0 {
 			slices.SortFunc(pending, func(a, b *v1.WaitingView) int { return strings.Compare(a.GetEffectId(), b.GetEffectId()) })
-			ev.Waiting = pending[0]
+			ev.Waiting = pending[0] //nolint:staticcheck // SA1019: wire compatibility with v1 clients reading singular waiting
 			ev.WaitingAll = pending
 		}
 		executions = append(executions, ev)
@@ -202,7 +204,11 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	page, next, err := list(r.Context(), bl, eu, q.Get("cursor"), int(limit))
 	if err != nil {
-		s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))
+		if errors.Is(err, storage.ErrInvalid) {
+			s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))
+			return
+		}
+		s.fail(w, err)
 		return
 	}
 	out := make([]*v1.SessionSummary, 0, len(page))

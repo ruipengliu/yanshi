@@ -352,6 +352,8 @@ type ExecutionView struct {
 	Active    bool                   `protobuf:"varint,5,opt,name=active,proto3" json:"active,omitempty"`
 	// Compatibility projection of the first pending approval by effect_id.
 	// Use waiting_all for the complete set of pending approvals.
+	//
+	// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
 	Waiting       *WaitingView   `protobuf:"bytes,6,opt,name=waiting,proto3" json:"waiting,omitempty"`
 	WaitingAll    []*WaitingView `protobuf:"bytes,7,rep,name=waiting_all,json=waitingAll,proto3" json:"waiting_all,omitempty"`
 	FailureCode   string         `protobuf:"bytes,8,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
@@ -424,6 +426,7 @@ func (x *ExecutionView) GetActive() bool {
 	return false
 }
 
+// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
 func (x *ExecutionView) GetWaiting() *WaitingView {
 	if x != nil {
 		return x.Waiting
@@ -1023,6 +1026,8 @@ type InputCallEvidence struct {
 	WritesWithoutResult uint32                 `protobuf:"varint,1,opt,name=writes_without_result,json=writesWithoutResult,proto3" json:"writes_without_result,omitempty"`
 	WritesWithError     uint32                 `protobuf:"varint,2,opt,name=writes_with_error,json=writesWithError,proto3" json:"writes_with_error,omitempty"`
 	// Retained for compatibility. A zero value cannot rule out a background transfer.
+	//
+	// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
 	WritesBackgrounded       uint32 `protobuf:"varint,3,opt,name=writes_backgrounded,json=writesBackgrounded,proto3" json:"writes_backgrounded,omitempty"`
 	ResumesWithPendingWrites uint32 `protobuf:"varint,4,opt,name=resumes_with_pending_writes,json=resumesWithPendingWrites,proto3" json:"resumes_with_pending_writes,omitempty"`
 	unknownFields            protoimpl.UnknownFields
@@ -1073,6 +1078,7 @@ func (x *InputCallEvidence) GetWritesWithError() uint32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
 func (x *InputCallEvidence) GetWritesBackgrounded() uint32 {
 	if x != nil {
 		return x.WritesBackgrounded
@@ -2336,15 +2342,15 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1b\n" +
 	"\teffect_id\x18\x02 \x01(\tR\beffectId\x12\x18\n" +
 	"\asummary\x18\x03 \x01(\tR\asummary\x126\n" +
-	"\bdeadline\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"\xa2\x02\n" +
+	"\bdeadline\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"\xa6\x02\n" +
 	"\rExecutionView\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1b\n" +
 	"\tstate_rev\x18\x03 \x01(\x04R\bstateRev\x12\x1d\n" +
 	"\n" +
 	"exec_epoch\x18\x04 \x01(\x04R\texecEpoch\x12\x16\n" +
-	"\x06active\x18\x05 \x01(\bR\x06active\x120\n" +
-	"\awaiting\x18\x06 \x01(\v2\x16.yanshi.v1.WaitingViewR\awaiting\x127\n" +
+	"\x06active\x18\x05 \x01(\bR\x06active\x124\n" +
+	"\awaiting\x18\x06 \x01(\v2\x16.yanshi.v1.WaitingViewB\x02\x18\x01R\awaiting\x127\n" +
 	"\vwaiting_all\x18\a \x03(\v2\x16.yanshi.v1.WaitingViewR\n" +
 	"waitingAll\x12!\n" +
 	"\ffailure_code\x18\b \x01(\tR\vfailureCode\"\x8c\x02\n" +
@@ -2400,11 +2406,11 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\x13SubmitInputResponse\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x18\n" +
 	"\asteered\x18\x02 \x01(\bR\asteered\x12\x1c\n" +
-	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"\xe3\x01\n" +
+	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"\xe7\x01\n" +
 	"\x11InputCallEvidence\x122\n" +
 	"\x15writes_without_result\x18\x01 \x01(\rR\x13writesWithoutResult\x12*\n" +
-	"\x11writes_with_error\x18\x02 \x01(\rR\x0fwritesWithError\x12/\n" +
-	"\x13writes_backgrounded\x18\x03 \x01(\rR\x12writesBackgrounded\x12=\n" +
+	"\x11writes_with_error\x18\x02 \x01(\rR\x0fwritesWithError\x123\n" +
+	"\x13writes_backgrounded\x18\x03 \x01(\rB\x02\x18\x01R\x12writesBackgrounded\x12=\n" +
 	"\x1bresumes_with_pending_writes\x18\x04 \x01(\rR\x18resumesWithPendingWrites\"\x92\x01\n" +
 	"\x17InputAcceptanceEvidence\x12C\n" +
 	"\x1eattempts_without_prior_suspend\x18\x01 \x01(\rR\x1battemptsWithoutPriorSuspend\x122\n" +

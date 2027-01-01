@@ -137,6 +137,19 @@ export class MemoryNodeLedger implements NodeLedger {
         return { claimed: false, existing: { ...existing } };
       }
       if (existing.state === "started") {
+        const sameBinding =
+          existing.sessionId === record.sessionId &&
+          (existing.effectId ?? "") === (record.effectId ?? "") &&
+          (existing.commandBindingSha256 ?? "") === (record.commandBindingSha256 ?? "");
+        const prevEpoch = existing.dispatchEpoch ?? 0n;
+        const nextEpoch = record.dispatchEpoch ?? 0n;
+        const prevDelivery = existing.deliveryNo ?? 0n;
+        const nextDelivery = record.deliveryNo ?? 0n;
+        const monotonic =
+          nextEpoch > prevEpoch || (nextEpoch === prevEpoch && nextDelivery > prevDelivery) || (prevEpoch === 0n && nextEpoch === 0n);
+        if (!sameBinding || !monotonic) {
+          return { claimed: false, existing: { ...existing } };
+        }
         const next: NodeLedgerRecord = { ...record, firstStartedAtMs: existing.firstStartedAtMs ?? record.firstStartedAtMs };
         this.#records.set(callId, next);
         return { claimed: true, existing: { ...existing } };
@@ -147,6 +160,20 @@ export class MemoryNodeLedger implements NodeLedger {
   }
 
   completeStarted(callId: string, record: NodeLedgerRecord): void {
+    const existing = this.#records.get(callId);
+    if (existing && existing.state === "started") {
+      const sameOwner =
+        existing.sessionId === record.sessionId &&
+        (existing.effectId ?? "") === (record.effectId ?? "") &&
+        (existing.dispatchEpoch ?? 0n) === (record.dispatchEpoch ?? 0n) &&
+        (existing.deliveryNo ?? 0n) === (record.deliveryNo ?? 0n) &&
+        (existing.commandBindingSha256 ?? "") === (record.commandBindingSha256 ?? "");
+      if (!sameOwner) {
+        throw new Error("node ledger claim lost");
+      }
+    } else if (existing && existing.state === "done") {
+      throw new Error("node ledger claim lost");
+    }
     this.#records.set(callId, { ...record });
   }
 
@@ -365,23 +392,25 @@ export class NodeAgent {
   async #resolveVerifier(expectedKeysetSha256?: string): Promise<JwksVerifier | undefined> {
     const ctrl = this.#opts.controlled;
     if (!ctrl) return undefined;
-    if (ctrl.verifier) return ctrl.verifier;
-    if (ctrl.jwks) return JwksVerifier.fromJwks(ctrl.jwks, this.#nowMs);
-    if (ctrl.jwksUrl) {
+    let verifier: JwksVerifier;
+    if (ctrl.verifier) {
+      verifier = ctrl.verifier;
+    } else if (ctrl.jwks) {
+      verifier = await JwksVerifier.fromJwks(ctrl.jwks, this.#nowMs);
+    } else if (ctrl.jwksUrl) {
       const fetchFn = ctrl.fetch ?? globalThis.fetch.bind(globalThis);
-      const resp = await fetchFn(ctrl.jwksUrl, { method: "GET" });
+      const resp = await fetchFn(ctrl.jwksUrl, { method: "GET", redirect: "error" });
       if (!resp.ok) throw new Error(`JWKS fetch failed with HTTP ${resp.status}`);
       const raw = new Uint8Array(await resp.arrayBuffer());
-      if (expectedKeysetSha256) {
-        const actual = await sha256Hex(raw);
-        if (actual !== expectedKeysetSha256) {
-          throw new Error("JWKS keyset_sha256 mismatch");
-        }
-      }
       const doc = JSON.parse(textDecoder.decode(raw)) as JwksDocument;
-      return JwksVerifier.fromJwks(doc, this.#nowMs);
+      verifier = await JwksVerifier.fromJwks(doc, this.#nowMs);
+    } else {
+      throw new Error("controlled mode requires verifier, jwks, or jwksUrl");
     }
-    throw new Error("controlled mode requires verifier, jwks, or jwksUrl");
+    if (expectedKeysetSha256 && verifier.keysetSha256 !== expectedKeysetSha256) {
+      throw new Error("JWKS keyset_sha256 mismatch");
+    }
+    return verifier;
   }
 
   async #connectLoop(): Promise<void> {

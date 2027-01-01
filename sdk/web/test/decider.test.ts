@@ -421,3 +421,55 @@ test("DeciderApp enforces fail-closed mandatory validation across config, malfor
     500,
   );
 });
+
+test("DeciderApp streams NDJSON deltas incrementally before decide finishes", async () => {
+  let releaseDecide!: () => void;
+  const gate = new Promise<void>((r) => {
+    releaseDecide = r;
+  });
+
+  const app = new DeciderApp({
+    decide: async (ctx, draft) => {
+      draft.sendDelta("chunk-1", "thinking-1");
+      await gate;
+      draft.sendDelta("chunk-2");
+      return new ProposalBuilder(ctx).done();
+    },
+  });
+
+  const resp = await app.fetch(
+    new Request("http://decider.local/decide", {
+      method: "POST",
+      headers: { "Content-Type": CONTENT_TYPE_JSON, Accept: CONTENT_TYPE_NDJSON },
+      body: JSON.stringify(sampleDecidePayload()),
+    }),
+  );
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get("content-type"), CONTENT_TYPE_NDJSON);
+  assert.ok(resp.body);
+
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  // First delta must arrive BEFORE gate is resolved.
+  const first = await reader.read();
+  assert.equal(first.done, false);
+  const firstLine = JSON.parse(dec.decode(first.value).trim()) as { delta?: { text?: string; reasoning?: string } };
+  assert.equal(firstLine.delta?.text, "chunk-1");
+  assert.equal(firstLine.delta?.reasoning, "thinking-1");
+
+  // Unblock decide and read remaining stream to EOF.
+  releaseDecide();
+  let rest = "";
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    rest += dec.decode(chunk.value, { stream: true });
+  }
+  const lines = rest
+    .split("\n")
+    .filter((l) => l.trim().length > 0)
+    .map((l) => JSON.parse(l) as Record<string, unknown>);
+  assert.equal(lines.length, 2);
+  assert.equal((lines[0]!.delta as { text?: string }).text, "chunk-2");
+  assert.ok(lines[1]!.proposal);
+});

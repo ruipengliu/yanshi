@@ -1,4 +1,4 @@
-// Resumable Outbox v2 HTTP client and consumer for TypeScript (browser and Node 22+).
+// Resumable Yanshi v1 Outbox HTTP client and consumer for TypeScript (browser and Node 22+).
 
 import { fromJsonString, toJson } from "@bufbuild/protobuf";
 import { DiscoverOutboxResponseSchema, ReadOutboxResponseSchema, RecoverOutboxResponseSchema } from "./gen/yanshi/v1/outbox_pb.js";

@@ -19,6 +19,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/extensions/httpadapter"
 	"github.com/ruipengliu/yanshi/internal/gateway"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -120,9 +121,10 @@ func buildLiveBus(ctx context.Context, reg *Registry, cfg *Config, local livebus
 	if factory, ok := reg.LiveBusFactory(providerName); ok {
 		var err error
 		res, err = factory(ctx, cfg.Strategies.LiveBus.Config.AsRawConfig(), livebus.BuildOptions{
-			Local:  local,
-			Log:    log,
-			Logger: logger,
+			Local:      local,
+			Log:        log,
+			Production: spi.ProductionMode(cfg.IsProduction()),
+			Logger:     logger,
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("open strategies.livebus %q: %w", providerName, err)
@@ -152,21 +154,22 @@ func buildMetricsServer(ctx context.Context, ready http.Handler, metricsHandler 
 	}
 }
 
-func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel *wiring.Kernel, ready http.Handler, clk clock.Clock, logger *slog.Logger) (*http.Server, *gateway.Runtime, error) {
+func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel *wiring.Kernel, ready http.Handler, clk clock.Clock, logger *slog.Logger) (*http.Server, *gateway.Runtime, any, error) {
 	extensions, err := reg.HTTPExtensions(cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	rt := gateway.New(kernel, gateway.Options{
 		ReadyHandler:     ready,
 		Extensions:       extensions,
 		DisableSchedules: !cfg.SchedulesEnabled(),
 	})
+	var rlComp any
 	rlProvider := strings.TrimSpace(cfg.Strategies.RateLimit.Provider)
 	if rlProvider != "" && reg != nil {
 		factory, ok := reg.RateLimitFactory(rlProvider)
 		if !ok {
-			return nil, nil, fmt.Errorf("unknown strategies.ratelimit provider %q", rlProvider)
+			return nil, nil, nil, fmt.Errorf("unknown strategies.ratelimit provider %q", rlProvider)
 		}
 		var nowFn func() time.Time
 		if clk != nil {
@@ -178,9 +181,10 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 			Logger:     logger,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("strategies.ratelimit %q: %w", rlProvider, err)
+			return nil, nil, nil, fmt.Errorf("strategies.ratelimit %q: %w", rlProvider, err)
 		}
 		if lim != nil {
+			rlComp = lim
 			rt.SetRateLimiter(adaptSPIRateLimiter(lim))
 		}
 	}
@@ -189,11 +193,12 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 		Handler:           rt.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	return srv, rt, nil
+	return srv, rt, rlComp, nil
 }
 
-func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, queue workqueue.Queue, clk clock.Clock, logger *slog.Logger) (service.AdmissionOptions, error) {
+func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, queue workqueue.Queue, clk clock.Clock, logger *slog.Logger) (service.AdmissionOptions, any, error) {
 	var opts service.AdmissionOptions
 	if reg != nil {
 		if factory, ok := reg.AdmissionFactory(cfg.Strategies.Admission.Provider); ok {
@@ -207,19 +212,19 @@ func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 				Logger:     logger,
 			})
 			if err != nil {
-				return service.AdmissionOptions{}, fmt.Errorf("strategies.admission %q: %w", cfg.Strategies.Admission.Provider, err)
+				return service.AdmissionOptions{}, nil, fmt.Errorf("strategies.admission %q: %w", cfg.Strategies.Admission.Provider, err)
 			}
 			if ctrl != nil {
 				opts.Admission = adaptSPIAdmission(ctrl)
 			}
-			return opts, nil
+			return opts, ctrl, nil
 		}
 	}
 
 	var ac queueAdmissionConfig
 	if cfg.Strategies.Admission.Provider == "" || cfg.Strategies.Admission.Provider == "queue" {
 		if err := cfg.Strategies.Admission.Config.AsRawConfig().Decode(&ac); err != nil {
-			return service.AdmissionOptions{}, err
+			return service.AdmissionOptions{}, nil, err
 		}
 	}
 	maxReady := 0
@@ -236,11 +241,11 @@ func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	}
 	maxWait, err := ParseDuration(ac.MaxWait, 0)
 	if err != nil {
-		return service.AdmissionOptions{}, err
+		return service.AdmissionOptions{}, nil, err
 	}
 	resumeWait, err := ParseDuration(ac.ResumeWait, 0)
 	if err != nil {
-		return service.AdmissionOptions{}, err
+		return service.AdmissionOptions{}, nil, err
 	}
 	if cfg.IsProduction() && roles[spi.RoleGateway] && ac.MaxWait == "" && ac.ResumeWait == "" {
 		maxWait = defaultProdAdmissionMaxWait
@@ -251,11 +256,11 @@ func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	if maxWait > 0 {
 		st, ok := queue.(workqueue.Stats)
 		if !ok {
-			return service.AdmissionOptions{}, fmt.Errorf("admission.max_wait: storage %s work queue does not report its backlog", cfg.Strategies.Storage.Provider)
+			return service.AdmissionOptions{}, nil, fmt.Errorf("admission.max_wait: storage %s work queue does not report its backlog", cfg.Strategies.Storage.Provider)
 		}
 		opts.Admission = &service.QueueAdmission{Stats: st, MaxWait: maxWait, ResumeWait: resumeWait, Clock: clk}
 	}
-	return opts, nil
+	return opts, nil, nil
 }
 
 func resolvedWorkers(cfg *Config, roles map[spi.Role]bool) (workers, interactive int) {
@@ -308,15 +313,24 @@ func startWorkers(ctx context.Context, wg *sync.WaitGroup, cfg *Config, roles ma
 	}
 }
 
-func startMaintenance(ctx context.Context, wg *sync.WaitGroup, roles map[spi.Role]bool, setup *runtimeSetup, kernel *wiring.Kernel, proc string) {
+func retentionMapFromLines(lines []auth.BusinessLine) map[string]lifecycle.Retention {
+	retention := make(map[string]lifecycle.Retention, len(lines))
+	for _, bl := range lines {
+		retention[bl.Name] = bl.Retention
+	}
+	return retention
+}
+
+func startMaintenance(ctx context.Context, wg *sync.WaitGroup, roles map[spi.Role]bool, retentionLookup func() map[string]lifecycle.Retention, kernel *wiring.Kernel, proc string) {
 	if !roles[spi.RoleJanitor] {
 		return
 	}
-	retention := map[string]lifecycle.Retention{}
-	for _, bl := range setup.lines {
-		retention[bl.Name] = bl.Retention
+	var initial map[string]lifecycle.Retention
+	if retentionLookup != nil {
+		initial = retentionLookup()
 	}
-	jan := kernel.Janitor(proc+"-janitor", retention)
+	jan := kernel.Janitor(proc+"-janitor", initial)
+	jan.RetentionLookup = retentionLookup
 	wg.Go(func() { jan.Run(ctx) })
 }
 

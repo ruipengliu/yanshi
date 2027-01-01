@@ -185,16 +185,38 @@ AdapterOnlineCheckAndConsume(p) ==
         executions, receiptsInFlight, outcome, cancelState
        >>
 
+\* 派发后请求取消：阻断新的在线复核消费与重投，但不假设已通过在线复核的在途包奇迹消失。
+RequestCancelAfterDispatch ==
+    /\ stage = "dispatch_started"
+    /\ cancelState = "none"
+    /\ cancelState' = "cancel_requested"
+    /\ UNCHANGED <<
+        stage, approved, approvalDigest, dispatchDigest, authEpoch, deliveryNo, consumedDeliv,
+        inFlight, authorized, tamperBlocked, receiverExecJTIs, receiverEffectLedger,
+        receiverOutcome, executedDigests, executions, receiptsInFlight, outcome
+       >>
+
+\* 接收方确认取消（可能先于或晚于在途已授权包的执行）。
+AcknowledgeCancel ==
+    /\ stage = "dispatch_started"
+    /\ cancelState = "cancel_requested"
+    /\ cancelState' = "cancellation_acknowledged"
+    /\ UNCHANGED <<
+        stage, approved, approvalDigest, dispatchDigest, authEpoch, deliveryNo, consumedDeliv,
+        inFlight, authorized, tamperBlocked, receiverExecJTIs, receiverEffectLedger,
+        receiverOutcome, executedDigests, executions, receiptsInFlight, outcome
+       >>
+
 \* 接收方在本地持久账本下校验并执行：
 \* 注意不移除 authorized 中的 p，以模拟网络层对已授权包的任意重复投递；
-\* 即使旧世代已授权包与新世代重投包同时到达，仍依赖 effect_id 账本（receiverEffectLedger）确保副作用 <= 1。
+\* 即使旧世代已授权包与新世代重投包或派发后取消并发到达，仍依赖 effect_id 账本（receiverEffectLedger）确保副作用 <= 1。
 ReceiverExecuteWithJTILedger(p, o) ==
     /\ p \in authorized
     /\ o \in {"succeeded", "failed_confirmed"}
     /\ approved
     /\ approvalDigest \in Digests
     /\ p.digest = approvalDigest
-    /\ cancelState = "none"
+    /\ cancelState # "cancelled_before_dispatch"
     /\ IF receiverEffectLedger
        THEN \* 幂等命中（无论是重复 execJTI 还是新投递携带同一 effect_id）：不重复执行，仅重放既有结果回执。
             /\ receiverExecJTIs' = receiverExecJTIs \cup {p.jti}
@@ -275,6 +297,8 @@ ConflictingLateReceipt(o) ==
 Next ==
     \/ \E d \in Digests : Approve(d)
     \/ CancelBeforeDispatch
+    \/ RequestCancelAfterDispatch
+    \/ AcknowledgeCancel
     \/ KernelStartDispatch
     \/ \E d \in Digests : TamperAttempt(d)
     \/ WorkerCrashAndEpochTakeover

@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -36,21 +35,19 @@ type Reporter interface {
 
 // Config 定义纯 L0 Worker 的装配依赖与超时参数。
 type Config struct {
-	ID                     string
-	Store                  *session.Store
-	Queue                  workqueue.Queue
-	Targets                target.Registry
-	ExecutionLoops         ExecutionLoops
-	ExecutionService       ExecutionService
-	ExecutionBackoff       time.Duration
-	Policy                 *policy.Evaluator
-	CurrentCapabilityScope func(context.Context, *session.State) (policy.CapabilityScope, error)
-	Catalog                *capability.Catalog
-	Delegation             Reporter
-	Schedules              ScheduleFirer
-	Live                   live.Bus
-	Logger                 *slog.Logger
-	Tracer                 *tracing.Tracer
+	ID               string
+	Store            *session.Store
+	Queue            workqueue.Queue
+	Targets          target.Registry
+	ExecutionLoops   ExecutionLoops
+	ExecutionService ExecutionService
+	ExecutionBackoff time.Duration
+	Policy           *policy.Evaluator
+	Delegation       Reporter
+	Schedules        ScheduleFirer
+	Live             live.Bus
+	Logger           *slog.Logger
+	Tracer           *tracing.Tracer
 
 	LeaseTTL        time.Duration
 	Heartbeat       time.Duration

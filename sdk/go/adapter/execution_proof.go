@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -108,7 +109,7 @@ func (c executionProofClaims) matches(b ExecutionProofBinding) bool {
 		c.DispatchEpoch != nil && *c.DispatchEpoch == b.DispatchEpoch && c.DeliveryNo != nil && *c.DeliveryNo == b.DeliveryNo &&
 		c.SessionSeq != nil && *c.SessionSeq == b.SessionSeq && c.RevocationEpoch != nil && *c.RevocationEpoch == b.RevocationEpoch &&
 		c.DeadlineSeconds != nil && *c.DeadlineSeconds == b.Deadline.Unix() &&
-		c.DeadlineNanos != nil && *c.DeadlineNanos == int32(b.Deadline.Nanosecond()) &&
+		c.DeadlineNanos != nil && int(*c.DeadlineNanos) == b.Deadline.Nanosecond() &&
 		c.ApprovalRequired != nil && *c.ApprovalRequired == b.ApprovalRequired && c.ApprovalJTI != nil && *c.ApprovalJTI == b.ApprovalJTI
 }
 
@@ -143,7 +144,12 @@ func (v *StaticVerifier) VerifyExecutionProof(token, domain string, b ExecutionP
 
 // VerifyExecutionProof checks an execution proof against a fresh public key snapshot.
 func (v *JWKSVerifier) VerifyExecutionProof(token, domain string, b ExecutionProofBinding) (TokenLifetime, error) {
-	snap, err := v.snapshotFor(token)
+	return v.VerifyExecutionProofContext(context.Background(), token, domain, b)
+}
+
+// VerifyExecutionProofContext checks an execution proof against a fresh public key snapshot, propagating ctx on refresh.
+func (v *JWKSVerifier) VerifyExecutionProofContext(ctx context.Context, token, domain string, b ExecutionProofBinding) (TokenLifetime, error) {
+	snap, err := v.snapshotFor(ctx, token)
 	if err != nil {
 		return TokenLifetime{}, err
 	}

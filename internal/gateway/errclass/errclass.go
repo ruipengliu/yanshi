@@ -14,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // 公共网关错误哨兵，由 httpapi 与 channel 共享。
@@ -45,13 +46,15 @@ const (
 
 // WS 公开错误码（保持既有客户端机器码兼容）。
 const (
-	WSNotFound    = "not_found"
-	WSForbidden   = "forbidden"
-	WSTooLarge    = "too_large"
-	WSUnavailable = "unavailable"
-	WSInvalid     = "invalid"
-	WSConflict    = "conflict"
-	WSInternal    = "internal"
+	WSNotFound        = "not_found"
+	WSForbidden       = "forbidden"
+	WSUnauthenticated = "unauthenticated"
+	WSTooLarge        = "too_large"
+	WSRateLimited     = "rate_limited"
+	WSUnavailable     = "unavailable"
+	WSInvalid         = "invalid"
+	WSConflict        = "conflict"
+	WSInternal        = "internal"
 )
 
 // Result 描述一次受控错误分类的 HTTP/WS 映射结果。
@@ -104,6 +107,11 @@ var rules = []rule{
 
 // Classify 将内部错误映射为无敏感文本外泄的受控 HTTP/WS 错误分类。
 func Classify(err error) Result {
+	return ClassifyWith(err, nil)
+}
+
+// ClassifyWith 在 Classify 基础上支持第三方存储驱动提供的瞬时不可用判定函数。
+func ClassifyWith(err error, isUnavailable func(error) bool) Result {
 	for _, r := range rules {
 		if !errors.Is(err, r.cause) {
 			continue
@@ -135,7 +143,7 @@ func Classify(err error) Result {
 		}
 		return res
 	}
-	if pg.IsUnavailable(err) {
+	if errors.Is(err, storage.ErrUnavailable) || pg.IsUnavailable(err) || (isUnavailable != nil && isUnavailable(err)) {
 		return Result{
 			HTTPStatus:         http.StatusServiceUnavailable,
 			HTTPCode:           HTTPUnavailable,

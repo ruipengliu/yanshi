@@ -16,7 +16,7 @@ import (
 const maxExactSnapshotUploadBytes = 16 << 20
 
 func writeStepTokenError(w http.ResponseWriter) {
-	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired step token", "code": codeUnauthenticated})
+	writeJSON(w, http.StatusUnauthorized, newErrorResponse("invalid or expired step token", codeUnauthenticated, ""))
 }
 
 func (s *Server) stepTokenRequest(w http.ResponseWriter, r *http.Request) (context.Context, context.CancelFunc, auth.StepTokenBinding, bool) {
@@ -30,7 +30,7 @@ func (s *Server) stepTokenRequest(w http.ResponseWriter, r *http.Request) (conte
 		writeStepTokenError(w)
 		return nil, nil, auth.StepTokenBinding{}, false
 	}
-	if !s.allowModel(w, fastBinding.BusinessLine, fastBinding.EndUser) {
+	if !s.allowModel(r.Context(), w, fastBinding.BusinessLine, fastBinding.EndUser) {
 		return nil, nil, auth.StepTokenBinding{}, false
 	}
 	_, binding, lifetime, err := s.Service.AuthorizeExecutionStep(r.Context(), token)

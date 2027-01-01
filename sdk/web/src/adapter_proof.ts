@@ -1,4 +1,4 @@
-// Online execution checker and ProofGuard for Yanshi v2 controlled adapters.
+// Online execution checker and ProofGuard for Yanshi v1 controlled adapters.
 
 import { fromJson, type JsonValue } from "@bufbuild/protobuf";
 import { ControlledDispatchSchema, IdempotencyMode } from "./gen/yanshi/v1/adapter_pb.js";
@@ -40,7 +40,7 @@ export class HttpExecutionChecker implements ExecutionChecker {
         Authorization: `Bearer ${this.#token}`,
       },
       body: JSON.stringify(req),
-      redirect: "manual",
+      redirect: "error",
     });
     if (!resp.ok) throw new AdapterAuthError(`execution check rejected with HTTP ${resp.status}`);
     return normalizeExecutionCheckResponse(await resp.json());

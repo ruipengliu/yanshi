@@ -1,4 +1,4 @@
-"""Shared constants, errors, validation helpers, and digest binding for Yanshi v2 adapters."""
+"""Shared constants, errors, validation helpers, and digest binding for Yanshi v1 adapters."""
 
 from __future__ import annotations
 

@@ -3,9 +3,11 @@ package orchestrator_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
@@ -44,5 +46,27 @@ func TestSnapshotClientUploadAndDownload(t *testing.T) {
 	got, err := store.Read(t.Context(), "s1", ref)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("Read = (%q, %v)", string(got), err)
+	}
+}
+
+func TestSnapshotClientFlatErrorResponseZeroPII(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"FORBIDDEN","reason":"step_token_expired","message":"secret-user-pii@example.com"}`))
+	}))
+	defer srv.Close()
+
+	cl := orchestrator.SnapshotClient{GatewayURL: srv.URL, HTTP: srv.Client()}
+	_, err := cl.DownloadSnapshot(t.Context(), "step-tok", "artifact://snap-1")
+	var se *orchestrator.SnapshotError
+	if !errors.As(err, &se) {
+		t.Fatalf("expected SnapshotError, got %v", err)
+	}
+	if se.Status != http.StatusForbidden || se.Code != "FORBIDDEN" || se.Reason != "step_token_expired" {
+		t.Fatalf("unexpected SnapshotError fields: %+v", se)
+	}
+	if strings.Contains(se.Error(), "secret-user-pii") {
+		t.Fatalf("SnapshotError.Error() leaked raw server message: %q", se.Error())
 	}
 }

@@ -176,7 +176,7 @@ func checkArchitecture(root string) ([]string, error) {
 			return err
 		}
 		if !isTest {
-			if (inTree(source, "internal") && !inTree(source, "internal/testkit")) || inTree(source, "cmd", "server") {
+			if (inTree(source, "internal") && !inTree(source, "internal/testkit")) || inTree(source, "cmd", "server", "api", "spi") {
 				checkLogFields(file, rootModule, func(key ast.Expr, reason string) {
 					line := fset.PositionFor(key.Pos(), false).Line
 					violations = append(violations, fmt.Sprintf("%s:%d: %s", rel, line, reason))
@@ -247,6 +247,15 @@ func inTree(p string, roots ...string) bool {
 	return false
 }
 
+func hasPGSegment(target string) bool {
+	for seg := range strings.SplitSeq(target, "/") {
+		if strings.HasPrefix(seg, "pg") || seg == "postgres" {
+			return true
+		}
+	}
+	return false
+}
+
 func forbiddenImport(source, target string, isTest bool) string {
 	if inTree(source, "api") && !inTree(target, "api") {
 		return "公开契约模块 api 不得导入仓库内其他包"
@@ -255,7 +264,7 @@ func forbiddenImport(source, target string, isTest bool) string {
 		return "公开契约包 spi 仅允许导入 spi 或 api"
 	}
 	if inTree(source, "sdk") && inTree(target, "internal", "cmd", "server") {
-		return "公开 SDK 不得导入 internal 或 cmd"
+		return "公开 SDK 不得导入 internal、cmd 或 server"
 	}
 	if inTree(source, "server") && inTree(target, "cmd") {
 		return "装配层 server 不得导入 cmd"
@@ -265,7 +274,7 @@ func forbiddenImport(source, target string, isTest bool) string {
 	}
 	if source == "server" && !isTest && (inTree(target, "internal/platform/pg") ||
 		inTree(target, "internal/kernel/wiring/pgwiring") ||
-		(inTree(target, "internal/kernel") && strings.HasPrefix(filepath.Base(target), "pg"))) {
+		(inTree(target, "internal/kernel") && hasPGSegment(target))) {
 		return "装配层 server 主包不得直接依赖 PostgreSQL 实现（PG 驱动应隔离在 server/builtins）"
 	}
 	if source == "server" && !isTest && inTree(target,
@@ -274,7 +283,7 @@ func forbiddenImport(source, target string, isTest bool) string {
 		return "装配层 server 主包不得直接依赖具体基础设施实现（应隔离在 server/builtins 并经 Registry 注册）"
 	}
 	if source == wiring && !isTest && (inTree(target, "internal/platform/pg") ||
-		(inTree(target, "internal/kernel") && strings.HasPrefix(filepath.Base(target), "pg"))) {
+		(inTree(target, "internal/kernel") && hasPGSegment(target))) {
 		return "内核装配包 wiring 不得直接依赖 PostgreSQL 实现（PG 装配应隔离在 wiring/pgwiring）"
 	}
 	if inTree(source, "cmd") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit") {
@@ -300,15 +309,19 @@ func forbiddenImport(source, target string, isTest bool) string {
 			return "会话投影不得依赖效果账本"
 		}
 		if inTree(source, "internal/kernel/service") && (inTree(target, "internal/platform/pg") ||
-			inTree(target, "internal/kernel") && strings.HasPrefix(filepath.Base(target), "pg")) {
+			(inTree(target, "internal/kernel") && hasPGSegment(target))) {
 			return "应用服务不得依赖 PostgreSQL 实现"
+		}
+		if inTree(source, "internal/kernel/runtime") && (inTree(target, "internal/platform/pg") ||
+			(inTree(target, "internal/kernel") && hasPGSegment(target))) {
+			return "执行调度（runtime）不得依赖 PostgreSQL 实现"
 		}
 		if inTree(source, "internal/kernel/policy") && inTree(target,
 			"internal/kernel/session", "internal/kernel/service", "internal/kernel/runtime", "internal/kernel/delegation", wiring, authority) {
 			return "L0 披露裁决（policy）不得依赖上层内核包"
 		}
-		if inTree(source, authority) && inTree(target, wiring) {
-			return "效果策略（authority）不得依赖装配层"
+		if inTree(source, authority) && inTree(target, wiring, "internal/kernel/runtime") {
+			return "效果策略（authority）不得依赖装配层或执行调度"
 		}
 		if srcLayer == "extensions" && !inTree(source, "internal/extensions/cli") &&
 			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/workqueue") {
@@ -335,10 +348,6 @@ func checkOwnership(source string, file *ast.File, report func(*ast.Ident, strin
 		case "ResolveEffect":
 			if !ownsPolicy {
 				report(id, "只能由 authority 或 wiring 设置")
-			}
-		case "RecoverCallTools":
-			if source != wiring {
-				report(id, "只能由 wiring 设置")
 			}
 		case "EffectAdapters", "EffectAdapterFactories":
 			if id.Name == "EffectAdapters" && inTree(source, "internal/testkit") {

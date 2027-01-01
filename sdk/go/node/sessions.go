@@ -305,7 +305,7 @@ func (c *Client) request(ctx context.Context, req *v1.ClientRequest) (*v1.Client
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			return nil, fmt.Errorf("%w: %v", ErrDisconnected, err)
+			return nil, fmt.Errorf("%w: %w", ErrDisconnected, err)
 		}
 	}
 	select {

@@ -99,6 +99,8 @@ type Evaluator struct {
 	WatchAuthority      AuthorityWatcher
 	Clock               clock.Clock
 	MandatoryValidator  v1.MandatoryValidator
+	// IsUnavailable 可选识别底层存储瞬时故障，避免内核上层直接依赖具体数据库驱动包。
+	IsUnavailable func(error) bool
 	// External 是统一的 Fail-Closed 外部策略 SPI（只能单调收紧，不可放宽内核底线）。
 	External spipolicy.Evaluator
 }

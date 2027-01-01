@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -77,6 +78,8 @@ type Service struct {
 	SelectCreationVersion func(businessLine, endUser string) string
 	// SessionKeySecret 为空时禁用带键的创建。
 	SessionKeySecret []byte
+	// EffectCallTimeout 限制单次 Prepare 或同步效果派发超时，零值使用默认 5 秒。
+	EffectCallTimeout time.Duration
 
 	ExecutionDependencies
 	AuthorityDependencies

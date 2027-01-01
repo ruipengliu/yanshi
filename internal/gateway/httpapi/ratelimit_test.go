@@ -127,11 +127,11 @@ func TestModelRoutesExtractTraceAndRateLimit(t *testing.T) {
 		Now:       func() time.Time { return now },
 	})
 	srv := &Server{RateLimiter: rl}
-	if !srv.allowModelPrincipal("bl", "u1") {
+	if !srv.allowModelPrincipal(t.Context(), "bl", "u1") {
 		t.Fatal("first model request denied")
 	}
 	w := httptest.NewRecorder()
-	if srv.allowModel(w, "bl", "u1") {
+	if srv.allowModel(t.Context(), w, "bl", "u1") {
 		t.Fatal("second model request should be rate limited")
 	}
 	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {

@@ -3,13 +3,14 @@
 package schedule
 
 import (
-	"errors"
 	"fmt"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrInvalid 表示唤醒时间声明非法（例如缺失、早于当前时刻或超过允许跨度）。
-var ErrInvalid = errors.New("schedule: invalid wake time")
+var ErrInvalid = tracing.NewError("schedule_invalid", "schedule: invalid wake time")
 
 // MaxHorizon 限制单次唤醒时间距今的最大跨度（10 年）。
 const MaxHorizon = 10 * 365 * 24 * time.Hour

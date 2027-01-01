@@ -275,19 +275,25 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 	}
 }
 
-func (s *Server) allowModelPrincipal(businessLine, endUser string) bool {
+func (s *Server) allowModelPrincipal(ctx context.Context, businessLine, endUser string) bool {
 	if s.RateLimiter == nil {
 		return true
 	}
-	release, ok := s.RateLimiter.Acquire(businessLine, endUser, false)
+	var release func()
+	var ok bool
+	if cl, hasCtx := s.RateLimiter.(ContextLimiter); hasCtx {
+		release, ok = cl.AcquireContext(ctx, businessLine, endUser, false)
+	} else {
+		release, ok = s.RateLimiter.Acquire(businessLine, endUser, false)
+	}
 	if ok {
 		release()
 	}
 	return ok
 }
 
-func (s *Server) allowModel(w http.ResponseWriter, businessLine, endUser string) bool {
-	if s.allowModelPrincipal(businessLine, endUser) {
+func (s *Server) allowModel(ctx context.Context, w http.ResponseWriter, businessLine, endUser string) bool {
+	if s.allowModelPrincipal(ctx, businessLine, endUser) {
 		return true
 	}
 	w.Header().Set("Retry-After", "1")

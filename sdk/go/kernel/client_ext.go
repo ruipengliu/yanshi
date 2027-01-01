@@ -162,10 +162,11 @@ type CreateScheduleRequest struct {
 
 // Schedule describes a scheduled one-shot trigger returned by /v1/sessions/{id}/schedules.
 type Schedule struct {
-	ScheduleID string    `json:"schedule_id"`
-	Input      string    `json:"input"`
-	DueAt      time.Time `json:"due_at"`
-	By         string    `json:"by"`
+	ScheduleID string     `json:"schedule_id"`
+	Input      string     `json:"input"`
+	DueAt      time.Time  `json:"due_at"`
+	NextDue    *time.Time `json:"next_due,omitempty"`
+	By         string     `json:"by"`
 }
 
 // GetSession fetches session metadata and executions from GET /v1/sessions/{id}.

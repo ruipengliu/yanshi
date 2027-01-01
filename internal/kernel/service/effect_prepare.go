@@ -49,7 +49,7 @@ func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent 
 		return err
 	}
 	spec := item.rules.Capability
-	callCtx, cancel := context.WithTimeout(ctx, effectCallTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, s.effectCallTimeout())
 	defer cancel()
 	resp, err := item.rules.Preparer(callCtx, &v1.PrepareRequest{
 		EffectId: item.effectID, CapabilityId: spec.GetCapabilityId(), CapabilityVersion: spec.GetCapabilityVersion(),

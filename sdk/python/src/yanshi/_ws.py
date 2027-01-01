@@ -14,6 +14,15 @@ _WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _MAX_FRAME_BYTES = 16 << 20
 
 
+def _xor_mask(data: bytes, mask: bytes) -> bytes:
+    """Apply RFC 6455 4-byte XOR mask without a slow per-byte Python loop."""
+    n = len(data)
+    if n == 0:
+        return b""
+    repeated = (mask * ((n + 3) // 4))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(repeated, "big")).to_bytes(n, "big")
+
+
 class WebSocketError(Exception):
     """Raised on WebSocket handshake or framing failure."""
 
@@ -59,7 +68,8 @@ class AsyncWebSocket:
         )
         try:
             key = base64.b64encode(os.urandom(16)).decode("ascii")
-            host_hdr = f"{host}:{port}" if parsed.port else host
+            host_fmt = f"[{host}]" if ":" in host else host
+            host_hdr = f"{host_fmt}:{port}" if parsed.port else host_fmt
             req_lines = [
                 f"GET {path} HTTP/1.1",
                 f"Host: {host_hdr}",
@@ -121,7 +131,7 @@ class AsyncWebSocket:
             header.append(0x80 | 127)
             header += struct.pack("!Q", n)
         header += mask
-        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        masked = _xor_mask(payload, mask)
         async with self._write_lock:
             self._writer.write(bytes(header) + masked)
             await self._writer.drain()
@@ -133,10 +143,14 @@ class AsyncWebSocket:
         while True:
             hdr = await self._read_exact(2)
             b0, b1 = hdr[0], hdr[1]
+            if b0 & 0x70:
+                raise WebSocketError("non-zero reserved WebSocket bits")
             fin = (b0 & 0x80) != 0
             opcode = b0 & 0x0F
             masked = (b1 & 0x80) != 0
             length = b1 & 0x7F
+            if opcode >= 0x8 and (not fin or length > 125):
+                raise WebSocketError("invalid fragmented or oversized control frame")
             if length == 126:
                 (length,) = struct.unpack("!H", await self._read_exact(2))
             elif length == 127:
@@ -146,7 +160,7 @@ class AsyncWebSocket:
             mask_key = await self._read_exact(4) if masked else b""
             data = await self._read_exact(length) if length else b""
             if masked:
-                data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+                data = _xor_mask(data, mask_key)
 
             if opcode == 0x8:  # Close
                 await self.close()
@@ -190,7 +204,7 @@ class AsyncWebSocket:
                 # Best-effort masked Close frame (normal closure 1000).
                 mask = os.urandom(4)
                 payload = struct.pack("!H", 1000)
-                masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+                masked = _xor_mask(payload, mask)
                 self._writer.write(bytes([0x88, 0x82]) + mask + masked)
                 await self._writer.drain()
         except Exception:

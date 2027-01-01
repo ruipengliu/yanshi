@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const (
@@ -22,8 +23,8 @@ const (
 )
 
 var (
-	ErrCorrupt    = errors.New("session: corrupt snapshot")
-	ErrTooLarge   = errors.New("session: snapshot exceeds max size")
+	ErrCorrupt    = tracing.NewError("snapshot_corrupt", "session: corrupt snapshot")
+	ErrTooLarge   = tracing.NewError("snapshot_too_large", "session: snapshot exceeds max size")
 	checksumTable = crc32.MakeTable(crc32.Castagnoli)
 )
 

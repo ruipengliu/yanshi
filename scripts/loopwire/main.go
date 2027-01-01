@@ -37,9 +37,12 @@ func generate() []byte {
 		s.message(control.Get(i))
 	}
 	s.message((&v1.NegotiateRequest{}).ProtoReflect().Descriptor())
+	s.message((&v1.NegotiateResponse{}).ProtoReflect().Descriptor())
 	s.message((&v1.DecideRequest{}).ProtoReflect().Descriptor())
 	s.message((&v1.DecideStreamLine{}).ProtoReflect().Descriptor())
+	s.message((&v1.SubmitProposalResponse{}).ProtoReflect().Descriptor())
 	s.message((&v1.ControlledDispatch{}).ProtoReflect().Descriptor())
+	s.message((&v1.InboxItem{}).ProtoReflect().Descriptor())
 	s.message((&v1.PrepareRequest{}).ProtoReflect().Descriptor())
 	s.message((&v1.PrepareResponse{}).ProtoReflect().Descriptor())
 	s.message((&v1.DispatchResponse{}).ProtoReflect().Descriptor())
@@ -127,11 +130,19 @@ func (s schema) message(m protoreflect.MessageDescriptor) {
 		if f.IsList() {
 			isListPy = "True"
 		}
+		hasPresencePy := "False"
+		if f.HasPresence() {
+			hasPresencePy = "True"
+		}
 		fmt.Fprintf(&fields, "        %q: (%q, %q),\n", f.JSONName(), kind, group)
-		fmt.Fprintf(&wire, "        %d: (%q, %q, %s),\n", f.Number(), f.JSONName(), baseKind, isListPy)
+		fmt.Fprintf(&wire, "        %d: (%q, %q, %s, %s),\n", f.Number(), f.JSONName(), baseKind, isListPy, hasPresencePy)
 	}
 	s.messages[typeName(m)] = fields.String()
-	s.wireFields[typeName(m)] = wire.String()
+	if !controljson.IsControl(m) {
+		s.wireFields[typeName(m)] = wire.String()
+	} else {
+		delete(s.wireFields, typeName(m))
+	}
 }
 
 // 新类型必须先在 Python 解码器中明确支持，不能生成会悄悄跳过的字段。

@@ -282,7 +282,7 @@ func TestDynamicSourcesHotReloadFailClosedAndAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idDomains := newDynamicIdentityDomains(false, lines)
+	idDomains := newDynamicAuthz(nil, nil, nil, false, false, lines)
 	clientAccess, err := auth.NewClientAccess(lines)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +315,7 @@ func TestDynamicSourcesHotReloadFailClosedAndAtomic(t *testing.T) {
 			if err := clientAccess.Reload(nextLines); err != nil {
 				return err
 			}
-			idDomains.Update(nextLines)
+			idDomains.UpdateDomains(nextLines)
 			blDone <- struct{}{}
 			return nil
 		},

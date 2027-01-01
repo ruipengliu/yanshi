@@ -358,7 +358,7 @@ func decodeStrictObject(raw []byte, dst any) error {
 		}
 		// encoding/json 会忽略大小写匹配字段，协议字段只使用小写 ASCII 和数字。
 		for _, r := range key {
-			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
 				return errors.New("invalid json key")
 			}
 		}
@@ -414,9 +414,13 @@ type JWKSVerifier struct {
 
 // NewJWKSVerifier creates a verifier that loads public keys from /.well-known/yanshi-jwks.json.
 func NewJWKSVerifier(jwksURL string, client *http.Client, now func() time.Time, maxTTL time.Duration) *JWKSVerifier {
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+	var hc http.Client
+	if client != nil {
+		hc = *client
+	} else {
+		hc = http.Client{Timeout: 5 * time.Second}
 	}
+	hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if now == nil {
 		now = time.Now
 	}
@@ -425,7 +429,7 @@ func NewJWKSVerifier(jwksURL string, client *http.Client, now func() time.Time, 
 	}
 	return &JWKSVerifier{
 		jwksURL:         jwksURL,
-		client:          client,
+		client:          &hc,
 		now:             now,
 		maxTTL:          maxTTL,
 		minGap:          2 * time.Second,
@@ -455,7 +459,7 @@ func (v *JWKSVerifier) refreshLocked(ctx context.Context) error {
 	if err != nil {
 		return errors.New("adapter: jwks fetch failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("adapter: jwks http %d", resp.StatusCode)
 	}
@@ -523,7 +527,7 @@ func (v *JWKSVerifier) cached(kid string) (snap *StaticVerifier, stale, backoff 
 	return nil, stale, backoff
 }
 
-func (v *JWKSVerifier) snapshotFor(token string) (*StaticVerifier, error) {
+func (v *JWKSVerifier) snapshotFor(ctx context.Context, token string) (*StaticVerifier, error) {
 	kid, ok := proofKeyID(token)
 	if !ok {
 		return nil, ErrInvalidToken
@@ -538,9 +542,13 @@ func (v *JWKSVerifier) snapshotFor(token string) (*StaticVerifier, error) {
 		return snap, nil
 	}
 	if !backoff {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		refreshCtx := ctx
+		if refreshCtx == nil {
+			refreshCtx = context.Background()
+		}
+		refreshCtx, cancel := context.WithTimeout(refreshCtx, 5*time.Second)
 		defer cancel()
-		err := v.refreshLocked(ctx)
+		err := v.refreshLocked(refreshCtx)
 		snap, stale, _ = v.cached(kid)
 		if err != nil && !stale {
 			return nil, err
@@ -557,7 +565,12 @@ func (v *JWKSVerifier) snapshotFor(token string) (*StaticVerifier, error) {
 
 // VerifyApprovalProof checks the proof against a fresh snapshot, refreshing once on a key miss.
 func (v *JWKSVerifier) VerifyApprovalProof(token, domain string, binding ApprovalProofBinding) (TokenLifetime, error) {
-	snap, err := v.snapshotFor(token)
+	return v.VerifyApprovalProofContext(context.Background(), token, domain, binding)
+}
+
+// VerifyApprovalProofContext checks the proof against a fresh snapshot, propagating ctx on refresh.
+func (v *JWKSVerifier) VerifyApprovalProofContext(ctx context.Context, token, domain string, binding ApprovalProofBinding) (TokenLifetime, error) {
+	snap, err := v.snapshotFor(ctx, token)
 	if err != nil {
 		return TokenLifetime{}, err
 	}
@@ -570,7 +583,7 @@ func LoadVerifierFromJWKSFile(path string, now func() time.Time) (*StaticVerifie
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return readVerifier(f, now, 0)
 }
 

@@ -9,9 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
-	"strconv"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -55,8 +52,10 @@ type Janitor struct {
 	EndUserData []lifecycle.EndUserHolder
 	// Retention 是各业务线的保留策略，键为业务线名。
 	Retention map[string]lifecycle.Retention
-	Clock     clock.Clock
-	Logger    *slog.Logger
+	// RetentionLookup 非 nil 时在每轮 Sweep 动态读取保留策略，支持热更新业务线配置。
+	RetentionLookup func() map[string]lifecycle.Retention
+	Clock           clock.Clock
+	Logger          *slog.Logger
 
 	LeaseTTL time.Duration
 	IdleWait time.Duration
@@ -137,27 +136,14 @@ func (j *Janitor) queues() [2]namedQueue {
 	return [2]namedQueue{{"sessions", j.WorkQueue}, {"janitor", j.Queue}}
 }
 
-// sampleDepths 统计 Session、沙箱与清理队列的积压，写入指标。
+// sampleDepths 统计 Session 与清理队列的积压，写入指标。
 func (j *Janitor) sampleDepths(ctx context.Context) {
 	if j.Outbox != nil {
-		emit := func(label string, st outbox.Stats) {
-			metrics.OutboxWatermarkLag.WithLabelValues(label).Set(float64(st.WatermarkLag))
-			metrics.OutboxOldestTransaction.WithLabelValues(label).Set(st.OldestTransaction.Seconds())
-			metrics.OutboxRows.WithLabelValues(label).Set(float64(st.Rows))
-			metrics.OutboxBytes.WithLabelValues(label).Set(float64(st.Bytes))
-		}
-		if ss, ok := j.Outbox.(interface {
-			ShardStats(context.Context) (map[int]outbox.Stats, error)
-		}); ok {
-			byShard, err := ss.ShardStats(ctx)
-			for _, shardID := range slices.Sorted(maps.Keys(byShard)) {
-				emit(strconv.Itoa(shardID), byShard[shardID])
-			}
-			if err != nil {
-				j.Logger.Warn("outbox stats unavailable")
-			}
-		} else if st, err := j.Outbox.Stats(ctx); err == nil {
-			emit("0", st)
+		if st, err := j.Outbox.Stats(ctx); err == nil {
+			metrics.OutboxWatermarkLag.WithLabelValues("0").Set(float64(st.WatermarkLag))
+			metrics.OutboxOldestTransaction.WithLabelValues("0").Set(st.OldestTransaction.Seconds())
+			metrics.OutboxRows.WithLabelValues("0").Set(float64(st.Rows))
+			metrics.OutboxBytes.WithLabelValues("0").Set(float64(st.Bytes))
 		} else {
 			j.Logger.Warn("outbox stats unavailable")
 		}
@@ -312,14 +298,19 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 			return err
 		}
 	}
-	// 2. 请求曾执行过调用的设备清除本地记录（设备离线时上线后送达）。
+	// 2. 单次扫描日志同时提取曾调用的设备与派生子 Session，避免大日志重复全扫。
+	nodes, children, err := j.scanDeleteTargets(ctx, sid, st)
+	if err != nil {
+		return err
+	}
+	// 请求曾执行过调用的设备清除本地记录（设备离线时上线后送达）。
 	if err := j.stage(ctx, "forget"); err != nil {
 		return err
 	}
 	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
-	if err := j.forgetOnDevices(ctx, sid, st); err != nil {
+	if err := j.forgetOnDevices(ctx, sid, st, nodes); err != nil {
 		return err
 	}
 	// 2'. 委托派生的子 Session 一并删除：它们各自由 Janitor 清理，子的子同样级联。
@@ -329,7 +320,7 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
-	if err := j.deleteChildren(ctx, sid, st, reason); err != nil {
+	if err := j.deleteChildren(ctx, children, reason); err != nil {
 		return err
 	}
 	// 3～5. 撤回待投递调用、移出队列、销毁沙箱、删除工件。
@@ -388,24 +379,47 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	return nil
 }
 
-// forgetOnDevices 请求曾执行过该 Session 调用的设备清除本地记录。
-func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.State) error {
-	if st.Seq == 0 || j.Nodes == nil || j.Inbox == nil {
-		return nil
+// scanDeleteTargets 单次扫描 Session 日志，同时收集曾调用设备与派生子 Session。
+func (j *Janitor) scanDeleteTargets(ctx context.Context, sid string, st *session.State) (nodes, children []string, err error) {
+	if st.Seq == 0 {
+		return nil, nil, nil
 	}
-	seen := map[string]bool{}
-	var nodes []string
-	err := session.ScanLog(ctx, j.Store.History(), sid, func(e *v1.Event) bool {
-		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.NodeAdapterID {
-			if id := d.GetRecipient(); id != "" && !delegation.IsNode(id) && id != capname.UserNodeID && !seen[id] {
-				seen[id] = true
-				nodes = append(nodes, id)
+	needNodes := j.Nodes != nil && j.Inbox != nil
+	seenNode := map[string]bool{}
+	seenChild := map[string]bool{}
+	endUser := st.Created.GetEndUser()
+	err = session.ScanLog(ctx, j.Store.History(), sid, func(e *v1.Event) bool {
+		if d := e.GetEffectDispatched(); d != nil {
+			switch d.GetAdapterId() {
+			case effect.NodeAdapterID:
+				if needNodes {
+					if id := d.GetRecipient(); id != "" && !delegation.IsNode(id) && id != capname.UserNodeID && !seenNode[id] {
+						seenNode[id] = true
+						nodes = append(nodes, id)
+					}
+				}
+			case effect.ChildExecutionAdapterID:
+				var child string
+				if id := d.GetRecipient(); delegation.IsNode(id) {
+					child = delegation.ChildSession(id)
+				} else if cid, cerr := delegation.ChildSessionID(sid, d.GetEffectId(), endUser); cerr == nil {
+					child = cid
+				}
+				if child != "" && !seenChild[child] {
+					seenChild[child] = true
+					children = append(children, child)
+				}
 			}
 		}
 		return e.GetSeq() < st.Seq
 	})
-	if err != nil {
-		return err
+	return nodes, children, err
+}
+
+// forgetOnDevices 请求曾执行过该 Session 调用的设备清除本地记录。
+func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.State, nodes []string) error {
+	if len(nodes) == 0 || j.Nodes == nil || j.Inbox == nil {
+		return nil
 	}
 	endUser, businessLine := st.Created.GetEndUser(), st.Created.GetBusinessLine()
 	for _, id := range nodes {
@@ -453,29 +467,10 @@ func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v1
 	return j.Inbox.Remove(ctx, endUser, id, fs.GetCallId())
 }
 
-// deleteChildren 删除委托派生的子 Session：子 Session ID 记在父日志的 EffectDispatched 中（委托目标）。
-func (j *Janitor) deleteChildren(ctx context.Context, sid string, st *session.State, reason string) error {
-	if st.Seq == 0 {
+// deleteChildren 删除委托派生的子 Session。
+func (j *Janitor) deleteChildren(ctx context.Context, children []string, reason string) error {
+	if len(children) == 0 {
 		return nil
-	}
-	var children []string
-	endUser := st.Created.GetEndUser()
-	err := session.ScanLog(ctx, j.Store.History(), sid, func(e *v1.Event) bool {
-		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.ChildExecutionAdapterID {
-			var child string
-			if id := d.GetRecipient(); delegation.IsNode(id) {
-				child = delegation.ChildSession(id)
-			} else if cid, err := delegation.ChildSessionID(sid, d.GetEffectId(), endUser); err == nil {
-				child = cid
-			}
-			if child != "" && !slices.Contains(children, child) {
-				children = append(children, child)
-			}
-		}
-		return e.GetSeq() < st.Seq
-	})
-	if err != nil {
-		return err
 	}
 	childReason := "parent_deleted"
 	if lifecycle.KeepsMemory(reason) {

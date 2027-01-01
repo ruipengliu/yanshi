@@ -11,9 +11,9 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -34,7 +34,7 @@ func TestExecutionCapabilityScopeNarrowing(t *testing.T) {
 	ctx := t.Context()
 	catalog := &capability.Catalog{Local: capability.NewRegistry(namedCap("read"), namedCap("write"))}
 	tgt := &target.Target{BusinessLine: "bl", ID: "child", Version: "1", Capabilities: []string{"read", "write"}}
-	readVer := runtime.ToolVersion(capability.Tool{Spec: namedCap("read").Spec()})
+	readVer := capability.ToolVersion(capability.Tool{Spec: namedCap("read").Spec()})
 	st := &session.State{
 		SessionID: "ses_v1_000_000_s",
 		Target:    &v1.TargetRef{TargetId: "child", Version: "1"},
@@ -44,7 +44,7 @@ func TestExecutionCapabilityScopeNarrowing(t *testing.T) {
 		RestrictCapabilities: true,
 		CapabilityScope:      []*v1.CapabilityVersion{readVer},
 	})
-	tools, err := runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, nil)
+	tools, err := authority.DispatchableExecutionTools(ctx, catalog, st, tgt, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestExecutionCapabilityScopeNarrowing(t *testing.T) {
 	if !slices.Equal(names, []string{"read"}) {
 		t.Fatalf("filtered tools = %v, want [read]", names)
 	}
-	summaries, err := runtime.ExecutionCapabilities(ctx, catalog, st, tgt, nil)
+	summaries, err := authority.ExecutionCapabilities(ctx, catalog, st, tgt, nil)
 	if err != nil || len(summaries) != 1 || summaries[0].GetCapabilityId() != "read" {
 		t.Fatalf("summaries = %+v, err = %v", summaries, err)
 	}
@@ -67,14 +67,14 @@ func TestDispatchableExecutionToolsEmptyScope(t *testing.T) {
 	tgt := &target.Target{Capabilities: []string{"read"}}
 	st := &session.State{Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
 	svc := &service.Service{}
-	tools, err := runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
+	tools, err := authority.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
 	if err != nil || len(tools) != 1 || tools[0].Spec.Name != "read" {
 		t.Fatalf("unrestricted tools = %v, %v", tools, err)
 	}
 	svc.CapabilityScope = func(context.Context, *session.State) ([]*v1.CapabilityVersion, error) {
 		return nil, nil
 	}
-	tools, err = runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
+	tools, err = authority.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
 	if err != nil || len(tools) != 0 {
 		t.Fatalf("tools with empty authorization = %v, %v", tools, err)
 	}

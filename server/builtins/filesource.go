@@ -60,7 +60,11 @@ func FileSourceFactory(_ context.Context, raw spi.RawConfig) (spiconfig.ByteSour
 	}
 	watchMode := strings.ToLower(strings.TrimSpace(cfg.Watch))
 	switch watchMode {
-	case "", "none", "sighup", "poll", "sighup+poll":
+	case "", "none", "sighup":
+	case "poll", "sighup+poll":
+		if poll <= 0 {
+			return nil, errors.New("file source: watch mode poll requires positive poll_interval")
+		}
 	default:
 		return nil, fmt.Errorf("file source: unknown watch mode %q", cfg.Watch)
 	}

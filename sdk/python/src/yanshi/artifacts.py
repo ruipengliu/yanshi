@@ -1,4 +1,4 @@
-"""Session-scoped Artifact HTTP client for Yanshi v2 with Fail-Closed SHA-256 verification."""
+"""Session-scoped Artifact HTTP client for Yanshi v1 with Fail-Closed SHA-256 verification."""
 
 from __future__ import annotations
 
@@ -113,7 +113,14 @@ class ArtifactClient:
             raise
         except Exception as exc:
             raise ArtifactError("artifact upload failed") from exc
-        return _parse_meta(doc, default_session=session_id)
+        sent_sha = hashlib.sha256(data).hexdigest()
+        meta = _parse_meta(doc, default_session=session_id)
+        if meta.size != len(data) or (meta.sha256 and meta.sha256.lower() != sent_sha):
+            raise ArtifactIntegrityError("artifact upload metadata mismatch")
+        raw_uri = meta.raw.get("uri")
+        if raw_uri and meta.id and raw_uri != f"artifact://{meta.id}":
+            raise ArtifactIntegrityError("artifact upload uri mismatch")
+        return meta
 
     def list_session(
         self,
@@ -153,6 +160,7 @@ class ArtifactClient:
         traceparent: str = "",
     ) -> ArtifactMeta:
         """Fetch metadata for ``artifact_id`` without downloading content."""
+        artifact_id = artifact_id.removeprefix("artifact://")
         if not artifact_id:
             raise ValueError("artifact_id is required")
         url = f"{self._base}/v1/artifacts/{urllib.parse.quote(artifact_id, safe='')}/meta"
@@ -178,23 +186,31 @@ class ArtifactClient:
         self,
         artifact_id: str,
         *,
+        session_id: str = "",
         expected_sha256: str = "",
         token: str | None = None,
         traceparent: str = "",
     ) -> ArtifactDownload:
         """Download artifact bytes and fail closed if ``X-Yanshi-Artifact-SHA256`` is missing or mismatches."""
+        artifact_id = artifact_id.removeprefix("artifact://")
         if not artifact_id:
             raise ValueError("artifact_id is required")
         url = f"{self._base}/v1/artifacts/{urllib.parse.quote(artifact_id, safe='')}"
+        hdrs = self._headers(token=token, traceparent=traceparent)
+        hdrs["Accept-Encoding"] = "identity"
+        if session_id:
+            hdrs["X-Yanshi-Session"] = session_id
         req = urllib.request.Request(
             url,
-            headers=self._headers(token=token, traceparent=traceparent),
+            headers=hdrs,
             method="GET",
         )
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
                 raw = resp.read(self._max_download_bytes + 1)
                 header_sha = str(resp.headers.get("X-Yanshi-Artifact-SHA256", "")).strip().lower()
+                header_session = str(resp.headers.get("X-Yanshi-Session", "")).strip()
+                content_length = resp.headers.get("Content-Length")
                 raw_name = str(resp.headers.get("X-Yanshi-Artifact-Name", ""))
                 mime_type = str(resp.headers.get("Content-Type", "application/octet-stream"))
         except urllib.error.HTTPError as exc:
@@ -207,6 +223,14 @@ class ArtifactClient:
             raise ArtifactError("artifact download failed") from exc
         if len(raw) > self._max_download_bytes:
             raise ArtifactError("artifact exceeds max_download_bytes")
+        if content_length is not None:
+            try:
+                if int(content_length) != len(raw):
+                    raise ArtifactIntegrityError("artifact content-length mismatch")
+            except ValueError as exc:
+                raise ArtifactIntegrityError("invalid Content-Length header") from exc
+        if session_id and header_session != session_id:
+            raise ArtifactIntegrityError("artifact X-Yanshi-Session mismatch")
         if len(header_sha) != 64:
             raise ArtifactIntegrityError("missing or malformed X-Yanshi-Artifact-SHA256 header")
         actual_sha = hashlib.sha256(raw).hexdigest()
@@ -274,6 +298,7 @@ class ArtifactClient:
         self,
         artifact_id: str,
         *,
+        session_id: str = "",
         expected_sha256: str = "",
         token: str | None = None,
         traceparent: str = "",
@@ -281,6 +306,7 @@ class ArtifactClient:
         return await asyncio.to_thread(
             self.download,
             artifact_id,
+            session_id=session_id,
             expected_sha256=expected_sha256,
             token=token,
             traceparent=traceparent,

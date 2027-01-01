@@ -29,19 +29,34 @@ type paramSpec struct {
 	Description string
 }
 
+type extraRespSpec struct {
+	Code        string
+	Description string
+	Response    proto.Message
+	Mime        string
+}
+
+type headerSpec struct {
+	Name        string
+	Description string
+	SchemaType  string
+}
+
 type opSpec struct {
-	Method       string
-	Path         string
-	OperationID  string
-	Tag          string
-	Summary      string
-	Params       []paramSpec
-	Request      proto.Message
-	RequestMime  string // 默认 application/json
-	ResponseCode string
-	Response     proto.Message
-	ResponseMime string // 默认 application/json
-	SecurityOff  bool
+	Method          string
+	Path            string
+	OperationID     string
+	Tag             string
+	Summary         string
+	Params          []paramSpec
+	Request         proto.Message
+	RequestMime     string // 默认 application/json
+	ResponseCode    string
+	Response        proto.Message
+	ResponseMime    string // 默认 application/json
+	ResponseHeaders []headerSpec
+	ExtraResponses  []extraRespSpec
+	SecurityOff     bool
 }
 
 func operations() []opSpec {
@@ -51,6 +66,9 @@ func operations() []opSpec {
 			Method: "POST", Path: "/v1/sessions", OperationID: "createSession", Tag: "Sessions",
 			Summary: "Create a new session (idempotent when idempotency_key is provided)",
 			Request: &v1.CreateSessionRequest{}, ResponseCode: "201", Response: &v1.CreateSessionResponse{},
+			ExtraResponses: []extraRespSpec{
+				{Code: "200", Description: "Idempotent replay of existing session", Response: &v1.CreateSessionResponse{}},
+			},
 		},
 		{
 			Method: "GET", Path: "/v1/sessions", OperationID: "listSessions", Tag: "Sessions",
@@ -139,6 +157,8 @@ func operations() []opSpec {
 			Params: []paramSpec{
 				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
 				{Name: "after", In: "query", SchemaType: "integer", Description: "Resume after sequence number"},
+				{Name: "event_view", In: "query", SchemaType: "string", Description: "Optional view filter (interactions.v1)"},
+				{Name: "Last-Event-ID", In: "header", SchemaType: "string", Description: "SSE resume cursor overriding after"},
 			},
 			ResponseCode: "200", ResponseMime: "text/event-stream",
 		},
@@ -242,6 +262,11 @@ func operations() []opSpec {
 			Summary:      "Download artifact binary content",
 			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Artifact ID"}},
 			ResponseCode: "200", ResponseMime: "application/octet-stream",
+			ResponseHeaders: []headerSpec{
+				{Name: "X-Yanshi-Session", SchemaType: "string", Description: "Owning session ID"},
+				{Name: "X-Yanshi-Artifact-SHA256", SchemaType: "string", Description: "Lowercase hex SHA-256 of artifact bytes"},
+				{Name: "X-Yanshi-Artifact-Name", SchemaType: "string", Description: "URL-escaped untrusted artifact filename"},
+			},
 		},
 		{
 			Method: "GET", Path: "/v1/artifacts/{id}/meta", OperationID: "getArtifactMeta", Tag: "Artifacts",
@@ -255,8 +280,8 @@ func operations() []opSpec {
 			Method: "GET", Path: "/v1/outbox/partitions", OperationID: "discoverOutbox", Tag: "Outbox",
 			Summary: "Discover outbox partitions and safe recovery handles (service token only)",
 			Params: []paramSpec{
-				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line"},
-				{Name: "kind", In: "query", SchemaType: "string", Description: "Filter event kind (repeatable)"},
+				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode)"},
+				{Name: "kinds", In: "query", SchemaType: "string", Description: "Filter event kinds (comma-separated or repeatable)"},
 			},
 			ResponseCode: "200", Response: &v1.DiscoverOutboxResponse{},
 		},
@@ -265,8 +290,11 @@ func operations() []opSpec {
 			Summary: "Read outbox envelopes from a partition (service token only)",
 			Params: []paramSpec{
 				{Name: "handle", In: "path", Required: true, SchemaType: "string", Description: "Partition handle"},
-				{Name: "token", In: "query", Required: true, SchemaType: "string", Description: "Opaque outbox cursor token"},
+				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode)"},
+				{Name: "token", In: "query", SchemaType: "string", Description: "Opaque outbox cursor token (omit to start from partition origin)"},
+				{Name: "kinds", In: "query", SchemaType: "string", Description: "Filter event kinds (comma-separated or repeatable)"},
 				{Name: "limit", In: "query", SchemaType: "integer", Description: "Maximum envelopes per page"},
+				{Name: "wait_ms", In: "query", SchemaType: "integer", Description: "Optional long-poll wait duration in milliseconds"},
 			},
 			ResponseCode: "200", Response: &v1.ReadOutboxResponse{},
 		},
@@ -275,10 +303,15 @@ func operations() []opSpec {
 			Summary: "Recover missed facts for an account or session after cursor expiry (service token only)",
 			Params: []paramSpec{
 				{Name: "handle", In: "path", Required: true, SchemaType: "string", Description: "Partition handle"},
+				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode)"},
 				{Name: "token", In: "query", Required: true, SchemaType: "string", Description: "Recovery token H"},
+				{Name: "kinds", In: "query", SchemaType: "string", Description: "Filter event kinds (comma-separated or repeatable)"},
 				{Name: "end_user", In: "query", SchemaType: "string", Description: "Account recovery end user"},
+				{Name: "after_session", In: "query", SchemaType: "string", Description: "Account recovery session pagination cursor"},
 				{Name: "session_id", In: "query", SchemaType: "string", Description: "Session recovery ID"},
 				{Name: "after_seq", In: "query", SchemaType: "integer", Description: "Session recovery cursor"},
+				{Name: "snapshot_seq", In: "query", SchemaType: "integer", Description: "Pinned session recovery snapshot sequence"},
+				{Name: "limit", In: "query", SchemaType: "integer", Description: "Maximum entries per recovery page"},
 			},
 			ResponseCode: "200", Response: &v1.RecoverOutboxResponse{},
 		},
@@ -288,6 +321,9 @@ func operations() []opSpec {
 			Method: "POST", Path: "/v1/executions/negotiate", OperationID: "negotiateExecution", Tag: "ExecutionProtocol",
 			Summary: "Negotiate execution protocol capabilities and mandatory extensions",
 			Request: &v1.NegotiateRequest{}, ResponseCode: "200", Response: &v1.NegotiateResponse{},
+			ExtraResponses: []extraRespSpec{
+				{Code: "422", Description: "Incompatible execution protocol negotiation", Response: &v1.NegotiateResponse{}},
+			},
 		},
 		{
 			Method: "GET", Path: "/v1/sessions/{id}/executions/{exec_id}", OperationID: "getExecutionStatus", Tag: "ExecutionProtocol",
@@ -315,17 +351,46 @@ func operations() []opSpec {
 				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
 			},
 			Request: &v1.Proposal{}, ResponseCode: "200", Response: &v1.SubmitProposalResponse{},
+			ExtraResponses: []extraRespSpec{
+				{Code: "409", Description: "Proposal state_rev or barrier conflict with fresh facts", Response: &v1.SubmitProposalResponse{}},
+			},
+		},
+		{
+			Method: "POST", Path: "/v1/internal/effects/check-execution", OperationID: "checkControlledExecution", Tag: "ExecutionProtocol",
+			Summary: "Online single-shot execution proof verification and consumption for controlled adapters",
+			Request: &v1.ExecutionCheckRequest{}, ResponseCode: "200", Response: &v1.ExecutionCheckResponse{},
+		},
+		{
+			Method: "POST", Path: "/v1/snapshots", OperationID: "uploadExactSnapshot", Tag: "ExecutionProtocol",
+			Summary:     "Upload an exact snapshot spillover blob authenticated by a step_token",
+			RequestMime: "application/octet-stream", ResponseCode: "201", ResponseMime: "application/json",
+		},
+		{
+			Method: "GET", Path: "/v1/snapshots/{id}", OperationID: "downloadExactSnapshot", Tag: "ExecutionProtocol",
+			Summary:      "Download an exact snapshot spillover blob authenticated by a step_token",
+			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Snapshot artifact ID"}},
+			ResponseCode: "200", ResponseMime: "application/octet-stream",
 		},
 
 		// Infrastructure / Auth endpoints
 		{
 			Method: "GET", Path: "/.well-known/yanshi-jwks.json", OperationID: "getKernelJWKS", Tag: "Infrastructure",
 			Summary:      "Fetch kernel public JWKS for verifying controlled dispatch proofs",
-			ResponseCode: "200", SecurityOff: true,
+			ResponseCode: "200", ResponseMime: "application/jwk-set+json", SecurityOff: true,
 		},
 		{
 			Method: "GET", Path: "/healthz", OperationID: "healthz", Tag: "Infrastructure",
 			Summary:      "Liveness probe",
+			ResponseCode: "200", SecurityOff: true,
+		},
+		{
+			Method: "GET", Path: "/livez", OperationID: "livez", Tag: "Infrastructure",
+			Summary:      "Gateway liveness probe",
+			ResponseCode: "200", SecurityOff: true,
+		},
+		{
+			Method: "GET", Path: "/readyz", OperationID: "readyz", Tag: "Infrastructure",
+			Summary:      "Gateway readiness probe",
 			ResponseCode: "200", SecurityOff: true,
 		},
 	}
@@ -423,9 +488,10 @@ func (c *schemaCollector) writeSingularSchema(b *bytes.Buffer, f protoreflect.Fi
 		fmt.Fprintf(b, "%stype: string\n%sformat: byte\n", indent, indent)
 	case protoreflect.FloatKind, protoreflect.DoubleKind:
 		fmt.Fprintf(b, "%stype: number\n", indent)
-	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind,
-		protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind:
 		fmt.Fprintf(b, "%stype: integer\n%sformat: int32\n", indent, indent)
+	case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
+		fmt.Fprintf(b, "%stype: integer\n%sminimum: 0\n%smaximum: 4294967295\n", indent, indent, indent)
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
 		if controljson.IsControl(f) {
 			fmt.Fprintf(b, "%stype: integer\n%sformat: int64\n", indent, indent)
@@ -497,6 +563,11 @@ func generate() []byte {
 		if op.Response != nil {
 			col.collectMessage(op.Response.ProtoReflect().Descriptor())
 		}
+		for _, er := range op.ExtraResponses {
+			if er.Response != nil {
+				col.collectMessage(er.Response.ProtoReflect().Descriptor())
+			}
+		}
 		byPath[op.Path] = append(byPath[op.Path], op)
 	}
 
@@ -567,6 +638,14 @@ func generate() []byte {
 			buf.WriteString("      responses:\n")
 			fmt.Fprintf(&buf, "        '%s':\n", op.ResponseCode)
 			buf.WriteString("          description: Success\n")
+			if len(op.ResponseHeaders) > 0 {
+				buf.WriteString("          headers:\n")
+				for _, hdr := range op.ResponseHeaders {
+					fmt.Fprintf(&buf, "            %s:\n", hdr.Name)
+					fmt.Fprintf(&buf, "              description: %s\n", yamlStr(hdr.Description))
+					fmt.Fprintf(&buf, "              schema:\n                type: %s\n", hdr.SchemaType)
+				}
+			}
 			if op.Response != nil || op.ResponseMime != "" {
 				mime := op.ResponseMime
 				if mime == "" {
@@ -579,8 +658,28 @@ func generate() []byte {
 					fmt.Fprintf(&buf, "              schema:\n                $ref: '#/components/schemas/%s'\n", ref)
 				} else if mime == "application/octet-stream" {
 					buf.WriteString("              schema:\n                type: string\n                format: binary\n")
+				} else if mime == "application/jwk-set+json" || mime == "application/json" {
+					buf.WriteString("              schema:\n                type: object\n")
 				} else {
 					buf.WriteString("              schema:\n                type: string\n")
+				}
+			}
+			for _, er := range op.ExtraResponses {
+				fmt.Fprintf(&buf, "        '%s':\n", er.Code)
+				fmt.Fprintf(&buf, "          description: %s\n", yamlStr(er.Description))
+				if er.Response != nil || er.Mime != "" {
+					mime := er.Mime
+					if mime == "" {
+						mime = "application/json"
+					}
+					buf.WriteString("          content:\n")
+					fmt.Fprintf(&buf, "            %s:\n", mime)
+					if er.Response != nil {
+						ref := shortName(er.Response.ProtoReflect().Descriptor())
+						fmt.Fprintf(&buf, "              schema:\n                $ref: '#/components/schemas/%s'\n", ref)
+					} else {
+						buf.WriteString("              schema:\n                type: object\n")
+					}
 				}
 			}
 			if !op.SecurityOff {

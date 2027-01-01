@@ -26,6 +26,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 type indexWriter interface {
@@ -195,19 +196,27 @@ func (l *Log) appendBatch(ctx context.Context, a appendBatch) (uint64, error) {
 }
 
 // ErrUnsupportedEventSchema 表示事件行的 schema_version 不是当前纯 v1 格式。
-var ErrUnsupportedEventSchema = errors.New("pglog: unsupported event schema version")
+var ErrUnsupportedEventSchema = tracing.NewError("eventlog_unsupported_schema", "pglog: unsupported event schema version")
 
 const eventSchemaVersion int16 = 1
 
-// marshal 序列化 events。序列化时临时填入 Session 与 seq，成功后才写回调用方的事件（appended）：冲突时调用方
-// 同步后以同一批事件重试，留下的旧 seq 会使重试校验失败（与 memlog 一致，eventlogtest 检查）。
+// marshal 序列化 events。构造浅副本以填入 Session 与 seq，不原地改写调用方事件；
+// 成功后才在 appended 中写回，确保冲突重试或并发读取安全无竞态。
 func marshal(sessionID string, expectedSeq uint64, events []*v1.Event) ([][]byte, error) {
 	rows := make([][]byte, len(events))
 	for i, e := range events {
-		sid, seq := e.SessionId, e.Seq
-		e.SessionId, e.Seq = sessionID, expectedSeq+uint64(i)+1
-		b, err := proto.Marshal(e)
-		e.SessionId, e.Seq = sid, seq
+		cp := &v1.Event{
+			Id:        e.Id,
+			SessionId: sessionID,
+			Seq:       expectedSeq + uint64(i) + 1,
+			Time:      e.Time,
+			Envelope:  e.Envelope,
+			Payload:   e.Payload,
+		}
+		if unknown := e.ProtoReflect().GetUnknown(); len(unknown) > 0 {
+			cp.ProtoReflect().SetUnknown(unknown)
+		}
+		b, err := proto.Marshal(cp)
 		if err != nil {
 			return nil, err
 		}

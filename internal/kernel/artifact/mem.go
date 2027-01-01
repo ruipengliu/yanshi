@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 )
 
 // MemMeta 是 MetaStore 的进程内实现。
@@ -109,7 +111,7 @@ func (s *MemBlobs) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	defer s.mu.Unlock()
 	b, ok := s.m[key]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, spiblob.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
@@ -119,7 +121,7 @@ func (s *MemBlobs) Copy(_ context.Context, src, dst string) error {
 	defer s.mu.Unlock()
 	b, ok := s.m[src]
 	if !ok {
-		return ErrNotFound
+		return spiblob.ErrNotFound
 	}
 	s.m[dst] = bytes.Clone(b)
 	return nil

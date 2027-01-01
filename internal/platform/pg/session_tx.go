@@ -79,8 +79,30 @@ func LockSession(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx, sid string)
 	return nil
 }
 
+type lockedSessionTx struct {
+	pgx.Tx
+	state *SessionTxState
+}
+
+func (t lockedSessionTx) Commit(ctx context.Context) error {
+	defer t.state.closed.Store(true)
+	err := t.Tx.Commit(ctx)
+	if err == nil {
+		for _, cb := range t.state.onCommit {
+			cb()
+		}
+	}
+	return err
+}
+
+func (t lockedSessionTx) Rollback(ctx context.Context) error {
+	defer t.state.closed.Store(true)
+	return t.Tx.Rollback(ctx)
+}
+
 // BeginLockedSessionTx 以单次往返开启 READ COMMITTED 事务并获取 sid 的统一会话锁，
 // 返回带有已验证 SessionTxState 的事务上下文与事务句柄，由调用方负责提交或回滚。
+// 返回的事务在 Commit/Rollback 时自动关闭状态并在成功提交后执行 onCommit 回调。
 func BeginLockedSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string) (context.Context, pgx.Tx, error) {
 	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, nil, err
@@ -94,8 +116,9 @@ func BeginLockedSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string) (
 		ReadCommittedVerified: true,
 		LockedSessions:        map[string]bool{sid: true},
 	}
-	txCtx := context.WithValue(txscope.Bind(ctx, sid), transactionKey{}, transactionScope{pool: pool, tx: tx, state: state})
-	return txCtx, tx, nil
+	wrapped := lockedSessionTx{Tx: tx, state: state}
+	txCtx := context.WithValue(txscope.Bind(ctx, sid), transactionKey{}, transactionScope{pool: pool, tx: wrapped, state: state})
+	return txCtx, wrapped, nil
 }
 
 // BeginSessionTx 开启 READ COMMITTED 事务，先获取统一会话顾问锁，

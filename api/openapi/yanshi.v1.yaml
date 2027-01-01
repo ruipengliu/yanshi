@@ -21,12 +21,36 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/jwk-set+json:
+              schema:
+                type: object
   /healthz:
     get:
       operationId: healthz
       tags:
         - Infrastructure
       summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Success
+  /livez:
+    get:
+      operationId: livez
+      tags:
+        - Infrastructure
+      summary: Gateway liveness probe
+      security: []
+      responses:
+        '200':
+          description: Success
+  /readyz:
+    get:
+      operationId: readyz
+      tags:
+        - Infrastructure
+      summary: Gateway readiness probe
       security: []
       responses:
         '200':
@@ -47,6 +71,19 @@ paths:
       responses:
         '200':
           description: Success
+          headers:
+            X-Yanshi-Session:
+              description: Owning session ID
+              schema:
+                type: string
+            X-Yanshi-Artifact-SHA256:
+              description: Lowercase hex SHA-256 of artifact bytes
+              schema:
+                type: string
+            X-Yanshi-Artifact-Name:
+              description: URL-escaped untrusted artifact filename
+              schema:
+                type: string
           content:
             application/octet-stream:
               schema:
@@ -155,6 +192,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NegotiateResponse'
+        '422':
+          description: Incompatible execution protocol negotiation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NegotiateResponse'
+        default:
+          description: Error response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/internal/effects/check-execution:
+    post:
+      operationId: checkControlledExecution
+      tags:
+        - ExecutionProtocol
+      summary: Online single-shot execution proof verification and consumption for controlled adapters
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExecutionCheckRequest'
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionCheckResponse'
         default:
           description: Error response
           content:
@@ -200,12 +268,12 @@ paths:
       parameters:
         - name: business_line
           in: query
-          description: Business line
+          description: Business line (unrestricted dev mode)
           schema:
             type: string
-        - name: kind
+        - name: kinds
           in: query
-          description: Filter event kind (repeatable)
+          description: Filter event kinds (comma-separated or repeatable)
           schema:
             type: string
       responses:
@@ -234,15 +302,29 @@ paths:
           description: Partition handle
           schema:
             type: string
+        - name: business_line
+          in: query
+          description: Business line (unrestricted dev mode)
+          schema:
+            type: string
         - name: token
           in: query
-          required: true
-          description: Opaque outbox cursor token
+          description: Opaque outbox cursor token (omit to start from partition origin)
+          schema:
+            type: string
+        - name: kinds
+          in: query
+          description: Filter event kinds (comma-separated or repeatable)
           schema:
             type: string
         - name: limit
           in: query
           description: Maximum envelopes per page
+          schema:
+            type: integer
+        - name: wait_ms
+          in: query
+          description: Optional long-poll wait duration in milliseconds
           schema:
             type: integer
       responses:
@@ -271,15 +353,30 @@ paths:
           description: Partition handle
           schema:
             type: string
+        - name: business_line
+          in: query
+          description: Business line (unrestricted dev mode)
+          schema:
+            type: string
         - name: token
           in: query
           required: true
           description: Recovery token H
           schema:
             type: string
+        - name: kinds
+          in: query
+          description: Filter event kinds (comma-separated or repeatable)
+          schema:
+            type: string
         - name: end_user
           in: query
           description: Account recovery end user
+          schema:
+            type: string
+        - name: after_session
+          in: query
+          description: Account recovery session pagination cursor
           schema:
             type: string
         - name: session_id
@@ -290,6 +387,16 @@ paths:
         - name: after_seq
           in: query
           description: Session recovery cursor
+          schema:
+            type: integer
+        - name: snapshot_seq
+          in: query
+          description: Pinned session recovery snapshot sequence
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          description: Maximum entries per recovery page
           schema:
             type: integer
       responses:
@@ -364,6 +471,12 @@ paths:
       responses:
         '201':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateSessionResponse'
+        '200':
+          description: Idempotent replay of existing session
           content:
             application/json:
               schema:
@@ -782,6 +895,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SubmitProposalResponse'
+        '409':
+          description: Proposal state_rev or barrier conflict with fresh facts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitProposalResponse'
         default:
           description: Error response
           content:
@@ -992,6 +1111,16 @@ paths:
           description: Resume after sequence number
           schema:
             type: integer
+        - name: event_view
+          in: query
+          description: Optional view filter (interactions.v1)
+          schema:
+            type: string
+        - name: Last-Event-ID
+          in: header
+          description: SSE resume cursor overriding after
+          schema:
+            type: string
       responses:
         '200':
           description: Success
@@ -999,6 +1128,59 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        default:
+          description: Error response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/snapshots:
+    post:
+      operationId: uploadExactSnapshot
+      tags:
+        - ExecutionProtocol
+      summary: Upload an exact snapshot spillover blob authenticated by a step_token
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '201':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+        default:
+          description: Error response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/snapshots/{id}:
+    get:
+      operationId: downloadExactSnapshot
+      tags:
+        - ExecutionProtocol
+      summary: Download an exact snapshot spillover blob authenticated by a step_token
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Snapshot artifact ID
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Success
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
         default:
           description: Error response
           content:
@@ -1252,10 +1434,12 @@ components:
           format: date-time
         sessions:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         completed:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         done:
           type: boolean
       required: [request_id, created_at, sessions, completed, done]
@@ -1535,10 +1719,43 @@ components:
       properties:
         version:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         limit:
           type: string
           format: int64
+    ExecutionCheckRequest:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        effectId:
+          type: string
+        dispatchEpoch:
+          type: string
+          format: uint64
+        deliveryNo:
+          type: string
+          format: uint64
+        executionProof:
+          type: string
+        requestId:
+          type: string
+    ExecutionCheckResponse:
+      type: object
+      properties:
+        requestId:
+          type: string
+        authorized:
+          type: boolean
+        revocationEpoch:
+          type: string
+          format: uint64
+        validUntil:
+          type: string
+          format: date-time
+        rejectionCode:
+          type: string
     ExecutionInterrupted:
       type: object
       properties:
@@ -1663,7 +1880,8 @@ components:
       properties:
         attempts_without_prior_suspend:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         calls:
           $ref: '#/components/schemas/InputCallEvidence'
       required: [attempts_without_prior_suspend, calls]
@@ -1691,16 +1909,20 @@ components:
       properties:
         writes_without_result:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         writes_with_error:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         writes_backgrounded:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         resumes_with_pending_writes:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
       required: [writes_without_result, writes_with_error, writes_backgrounded, resumes_with_pending_writes]
     InputStatusResponse:
       type: object
@@ -1850,7 +2072,8 @@ components:
           type: string
         version:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         value:
           type: string
           format: byte
@@ -1874,10 +2097,12 @@ components:
       properties:
         protocolMajor:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         protocolMinor:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         supportedMandatoryKinds:
           type: array
           items:
@@ -1893,10 +2118,12 @@ components:
       properties:
         protocolMajor:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         protocolMinor:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
         supportedMandatoryKinds:
           type: array
           items:
@@ -2329,7 +2556,8 @@ components:
           type: string
         ruleVersion:
           type: integer
-          format: int32
+          minimum: 0
+          maximum: 4294967295
     StructuredContext:
       type: object
       properties:

@@ -19,6 +19,12 @@ func DecodeControlledDispatchJSON(raw []byte) (*ControlledDispatch, error) {
 // ValidateControlledDispatch checks the v1 envelope structure. Receivers must
 // separately verify proofs, command digests, deadlines and online authorization.
 func ValidateControlledDispatch(d *ControlledDispatch) error {
+	if d == nil {
+		return errors.New("controlled dispatch is nil")
+	}
+	if err := checkContractMessage(d.ProtoReflect()); err != nil {
+		return err
+	}
 	if d.GetProtocolVersion() != 1 {
 		return errors.New("expected controlled dispatch protocol version 1")
 	}
@@ -57,7 +63,7 @@ func validSHA256(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
@@ -107,11 +113,13 @@ func DecodeInboxItemProto(raw []byte) (*InboxItem, error) {
 			if x.Invoke == nil || x.Invoke.GetCallId() == "" {
 				return errors.New("invoke requires call_id")
 			}
+			if ts := x.Invoke.GetDeadline(); ts != nil {
+				if err := ts.CheckValid(); err != nil {
+					return err
+				}
+			}
 			if x.Invoke.GetDispatch() != nil {
 				return ValidateControlledDispatch(x.Invoke.GetDispatch())
-			}
-			if ts := x.Invoke.GetDeadline(); ts != nil {
-				return ts.CheckValid()
 			}
 			return nil
 		case *InboxItem_ForgetSession:
@@ -120,7 +128,7 @@ func DecodeInboxItemProto(raw []byte) (*InboxItem, error) {
 			}
 			return nil
 		default:
-			return errors.New("expected invoke, controlled_invoke, or forget_session")
+			return errors.New("expected invoke or forget_session")
 		}
 	})
 }
