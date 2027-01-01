@@ -8,11 +8,11 @@ import (
 	"fmt"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -29,6 +29,20 @@ type txPlan struct {
 	Decision session.Decision
 	Proposal *storage.ProposalCommit
 	Effects  []storage.EffectMutation
+}
+
+func effectRecord(row storage.Effect) core.EffectRecord {
+	return core.EffectRecord{
+		SessionID: row.SessionID, EffectID: row.EffectID, ExecID: row.ExecID,
+		AdapterID: row.AdapterID, CapabilityID: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
+		ProposalID: row.ProposalID, IdempotencyWindowSeconds: row.IdempotencyWindowSeconds,
+		DispatchStage: core.EffectDispatchStage(row.DispatchStage), OutcomeKnowledge: core.EffectOutcomeKnowledge(row.OutcomeKnowledge),
+		CancelDisposition: core.EffectCancelDisposition(row.CancelDisposition),
+		ParamsSHA256:      row.ParamsSHA256, ProjectionSHA256: row.ProjectionSHA256, ApprovalProofID: row.ApprovalProofID,
+		DeliveryNo: row.DeliveryNo, DispatchEpoch: row.DispatchEpoch, Recipient: row.Recipient, Resource: row.Resource,
+		ReconcileUntil: row.ReconcileUntil, DispatchedAt: row.DispatchedAt, ParamsJSON: row.ParamsJSON,
+		PreparedCommand: row.PreparedCommand, DisplayManifestJCS: row.DisplayManifestJCS,
+	}
 }
 
 func sha256Hex(data []byte) string {
@@ -76,7 +90,7 @@ func SessionScope(ctx context.Context, store *session.Store, sid string) (lifecy
 	if !hasSessionAccess(ctx, head) || head.Created.GetBusinessLine() == "" || head.Created.GetEndUser() == "" {
 		return lifecycle.Scope{}, ErrNotFound
 	}
-	return head.LifecycleScope(), nil
+	return session.LifecycleScope(head), nil
 }
 
 func (s *Service) updateExecution(ctx context.Context, sid string, decide func(context.Context, storage.SessionView, *session.State) (txPlan, error)) error {
@@ -93,7 +107,7 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 		if known.SessionID != sid || known.Created == nil {
 			return nil, nil, ErrNotFound
 		}
-		scope = known.LifecycleScope()
+		scope = session.LifecycleScope(known)
 	}
 	curKnown := known
 	for range session.MaxCommitRetries {
@@ -115,7 +129,7 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			if !hasSessionAccess(tx, st) || st.Created.GetEndUser() == "" || st.Created.GetBusinessLine() == "" {
 				return storage.SessionCommit{}, ErrNotFound
 			}
-			actual := st.LifecycleScope()
+			actual := session.LifecycleScope(st)
 			if scope.EndUser != "" && actual != scope {
 				return storage.SessionCommit{}, ErrNotFound
 			}
@@ -178,7 +192,7 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 }
 
 func executionSourceRunOpen(st *session.State, exec *session.Execution) bool {
-	if !transition.ExecutionSourceRunOpen(st, exec) || st.Closed != nil {
+	if !core.ExecutionSourceRunOpen(st, exec) || st.Closed != nil {
 		return false
 	}
 	return !executionAborted(exec.Status)

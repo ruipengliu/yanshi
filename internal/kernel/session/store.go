@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -122,11 +121,6 @@ func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
 	return st, nil
 }
 
-// LifecycleScope 从会话自身取归属，不接收订阅者或外部决策器给出的用户身份。
-func (st *State) LifecycleScope() lifecycle.Scope {
-	return lifecycle.Scope{SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()}
-}
-
 // LoadLive 在发布投影或写回快照前核对权威删除记录。只有同一存储的联合查询才能代替复查。
 func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecycle.TombstoneReader) (*State, error) {
 	st, baseSeq, visibility, err := s.loadReadOnly(ctx, sessionID, true)
@@ -137,7 +131,7 @@ func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecy
 		return nil, ErrGone
 	}
 	if deletions != nil {
-		scope := st.LifecycleScope()
+		scope := LifecycleScope(st)
 		var gone bool
 		switch {
 		case visibility.Live.SessionID != sessionID || !s.integratedDeletions(deletions):
@@ -205,7 +199,7 @@ func (s *Store) LoadOrSyncReadOnly(ctx context.Context, scope lifecycle.Scope, k
 		return full()
 	}
 	if len(delta.Events) == 0 {
-		known.shareMaps()
+		known.ShareMaps()
 		return known, delta.SnapshotSeq, nil
 	}
 	st := known.Clone()
@@ -375,9 +369,9 @@ func replay(st *State, events []*v1.Event) error {
 		if err := st.Apply(e); err != nil {
 			return err
 		}
-		st.recordTailEvent(e)
+		st.RecordTailEvent(e)
 	}
-	if st.pendingSchedule != nil {
+	if st.HasPendingSchedule() {
 		return fmt.Errorf("unpaired ScheduleFired")
 	}
 	return nil
@@ -426,7 +420,7 @@ func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v1.Even
 }
 
 func (s *Store) commitScope(st *State) (lifecycle.Scope, error) {
-	scope := st.LifecycleScope()
+	scope := LifecycleScope(st)
 	if scope.BusinessLine == "" || scope.EndUser == "" || scope.SessionID == "" {
 		return lifecycle.Scope{}, invalidError{errors.New("append requires an owner")}
 	}
@@ -471,12 +465,12 @@ func (s *Store) PrepareCommit(st *State, d Decision) (PreparedCommit, error) {
 		}
 		e.SessionId, e.Seq, e.Time = st.SessionID, st.Seq+uint64(i)+1, now
 	}
-	next, envelopes, err := st.prepareCommit(events...)
+	next, envelopes, err := prepareCommit(st, events...)
 	if err != nil {
 		return PreparedCommit{}, invalidError{err}
 	}
 	for _, e := range events {
-		next.recordTailEvent(e)
+		next.RecordTailEvent(e)
 	}
 	scope, err := s.commitScope(next)
 	if err != nil {
@@ -484,7 +478,7 @@ func (s *Store) PrepareCommit(st *State, d Decision) (PreparedCommit, error) {
 	}
 	var wake *workqueue.Wake
 	if d.Wake {
-		w := workqueue.Wake{Class: next.WorkClass(), Admission: d.Admission}
+		w := workqueue.Wake{Class: WorkClass(next), Admission: d.Admission}
 		wake = &w
 	}
 	return PreparedCommit{
@@ -510,7 +504,7 @@ func (s *Store) LoadOrSyncInTx(ctx context.Context, scope lifecycle.Scope, view 
 		}
 		if delta.AnchorOK {
 			if len(delta.Events) == 0 {
-				known.shareMaps()
+				known.ShareMaps()
 				return known, delta.SnapshotSeq, nil
 			}
 			st := known.Clone()
@@ -650,12 +644,15 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 		}
 		e.SessionId, e.Seq, e.Time = st.SessionID, st.Seq+uint64(i)+1, now
 	}
-	next, envelopes, err := st.prepareCommit(events...)
+	next, envelopes, err := prepareCommit(st, events...)
 	if err != nil {
 		return invalidError{err}
 	}
 	scope, err := s.commitScope(next)
 	if err != nil {
+		if errors.Is(err, storage.ErrConflict) && !errors.Is(err, eventlog.ErrConflict) {
+			return errors.Join(eventlog.ErrConflict, err)
+		}
 		return err
 	}
 	if !s.integratedDeletions(s.Deletions) {
@@ -664,16 +661,19 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 		}
 	}
 	if d.Wake {
-		wake := workqueue.Wake{Class: next.WorkClass(), Admission: d.Admission}
+		wake := workqueue.Wake{Class: WorkClass(next), Admission: d.Admission}
 		_, err = s.Waking.AppendAndEnqueue(ctx, scope, st.Seq, wake, envelopes, events...)
 	} else {
 		_, err = s.Log.Append(ctx, scope, st.Seq, envelopes, events...)
 	}
 	if err != nil {
+		if errors.Is(err, storage.ErrConflict) && !errors.Is(err, eventlog.ErrConflict) {
+			return errors.Join(eventlog.ErrConflict, err)
+		}
 		return err
 	}
 	for _, e := range events {
-		next.recordTailEvent(e)
+		next.RecordTailEvent(e)
 	}
 	// 追加成功且删除复查通过后，才发布已校验的投影。失败路径保留原投影。
 	*st = *next
@@ -751,20 +751,4 @@ func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v
 			return nil
 		}
 	}
-}
-
-// WorkClass 返回 Session 唤醒时对应的工作队列优先级。
-func (s *State) WorkClass() workqueue.Class {
-	if s == nil {
-		return workqueue.Class{Priority: workqueue.Interactive}
-	}
-	var w workqueue.Work
-	if a := s.Active(); a != nil {
-		turns := math.MaxInt
-		if a.StateRev <= math.MaxInt {
-			turns = int(a.StateRev)
-		}
-		w = workqueue.Work{Turns: turns, Resume: a.Resume}
-	}
-	return workqueue.Classify(s.Created.GetBusinessLine(), w)
 }

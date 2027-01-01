@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 const sseWriteTimeout = 15 * time.Second
@@ -134,7 +135,7 @@ page:
 	} else if len(st.SupersededExecs) > 0 {
 		res.SupersededExecs = slices.Sorted(maps.Keys(st.SupersededExecs))
 	}
-	if gone, err := lifecycle.Blocked(r.Context(), s.Service.Deletions, st.LifecycleScope()); err != nil {
+	if gone, err := lifecycle.Blocked(r.Context(), s.Service.Deletions, session.LifecycleScope(st)); err != nil {
 		s.fail(w, err)
 		return
 	} else if gone {

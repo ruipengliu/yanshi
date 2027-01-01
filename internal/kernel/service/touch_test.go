@@ -6,14 +6,13 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type testTargets struct{ target.Registry }
@@ -54,9 +53,9 @@ func serviceTargets(t *testing.T, ids ...string) service.TargetSelector {
 func TestIndexTouchedAtMostEveryMinute(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC))
-	mlog, mq := memlog.New(), memqueue.New(clk)
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clk}
-	index := lifecycle.NewMemIndex()
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clk}
+	index := memstore.New(memstore.Options{}).CoreStores().Index
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"), Index: index}
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	if err != nil {

@@ -5,10 +5,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -38,7 +38,7 @@ func (w *Worker) drop() {
 	w.claimStart = time.Time{}
 	w.generationSeq = 0
 	w.readDeadline = time.Time{}
-	w.barrier = transition.BarrierTracker{}
+	w.barrier = core.BarrierTracker{}
 }
 
 // readFailure 与执行步骤的错误预算独立。读取失败时投影可能为空或只重放了一部分，
@@ -81,7 +81,7 @@ func (w *Worker) park(ctx context.Context, until time.Time) error {
 		return err
 	}
 	w.observeAttempt()
-	w.lease.Class = w.st.WorkClass()
+	w.lease.Class = session.WorkClass(w.st)
 	return w.parkLease(ctx, until)
 }
 
@@ -97,13 +97,13 @@ func (w *Worker) parkLease(ctx context.Context, until time.Time) error {
 // 依赖报告的删除可能指向来源会话。先核对当前会话，无法确认则立即交还，
 // 防止吞掉未决工作，也不把一条已知失效的租约留到超时。
 func (w *Worker) releaseAfterGone(ctx context.Context) error {
-	gone, err := lifecycle.Blocked(ctx, w.cfg.Store.Deletions, w.st.LifecycleScope())
+	gone, err := lifecycle.Blocked(ctx, w.cfg.Store.Deletions, session.LifecycleScope(w.st))
 	return errors.Join(err, w.release(ctx, err == nil && gone))
 }
 
 func (w *Worker) release(ctx context.Context, done bool) error {
 	if w.st != nil {
-		w.lease.Class = w.st.WorkClass()
+		w.lease.Class = session.WorkClass(w.st)
 	}
 	err := w.cfg.Queue.Release(ctx, w.lease, done)
 	w.drop()

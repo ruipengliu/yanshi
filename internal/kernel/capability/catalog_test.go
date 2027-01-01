@@ -9,11 +9,12 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/node/pgnode"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestDeviceToolRequiresApprovalUnlessExplicitlyLowRisk(t *testing.T) {
 	t.Run("memory", func(t *testing.T) {
-		checkDeviceApproval(t, node.NewMemDirectory(clock.Real{}))
+		checkDeviceApproval(t, memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores().Nodes)
 	})
 	t.Run("postgres", func(t *testing.T) {
 		pool, notifier := pgtest.Fresh(t)

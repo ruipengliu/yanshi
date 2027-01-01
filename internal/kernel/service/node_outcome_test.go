@@ -1,9 +1,11 @@
 package service
 
 import (
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"testing"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 )
 
 func TestNodeOutcome(t *testing.T) {
@@ -20,7 +22,7 @@ func TestNodeOutcome(t *testing.T) {
 		{v1.OutcomeKnowledge(0).Enum(), false, effect.Unknown},
 	} {
 		for _, text := range []string{"执行中断", "outcome unknown: crash"} {
-			got := nodeOutcome(&v1.InvokeResult{Content: testTextBlocks(text), IsError: tc.failed, OutcomeKnowledge: tc.code})
+			got := effect.OutcomeKnowledge(core.ClassifyNodeOutcome(&v1.InvokeResult{Content: testTextBlocks(text), IsError: tc.failed, OutcomeKnowledge: tc.code}))
 			if got != tc.want {
 				t.Fatalf("code=%v failed=%t got=%s", tc.code, tc.failed, got)
 			}

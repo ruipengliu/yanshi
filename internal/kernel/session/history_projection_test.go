@@ -104,7 +104,7 @@ func TestSettledDisclosureReference(t *testing.T) {
 	verify := func(st *State) {
 		t.Helper()
 		log := &proposalLog{event: events[3]}
-		data, err := st.EffectDisclosure(t.Context(), log, "new")
+		data, err := EffectDisclosure(t.Context(), st, log, "new")
 		if err != nil || string(data) != "{}" || log.reads != 1 {
 			t.Fatalf("disclosure lookup reads=%d err=%v", log.reads, err)
 		}
@@ -124,13 +124,13 @@ func TestSettledDisclosureReference(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			log := &proposalLog{event: proto.CloneOf(events[3])}
 			corrupt(log.event)
-			if data, err := state.EffectDisclosure(t.Context(), log, "new"); err == nil || data != nil {
+			if data, err := EffectDisclosure(t.Context(), state, log, "new"); err == nil || data != nil {
 				t.Fatal("misbound evidence accepted")
 			}
 		})
 	}
 	for _, log := range []*proposalLog{{}, {err: context.Canceled}} {
-		data, err := state.EffectDisclosure(t.Context(), log, "new")
+		data, err := EffectDisclosure(t.Context(), state, log, "new")
 		if err == nil || data != nil || (log.err != nil && !errors.Is(err, log.err)) {
 			t.Fatalf("missing evidence err=%v", err)
 		}
@@ -162,7 +162,7 @@ func TestUnresolvedDisclosureStaysLocal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := restored.EffectDisclosure(t.Context(), nil, "new")
+		data, err := EffectDisclosure(t.Context(), restored, nil, "new")
 		if err != nil || string(data) != "{}" {
 			t.Fatalf("unresolved seq=%d: %v", n, err)
 		}

@@ -10,12 +10,12 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func textBlocks(s string) []*v1.ContentBlock {
@@ -25,7 +25,7 @@ func textBlocks(s string) []*v1.ContentBlock {
 func scheduleProjection(t *testing.T) (*session.Store, *session.State, *v1.ScheduleCreated, *clock.Fake) {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
-	store := &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("s")}
+	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clk, IDs: ids.Sequential("s")}
 	st := &session.State{SessionID: "ses_v1_s"}
 	if err := store.Commit(context.Background(), st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestScheduleDeclarationProjection(t *testing.T) {
 func TestScheduleInputIDNaming(t *testing.T) {
 	due := time.Date(2026, 10, 28, 9, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60))
 	const want = "schedule_c4b6d0152c5c0325e217f4fbb450c11378c77b9d7edaf41c8033fedc1fe641ff"
-	if got := session.ScheduleInputID("one", due); got != want || !capname.IsScheduleInput(got) {
+	if got := session.ScheduleInputID("one", due); got != want || !core.IsScheduleInput(got) {
 		t.Fatalf("schedule input ID = %q, want %q with reserved prefix", got, want)
 	}
 }

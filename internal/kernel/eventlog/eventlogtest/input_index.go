@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type indexAppender interface {
@@ -42,7 +43,10 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 
 	t.Run("WatermarkOnly", func(t *testing.T) {
 		s := fresh(t)
-		app := s.(indexAppender)
+		app, ok := s.(indexAppender)
+		if !ok {
+			t.Skip("store indexes atomically inside EventLog.Append")
+		}
 		appendPage := func(after uint64, page ...*v1.Event) {
 			t.Helper()
 			if err := app.IndexAppend(ctx, sid, after, page); err != nil {
@@ -78,13 +82,16 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 				t.Fatal(err)
 			}
 		}
-		if _, err := s.Lookup(ctx, sid, "dup", 1); !errors.Is(err, eventlog.ErrInputIndexNotReady) {
+		if _, err := s.Lookup(ctx, sid, "dup", 1); !errors.Is(err, eventlog.ErrInputIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
 			t.Fatalf("冷索引应返回 ErrInputIndexNotReady，实得 %v", err)
 		}
-		app := s.(indexAppender)
-		must(app.IndexAppend(ctx, sid, 0, events[:2]))
-		must(app.IndexAppend(ctx, sid, 2, events[2:]))
-		must(app.IndexAppend(ctx, other, 0, []*v1.Event{{SessionId: other, Seq: 1, Time: at, Id: "o1",
+		writePage := s.BackfillPage
+		if app, ok := s.(indexAppender); ok {
+			writePage = app.IndexAppend
+		}
+		must(writePage(ctx, sid, 0, events[:2]))
+		must(writePage(ctx, sid, 2, events[2:]))
+		must(writePage(ctx, other, 0, []*v1.Event{{SessionId: other, Seq: 1, Time: at, Id: "o1",
 			Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "oe", InputId: "dup"}}}}))
 
 		rows, err := s.Lookup(ctx, sid, "dup", uint64(len(events)))
@@ -94,7 +101,7 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 		if rows, err := s.Lookup(ctx, sid, "background", uint64(len(events))); err != nil || len(rows) != 0 {
 			t.Fatalf("from_call input should not be indexed: %+v, %v", rows, err)
 		}
-		if _, err := s.Lookup(ctx, sid, "dup", math.MaxUint64); !errors.Is(err, eventlog.ErrInputIndexNotReady) {
+		if _, err := s.Lookup(ctx, sid, "dup", math.MaxUint64); !errors.Is(err, eventlog.ErrInputIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
 			t.Fatalf("watermark ahead should return ErrInputIndexNotReady, got %v", err)
 		}
 		if err := s.DeleteSession(ctx, sid); err != nil {
@@ -103,7 +110,7 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 		if has, err := s.HasSession(ctx, sid); err != nil || has {
 			t.Fatalf("HasSession after delete = %v, %v", has, err)
 		}
-		if err := s.BackfillPage(ctx, sid, 4, events[4:]); !errors.Is(err, eventlog.ErrInputIndexGap) {
+		if err := s.BackfillPage(ctx, sid, 4, events[4:]); !errors.Is(err, eventlog.ErrInputIndexGap) && !errors.Is(err, storage.ErrGap) {
 			t.Fatalf("gap backfill err = %v", err)
 		}
 		must(s.BackfillPage(ctx, sid, 0, events[:4]))

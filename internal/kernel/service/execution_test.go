@@ -21,25 +21,41 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
+type readOverrideView struct {
+	storage.SessionView
+	log eventlog.Log
+}
+
+func (v readOverrideView) ReadEvents(ctx context.Context, after uint64, limit int) ([]*v1.Event, error) {
+	return v.log.Read(ctx, v.Scope().SessionID, after, limit)
+}
+
 type executionWake struct {
 	eventlog.WakingLog
-	queue *memqueue.Queue
+	queue workqueue.Queue
 	count int
+}
+
+func (w *executionWake) Has(sid string) bool {
+	lease, err := w.queue.Claim(context.Background(), "probe", time.Second, workqueue.Pool{SessionID: sid})
+	if err != nil || lease == nil {
+		return false
+	}
+	_ = w.queue.Release(context.Background(), lease, false)
+	return true
 }
 
 func (w *executionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
@@ -56,26 +72,28 @@ func executionService(t *testing.T) (*service.Service, string, *executionWake) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notifications := memoutbox.New()
-	log := memlog.NewWithOutbox(notifications)
-	queue := memqueue.New(clk)
-	wake := &executionWake{WakingLog: log.Waking(queue), queue: queue}
-	deletions := lifecycle.NewMemDeletionsWithOutbox(notifications)
-	ledger, receipts, tx := effect.NewMemWithTx(clk, deletions)
-	store := &session.Store{Log: log, IDs: gen, Clock: clk, Waking: wake, Outbox: notifications, Deletions: deletions}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	wake := &executionWake{WakingLog: cores.Waking, queue: cores.Queue}
+	ledger := effect.NewLedger(cores.Effects, clk, cores.Deletions)
+	receipts := effect.NewProposals(cores.Effects, clk, cores.Deletions)
+	store := &session.Store{Log: cores.Log, IDs: gen, Clock: clk, Waking: wake, Outbox: cores.Outbox, Deletions: cores.Deletions}
+	baseTx := cores.SessionTx
 	s := &service.Service{
-		Store: store, Deletions: deletions,
+		Store: store, Deletions: cores.Deletions,
 		AuthorityDependencies: service.AuthorityDependencies{EffectApproval: effect.Approval{Clock: clk, IDs: gen}},
 		ExecutionDependencies: service.ExecutionDependencies{
 			Effects: ledger, ProposalReceipts: receipts,
-			// 复用内存事务的单会话限制与账本回滚。完整装配另验证日志及队列原子性。
-			SessionTx: effect.NewMemSessionTx(tx, effect.MemSessionTxConfig{
-				Log:          store.Log,
-				Waking:       store.Waking,
-				Effects:      ledger.Backend(),
-				Proposals:    receipts.Backend(),
-				Deletions:    deletions,
-				Interactions: log.InteractionIndex(),
+			SessionTx: storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+				var woke bool
+				res, err := baseTx.Transact(ctx, scope, func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+					c, err := fn(ctx, view)
+					woke = err == nil && c.Wake != nil
+					return c, err
+				})
+				if err == nil && woke {
+					wake.count++
+				}
+				return res, err
 			}),
 		},
 	}
@@ -313,7 +331,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Store.Snapshots = session.NewMemSnapshots()
+	s.Store.Snapshots = memstore.New(memstore.Options{}).CoreStores().Snapshots
 	snap := settled.Snapshot()
 	if len(snap.GetEffectDisclosures()[id]) > 0 {
 		t.Fatal("settled disclosure retained")
@@ -334,9 +352,11 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 		}
 		return page
 	}}
-	s.SessionTx = originalTx.(interface {
-		WithLogOverride(storage.EventLog, storage.WakingLog) storage.SessionTx
-	}).WithLogOverride(s.Store.Log, nil)
+	s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return originalTx.Transact(ctx, scope, func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			return fn(ctx, readOverrideView{SessionView: view, log: s.Store.Log})
+		})
+	})
 	if err := s.RecordEffectEvidence(ctx, evidence); err == nil {
 		t.Fatal("missing proposal was accepted")
 	}
@@ -417,10 +437,19 @@ func TestExecutionProposalRetriesFromNewTransaction(t *testing.T) {
 	if provisionalID != sid {
 		t.Fatal("fixture has inconsistent IDs")
 	}
-	provisional.Store.Waking = conflictingExecutionWaking{provisional.Store.Waking}
-	provisional.SessionTx = provisional.SessionTx.(interface {
-		WithLogOverride(storage.EventLog, storage.WakingLog) storage.SessionTx
-	}).WithLogOverride(nil, provisional.Store.Waking)
+	baseProvisional := provisional.SessionTx
+	provisional.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return baseProvisional.Transact(ctx, scope, func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			c, err := fn(ctx, view)
+			if err != nil {
+				return storage.SessionCommit{}, err
+			}
+			if c.Wake != nil {
+				return storage.SessionCommit{}, eventlog.ErrConflict
+			}
+			return c, nil
+		})
+	})
 	do := s.SessionTx
 	calls := 0
 	s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
@@ -710,8 +739,8 @@ func TestProposalWakeFollowsControlAndNewEffects(t *testing.T) {
 			if tc.wake {
 				wantCount = 1
 			}
-			if wake.count != wantCount || wake.queue.Has(sid) != tc.wake {
-				t.Fatalf("wake count = %d, queued = %v, want %d and %v", wake.count, wake.queue.Has(sid), wantCount, tc.wake)
+			if wake.count != wantCount || wake.Has(sid) != tc.wake {
+				t.Fatalf("wake count = %d, queued = %v, want %d and %v", wake.count, wake.Has(sid), wantCount, tc.wake)
 			}
 			if _, err := s.SubmitProposal(t.Context(), sid, p, nil); err != nil || wake.count != wantCount {
 				t.Fatalf("replay: wake count = %d, error = %v", wake.count, err)
@@ -1008,7 +1037,7 @@ func interactionEvidence(row effect.Effect) effect.Evidence {
 func TestInteractionResponseArtifactBinding(t *testing.T) {
 	ctx := t.Context()
 	s, sid, wake := executionService(t)
-	artifacts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(),
+	artifacts := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(),
 		IDs: s.Store.IDs, Clock: s.Store.Clock, Deletions: s.Deletions}
 	s.Artifacts = artifacts
 	in, resp := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)

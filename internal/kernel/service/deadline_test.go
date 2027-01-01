@@ -7,19 +7,19 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestCreateDeleteAt(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	svc := &service.Service{Store: &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("s")}, Targets: serviceTargets(t, "a"), Index: lifecycle.NewMemIndex()}
+	svc := &service.Service{Store: &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clk, IDs: ids.Sequential("s")}, Targets: serviceTargets(t, "a"), Index: memstore.New(memstore.Options{}).CoreStores().Index}
 	for _, at := range []time.Time{clk.Now(), clk.Now().Add(-time.Second)} {
 		if _, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", DeleteAt: at}); !errors.Is(err, service.ErrInvalid) {
 			t.Fatalf("deadline %v: %v", at, err)

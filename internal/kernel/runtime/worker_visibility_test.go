@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type offlineOwner struct {
@@ -31,9 +32,9 @@ func TestWorkerChecksVisibilityBeforeTakeover(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			f := newDrainSetup(t, 0)
-			snaps := session.NewMemSnapshots()
+			snaps := memstore.New(memstore.Options{}).CoreStores().Snapshots
 			f.store.Snapshots, f.store.SnapshotEvery = snaps, 1
-			d := lifecycle.NewMemDeletions()
+			d := memstore.New(memstore.Options{}).CoreStores().Deletions
 			f.store.Deletions = d
 			unavailable := errors.New("owner storage offline")
 			switch mode {
@@ -71,12 +72,16 @@ func TestWorkerChecksVisibilityBeforeTakeover(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			hasSnap := func(id string) bool {
+				got, err := snaps.Get(ctx, id)
+				return err == nil && got != nil
+			}
 			if mode == "live" {
-				if len(events) != 3 || events[2].GetExecutionStarted().GetExecEpoch() != 1 || !snaps.Has(f.sid) {
-					t.Errorf("live control events=%d snapshot=%v", len(events), snaps.Has(f.sid))
+				if len(events) != 3 || events[2].GetExecutionStarted().GetExecEpoch() != 1 || !hasSnap(f.sid) {
+					t.Errorf("live control events=%d snapshot=%v", len(events), hasSnap(f.sid))
 				}
-			} else if len(events) != 2 || snaps.Has(f.sid) {
-				t.Errorf("unexpected takeover, events=%d snapshot=%v", len(events), snaps.Has(f.sid))
+			} else if len(events) != 2 || hasSnap(f.sid) {
+				t.Errorf("unexpected takeover, events=%d snapshot=%v", len(events), hasSnap(f.sid))
 			}
 			select {
 			case <-f.loop.started:
@@ -102,7 +107,7 @@ func TestWorkerRechecksVisibilityOnEpochWrite(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			f := newDrainSetup(t, 0)
-			d := lifecycle.NewMemDeletions()
+			d := memstore.New(memstore.Options{}).CoreStores().Deletions
 			f.store.Deletions = d
 			unavailable := errors.New("owner storage offline")
 			erase := func() {
@@ -157,7 +162,7 @@ func TestWorkerReleasesOnlyConfirmedGoneWork(t *testing.T) {
 		t.Run(phase, func(t *testing.T) {
 			ctx := t.Context()
 			f := newDrainSetup(t, 0)
-			d := lifecycle.NewMemDeletions()
+			d := memstore.New(memstore.Options{}).CoreStores().Deletions
 			f.store.Deletions = d
 			unavailable := errors.New("owner offline")
 			if _, err := f.w.Step(ctx); err != nil {
@@ -203,7 +208,7 @@ func TestWorkerYieldsLeaseWithOfflineOwnerAtEpochWrite(t *testing.T) {
 	clk := f.store.Clock.(*clock.Fake)
 	f.w.cfg.LeaseTTL = 30 * time.Second
 	f.w.cfg.StepErrorBudget = 3 * time.Second
-	d := lifecycle.NewMemDeletions()
+	d := memstore.New(memstore.Options{}).CoreStores().Deletions
 	f.store.Deletions = d
 	unavailable := errors.New("owner storage offline")
 	f.w.cfg.ExecutionService = beforeEpoch{change: func() {

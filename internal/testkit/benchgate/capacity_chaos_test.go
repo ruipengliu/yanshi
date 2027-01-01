@@ -14,7 +14,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
@@ -28,6 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/spi/blob"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -122,15 +122,13 @@ func (b *countingBlobStore) keys() map[string]bool {
 func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC))
-	dels := lifecycle.NewMemDeletions()
-	log := memlog.NewWithStores(dels, nil)
-	snaps := session.NewMemSnapshotsWithDeletions(dels)
-	log.WithSnapshots(snaps)
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	dels, log, snaps, archives := cores.Deletions, cores.Log, cores.Snapshots, cores.Archives
 	blobs := newCountingBlobStore()
 
 	store := &session.Store{
 		Log: log, IDs: ids.Sequential("ev"), Clock: clk,
-		Snapshots: snaps, Deletions: dels, Archives: log, Blobs: blobs,
+		Snapshots: snaps, Deletions: dels, Archives: archives, Blobs: blobs,
 	}
 
 	const (
@@ -358,15 +356,12 @@ func TestChaosConcurrentArchiveAndReconcile(t *testing.T) {
 	}
 
 	runChaos(t, "memory", func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveStore) {
-		dels := lifecycle.NewMemDeletions()
-		log := memlog.NewWithStores(dels, nil)
-		snaps := session.NewMemSnapshotsWithDeletions(dels)
-		log.WithSnapshots(snaps)
+		cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
 		store := &session.Store{
-			Log: log, IDs: ids.Random(), Clock: clk,
-			Snapshots: snaps, Deletions: dels, Archives: log, Blobs: blobs,
+			Log: cores.Log, IDs: ids.Random(), Clock: clk,
+			Snapshots: cores.Snapshots, Deletions: cores.Deletions, Archives: cores.Archives, Blobs: blobs,
 		}
-		return store, dels, log
+		return store, cores.Deletions, cores.Archives
 	})
 
 	if os.Getenv("YANSHI_TEST_PG") != "" {

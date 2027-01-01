@@ -108,6 +108,9 @@ func (e *Engine) appendLocked(scope storage.Scope, expectedSeq uint64, wake *sto
 	if head != expectedSeq {
 		return 0, nil, storage.ErrConflict
 	}
+	if expectedSeq > 0 && storage.InteractionRequiresWatermark(clones) && e.interWatermark[scope.SessionID] != expectedSeq {
+		return 0, nil, storage.ErrNotReady
+	}
 	if wake != nil {
 		if err := e.checkAdmissionLocked(e.queue, scope.SessionID, *wake); err != nil {
 			return 0, nil, err
@@ -161,9 +164,6 @@ func (l eventLog) Read(ctx context.Context, sessionID string, after uint64, limi
 	s := l.e.logs[sessionID]
 	if s == nil || len(s.events) == 0 {
 		return nil, nil
-	}
-	if after < s.baseSeq {
-		return nil, storage.ErrInvalidPage
 	}
 	var start int
 	if after > s.baseSeq {
@@ -248,6 +248,12 @@ func (l eventLog) ReadCreations(ctx context.Context, ids []string) ([]*v1.Event,
 		out[i] = cp
 	}
 	return out, nil
+}
+
+func (l eventLog) InputIndex() storage.InputIndexStore { return inputIndexStore(l) }
+
+func (l eventLog) InteractionIndex() storage.InteractionIndexStore {
+	return interactionIndexStore(l)
 }
 
 func (l eventLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (storage.LogProjection, error) {

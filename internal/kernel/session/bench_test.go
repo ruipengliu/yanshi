@@ -147,7 +147,7 @@ func benchmarkEffectCommit(b *testing.B, n int) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		next, envelopes, err := st.prepareCommit(batch...)
+		next, envelopes, err := prepareCommit(st, batch...)
 		if err != nil || next.Seq != st.Seq+4 || len(envelopes) != 3 || next.Active() != nil {
 			b.Fatalf("invalid effect commit, envelopes=%d err=%v", len(envelopes), err)
 		}

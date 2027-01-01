@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -14,7 +15,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -304,24 +304,24 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 		return w.failExecution(ctx, exec, "proposal_rejected")
 	}
 	w.modelErrors = 0
-	w.barrier = transition.BarrierTracker{}
+	w.barrier = core.BarrierTracker{}
 	if err := w.afterExecutionWrite(ctx, committed.Events()); err != nil {
 		return err
 	}
 	if updated := w.st.Executions.Get(exec.ExecID); updated != nil {
-		switch transition.ClassifyPostCommit(w.st, exec.ExecID, hasDispatchWork(w.st, updated, w.now())) {
-		case transition.PostCommitDispatchWaiting:
+		switch core.ClassifyPostCommit(w.st, exec.ExecID, hasDispatchWork(w.st, updated, w.now())) {
+		case core.PostCommitDispatchWaiting:
 			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
 			if handled || err != nil {
 				return err
 			}
-		case transition.PostCommitDispatchOrParkDone:
+		case core.PostCommitDispatchOrParkDone:
 			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
 			if handled || err != nil {
 				return err
 			}
 			return w.parkExecution(ctx, updated, w.now().Add(w.cfg.ApprovalTimeout))
-		case transition.PostCommitFailUnhandledEffects:
+		case core.PostCommitFailUnhandledEffects:
 			return w.failPostDoneExecution(ctx, updated.ExecID)
 		}
 	}
@@ -369,7 +369,7 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 		if err != nil {
 			return session.Decision{}, err
 		}
-		events, ok := transition.PlanBarrierExhaustion(transition.BarrierExhaustionInput{
+		events, ok := core.PlanBarrierExhaustion(core.BarrierExhaustionInput{
 			State:            st,
 			Exec:             cur,
 			ExpectedStateRev: exec.StateRev,
@@ -382,7 +382,7 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 		committed = true
 		return session.Decision{Events: events}, nil
 	})
-	w.barrier = transition.BarrierTracker{}
+	w.barrier = core.BarrierTracker{}
 	if errors.Is(err, session.ErrGone) {
 		return w.releaseAfterGone(ctx)
 	}
@@ -461,5 +461,5 @@ func sanitizeV2Error(err error) error {
 }
 
 func (w *Worker) parkExecution(ctx context.Context, exec *session.Execution, until time.Time) error {
-	return w.park(ctx, transition.EarliestPendingApprovalDeadline(w.st, exec, until))
+	return w.park(ctx, core.EarliestPendingApprovalDeadline(w.st, exec, until))
 }

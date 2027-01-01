@@ -10,8 +10,8 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // 只破坏增量查询返回的锚点，完整日志仍可正常重放。
@@ -37,7 +37,7 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 	for _, name := range []string{"Valid", "Corrupt", "UnknownEffect", "OversizedInputWindow", "WrongSession", "OldVersion", "WrongAnchorSeq", "WrongAnchorSession", "Deleted"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			store, want := updateFixture(t, memlog.New())
+			store, want := updateFixture(t, memstore.New(memstore.Options{}).CoreStores().Log)
 			snap := want.Snapshot()
 			if err := store.Commit(ctx, want, steered("r1")); err != nil {
 				t.Fatal(err)
@@ -69,8 +69,8 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 			if name == "Corrupt" {
 				data = []byte{0xff}
 			}
-			snaps := NewMemSnapshots()
-			snaps.m["s"] = snapshotRow{seq: snap.GetSeq(), data: data}
+			snaps := newTestSnapshots()
+			snaps.corrupt["s"] = snapshotRow{seq: snap.GetSeq(), data: data}
 			store.Snapshots, store.SnapshotEvery = snaps, 1
 			got, base, err := store.LoadReadOnly(ctx, "s")
 			if err != nil || base != wantBase || !Equal(got, want) {
@@ -92,26 +92,30 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 }
 
 func TestMemSnapshotRejectsPlausibleCorruption(t *testing.T) {
-	snaps := NewMemSnapshots()
-	_, st := updateFixture(t, memlog.New())
+	snaps := newTestSnapshots()
+	_, st := updateFixture(t, memstore.New(memstore.Options{}).CoreStores().Log)
 	base := st.Snapshot()
 	base.Created.BusinessLine = "source-owner"
 	if err := snaps.Put(t.Context(), base); err != nil {
 		t.Fatal(err)
 	}
-	data := snaps.m[base.SessionId].data
+	data, err := snapshotcodec.Encode(base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	offset := bytes.Index(data, []byte("source-owner"))
 	if offset < 0 {
 		t.Fatal("expected short, uncompressed fixture")
 	}
 	data[offset] ^= 1
+	snaps.corrupt[base.SessionId] = snapshotRow{seq: base.Seq, data: data}
 	if got, err := snaps.Get(t.Context(), base.SessionId); got != nil || !errors.Is(err, ErrSnapshotCorrupt) {
 		t.Error("valid protobuf with altered ownership escaped detection")
 	}
 }
 
 func TestDualVersionSnapshotRangeAndRepair(t *testing.T) {
-	_, st := updateFixture(t, memlog.New())
+	_, st := updateFixture(t, memstore.New(memstore.Options{}).CoreStores().Log)
 	snap := st.Snapshot()
 	prev := proto.CloneOf(snap)
 	prev.Version = ProjectionVersion - 1

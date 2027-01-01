@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
+	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type trackingDeadlineWriter struct {
@@ -111,9 +113,9 @@ func TestDeadlineReaderRefreshesOnChunk(t *testing.T) {
 }
 
 func TestOutboxWaitMSLongPoll(t *testing.T) {
-	store := memoutbox.New()
+	cores := memstore.New(memstore.Options{}).CoreStores()
 	srv := &Server{
-		Outbox:        store,
+		Outbox:        cores.Outbox,
 		OutboxWait:    200 * time.Millisecond,
 		OutboxRecheck: 25 * time.Millisecond,
 	}
@@ -161,7 +163,9 @@ func TestOutboxWaitMSLongPoll(t *testing.T) {
 		Seq: 1, Kind: outbox.OutputDelivered, ExecID: "exec-w",
 		ProposalID: "prop-w", EffectID: "eff-w",
 	}
-	if err := store.Commit(context.Background(), []outbox.Envelope{ev}, func() error { return nil }); err != nil {
+	if _, err := cores.Log.Append(context.Background(), storage.Scope{SessionID: ev.SessionID, BusinessLine: ev.BusinessLine, EndUser: ev.EndUser}, 0, []outbox.Envelope{ev}, &v1.Event{
+		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: ev.BusinessLine, EndUser: ev.EndUser}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	select {

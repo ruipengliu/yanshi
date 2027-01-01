@@ -1,0 +1,266 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
+)
+
+// EffectPolicy 由受信目录和披露裁决提供，意图不能声明自身的审批或重投权限。
+type EffectPolicy struct {
+	ExitKind                policy.ExitKind
+	LocalDestination        bool
+	DestinationBusinessLine string
+	AllowedDestinations     []string
+	AllowUntrusted          bool
+	AdapterID               string
+	PolicyVersion           string
+	Operation               string
+	ReceiverID              string
+	Capability              *v1.AdapterCapabilitySpec
+	AllowWithoutApproval    bool
+	RequiredParams          []string
+	// Preparer 仅供事务外、经授权的参数披露。Prepared 是可信本地纯计算的结果，
+	// 不得由策略覆盖层设置，也不能和外部调用同时存在。
+	Preparer       effect.Preparer
+	Prepared       *v1.PrepareResponse
+	ReconcileUntil time.Time
+}
+
+// EffectPolicyResolver 根据 Session 权限、当前授权和输入标签裁定能力与目的端。
+type EffectPolicyResolver func(context.Context, *session.State, *v1.EffectIntent) (EffectPolicy, error)
+
+// effectPlan 是事务外授权与命令绑定的结果。计划中不保留适配器回调。
+// 只有相同会话版本可以消费计划，事务冲突重试不能再次向外披露参数。
+type effectPlan struct {
+	seq            uint64
+	rows           []effect.Effect
+	mapping        map[string]string
+	approvalParams [][]string
+	disclosures    []byte
+	artifacts      []string
+}
+
+func (s *Service) planEffects(ctx context.Context, st *session.State, p *v1.Proposal, receiptID, digest string, mandatory v1.MandatoryValidator) (*effectPlan, *v1.SubmitProposalResponse, error) {
+	if len(p.GetIntents()) == 0 {
+		return &effectPlan{}, nil, nil
+	}
+	if s.Store == nil || s.Store.Log == nil || s.Store.Clock == nil {
+		return nil, nil, ErrExecutionConfiguration
+	}
+	if err := txscope.RequireOutside(ctx); err != nil {
+		return nil, nil, errors.Join(policy.ErrDenied, err)
+	}
+	exec, err := s.proposalExecution(st, p)
+	if err != nil {
+		return nil, nil, err
+	}
+	if conflict, err := checkCommitBarrier(ctx, s.Store.History(), st, exec, p); err != nil {
+		return nil, conflict, err
+	}
+	checked, err := s.checkProposalIntents(ctx, st, exec, p, digest, mandatory)
+	if err != nil {
+		return nil, nil, err
+	}
+	// 当前执行版本不能证明提案 ID 从未使用过。首次披露准备参数前查正式回执，
+	// 对同一 ID 的并发提交由后续版本复查和账本唯一约束继续裁决。
+	if slices.ContainsFunc(checked, func(item checkedDisclosure) bool { return item.rules.Preparer != nil }) {
+		prior, err := lookupProposal(ctx, s.ProposalReceipts, st.SessionID, receiptID, digest)
+		if err != nil {
+			return nil, nil, err
+		}
+		if prior != nil {
+			if err := s.checkSessionAccess(ctx, st); err != nil {
+				return nil, nil, err
+			}
+			return nil, prior, nil
+		}
+	}
+	plan, err := s.bindEffects(ctx, st, exec, p, checked)
+	return plan, nil, err
+}
+
+func (s *Service) bindEffects(ctx context.Context, st *session.State, exec *session.Execution, p *v1.Proposal, checked []checkedDisclosure) (*effectPlan, error) {
+	plan := &effectPlan{
+		seq: st.Seq, rows: make([]effect.Effect, len(checked)),
+		mapping: make(map[string]string, len(checked)), approvalParams: make([][]string, len(checked)),
+	}
+	ids := make([]string, len(checked))
+	for i, item := range checked {
+		ids[i] = item.effectID
+		plan.mapping[p.Intents[i].IntentId] = item.effectID
+	}
+	if err := core.ApplyProposalControl(&v1.ProposalAccepted{EffectIds: ids}, p.GetControl(), plan.mapping, st.EffectStates); err != nil {
+		return nil, err
+	}
+	// 所有本地校验先结束。第二轮才允许外部 Prepare，行序始终与提案一致。
+	bindings := make(map[string][]byte, len(checked))
+	for _, remote := range []bool{false, true} {
+		for i, item := range checked {
+			if (item.rules.Preparer != nil) != remote {
+				continue
+			}
+			intent := p.Intents[i]
+			if remote {
+				if err := s.prepareCommand(ctx, st, intent, &item); err != nil {
+					return nil, err
+				}
+			}
+			row, err := s.planEffect(ctx, st, exec.ExecID, p.GetProposalId(), intent, item)
+			if err != nil {
+				return nil, err
+			}
+			raw, err := core.EncodeEffectDisclosure(st, row.EffectID, item.binding)
+			if err != nil {
+				return nil, err
+			}
+			bindings[row.EffectID] = raw
+			plan.approvalParams[i] = item.binding.ApprovalParams
+			plan.artifacts = append(plan.artifacts, item.binding.ArtifactRefs...)
+			plan.rows[i] = row
+		}
+	}
+	slices.Sort(plan.artifacts)
+	plan.artifacts = slices.Compact(plan.artifacts)
+	var err error
+	plan.disclosures, err = json.Marshal(bindings)
+	return plan, err
+}
+
+func proposalEffectID(sid string, p *v1.Proposal, intent *v1.EffectIntent) (string, error) {
+	return executionID("eff", sid, p.GetProposalId(), intent.GetIntentId())
+}
+
+func validateEffectShape(intent *v1.EffectIntent) error {
+	switch intent.GetKind() {
+	case v1.EffectKind_EFFECT_KIND_CAPABILITY,
+		v1.EffectKind_EFFECT_KIND_OUTPUT,
+		v1.EffectKind_EFFECT_KIND_INTERACTION,
+		v1.EffectKind_EFFECT_KIND_SCHEDULE,
+		v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
+		v1.EffectKind_EFFECT_KIND_CANCEL:
+	default:
+		return fmt.Errorf("%w: unsupported effect kind %v", ErrInvalid, intent.GetKind())
+	}
+	if intent.GetSourceBinding() != nil {
+		return fmt.Errorf("%w: source_binding is not supported", ErrInvalid)
+	}
+	return nil
+}
+
+func validateEffectIntent(intent *v1.EffectIntent, rules EffectPolicy) error {
+	if err := validateEffectShape(intent); err != nil {
+		return err
+	}
+	if rules.Capability.GetRequiresPrepare() {
+		if (rules.Preparer == nil) == (rules.Prepared == nil) || rules.Prepared != nil && !rules.LocalDestination {
+			return ErrExecutionConfiguration
+		}
+		if len(intent.GetParamsJson()) == 0 || len(rules.RequiredParams) > 0 {
+			return ErrInvalid
+		}
+	} else if rules.Preparer != nil || rules.Prepared != nil {
+		return ErrExecutionConfiguration
+	}
+	raw, err := proto.Marshal(rules.Capability)
+	if err != nil {
+		return err
+	}
+	spec, err := v1.DecodeAdapterCapabilitySpecProto(raw)
+	if err != nil {
+		return err
+	}
+	if rules.AdapterID == "" || intent.GetResource() == "" ||
+		(intent.GetCapabilityId() != "" && intent.GetCapabilityId() != spec.GetCapabilityId()) ||
+		(intent.GetCapabilityVersion() != "" && intent.GetCapabilityVersion() != spec.GetCapabilityVersion()) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (s *Service) planEffect(ctx context.Context, st *session.State, execID, proposalID string, intent *v1.EffectIntent, checked checkedDisclosure) (effect.Effect, error) {
+	if err := validateEffectShape(intent); err != nil {
+		return effect.Effect{}, err
+	}
+	rules, binding, id := checked.rules, checked.binding, checked.effectID
+	spec := rules.Capability
+	if _, err := policy.CheckBoundary(effectDisclosureRequest(st, intent, rules, binding.Taint, binding.Exit)); err != nil {
+		return effect.Effect{}, err
+	}
+	for _, ref := range intent.GetArtifactRefs() {
+		if err := s.checkExecutionArtifact(ctx, st.SessionID, ref); err != nil {
+			return effect.Effect{}, err
+		}
+	}
+	var targetEffectID string
+	if intent.GetKind() == v1.EffectKind_EFFECT_KIND_CANCEL {
+		var err error
+		targetEffectID, err = core.CanonicalCancelIntentTarget(intent)
+		if err != nil {
+			return effect.Effect{}, err
+		}
+	}
+	row := effect.Effect{
+		Key: effect.Key{SessionID: st.SessionID, EffectID: id}, ExecID: execID, AdapterID: rules.AdapterID,
+		CapabilityID: spec.GetCapabilityId(), CapabilityVersion: spec.GetCapabilityVersion(),
+		Recipient: intent.GetRecipient(), Resource: intent.GetResource(), CompensationOf: intent.GetCompensationOf(),
+		TargetEffectID: targetEffectID,
+		DispatchStage: effect.InitialDispatchStage(effect.DispatchPlan{
+			Bound: true, AllowWithoutApproval: rules.AllowWithoutApproval, RequiresApproval: binding.RequiresApproval,
+		}), IdempotencyMode: spec.GetIdempotencyMode(),
+		IdempotencyWindowSeconds: spec.GetIdempotencyWindowSeconds(), ReconcileMode: spec.GetReconcileMode(),
+		CancelMode: spec.GetCancelMode(), ReconcileUntil: rules.ReconcileUntil,
+		AcceptsLateEvidence: intent.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION,
+	}
+	in := effect.ApprovalInput{
+		ApprovalTarget: approvalTarget(st, row, "", 0), RequiresPrepare: spec.GetRequiresPrepare(),
+		ParamsJSON: intent.GetParamsJson(), RequiredParams: rules.RequiredParams, Projection: intent.GetSafetyProjection(),
+		Prepared: checked.prepared,
+	}
+	if in.RequiresPrepare {
+		in.ParamsJSON, in.Projection = nil, nil
+	}
+	approvalBinding, err := s.EffectApproval.Bind(ctx, in)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	row.ParamsSHA256, row.ProjectionSHA256 = approvalBinding.ParamsSHA256, approvalBinding.ProjectionSHA256
+	row.ProposalID = proposalID
+	projection := in.Projection
+	if in.RequiresPrepare {
+		row.PreparedCommand = string(in.Prepared.GetImmutableCommand())
+		row.DisplayManifestJCS = string(in.Prepared.GetDisplayManifestJcs())
+		row.ResourceVersion = in.Prepared.GetResourceVersion()
+		projection = in.Prepared.GetSafetyProjection()
+	} else {
+		row.ParamsJSON = string(in.ParamsJSON)
+	}
+	if projection != nil {
+		raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(projection)
+		if err != nil {
+			return effect.Effect{}, err
+		}
+		row.SafetyProjectionProto = string(raw)
+	}
+	return row, nil
+}
+
+func approvalTarget(st *session.State, row effect.Effect, approver string, revocationEpoch uint64) effect.ApprovalTarget {
+	return effect.ApprovalTarget{
+		Key: row.Key, Audience: row.AdapterID, Domain: st.Created.GetBusinessLine(), CapabilityID: row.CapabilityID,
+		CapabilityVersion: row.CapabilityVersion, Recipient: row.Recipient, Resource: row.Resource,
+		Approver: approver, RevocationEpoch: revocationEpoch,
+	}
+}

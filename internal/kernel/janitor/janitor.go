@@ -15,7 +15,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -407,7 +407,7 @@ func (j *Janitor) scanDeleteTargets(ctx context.Context, sid string, st *session
 			switch d.GetAdapterId() {
 			case effect.NodeAdapterID:
 				if needNodes {
-					if id := d.GetRecipient(); id != "" && !delegation.IsNode(id) && id != capname.UserNodeID && !seenNode[id] {
+					if id := d.GetRecipient(); id != "" && !delegation.IsNode(id) && id != core.UserNodeID && !seenNode[id] {
 						seenNode[id] = true
 						nodes = append(nodes, id)
 					}

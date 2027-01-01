@@ -9,13 +9,13 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type outbox struct {
@@ -82,8 +82,8 @@ func subscribe(sid string) *v1.NodeMessage {
 func TestKeyedCreateConnection(t *testing.T) {
 	ctx := context.Background()
 	h, _ := setup(t)
-	h.Service.Index = lifecycle.NewMemIndex()
-	h.Service.Deletions = lifecycle.NewMemDeletions()
+	h.Service.Index = memstore.New(memstore.Options{}).CoreStores().Index
+	h.Service.Deletions = memstore.New(memstore.Options{}).CoreStores().Deletions
 	h.Service.SessionKeySecret = []byte("yanshi-test-session-key-secret-v1")
 	keys := map[string]*auth.SigningKey{}
 	var lines []auth.BusinessLine

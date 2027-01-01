@@ -7,12 +7,11 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type blockingLoop struct {
@@ -37,9 +36,16 @@ func (*blockingLoop) Timeout() time.Duration  { return 0 }
 func (*blockingLoop) MaxBarrierRetries() int  { return 0 }
 func (*blockingLoop) Debounce() time.Duration { return 0 }
 
+type testQueue struct{ workqueue.Queue }
+
+func (q testQueue) Has(sid string) bool {
+	has, err := q.Queue.(workqueue.Inspector).Contains(context.Background(), sid)
+	return err == nil && has
+}
+
 type drainSetup struct {
 	store *session.Store
-	q     *memqueue.Queue
+	q     testQueue
 	loop  *blockingLoop
 	w     *Worker
 	sid   string
@@ -50,11 +56,11 @@ func newDrainSetup(t *testing.T, drain time.Duration) *drainSetup {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	d := &drainSetup{
-		q:    memqueue.New(clk),
+		q:    testQueue{memstore.New(memstore.Options{Now: clk.Now}).CoreStores().Queue},
 		loop: &blockingLoop{started: make(chan struct{}), release: make(chan struct{})},
 		sid:  "ses_v1_000_000_s1",
 	}
-	d.store = &session.Store{Log: memlog.New(), IDs: ids.Sequential("id"), Clock: clk}
+	d.store = &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("id"), Clock: clk}
 	d.w = New(Config{
 		ID: "w1", Store: d.store, Queue: d.q, Targets: testTargetRegistry(t),
 		ExecutionLoops:   fakeLoops{loop: d.loop},
@@ -65,7 +71,7 @@ func newDrainSetup(t *testing.T, drain time.Duration) *drainSetup {
 	if err := d.store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r1"}}}); err != nil {
 		t.Fatal(err)
 	}
-	_ = d.q.Enqueue(ctx, d.sid, st.WorkClass())
+	_ = d.q.Enqueue(ctx, d.sid, session.WorkClass(st))
 	return d
 }
 

@@ -271,6 +271,9 @@ func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID
 }
 
 func (s *Service) BlockSession(ctx context.Context, sessionID string) error {
+	if s == nil || s.Meta == nil {
+		return nil
+	}
 	return s.Meta.BlockSession(ctx, sessionID, s.Clock.Now())
 }
 

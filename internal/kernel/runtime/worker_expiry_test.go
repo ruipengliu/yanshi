@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type beforeFirstRead struct {
@@ -150,7 +151,7 @@ func TestWorkerRechecksBeforeSyntheticDecision(t *testing.T) {
 	for _, mode := range []string{"barrier-expired", "barrier-erased", "rejected-expired", "barrier-live"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newDrainSetup(t, 0)
-			d := lifecycle.NewMemDeletions()
+			d := memstore.New(memstore.Options{}).CoreStores().Deletions
 			f.store.Deletions = d
 			ctx := t.Context()
 			mustStep(t, f.w)

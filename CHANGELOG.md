@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### v0.3 Kernel Slimming & Purity Convergence
+- Added surface-area budget ratchet (`scripts/archlint/budget.json`) and pure-core/pure-memstore/optional-capability import guards in `scripts/archlint`.
+- Extracted the zero-I/O, zero-`context` pure functional core (`internal/kernel/core`, 4,672 LOC), removed redundant `transition` and `capname` packages, and inverted `session`/`policy` to depend strictly downward on `core`.
+- Eliminated all 9 duplicated internal `mem*` store implementations (~3,200 LOC removed), unifying all unit and contract tests onto `spi/memstore` (fixing 6 real semantic drift bugs) and splitting single-directory WAL persistence into `spi/memstore/filestore`.
+- Split oversized `internal/kernel/service` files (`effect_dispatch.go`, `session_lifecycle.go`, `proposals.go`) into single-responsibility modules, added `server.CapabilityModule` to `server.Registry`, and verified the zero-optional-module minimal kernel profile (`minimal_profile_test.go`).
+- Added SSOT golden contracts `testdata/effects/outcomes.json`, `testdata/errors/codes.json`, and `testdata/workflow/transitions.json` verified across Go, Python, and TypeScript SDKs, trimmed root READMEs to <= 6 KB, and added [docs/architecture.md](docs/architecture.md).
+
 ### Security & Reliability
 - Enforced Fail-Closed production preflight checks across PostgreSQL storage (`postgres`), live bus (`pg-live`), event bus (`pg-listen`), file-source polling, and remote KMS JWKS (`HTTP 503` instead of empty key sets).
 - Wired backend `IsUnavailable` classification into HTTP/WS error handling and SSE graceful drain (`DisconnectAll`) on shutdown, while keeping `/readyz` and all operational errors strictly zero-PII.
@@ -12,7 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Expanded cross-language golden contract tests with `testdata/adapter/vectors.json` verified identically across Go, Python, and TypeScript, and aligned `EffectLifecycle.tla` and `SealedArchive.tla` specs verified via TLC.
 
 ### Architecture & Extensibility
-- Converged `spi/storage` onto declarative single-session transactions (`SessionView`, `SessionCommit`, `SessionTx`) with backend-neutral `outbox.Position`, unified `wiring.FromCoreStores` across `memory`/`postgres`/external backends, and deepened zero-I/O `internal/kernel/transition` (effect lifecycle, barrier retry/exhaustion, and intent disclosure helpers).
+- Converged `spi/storage` onto declarative single-session transactions (`SessionView`, `SessionCommit`, `SessionTx`) with backend-neutral `outbox.Position`, unified `wiring.FromCoreStores` across `memory`/`postgres`/external backends, and extracted the zero-I/O pure functional core `internal/kernel/core` (projection, barrier, effect lifecycle, taint lattice, and intent disclosure helpers).
 - Unified the HTTP v1 control plane onto canonical ProtoJSON with proto3 `optional` fail-closed presence on `InputStatusResponse` and `DeletionRequestResponse`, removed legacy deprecated proto fields (`waiting`, `writes_backgrounded`) and Go's deprecated client alias, and centralized the 39 control-plane HTTP routes in `api/yanshi/v1.ControlRoutes` driving both `httpapi.ClassifyClientRoute` and `openapigen`.
 - Added exhaustive algebraic outcome dispatch and typed capability `SafetyProjection` auto-derivation across Go (`kernel.MatchEffectOutcome`, `kernel.DefineCapability`), TypeScript (`matchEffectOutcome`, `defineCapability`), and Python (`match_effect_outcome`, `define_capability`).
 - Eliminated kernel layering inversions (`authority` no longer imports `runtime`; `runtime` no longer imports `internal/platform/pg`) and enforced both via `scripts/archlint`.

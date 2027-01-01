@@ -12,6 +12,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // 把设备收件箱停在退出前的最后一次存储访问，检查网关不会提前宣告断开。
@@ -56,7 +57,8 @@ func waitClosed(t *testing.T, ch <-chan struct{}) {
 }
 
 func TestConnectionJoinsDeliveryBeforeOffline(t *testing.T) {
-	dir, inbox := node.NewMemStores(clock.Real{})
+	memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
+	dir, inbox := memCores.Nodes, memCores.Inbox
 	in := &drainingInbox{Inbox: inbox, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
 	g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}}}
 	srv := httptest.NewTestServer(t, g)
@@ -73,7 +75,8 @@ func TestConnectionJoinsDeliveryBeforeOffline(t *testing.T) {
 }
 
 func TestShutdownStopsHandshakeAndDrainsNode(t *testing.T) {
-	dir, inbox := node.NewMemStores(clock.Real{})
+	memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
+	dir, inbox := memCores.Nodes, memCores.Inbox
 	in := &drainingInbox{Inbox: inbox, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
 	g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}}}
 	srv := httptest.NewTestServer(t, g)

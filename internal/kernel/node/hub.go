@@ -194,7 +194,7 @@ func (h *Hub) wakeWaiting(ctx context.Context, endUser, nodeID string) error {
 		if st.Created == nil || st.Created.GetEndUser() != endUser || st.Closed != nil || !awaits(st) {
 			continue
 		}
-		if err := h.Queue.Enqueue(ctx, sid, st.WorkClass()); err != nil {
+		if err := h.Queue.Enqueue(ctx, sid, session.WorkClass(st)); err != nil {
 			return err
 		}
 		// 队列中的项属于 Session 数据：入队之后复查删除记录。

@@ -9,10 +9,10 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
@@ -61,7 +61,7 @@ func (l conversationLog) Read(ctx context.Context, sid string, after uint64, lim
 func TestConversationValidatesHistoryBeforeRelease(t *testing.T) {
 	ctx := t.Context()
 	s, sid, _ := redoFixture(t)
-	s.Deletions = lifecycle.NewMemDeletions()
+	s.Deletions = memstore.New(memstore.Options{}).CoreStores().Deletions
 	s.Store.Deletions = s.Deletions
 	st, err := s.Load(ctx, sid)
 	if err != nil {

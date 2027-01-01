@@ -1,0 +1,9 @@
+{
+  "max_http_routes": 39,
+  "max_event_oneof_variants": 21,
+  "max_spi_exported_symbols": 399,
+  "max_sdk_go_exported_symbols": 379,
+  "max_yaml_config_keys": 85,
+  "max_kernel_non_test_loc": 40416,
+  "max_core_non_test_loc": 4672
+}

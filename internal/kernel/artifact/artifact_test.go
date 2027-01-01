@@ -20,10 +20,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestMemMeta(t *testing.T) {
-	artifacttest.RunMeta(t, func(*testing.T) artifact.MetaStore { return artifact.NewMemMeta() })
+	artifacttest.RunMeta(t, func(*testing.T) artifact.MetaStore { return memstore.New(memstore.Options{}).CoreStores().ArtifactMeta })
 }
 
 func TestPGMeta(t *testing.T) {
@@ -42,7 +43,7 @@ func TestFSBlob(t *testing.T) {
 }
 
 func service(t *testing.T, max int64) *artifact.Service {
-	return &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: fsblob.Store{Dir: t.TempDir()},
+	return &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: fsblob.Store{Dir: t.TempDir()},
 		IDs: ids.Sequential("x"), Clock: clock.Real{}, MaxSize: max}
 }
 
@@ -130,7 +131,7 @@ func TestServiceArtifactID(t *testing.T) {
 func TestServiceCopy(t *testing.T) {
 	ctx := context.Background()
 	s := service(t, 0)
-	dels := lifecycle.NewMemDeletions()
+	dels := memstore.New(memstore.Options{}).CoreStores().Deletions
 	s.Deletions = dels
 	const parent, child, other = "ses_v1_000_000_p", "ses_v1_001_000_c", "ses_v1_002_000_o"
 	src, err := s.Put(ctx, parent, "report.pdf", "application/pdf", strings.NewReader("pdf bytes"))
@@ -313,7 +314,7 @@ func (b snapshotReadBlobs) Get(ctx context.Context, id string) (io.ReadCloser, e
 func TestExactSnapshotDeletionDuringRead(t *testing.T) {
 	ctx := t.Context()
 	s := service(t, 0)
-	s.Deletions = lifecycle.NewMemDeletions()
+	s.Deletions = memstore.New(memstore.Options{}).CoreStores().Deletions
 	const sid = "ses_v1_000_000_ses1"
 	data := []byte("snapshot")
 	ref, err := s.PutExactSnapshot(ctx, sid, data)

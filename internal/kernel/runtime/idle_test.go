@@ -8,19 +8,18 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type countingQueue struct {
-	*memqueue.Queue
+	workqueue.Queue
 	claims atomic.Int64
 }
 
@@ -113,9 +112,9 @@ func testTargetRegistry(t *testing.T, caps ...string) target.Registry {
 
 func TestIdleGateBoundsPollingAndWakesOnEnqueue(t *testing.T) {
 	clk := clock.Real{}
-	q := &countingQueue{Queue: memqueue.New(clk)}
-	store := &session.Store{Log: memlog.New(), IDs: ids.Random(), Clock: clk}
-	gate := &workqueue.IdleGate{Ready: q.Ready(), Min: 20 * time.Millisecond, Max: 300 * time.Millisecond}
+	q := &countingQueue{Queue: memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue}
+	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Random(), Clock: clk}
+	gate := &workqueue.IdleGate{Ready: q.Queue.(interface{ Ready() <-chan struct{} }).Ready(), Min: 20 * time.Millisecond, Max: 300 * time.Millisecond}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	for i := range 20 {
@@ -146,8 +145,8 @@ func TestIdleGateBoundsPollingAndWakesOnEnqueue(t *testing.T) {
 func TestPoisonStepFailsExecutionAfterMaxModelErrors(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	store := &session.Store{Log: memlog.New(), IDs: ids.Sequential("e"), Clock: clk}
-	q := memqueue.New(clk)
+	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("e"), Clock: clk}
+	q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
 	boom := errors.New("decider unavailable")
 	w := New(Config{
 		ID: "w", Store: store, Queue: q, Targets: testTargetRegistry(t),
@@ -211,8 +210,8 @@ func gatherRunTerminalMetrics(t *testing.T, status, agent string) (float64, uint
 func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
-	store := &session.Store{Log: memlog.New(), IDs: ids.Sequential("m"), Clock: clk}
-	q := memqueue.New(clk)
+	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("m"), Clock: clk}
+	q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
 	reg, err := target.NewRegistry(&target.Target{
 		BusinessLine: "bl", ID: "metrics-target", Version: "v1", Default: true,
 		Decider: target.DeciderEndpoint{URL: "http://127.0.0.1:1"},

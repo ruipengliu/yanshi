@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func drain(ch <-chan Delta) []Delta {
@@ -247,7 +248,7 @@ func TestMemBusSessionDeletionPurgesLiveState(t *testing.T) {
 }
 
 func TestMemBusFollowsSessionDeletion(t *testing.T) {
-	d := lifecycle.NewMemDeletions()
+	d := memstore.New(memstore.Options{}).CoreStores().Deletions
 	b := NewMemBusWithDeletions(t.Context(), d)
 	msg := Delta{SessionID: "deleted", ExecID: "completed", Generation: 1, ChunkSeq: 1, Text: "previous"}
 	b.Publish(msg)

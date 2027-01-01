@@ -12,6 +12,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // RunInteractionIndex 运行交互索引实现共用的一致性套件。
@@ -54,24 +55,29 @@ func RunInteractionIndex(t *testing.T, fresh func(*testing.T) eventlog.Interacti
 				}
 				return row
 			}
-			if _, err := s.Lookup(ctx, sid, effectID, 1); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+			if _, err := s.Lookup(ctx, sid, effectID, 1); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
 				t.Fatalf("empty index at positive seq: %v", err)
 			}
-			app := s.(indexAppender)
+			app, hasApp := s.(indexAppender)
+			if !cold && !hasApp {
+				t.Skip("store indexes atomically inside EventLog.Append")
+			}
 			if cold {
-				if err := app.IndexAppend(ctx, sid, 3, events[3:4]); err != nil {
-					t.Fatal(err)
+				if hasApp {
+					if err := app.IndexAppend(ctx, sid, 3, events[3:4]); err != nil {
+						t.Fatal(err)
+					}
+					if err := app.IndexAppend(ctx, sid, 4, events[4:5]); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
+						t.Fatalf("cold redo append: %v", err)
+					}
+					if _, err := s.Lookup(ctx, sid, effectID, 5); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
+						t.Fatalf("append advanced a cold index: %v", err)
+					}
 				}
-				if err := app.IndexAppend(ctx, sid, 4, events[4:5]); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
-					t.Fatalf("cold redo append: %v", err)
-				}
-				if _, err := s.Lookup(ctx, sid, effectID, 5); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
-					t.Fatalf("append advanced a cold index: %v", err)
-				}
-				if err := s.BackfillPage(ctx, sid, 2, events[2:3]); !errors.Is(err, eventlog.ErrInteractionIndexGap) {
+				if err := s.BackfillPage(ctx, sid, 2, events[2:3]); !errors.Is(err, eventlog.ErrInteractionIndexGap) && !errors.Is(err, storage.ErrGap) {
 					t.Fatalf("gap: %v", err)
 				}
-				if err := s.BackfillPage(ctx, other, 0, events[:1]); !errors.Is(err, eventlog.ErrInteractionIndexGap) {
+				if err := s.BackfillPage(ctx, other, 0, events[:1]); !errors.Is(err, eventlog.ErrInteractionIndexGap) && !errors.Is(err, storage.ErrGap) {
 					t.Fatalf("wrong session: %v", err)
 				}
 				for _, page := range []struct {

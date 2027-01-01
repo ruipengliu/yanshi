@@ -7,11 +7,11 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // 通知可以无限迟到，读取失败也不提供存活证明。
@@ -64,8 +64,8 @@ func TestStreamChecksVisibilityBeforeDelivery(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			dels := lifecycle.NewMemDeletions()
-			log := memlog.New()
+			dels := memstore.New(memstore.Options{}).CoreStores().Deletions
+			log := memstore.New(memstore.Options{}).CoreStores().Log
 			watch := delayedWatcher{Deletions: dels}
 			sink := &visibilitySink{}
 			remove := func() error {
@@ -119,9 +119,9 @@ func TestStreamLeasesVisibilityWithTrustedWatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const sid = "ses_v1_000_000_s1"
-	dels := lifecycle.NewMemDeletions()
+	dels := memstore.New(memstore.Options{}).CoreStores().Deletions
 	counted := &countingDeletions{Deletions: dels}
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	bus := bufferedLive{deltas: make(chan live.Delta, 256)}
 	for range 200 {
 		bus.deltas <- live.Delta{SessionID: sid, ExecID: "run", ExecEpoch: 1, Text: "tok"}

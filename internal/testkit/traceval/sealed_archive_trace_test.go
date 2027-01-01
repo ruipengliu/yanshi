@@ -14,7 +14,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
@@ -24,6 +23,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/spi/blob"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -329,16 +329,14 @@ func runSealedArchiveTraceScenario(
 
 func TestTraceSealedArchive(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC))
-	dels := lifecycle.NewMemDeletions()
-	log := memlog.NewWithStores(dels, nil)
-	snaps := session.NewMemSnapshotsWithDeletions(dels)
-	log.WithSnapshots(snaps)
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	dels, log, snaps, archives := cores.Deletions, cores.Log, cores.Snapshots, cores.Archives
 	blobs := newTrackedMemBlobs()
 	store := &session.Store{
 		Log: log, IDs: ids.Sequential("ev"), Clock: clk,
-		Snapshots: snaps, Deletions: dels, Archives: log, Blobs: blobs,
+		Snapshots: snaps, Deletions: dels, Archives: archives, Blobs: blobs,
 	}
-	memRecords := runSealedArchiveTraceScenario(t, store, log, dels, log, blobs, clk, "trace-arch-mem")
+	memRecords := runSealedArchiveTraceScenario(t, store, log, dels, archives, blobs, clk, "trace-arch-mem")
 
 	// 若配置了 YANSHI_TEST_PG，同步对真实 PostgreSQL 执行完全相同的协议剧本并校验轨迹等价！
 	if os.Getenv("YANSHI_TEST_PG") != "" {

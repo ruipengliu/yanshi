@@ -13,22 +13,22 @@ import (
 	"strings"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
 // Prefix 是委托目标的保留 Node ID 前缀：完整 ID 为 "@agent/<子 Session ID>"（node.Reserved 拒绝设备以它接入）。
-const Prefix = capname.DelegationNodePrefix
+const Prefix = core.DelegationNodePrefix
 
 // NodeID 返回子 Session 对应的路由目标。
-func NodeID(childSession string) string { return capname.DelegationNodeID(childSession) }
+func NodeID(childSession string) string { return core.DelegationNodeID(childSession) }
 
 // IsNode 报告 id 是否是委托目标。
-func IsNode(id string) bool { return capname.IsDelegationNode(id) }
+func IsNode(id string) bool { return core.IsDelegationNode(id) }
 
 // ChildSession 返回委托目标对应的子 Session ID。
-func ChildSession(nodeID string) string { return capname.DelegationSession(nodeID) }
+func ChildSession(nodeID string) string { return core.DelegationSession(nodeID) }
 
 // ChildSessionID 由父 Session 与调用 ID 推导子 Session ID：重复派发（重新投递、Worker 崩溃后接管）命中同一个
 // 子 Session，派发因此幂等。子 Session 自身独立选槽，不继承父 Session 的数据槽。

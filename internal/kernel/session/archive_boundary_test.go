@@ -10,11 +10,11 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi/blob"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -64,19 +64,17 @@ func (b *customErrBlobStore) Delete(_ context.Context, key string) error {
 	return nil
 }
 
-func seedArchiveStore(t *testing.T, blobs blob.Store) (*session.Store, *memlog.Log, string, storage.ArchiveManifest) {
+func seedArchiveStore(t *testing.T, blobs blob.Store) (*session.Store, storage.ArchiveStore, string, storage.ArchiveManifest) {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
-	del := lifecycle.NewMemDeletions()
-	log := memlog.NewWithStores(del, nil)
-	snaps := session.NewMemSnapshotsWithDeletions(del)
-	log.WithSnapshots(snaps)
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	log := cores.Log
 	st := &session.Store{
-		Log:       log,
+		Log:       cores.Log,
 		Clock:     clk,
-		Snapshots: snaps,
-		Deletions: del,
-		Archives:  log,
+		Snapshots: cores.Snapshots,
+		Deletions: cores.Deletions,
+		Archives:  cores.Archives,
 		Blobs:     blobs,
 	}
 	sid := "ses_arch_bound"
@@ -96,7 +94,7 @@ func seedArchiveStore(t *testing.T, blobs blob.Store) (*session.Store, *memlog.L
 	if err != nil || !archived {
 		t.Fatalf("ArchiveSession = (%+v, %v, %v)", manifest, archived, err)
 	}
-	return st, log, sid, manifest
+	return st, cores.Archives, sid, manifest
 }
 
 func TestArchiveBoundaryErrorsAndIdempotentPurge(t *testing.T) {

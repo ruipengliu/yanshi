@@ -6,14 +6,13 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
@@ -23,10 +22,10 @@ func TestCommitRechecksOwnerAfterDecision(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
-			d := lifecycle.NewMemDeletions()
-			log, q := memlog.NewWithStores(d, eventlog.NewMemInputIndex()), memqueue.New(clk)
+			cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+			d := cores.Deletions
 			s := &service.Service{
-				Store:     &session.Store{Log: log, Waking: log.Waking(q), Deletions: d, Clock: clk, IDs: ids.Sequential("s")},
+				Store:     &session.Store{Log: cores.Log, Waking: cores.Waking, Deletions: d, Clock: clk, IDs: ids.Sequential("s")},
 				Deletions: d,
 				Targets:   serviceTargets(t, "a"),
 			}

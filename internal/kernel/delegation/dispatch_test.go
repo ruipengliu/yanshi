@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type targetSelector struct{ target.Registry }
@@ -120,7 +121,7 @@ func TestDispatchRejectsForeignArtifact(t *testing.T) {
 	stores := wiring.Memory(clock.Real{})
 	store := &session.Store{Log: stores.Log, Waking: stores.Waking, Clock: clock.Real{}, IDs: ids.Sequential("id")}
 	svc := &service.Service{Store: store, Targets: singleTarget(t, "a"), Index: stores.Index, Deletions: stores.Deletions}
-	arts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clock.Real{}}
+	arts := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clock.Real{}}
 	parent, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	if err != nil {
 		t.Fatal(err)

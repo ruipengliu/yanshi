@@ -90,6 +90,19 @@ func validProposalReceipt(r ProposalReceipt) bool {
 	return sameSlot(r.SessionID, r.ProposalID) && validDigest(r.ProposalDigest) && r.AcceptedSeq > 0 && json.Valid(r.ResultJSON)
 }
 
+func normalizeErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, storage.ErrProposalDigestConflict) && !errors.Is(err, ErrProposalDigestConflict) {
+		return errors.Join(ErrProposalDigestConflict, err)
+	}
+	if errors.Is(err, storage.ErrConflict) && !errors.Is(err, ErrConflict) {
+		return errors.Join(ErrConflict, err)
+	}
+	return err
+}
+
 func (p *Proposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt) (ProposalReceipt, error) {
 	if !validProposalReceipt(r) {
 		return ProposalReceipt{}, ErrInvalid
@@ -98,7 +111,8 @@ func (p *Proposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt) (
 		return ProposalReceipt{}, err
 	}
 	r.CreatedAt = storageTime(p.clock.Now())
-	return p.backend.PutProposalReceipt(ctx, r)
+	out, err := p.backend.PutProposalReceipt(ctx, r)
+	return out, normalizeErr(err)
 }
 
 func storageTime(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }
@@ -136,7 +150,12 @@ func (l *Ledger) Create(ctx context.Context, row Effect) (Effect, error) {
 		return Effect{}, err
 	}
 	if err := l.backend.Insert(ctx, e); err != nil {
-		return Effect{}, err
+		return Effect{}, normalizeErr(err)
+	}
+	if l.deleted != nil {
+		if err := recheck(ctx, l.deleted, e.SessionID, l.backend.DeleteSession, nil); err != nil {
+			return Effect{}, err
+		}
 	}
 	return e, nil
 }
@@ -157,10 +176,13 @@ func (l *Ledger) update(ctx context.Context, key Key, f func(*Effect, PutReceipt
 	if err := checkDeleted(ctx, l.deleted, key.SessionID); err != nil {
 		return Effect{}, err
 	}
-	return l.backend.Update(ctx, key, func(e *Effect, put PutReceipt) error {
+	out, err := l.backend.Update(ctx, key, func(e *Effect, put PutReceipt) error {
 		now := storageTime(l.clock.Now())
 		before := *e
-		if err := f(e, put, now); err != nil {
+		if err := f(e, func(id string, r Receipt, at time.Time) (bool, error) {
+			ins, err := put(id, r, at)
+			return ins, normalizeErr(err)
+		}, now); err != nil {
 			return err
 		}
 		if *e != before {
@@ -168,6 +190,7 @@ func (l *Ledger) update(ctx context.Context, key Key, f func(*Effect, PutReceipt
 		}
 		return nil
 	})
+	return out, normalizeErr(err)
 }
 
 func (l *Ledger) Approve(ctx context.Context, key Key, proof VerifiedApproval) (Effect, error) {

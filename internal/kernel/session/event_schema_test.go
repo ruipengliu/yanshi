@@ -11,10 +11,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func sampleContractEvents() []*v1.Event {
@@ -46,7 +46,7 @@ func applyNext(st *session.State, e *v1.Event) error {
 func TestP0EventReplay(t *testing.T) {
 	// 将新事件混入含有 Run、Attempt、上下文与后台调用的旧日志。
 	ctx := context.Background()
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	legacy := richLog()
 	added := append(sampleContractEvents(), &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
 	for _, event := range added {
@@ -65,7 +65,7 @@ func TestP0EventReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyLog := memlog.New()
+	legacyLog := memstore.New(memstore.Options{}).CoreStores().Log
 	if _, err := legacyLog.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, legacy...); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 		t.Fatalf("projection version = %d, want > 29", session.ProjectionVersion)
 	}
 	ctx := context.Background()
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	events := richLog()
 	closeEvent := events[len(events)-1]
 	events[len(events)-1] = sampleContractEvents()[2]
@@ -214,7 +214,7 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, append(events, late)...); err != nil {
 		t.Fatal(err)
 	}
-	snapshots := session.NewMemSnapshots()
+	snapshots := memstore.New(memstore.Options{}).CoreStores().Snapshots
 	stale := &v1.SessionSnapshot{Version: 29, Seq: uint64(len(events)), SessionId: "s", Created: &v1.SessionCreated{BusinessLine: "stale"}}
 	if err := snapshots.Put(ctx, stale); err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -55,7 +56,7 @@ func TestOutputAuthorizationRace(t *testing.T) {
 			params := []byte(`{"text":"ok"}`)
 			var refs []string
 			if tc.name == "attachment and new input" {
-				arts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(),
+				arts := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(),
 					IDs: s.Store.IDs, Clock: s.Store.Clock, Deletions: s.Deletions}
 				s.Artifacts = arts
 				s.EffectApproval.Artifacts = arts.Meta

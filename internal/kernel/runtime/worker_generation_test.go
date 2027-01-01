@@ -9,13 +9,12 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type streamingFakeLoop struct {
@@ -35,8 +34,8 @@ func (streamingFakeLoop) Debounce() time.Duration { return 0 }
 func TestWorkerGenerationMonotonicityAndNonEmptyEnd(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))
-	q := memqueue.New(clk)
-	store := &session.Store{Log: memlog.New(), IDs: ids.Sequential("id"), Clock: clk}
+	q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
+	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("id"), Clock: clk}
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
 	if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec1"}}}); err != nil {
 		t.Fatal(err)

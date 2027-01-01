@@ -146,12 +146,9 @@ func Build(stores Stores, opts Options) (*Kernel, error) {
 		httpClient = defaultTargetHTTPClient
 	}
 	k := &Kernel{
-		Stores: stores,
-		opts:   opts,
-		targets: targetDirectory{
-			reg: opts.Targets, http: httpClient, clock: opts.Clock, logger: opts.Observability.Logger,
-			mandatory: opts.ExecutionMandatory,
-		},
+		Stores:  stores,
+		opts:    opts,
+		targets: targetDirectory{reg: opts.Targets, http: httpClient, clock: opts.Clock, logger: opts.Observability.Logger, mandatory: opts.ExecutionMandatory},
 	}
 	k.initPlatform()
 	k.registerEndUserData()
@@ -175,23 +172,20 @@ func (k *Kernel) initPlatform() {
 		Snapshots: stores.Snapshots, Deletions: stores.Deletions, Outbox: stores.Outbox, Interactions: stores.Interactions,
 		Archives: stores.Archives, Blobs: opts.Blobs,
 	}
-	k.Artifacts = &artifact.Service{
-		Meta: stores.ArtifactMeta, Blobs: opts.Blobs, IDs: opts.IDs("art"), Clock: opts.Clock,
-		Deletions: stores.Deletions,
+	if stores.ArtifactMeta != nil || opts.Blobs != nil {
+		k.Artifacts = &artifact.Service{Meta: stores.ArtifactMeta, Blobs: opts.Blobs, IDs: opts.IDs("art"), Clock: opts.Clock, Deletions: stores.Deletions}
 	}
-	k.Hub = &node.Hub{
-		Dir: stores.Dir, Inbox: stores.Inbox, Store: k.Store, Auth: opts.Security.NodeAuth,
-		Deletions: stores.Deletions, Clock: opts.Clock, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer,
+	var nextDispatch delegation.Dispatcher
+	if stores.Dir != nil || stores.Inbox != nil {
+		k.Hub = &node.Hub{
+			Dir: stores.Dir, Inbox: stores.Inbox, Store: k.Store, Auth: opts.Security.NodeAuth,
+			Deletions: stores.Deletions, Clock: opts.Clock, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer,
+		}
+		nextDispatch = hubDispatcher{hub: k.Hub}
 	}
-	k.Catalog = &capability.Catalog{
-		Nodes:          stores.Dir,
-		Agents:         k.targets,
-		DefaultTimeout: opts.Limits.DefaultTimeout,
-		NodeCacheTTL:   opts.Limits.NodeCacheTTL,
-		Clock:          opts.Clock,
-	}
+	k.Catalog = &capability.Catalog{Nodes: stores.Dir, Agents: k.targets, DefaultTimeout: opts.Limits.DefaultTimeout, NodeCacheTTL: opts.Limits.NodeCacheTTL, Clock: opts.Clock}
 	k.Delegator = &delegation.Delegator{Artifacts: k.Artifacts, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer}
-	k.Dispatch = &delegation.Router{Next: hubDispatcher{hub: k.Hub}, Delegator: k.Delegator}
+	k.Dispatch = &delegation.Router{Next: nextDispatch, Delegator: k.Delegator}
 }
 
 func (k *Kernel) initService() error {
@@ -202,22 +196,18 @@ func (k *Kernel) initService() error {
 	if stores.Effects != nil {
 		stores.Effects = disclosureEffects{Effects: stores.Effects, checkRetry: svc.AuthorizeEffectRetry}
 	}
+	var artifacts service.ArtifactStore
+	if k.Artifacts != nil {
+		artifacts = k.Artifacts
+	}
 	*svc = service.Service{
 		Store: k.Store, Targets: k.targets, Tracer: opts.Observability.Tracer,
-		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, Artifacts: k.Artifacts,
-		SessionKeySecret:  opts.Security.SessionKeySecret,
-		EffectCallTimeout: opts.Limits.EffectCallTimeout,
-		ExecutionDependencies: service.ExecutionDependencies{
-			SessionTx: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects,
-		},
-		AuthorityDependencies: k.serviceAuthority(svc),
-		AdmissionOptions:      opts.Admission,
-		Nodes:                 k.Dispatch,
-		CancelChild:           k.cancelChild,
-		Index:                 stores.Index,
-		Deletions:             stores.Deletions,
-		Janitor:               stores.JanitorQueue,
-		EndUserData:           func() []lifecycle.EndUserHolder { return k.EndUserData },
+		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, Artifacts: artifacts,
+		SessionKeySecret: opts.Security.SessionKeySecret, EffectCallTimeout: opts.Limits.EffectCallTimeout,
+		ExecutionDependencies: service.ExecutionDependencies{SessionTx: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects},
+		AuthorityDependencies: k.serviceAuthority(svc), AdmissionOptions: opts.Admission,
+		Nodes: k.Dispatch, CancelChild: k.cancelChild, Index: stores.Index, Deletions: stores.Deletions, Janitor: stores.JanitorQueue,
+		EndUserData: func() []lifecycle.EndUserHolder { return k.EndUserData },
 	}
 	if err := svc.ValidateRuntimeDependencies(); err != nil {
 		return err
@@ -247,14 +237,16 @@ func (k *Kernel) disclosurePolicy(svc *service.Service) *policy.Evaluator {
 }
 
 func (k *Kernel) registerEndUserData() {
-	k.EndUserData = append(k.EndUserData,
-		lifecycle.EndUserHolder{Name: "nodes", Delete: func(ctx context.Context, bl, eu string) error {
-			if k.Hub.Dir == nil {
-				return nil
-			}
-			return k.Hub.DeleteEndUser(ctx, bl, eu)
-		}},
-	)
+	if k.Hub != nil {
+		k.EndUserData = append(k.EndUserData,
+			lifecycle.EndUserHolder{Name: "nodes", Delete: func(ctx context.Context, bl, eu string) error {
+				if k.Hub.Dir == nil {
+					return nil
+				}
+				return k.Hub.DeleteEndUser(ctx, bl, eu)
+			}},
+		)
+	}
 	for _, h := range k.opts.EndUserData {
 		if h.Delete == nil {
 			h.Delete = func(context.Context, string, string) error {
@@ -275,9 +267,11 @@ func (k *Kernel) connectCapabilities() {
 		local = append(local, newScheduleCapability(k.Service, opts.Clock))
 	}
 	k.Catalog.Local = capability.NewRegistry(local...)
-	k.Hub.Results = k.Service
-	k.Hub.LateResults = k.Service
-	k.Hub.Queue = stores.Queue
+	if k.Hub != nil {
+		k.Hub.Results = k.Service
+		k.Hub.LateResults = k.Service
+		k.Hub.Queue = stores.Queue
+	}
 }
 
 func (k *Kernel) cancelChild(ctx context.Context, parentSession, effectID, endUser string) error {

@@ -10,6 +10,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -31,6 +32,18 @@ var internalLayers = map[string]int{
 }
 
 func main() {
+	printMetrics := flag.Bool("print-metrics", false, "打印当前接口面积与代码规模实测值")
+	flag.Parse()
+	if *printMetrics {
+		m, err := measureSurface(".")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "archlint:", err)
+			os.Exit(2)
+		}
+		fmt.Printf("http_routes=%d event_oneof=%d spi_exported=%d sdk_go_exported=%d yaml_keys=%d kernel_loc=%d core_loc=%d\n",
+			m.HTTPRoutes, m.EventOneofVariants, m.SPIExportedSymbols, m.SDKGoExportedSymbols, m.YAMLConfigKeys, m.KernelNonTestLOC, m.CoreNonTestLOC)
+		return
+	}
 	violations, err := checkArchitecture(".")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "archlint:", err)
@@ -201,6 +214,17 @@ func checkArchitecture(root string) ([]string, error) {
 				if !isTest && (source == wiring || source == "server") && strings.HasPrefix(importPath, "github.com/jackc/pgx") {
 					violations = append(violations, fmt.Sprintf("%s:%d: 核心装配包不得直接依赖 pgx/PostgreSQL 驱动（%s/%s 导入 %s）", rel, line, rootModule, source, importPath))
 				}
+				if inTree(source, pureCore) && !isTest {
+					if reason := forbiddenCoreExternalImport(importPath); reason != "" {
+						violations = append(violations, fmt.Sprintf("%s:%d: %s（%s/%s 导入 %s）", rel, line, reason, rootModule, source, importPath))
+					}
+				}
+				if source == "spi/memstore" && !isTest {
+					switch importPath {
+					case "os", "syscall", "path/filepath", "hash/crc32":
+						violations = append(violations, fmt.Sprintf("%s:%d: 纯内存参考引擎 spi/memstore 不得依赖磁盘或系统调用（请将持久化代码置于 spi/memstore/filestore，%s/%s 导入 %s）", rel, line, rootModule, source, importPath))
+					}
+				}
 				continue
 			}
 			if reason := forbiddenImport(source, target, isTest); reason != "" {
@@ -209,7 +233,15 @@ func checkArchitecture(root string) ([]string, error) {
 		}
 		return nil
 	})
-	return violations, err
+	if err != nil {
+		return violations, err
+	}
+	budgetViolations, err := checkBudget(root)
+	if err != nil {
+		return violations, err
+	}
+	violations = append(violations, budgetViolations...)
+	return violations, nil
 }
 
 func readModule(p string) (string, error) {
@@ -257,6 +289,9 @@ func hasPGSegment(target string) bool {
 }
 
 func forbiddenImport(source, target string, isTest bool) string {
+	if inTree(source, pureCore) && !isTest && !inTree(target, pureCore, "api") {
+		return "纯核心包 internal/kernel/core 仅允许导入标准库与 api（严禁依赖存储、平台或上层内核）"
+	}
 	if inTree(source, "api") && !inTree(target, "api") {
 		return "公开契约模块 api 不得导入仓库内其他包"
 	}
@@ -308,6 +343,21 @@ func forbiddenImport(source, target string, isTest bool) string {
 		if inTree(source, "internal/kernel/session") && inTree(target, "internal/kernel/effect") {
 			return "会话投影不得依赖效果账本"
 		}
+		if inTree(source,
+			"internal/kernel/core",
+			"internal/kernel/effect",
+			"internal/kernel/policy",
+			"internal/kernel/eventlog",
+			"internal/kernel/workqueue",
+			"internal/kernel/service",
+			"internal/kernel/runtime",
+		) && !hasPGSegment(source) && inTree(target,
+			"internal/kernel/node",
+			"internal/kernel/outbox",
+			"internal/kernel/janitor",
+		) {
+			return "核心内核包不得反向依赖可选能力模块（node/outbox/janitor）"
+		}
 		if inTree(source, "internal/kernel/service") && (inTree(target, "internal/platform/pg") ||
 			(inTree(target, "internal/kernel") && hasPGSegment(target))) {
 			return "应用服务不得依赖 PostgreSQL 实现"
@@ -338,7 +388,21 @@ func forbiddenImport(source, target string, isTest bool) string {
 const (
 	authority = "internal/kernel/authority"
 	wiring    = "internal/kernel/wiring"
+	pureCore  = "internal/kernel/core"
 )
+
+func forbiddenCoreExternalImport(importPath string) string {
+	switch importPath {
+	case "context", "os", "os/exec", "os/signal", "net", "net/http", "database/sql", "log", "log/slog", "io/fs", "path/filepath":
+		return "纯核心包 internal/kernel/core 禁止导入 IO、网络、日志或 context 包"
+	}
+	if strings.Contains(strings.Split(importPath, "/")[0], ".") &&
+		!strings.HasPrefix(importPath, "google.golang.org/protobuf") &&
+		importPath != "github.com/tidwall/btree" {
+		return "纯核心包 internal/kernel/core 仅允许标准库、api 与纯内存数据结构"
+	}
+	return ""
+}
 
 // 只检查写入和调用，字段声明、读取以及注释中的同名文本不参与裁决。
 func checkOwnership(source string, file *ast.File, report func(*ast.Ident, string)) {

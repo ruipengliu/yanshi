@@ -5,11 +5,12 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestEffectResultReplay(t *testing.T) {
 	s, sid, _ := executionService(t)
-	a := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(),
+	a := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(),
 		IDs: s.Store.IDs, Clock: s.Store.Clock, Deletions: s.Deletions}
 	s.Artifacts = a
 	// 回执写入后、提交证据前退出。重建服务后并发重放同一份结果。

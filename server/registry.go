@@ -6,8 +6,10 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -67,25 +69,44 @@ type Profile struct {
 // mux. Returning (nil, nil) indicates the extension is inactive for cfg.
 type HTTPExtensionFactory func(cfg *Config) (map[string]http.Handler, error)
 
+// ModuleContext supplies optional capability modules with resolved config,
+// active roles, lifecycle registration, and gateway HTTP route mounting.
+type ModuleContext struct {
+	Config    *Config
+	Roles     map[spi.Role]bool
+	Lifecycle *LifecycleManager
+	Logger    *slog.Logger
+	MountHTTP func(pattern string, handler http.Handler)
+}
+
+// CapabilityModule is an optional pluggable runtime module registered in
+// Registry (for example, external webhooks, diagnostics, or domain extensions).
+type CapabilityModule interface {
+	Name() string
+	Register(ctx context.Context, env ModuleContext) error
+}
+
 // Registry holds all registered deployment Profiles, dynamic configuration
-// sources, and strategy providers for a Yanshi binary.
+// sources, strategy providers, and optional capability modules for a Yanshi binary.
 type Registry struct {
-	mu             sync.RWMutex
-	profiles       map[string]Profile
-	configSources  map[string]spiconfig.ByteSourceFactory
-	strategies     map[Domain]map[string]StrategyMeta
-	factories      map[Domain]map[string]any
-	httpExtensions map[string]HTTPExtensionFactory
+	mu                sync.RWMutex
+	profiles          map[string]Profile
+	configSources     map[string]spiconfig.ByteSourceFactory
+	strategies        map[Domain]map[string]StrategyMeta
+	factories         map[Domain]map[string]any
+	httpExtensions    map[string]HTTPExtensionFactory
+	capabilityModules map[string]CapabilityModule
 }
 
 // NewRegistry creates an empty Registry ready for built-in and custom registrations.
 func NewRegistry() *Registry {
 	return &Registry{
-		profiles:       make(map[string]Profile),
-		configSources:  make(map[string]spiconfig.ByteSourceFactory),
-		strategies:     make(map[Domain]map[string]StrategyMeta),
-		factories:      make(map[Domain]map[string]any),
-		httpExtensions: make(map[string]HTTPExtensionFactory),
+		profiles:          make(map[string]Profile),
+		configSources:     make(map[string]spiconfig.ByteSourceFactory),
+		strategies:        make(map[Domain]map[string]StrategyMeta),
+		factories:         make(map[Domain]map[string]any),
+		httpExtensions:    make(map[string]HTTPExtensionFactory),
+		capabilityModules: make(map[string]CapabilityModule),
 	}
 }
 
@@ -427,4 +448,48 @@ func (r *Registry) HTTPExtensions(cfg *Config) (map[string]http.Handler, error) 
 		return nil, nil
 	}
 	return out, nil
+}
+
+// --- Optional Capability Modules ---
+
+// RegisterCapabilityModule registers an optional pluggable runtime module.
+func (r *Registry) RegisterCapabilityModule(mod CapabilityModule) error {
+	if mod == nil {
+		return errors.New("server: capability module must be non-nil")
+	}
+	name := strings.TrimSpace(mod.Name())
+	if name == "" {
+		return errors.New("server: capability module name is required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.capabilityModules[name]; exists {
+		return fmt.Errorf("server: capability module %q already registered", name)
+	}
+	r.capabilityModules[name] = mod
+	return nil
+}
+
+// MustRegisterCapabilityModule registers a CapabilityModule or panics on error.
+func (r *Registry) MustRegisterCapabilityModule(mod CapabilityModule) {
+	mustRegister(r.RegisterCapabilityModule(mod))
+}
+
+// CapabilityModules returns all registered optional capability modules sorted by name.
+func (r *Registry) CapabilityModules() []CapabilityModule {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	names := make([]string, 0, len(r.capabilityModules))
+	for name := range r.capabilityModules {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := make([]CapabilityModule, 0, len(names))
+	for _, name := range names {
+		out = append(out, r.capabilityModules[name])
+	}
+	r.mu.RUnlock()
+	return out
 }

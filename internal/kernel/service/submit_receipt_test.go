@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 )
 
@@ -33,7 +32,7 @@ func TestSubmitReadsReceiptOncePerProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			index := &lookupTrace{InputIndexStore: s.Store.Log.(*memlog.Log).InputIndex()}
+			index := &lookupTrace{InputIndexStore: s.InputAcceptances}
 			s.InputAcceptances = index
 			input := testTextBlocks("next")
 			want := []uint64{st.Seq}

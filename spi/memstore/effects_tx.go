@@ -40,7 +40,7 @@ func (b effectBackend) Insert(ctx context.Context, row storage.Effect) error {
 	return nil
 }
 
-func (b effectBackend) Get(ctx context.Context, key storage.EffectKey) (storage.Effect, error) {
+func (b effectBackend) Get(ctx context.Context, key storage.Key) (storage.Effect, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.Effect{}, err
 	}
@@ -53,7 +53,7 @@ func (b effectBackend) Get(ctx context.Context, key storage.EffectKey) (storage.
 	return row, nil
 }
 
-func (b effectBackend) GetReceipt(ctx context.Context, key storage.EffectKey, receiptID string) (storage.EffectReceipt, bool, error) {
+func (b effectBackend) GetReceipt(ctx context.Context, key storage.Key, receiptID string) (storage.EffectReceipt, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.EffectReceipt{}, false, err
 	}
@@ -63,7 +63,7 @@ func (b effectBackend) GetReceipt(ctx context.Context, key storage.EffectKey, re
 	return rec, ok, nil
 }
 
-func (b effectBackend) Update(ctx context.Context, key storage.EffectKey, fn func(*storage.Effect, storage.PutEffectReceipt) error) (storage.Effect, error) {
+func (b effectBackend) Update(ctx context.Context, key storage.Key, fn func(*storage.Effect, storage.PutEffectReceipt) error) (storage.Effect, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.Effect{}, err
 	}
@@ -154,7 +154,7 @@ func (b effectBackend) Claim(ctx context.Context, now, leaseUntil time.Time, lim
 	if len(due) == 0 {
 		return nil, nil
 	}
-	keys := make([]storage.EffectKey, len(due))
+	keys := make([]storage.Key, len(due))
 	for i, row := range due {
 		keys[i] = row.Key
 	}

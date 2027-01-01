@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "description": "SSOT golden vectors for deterministic L2 Workflow ID derivation, control transitions, and fail-closed checkpoint decoding across Go, Python, and TypeScript SDKs.",
+  "stable_ids": [
+    {
+      "name": "proposal_step_initial",
+      "prefix": "proposal",
+      "exec_id": "exec_demo_1",
+      "state_rev": 0,
+      "keys": ["transfer"],
+      "want_id": "proposal_f973c8de3eec63451dad01ec84717aa0e7507daf1e574bde900db960ed34f646"
+    },
+    {
+      "name": "intent_in_branch",
+      "prefix": "int",
+      "exec_id": "exec_demo_1",
+      "state_rev": 2,
+      "keys": ["fanout", "branch_a", "pay"],
+      "want_id": "int_562aaad8f9dc80109e9cf203ffdac5eb60e865f6eeca75c9f01a02cd373e5f6a"
+    }
+  ],
+  "controls": [
+    {
+      "name": "continue",
+      "kind": "EXECUTION_CONTROL_KIND_CONTINUE"
+    },
+    {
+      "name": "wait_effects",
+      "kind": "EXECUTION_CONTROL_KIND_WAIT_EFFECTS",
+      "effect_ids": ["eff_a", "eff_b"]
+    },
+    {
+      "name": "wait_timer",
+      "kind": "EXECUTION_CONTROL_KIND_WAIT_TIMER",
+      "resume_at": "2027-01-01T00:05:00Z"
+    },
+    {
+      "name": "done",
+      "kind": "EXECUTION_CONTROL_KIND_DONE"
+    },
+    {
+      "name": "fail",
+      "kind": "EXECUTION_CONTROL_KIND_FAIL",
+      "failure_code": "insufficient_funds"
+    }
+  ],
+  "invalid_checkpoints": [
+    {
+      "name": "unknown_field",
+      "json": "{\"cursor\":0,\"completed\":{},\"values\":{},\"extra\":1}"
+    },
+    {
+      "name": "duplicate_key",
+      "json": "{\"cursor\":0,\"cursor\":1,\"completed\":{},\"values\":{}}"
+    },
+    {
+      "name": "negative_cursor",
+      "json": "{\"cursor\":-1,\"completed\":{},\"values\":{}}"
+    },
+    {
+      "name": "non_object",
+      "json": "[1,2,3]"
+    }
+  ]
+}

@@ -27,7 +27,8 @@ yanshi serve -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gate
 yanshi doctor -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gateway,worker,janitor] [-offline] [-json]
 ```
 
-- 内置角色为 `gateway`、`worker` 和 `janitor`。副作用对账随 `worker` 启动，没有独立的 `reconciler` 角色；冷归档对象账本对账随 `janitor` 周期运行。单机无 PostgreSQL 持久化部署可通过 `yanshi serve -storage file -data-dir ./yanshi-data` 启用纯标准库 `spi/memstore`（Snapshot + CRC32C WAL）引擎，并支持 `yanshi doctor` 只读核验。
+- 内置角色为 `gateway`、`worker` 和 `janitor`。副作用对账随 `worker` 启动，没有独立的 `reconciler` 角色；冷归档对象账本对账随 `janitor` 周期运行。单机无 PostgreSQL 持久化部署可通过 `yanshi serve -data-dir ./yanshi-data`（或在 YAML 中配置 `strategies.storage.provider: file`）启用独立驱动 `spi/memstore/filestore`（Snapshot + CRC32C WAL + POSIX 排他锁），并支持 `yanshi migrate`、`yanshi outbox rotate-epoch` 与 `yanshi doctor` 只读核验。
+- **高峰限流与准入边界**：在所有接收输入的网关上配置一致的 `strategies.admission.config.max_ready` 与 `max_active_per_user`，按业务线和用户限制就绪交互会话数。达到上限时，新执行与重答返回 HTTP `503`（`overloaded` + `Retry-After`），调用方按原 `input_id` 重试；已接受输入的查询、插话与审批仍正常处理。两项限额在 `local` Profile 默认关闭，在 `production: true` 下自动启用安全默认值。首次启用用户限额或更换会话密钥前请先排空在途工作。
 - 通过 `spi/config` 动态源，`sources.targets` 与 `sources.businesslines` 支持原子快照热重载（包括 Kubernetes ConfigMap `..data` 软链轮询与 `SIGHUP` 立即触发）；校验失败时保留当前配置并累加 `yanshi_release_reload_errors_total`。已移除的 Target 版本保留为退役状态供在途会话收尾。`businesslines` 热重载会同步原子更新 `janitor` 持有的保留策略（`retention`），无需为此滚动重启 `janitor` 进程。
 - 外部策略评估通过统一的 `strategies.policy`（内置 `none` / `http`）接入，采用 Fail-Closed 语义：外部策略服务不可用时，执行与派发会挂起退避重试，绝不降级放行。
 

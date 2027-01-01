@@ -10,10 +10,10 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -79,7 +79,7 @@ func TestScheduleCapability(t *testing.T) {
 	}
 	id := items[0].Created.GetScheduleId()
 	clk.Advance(4 * 24 * time.Hour)
-	if _, err := cp.Invoke(ctx, inv); !errors.Is(err, transition.ErrScheduleInvalid) {
+	if _, err := cp.Invoke(ctx, inv); !errors.Is(err, core.ErrScheduleInvalid) {
 		t.Fatalf("past due retry = %v", err)
 	}
 	inv.Arguments = `{"action":"list"}`
@@ -114,7 +114,7 @@ func TestScheduleCapabilityInvalid(t *testing.T) {
 		`{"action":"create","input":"提醒","due_at":"bad"}`,
 		`{"action":"create","input":"提醒","due_at":"2026-10-27T17:00:00Z"}`,
 	} {
-		if err := check.Check(context.Background(), capability.Invocation{State: st, Arguments: args}); !errors.Is(err, transition.ErrScheduleInvalid) {
+		if err := check.Check(context.Background(), capability.Invocation{State: st, Arguments: args}); !errors.Is(err, core.ErrScheduleInvalid) {
 			t.Fatalf("%s: %v", args, err)
 		}
 	}

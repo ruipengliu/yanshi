@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/node/nodetest"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestControlledWebSocket(t *testing.T) {
@@ -27,7 +28,8 @@ func TestControlledWebSocket(t *testing.T) {
 			t.Run(typ.String()+"/"+tc.name, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
-				dir, inbox := node.NewMemStores(clock.Real{})
+				memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
+				dir, inbox := memCores.Nodes, memCores.Inbox
 				g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: inbox, Auth: node.InsecureDevAuth{}}}
 				if tc.name != "nil" {
 					g.CheckExecution = func(_ context.Context, nc *node.Conn, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
@@ -99,7 +101,8 @@ func TestControlledDelivery(t *testing.T) {
 	for _, modern := range []bool{true, false} {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
-		dir, in := node.NewMemStores(clock.Real{})
+		memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
+		dir, in := memCores.Nodes, memCores.Inbox
 		h := &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}, KeysetInfo: func() (string, uint64) { return "fp", 1 }}
 		g := &Gateway{Hub: h}
 		srv := httptest.NewTestServer(t, g)
@@ -203,7 +206,8 @@ func (in *receiptInbox) Wait(ctx context.Context, user, id string, version uint6
 func TestReceiptDoesNotCancelCompletedCall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	dir, inbox := node.NewMemStores(clock.Real{})
+	memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
+	dir, inbox := memCores.Nodes, memCores.Inbox
 	if err := inbox.Put(ctx, "u", "pc", &v1.DispatchInvoke{CallId: "done"}); err != nil {
 		t.Fatal(err)
 	}

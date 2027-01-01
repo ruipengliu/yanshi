@@ -8,6 +8,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestVerifyControlledExecution(t *testing.T) {
@@ -97,7 +98,7 @@ func TestVerifyControlledExecution(t *testing.T) {
 	reject("missing command", keys, bad)
 
 	// 同一效果的其余绑定完全相同，账本未记录审批时也不得消费审批分支。
-	ledger, _ := effect.NewMem(c, nil)
+	ledger := effect.NewLedger(memstore.New(memstore.Options{Now: c.Now}).CoreStores().Effects, c, nil)
 	e, err := ledger.Create(ctx, effect.Effect{
 		Key: cmd.Key, ExecID: b.ExecID, AdapterID: b.AdapterID, CapabilityID: b.CapabilityID,
 		CapabilityVersion: b.CapabilityVersion, Recipient: b.Recipient, Resource: b.Resource,

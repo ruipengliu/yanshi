@@ -8,14 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
@@ -57,8 +56,8 @@ func TestQueueAdmissionHysteresis(t *testing.T) {
 func TestAdmissionRejectsNewRunsOnly(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Unix(1000, 0))
-	mlog, mq := memlog.New(), memqueue.New(clk)
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clk}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clk}
 	stats := &fakeStats{}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"),
 		AdmissionOptions: service.AdmissionOptions{Admission: &service.QueueAdmission{Stats: stats, MaxWait: 10 * time.Second, ResumeWait: 5 * time.Second, Clock: clk}}}
@@ -85,8 +84,8 @@ func TestAdmissionRejectsNewRunsOnly(t *testing.T) {
 // 终态 Execution 仍可按 ID 中断（无操作），不存在的返回 not found。
 func TestTrimmedRunsKeepTheirAnswers(t *testing.T) {
 	ctx := context.Background()
-	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	if err != nil {

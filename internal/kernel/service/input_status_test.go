@@ -15,12 +15,13 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func inputStatusService(t *testing.T) (*service.Service, *clock.Fake, string) {
 	t.Helper()
 	s, clk, sid := scheduleService(t)
-	s.InputAcceptances = eventlog.NewMemInputIndex()
+	s.InputAcceptances = memstore.New(memstore.Options{}).CoreStores().InputIndex
 	return s, clk, sid
 }
 
@@ -195,9 +196,9 @@ func TestInputStatusWithdrawsBackfillOnRecheckFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	recheckErr, cleanupErr := errors.New("tombstone unavailable"), errors.New("cleanup response lost")
-	deletions := &backfillDeletionCheck{Deletions: lifecycle.NewMemDeletions()}
+	deletions := &backfillDeletionCheck{Deletions: memstore.New(memstore.Options{}).CoreStores().Deletions}
 	s.Deletions = deletions
-	s.InputAcceptances = inputIndexDeleteError{InputIndexStore: eventlog.NewMemInputIndex(), err: cleanupErr}
+	s.InputAcceptances = inputIndexDeleteError{InputIndexStore: memstore.New(memstore.Options{}).CoreStores().InputIndex, err: cleanupErr}
 	log := s.Store.Log
 	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {
 		if limit > 0 {
@@ -221,7 +222,7 @@ func TestInputStatusReadRaces(t *testing.T) {
 		t.Run(fmt.Sprint(deleteDuringScan), func(t *testing.T) {
 			s, clk, sid := inputStatusService(t)
 			ctx := t.Context()
-			s.Deletions = lifecycle.NewMemDeletions()
+			s.Deletions = memstore.New(memstore.Options{}).CoreStores().Deletions
 			st, err := s.Load(ctx, sid)
 			if err != nil {
 				t.Fatal(err)
@@ -452,7 +453,7 @@ func TestInputStatusLongHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.InputAcceptances = eventlog.NewMemInputIndex()
+	s.InputAcceptances = memstore.New(memstore.Options{}).CoreStores().InputIndex
 	log := s.Store.Log
 	reads := 0
 	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {

@@ -6,11 +6,11 @@ import (
 	"testing"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestExecutionStatusRequiresStoreClock(t *testing.T) {
@@ -25,7 +25,7 @@ func TestExecutionStatusRequiresStoreClock(t *testing.T) {
 }
 
 func TestExecutionDecideRequiresCallback(t *testing.T) {
-	store := &session.Store{Log: memlog.New(), Clock: clock.Real{}, IDs: ids.Sequential("id")}
+	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clock.Real{}, IDs: ids.Sequential("id")}
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
 	if err := store.Commit(t.Context(), st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
 		BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "t", Version: "1"},

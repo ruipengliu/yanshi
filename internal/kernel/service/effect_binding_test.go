@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -28,10 +29,10 @@ func TestDisclosureInputBinding(t *testing.T) {
 	b := disclosureBinding{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, SessionSeq: 10, Taint: policy.TaintContext{Sources: slices.Clone(refs)}}
 	incomplete := b
 	incomplete.Taint.Sources = refs[1:]
-	if _, err := encodeDisclosure(st, "effect", incomplete); !errors.Is(err, policy.ErrDenied) {
+	if _, err := core.EncodeEffectDisclosure(st, "effect", incomplete); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("accepted binding without the first dependency: %v", err)
 	}
-	data, err := encodeDisclosure(st, "effect", b)
+	data, err := core.EncodeEffectDisclosure(st, "effect", b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,12 +43,12 @@ func TestDisclosureInputBinding(t *testing.T) {
 	if err := json.Unmarshal(data, &wire); err != nil || !wire.InputPrefix || !slices.Equal(wire.Binding.Taint.Sources, refs[4:]) {
 		t.Fatalf("wrong compact binding (sources=%d): %v", len(wire.Binding.Taint.Sources), err)
 	}
-	if got, err := decodeDisclosure(st, "sibling", data); got != nil || !errors.Is(err, policy.ErrDenied) {
+	if got, err := core.DecodeEffectDisclosure(st, "sibling", data); got != nil || !errors.Is(err, policy.ErrDenied) {
 		t.Error("sibling reused disclosure")
 	}
 	st.ContextFacts = append(st.ContextFacts, input(11, "after"))
 	st.Seq = 12
-	restored, err := decodeDisclosure(st, "effect", data)
+	restored, err := core.DecodeEffectDisclosure(st, "effect", data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +92,7 @@ func TestDisclosureInputBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := decodeDisclosure(current, "effect", data); got != nil || !errors.Is(err, policy.ErrDenied) {
+			if got, err := core.DecodeEffectDisclosure(current, "effect", data); got != nil || !errors.Is(err, policy.ErrDenied) {
 				t.Errorf("accepted invalid prefix: %v", err)
 			}
 		})

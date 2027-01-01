@@ -16,7 +16,6 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -25,11 +24,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type countingArtifacts struct {
@@ -446,8 +445,8 @@ func TestBenchGate(t *testing.T) {
 
 	// 7. IdleGate 在 Claim 返回后立即释放，允许第二个 Worker 在第一个阻塞于 Step 时并行认领第二个会话。
 	gateClk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	gateQ := memqueue.New(gateClk)
-	gateStore := &session.Store{Log: memlog.New(), IDs: ids.Random(), Clock: gateClk}
+	gateQ := memstore.New(memstore.Options{Now: (gateClk).Now}).CoreStores().Queue
+	gateStore := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Random(), Clock: gateClk}
 	for _, s := range []string{"ses_gate_a", "ses_gate_b"} {
 		st, err := gateStore.Load(ctx, s)
 		if err != nil {
@@ -465,7 +464,7 @@ func TestBenchGate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	gate := &workqueue.IdleGate{Ready: gateQ.Ready(), Min: 10 * time.Millisecond, Max: 50 * time.Millisecond}
+	gate := &workqueue.IdleGate{Ready: gateQ.(interface{ Ready() <-chan struct{} }).Ready(), Min: 10 * time.Millisecond, Max: 50 * time.Millisecond}
 	execSvc := newBlockingExecService()
 	wCtx, wCancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup

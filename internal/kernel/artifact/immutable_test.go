@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/pgartifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type deletingBlobs struct {
@@ -42,7 +43,7 @@ func TestImmutableArtifact(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.Deletions = lifecycle.NewMemDeletions()
+			s.Deletions = memstore.New(memstore.Options{}).CoreStores().Deletions
 			defer func() {
 				if err := s.DeleteSession(ctx, sid); err != nil {
 					t.Error(err)

@@ -6,10 +6,10 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // 委托交接的复制记录只做审计：字段齐全、副本在本 Session 的槽位上、来源是另一个 Session。
@@ -18,7 +18,7 @@ func TestArtifactCopiedValidation(t *testing.T) {
 	for _, kind := range []string{"valid", "call", "source", "artifact", "self"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
-			store := &session.Store{Log: memlog.New(), Clock: clock.NewFake(time.Unix(0, 0)), IDs: ids.Sequential("e")}
+			store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clock.NewFake(time.Unix(0, 0)), IDs: ids.Sequential("e")}
 			st := &session.State{SessionID: sid}
 			if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
 				t.Fatal(err)

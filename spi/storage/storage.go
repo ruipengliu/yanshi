@@ -66,14 +66,6 @@ type OpenOptions struct {
 	Production spi.ProductionMode
 }
 
-// NowTime returns opts.Now() or time.Now() if unset.
-func (o OpenOptions) NowTime() time.Time {
-	if o.Now != nil {
-		return o.Now()
-	}
-	return time.Now()
-}
-
 // Backend represents an opened storage runtime instance managed by the server.
 type Backend interface {
 	// Close releases all backend connections and background loops.

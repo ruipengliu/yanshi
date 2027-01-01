@@ -217,9 +217,26 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		servers = append(servers, roleServer{"metrics", listeners.metrics, buildMetricsServer(storageCtx, ready, metricsHandler)})
 	}
 
+	moduleRoutes := make(map[string]http.Handler)
+	for _, mod := range a.reg.CapabilityModules() {
+		if err := mod.Register(runCtx, ModuleContext{
+			Config:    cfg,
+			Roles:     roles,
+			Lifecycle: mgr,
+			Logger:    logger,
+			MountHTTP: func(pattern string, handler http.Handler) {
+				if pattern != "" && handler != nil {
+					moduleRoutes[pattern] = handler
+				}
+			},
+		}); err != nil {
+			return fmt.Errorf("capability module %q: %w", mod.Name(), err)
+		}
+	}
+
 	var wg sync.WaitGroup
 	if listeners.gateway != nil {
-		srv, gw, rlComp, err := buildGatewayServer(runCtx, a.reg, cfg, kernel, ready, opts.Clock, logger)
+		srv, gw, rlComp, err := buildGatewayServer(runCtx, a.reg, cfg, kernel, ready, opts.Clock, logger, moduleRoutes)
 		if err != nil {
 			return err
 		}

@@ -12,21 +12,20 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 func scheduleService(t *testing.T) (*service.Service, *clock.Fake, string) {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
-	log, q := memlog.New(), memqueue.New(clk)
-	s := &service.Service{Store: &session.Store{Log: log, Waking: log.Waking(q), Clock: clk, IDs: ids.Sequential("s")}, Targets: serviceTargets(t, "a")}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	s := &service.Service{Store: &session.Store{Log: cores.Log, Waking: cores.Waking, Clock: clk, IDs: ids.Sequential("s")}, InputAcceptances: cores.InputIndex, Targets: serviceTargets(t, "a")}
 	sid, err := s.Create(context.Background(), service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	if err != nil {
 		t.Fatal(err)

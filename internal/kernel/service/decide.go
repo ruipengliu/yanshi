@@ -21,9 +21,9 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -83,8 +83,8 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err != nil {
 		return nil, err
 	}
-	req.NewFacts, req.SupersededFacts = transition.FilterSupersededFacts(st, facts)
-	req.ActiveDataLabels, err = activeFactLabels(st, req.NewFacts)
+	req.NewFacts, req.SupersededFacts = core.FilterSupersededFacts(st, facts)
+	req.ActiveDataLabels, err = core.ActiveFactLabels(st, req.NewFacts)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +274,7 @@ func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.
 		}
 		facts := make([]*v1.Event, len(cached))
 		for i, e := range cached {
-			facts[i] = transition.ProjectFact(e)
+			facts[i] = core.ProjectFact(e)
 		}
 		return facts, nil
 	}
@@ -286,7 +286,7 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 	err := walkFacts(ctx, log, sid, after, through, func(page []*v1.Event) {
 		facts = slices.Grow(facts, len(page))
 		for _, e := range page {
-			facts = append(facts, transition.ProjectFact(e))
+			facts = append(facts, core.ProjectFact(e))
 		}
 	})
 	if err != nil {
@@ -311,12 +311,8 @@ func walkFacts(ctx context.Context, log eventlog.Log, sid string, after, through
 	return nil
 }
 
-func activeFactLabels(st *session.State, facts []*v1.Event) ([]string, error) {
-	return transition.ActiveFactLabels(st, facts)
-}
-
 func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State, exec *session.Execution, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
-	need := transition.NeedsBarrierFacts(st, p)
+	need := core.NeedsBarrierFacts(st, p)
 	if !need.AllFacts && !need.ControlFacts {
 		return nil, nil
 	}
@@ -324,14 +320,14 @@ func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State
 	if err != nil {
 		return nil, err
 	}
-	if conflict := transition.EvaluateBarrier(st, exec, p, facts); conflict != nil {
+	if conflict := core.EvaluateBarrier(st, exec, p, facts); conflict != nil {
 		return conflict, ErrConflict
 	}
 	return nil, nil
 }
 
 func checkCommitBarrierInTx(ctx context.Context, store *session.Store, view storage.SessionView, st *session.State, exec *session.Execution, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
-	need := transition.NeedsBarrierFacts(st, p)
+	need := core.NeedsBarrierFacts(st, p)
 	if !need.AllFacts && !need.ControlFacts {
 		return nil, nil
 	}
@@ -339,9 +335,9 @@ func checkCommitBarrierInTx(ctx context.Context, store *session.Store, view stor
 	if cached, ok := cachedFacts(st, st.SessionID, after, through); ok {
 		facts := make([]*v1.Event, len(cached))
 		for i, e := range cached {
-			facts[i] = transition.ProjectFact(e)
+			facts[i] = core.ProjectFact(e)
 		}
-		if conflict := transition.EvaluateBarrier(st, exec, p, facts); conflict != nil {
+		if conflict := core.EvaluateBarrier(st, exec, p, facts); conflict != nil {
 			return conflict, ErrConflict
 		}
 		return nil, nil
@@ -357,10 +353,10 @@ func checkCommitBarrierInTx(ctx context.Context, store *session.Store, view stor
 		}
 		after += uint64(len(page))
 		for _, e := range page {
-			facts = append(facts, transition.ProjectFact(e))
+			facts = append(facts, core.ProjectFact(e))
 		}
 	}
-	if conflict := transition.EvaluateBarrier(st, exec, p, facts); conflict != nil {
+	if conflict := core.EvaluateBarrier(st, exec, p, facts); conflict != nil {
 		return conflict, ErrConflict
 	}
 	return nil, nil

@@ -18,20 +18,6 @@ import (
 // directory does not exist in the underlying source.
 var ErrNotFound = errors.New("config: resource not found")
 
-// Snapshot represents an immutable, validated configuration snapshot.
-type Snapshot[T any] struct {
-	Version string
-	Data    T
-}
-
-// Source loads and optionally watches typed configuration snapshots.
-// Implementations must preserve the previous valid snapshot if a watched
-// update fails decoding or validation (fail-closed).
-type Source[T any] interface {
-	Load(ctx context.Context) (Snapshot[T], error)
-	Watch(ctx context.Context, onChange func(Snapshot[T]) error) error
-}
-
 // DocumentSnapshot represents raw bytes loaded from either a single document
 // (Single) or a logical directory/namespace of named documents (Entries).
 type DocumentSnapshot struct {
@@ -85,51 +71,3 @@ type ByteSource interface {
 
 // ByteSourceFactory constructs a ByteSource from a strategy-specific config block.
 type ByteSourceFactory func(ctx context.Context, raw spi.RawConfig) (ByteSource, error)
-
-// DecodeSource adapts a domain-agnostic ByteSource into a typed Source[T].
-// Watch updates are parsed before invoking onChange; parse errors are returned
-// immediately without invoking onChange so callers retain their last valid state.
-func DecodeSource[T any](raw ByteSource, parse func(DocumentSnapshot) (T, error)) Source[T] {
-	return decodedSource[T]{raw: raw, parse: parse}
-}
-
-type decodedSource[T any] struct {
-	raw   ByteSource
-	parse func(DocumentSnapshot) (T, error)
-}
-
-func (d decodedSource[T]) Load(ctx context.Context) (Snapshot[T], error) {
-	if d.raw == nil {
-		return Snapshot[T]{}, errors.New("config: nil byte source")
-	}
-	doc, err := d.raw.Load(ctx)
-	if err != nil {
-		return Snapshot[T]{}, err
-	}
-	val, err := d.parse(doc)
-	if err != nil {
-		return Snapshot[T]{}, err
-	}
-	ver := doc.Version
-	if ver == "" {
-		ver = doc.ComputeDigest()
-	}
-	return Snapshot[T]{Version: ver, Data: val}, nil
-}
-
-func (d decodedSource[T]) Watch(ctx context.Context, onChange func(Snapshot[T]) error) error {
-	if d.raw == nil {
-		return errors.New("config: nil byte source")
-	}
-	return d.raw.Watch(ctx, func(doc DocumentSnapshot) error {
-		val, err := d.parse(doc)
-		if err != nil {
-			return err
-		}
-		ver := doc.Version
-		if ver == "" {
-			ver = doc.ComputeDigest()
-		}
-		return onChange(Snapshot[T]{Version: ver, Data: val})
-	})
-}

@@ -3,7 +3,6 @@ package node
 import (
 	"context"
 	"errors"
-	"net/url"
 	"strings"
 )
 
@@ -19,27 +18,4 @@ func tokenOf(ctx context.Context, src TokenSource, fixed string) (string, error)
 		return "", errors.New("empty node token")
 	}
 	return token, err
-}
-
-// APIBaseFromGateway derives the HTTP(S) API base URL from a gateway WebSocket URL (e.g. ws://host/v1/connect).
-func APIBaseFromGateway(gateway string) (string, error) {
-	u, err := url.Parse(gateway)
-	if err != nil {
-		return "", err
-	}
-	switch u.Scheme {
-	case "ws":
-		u.Scheme = "http"
-	case "wss":
-		u.Scheme = "https"
-	case "http", "https":
-	default:
-		return "", errors.New("invalid gateway scheme")
-	}
-	if u.Host == "" || u.User != nil {
-		return "", errors.New("invalid gateway authority")
-	}
-	u.Path, u.RawPath, u.RawQuery, u.Fragment, u.RawFragment = "", "", "", "", ""
-	u.ForceQuery = false
-	return strings.TrimRight(u.String(), "/"), nil
 }

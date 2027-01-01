@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func mustStep(t *testing.T, w *Worker) {
@@ -27,7 +28,7 @@ func mustStep(t *testing.T, w *Worker) {
 func TestStalledTakeoversAcrossWorkersAndSnapshots(t *testing.T) {
 	ctx := t.Context()
 	d := newDrainSetup(t, 0)
-	d.store.Snapshots, d.store.SnapshotEvery = session.NewMemSnapshots(), 1
+	d.store.Snapshots, d.store.SnapshotEvery = memstore.New(memstore.Options{}).CoreStores().Snapshots, 1
 	clk := d.store.Clock.(*clock.Fake)
 	cfg := d.w.cfg
 	cfg.MaxTakeovers = 2
@@ -142,7 +143,7 @@ func TestWaitingExecutionTakeovers(t *testing.T) {
 			}
 			if phase != "dispatch" {
 				for i := range 8 {
-					if err := d.q.Enqueue(ctx, d.sid, st.WorkClass()); err != nil {
+					if err := d.q.Enqueue(ctx, d.sid, session.WorkClass(st)); err != nil {
 						t.Fatal(err)
 					}
 					mustStep(t, w)
@@ -159,7 +160,7 @@ func TestWaitingExecutionTakeovers(t *testing.T) {
 					}}}); err != nil {
 						t.Fatal(err)
 					}
-					if err := d.q.Enqueue(ctx, d.sid, st.WorkClass()); err != nil {
+					if err := d.q.Enqueue(ctx, d.sid, session.WorkClass(st)); err != nil {
 						t.Fatal(err)
 					}
 				} else {
@@ -290,7 +291,7 @@ func TestSessionReadFailureIsolation(t *testing.T) {
 				if err := d.store.Commit(ctx, good, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r2"}}}); err != nil {
 					t.Fatal(err)
 				}
-				if err := d.q.Enqueue(ctx, good.SessionID, good.WorkClass()); err != nil {
+				if err := d.q.Enqueue(ctx, good.SessionID, session.WorkClass(good)); err != nil {
 					t.Fatal(err)
 				}
 				if !gone {
@@ -380,7 +381,7 @@ func TestWorkerYieldsBetweenExecutions(t *testing.T) {
 	mustStep(t, d.w)
 	st := d.w.st.Clone()
 	const other = "ses_v1_000_000_s2"
-	if err := d.q.Enqueue(ctx, other, st.WorkClass()); err != nil {
+	if err := d.q.Enqueue(ctx, other, session.WorkClass(st)); err != nil {
 		t.Fatal(err)
 	}
 	done := &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
@@ -390,7 +391,7 @@ func TestWorkerYieldsBetweenExecutions(t *testing.T) {
 	if err := d.store.Commit(ctx, st, done, next); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.q.Enqueue(ctx, d.sid, st.WorkClass()); err != nil {
+	if err := d.q.Enqueue(ctx, d.sid, session.WorkClass(st)); err != nil {
 		t.Fatal(err)
 	}
 	mustStep(t, d.w)

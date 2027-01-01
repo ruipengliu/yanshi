@@ -135,14 +135,14 @@ func TestWorkClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.WorkClass(); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}) {
+	if got := WorkClass(st); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}) {
 		t.Fatalf("idle class = %+v, want Interactive", got)
 	}
 	st, err = Reduce(build(created(), requested("r1"), attempt("r1", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.WorkClass(); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}) {
+	if got := WorkClass(st); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}) {
 		t.Fatalf("short active class = %+v, want Interactive", got)
 	}
 	evts := []*v1.Event{created(), requested("r1"), attempt("r1", 1)}
@@ -161,7 +161,7 @@ func TestWorkClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.WorkClass(); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Background}) {
+	if got := WorkClass(st); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Background}) {
 		t.Fatalf("long active class = %+v, want Background", got)
 	}
 	evts = append(evts,
@@ -176,7 +176,7 @@ func TestWorkClass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.WorkClass(); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Resumed}) {
+	if got := WorkClass(st); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Resumed}) {
 		t.Fatalf("resumed long active class = %+v, want Resumed", got)
 	}
 }
@@ -211,7 +211,7 @@ func TestCheckProposalMatchesReplayWithoutMutation(t *testing.T) {
 			e.SessionId = st.SessionID
 			tc.change(e)
 			got := st.Check(e)
-			_, want := st.preview([]*v1.Event{e}, nil)
+			_, want := st.Preview([]*v1.Event{e}, nil)
 			if fmt.Sprint(got) != fmt.Sprint(want) {
 				t.Fatalf("check=%v, replay=%v", got, want)
 			}

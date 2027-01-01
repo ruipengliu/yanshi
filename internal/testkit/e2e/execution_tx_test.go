@@ -26,6 +26,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -221,7 +222,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 func TestExplicitExecutionOptions(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	approvalClock := clock.NewFake(clk.Now().Add(time.Second))
-	approvalArtifacts := artifact.NewMemMeta()
+	approvalArtifacts := memstore.New(memstore.Options{}).CoreStores().ArtifactMeta
 	explicit := errors.New("explicit transaction")
 	core := wiring.New(wiring.Memory(clk), wiring.Options{
 		Clock: clk,

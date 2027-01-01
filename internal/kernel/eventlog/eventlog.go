@@ -10,7 +10,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/storage"
@@ -31,7 +30,7 @@ var ErrGone = storage.ErrGone
 type Log = storage.EventLog
 
 // ValidateAppend 防止事务错误地把其他 Session 或批次的信封带入。
-func ValidateAppend(scope lifecycle.Scope, expectedSeq uint64, count int, envelopes []outbox.Envelope) error {
+func ValidateAppend(scope lifecycle.Scope, expectedSeq uint64, count int, envelopes []storage.OutboxEnvelope) error {
 	if err := scope.Validate(); err != nil {
 		return err
 	}
@@ -39,10 +38,10 @@ func ValidateAppend(scope lifecycle.Scope, expectedSeq uint64, count int, envelo
 		return errors.New("eventlog: empty append")
 	}
 	for _, e := range envelopes {
-		if err := outbox.Validate(e); err != nil {
+		if err := storage.ValidateOutboxEnvelope(e); err != nil {
 			return err
 		}
-		if e.SessionID != scope.SessionID || e.Kind == outbox.SessionDeleted || e.Seq <= expectedSeq || e.Seq-expectedSeq > uint64(count) {
+		if e.SessionID != scope.SessionID || e.Kind == storage.OutboxSessionDeleted || e.Seq <= expectedSeq || e.Seq-expectedSeq > uint64(count) {
 			return errors.New("eventlog: envelope outside event batch")
 		}
 	}

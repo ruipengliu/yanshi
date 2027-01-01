@@ -17,11 +17,11 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -46,7 +46,7 @@ func (s *Service) lookupInteraction(ctx context.Context, st *session.State, id s
 		return eventlog.InteractionRecord{}, eventlog.ErrInteractionIndexNotReady
 	}
 	row, err := index.Lookup(ctx, st.SessionID, id, st.Seq)
-	if !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+	if !errors.Is(err, eventlog.ErrInteractionIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
 		return row, err
 	}
 	if err := s.backfillInteractions(ctx, index, st.SessionID, st.Seq); err != nil {
@@ -64,7 +64,7 @@ func (s *Service) backfillInteractions(ctx context.Context, index eventlog.Inter
 		return err
 	}
 	if err := s.backfillDerived(ctx, index, sid, after, through, eventlog.ErrInteractionIndexGap); err != nil {
-		if errors.Is(err, eventlog.ErrInteractionIndexGap) {
+		if errors.Is(err, eventlog.ErrInteractionIndexGap) || errors.Is(err, storage.ErrGap) {
 			return errors.Join(eventlog.ErrInteractionIndexNotReady, err)
 		}
 		return err
@@ -98,7 +98,7 @@ func (s *Service) updateInteraction(ctx context.Context, sid, id string,
 		})
 	}
 	err := try()
-	if !errors.Is(err, eventlog.ErrInteractionIndexNotReady) || errors.Is(err, session.ErrGone) || through == 0 {
+	if (!errors.Is(err, eventlog.ErrInteractionIndexNotReady) && !errors.Is(err, storage.ErrNotReady)) || errors.Is(err, session.ErrGone) || through == 0 {
 		return err
 	}
 	if err := s.backfillInteractions(ctx, s.interactionIndex(), sid, through); err != nil {
@@ -184,7 +184,7 @@ func (s *Service) SubmitInteractionResponse(ctx context.Context, sid string, act
 		}
 		responder, source = row.Recipient, v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
 	}
-	if !responderAllowed(idx.ResponderScope, st.Created.GetEndUser(), responder) {
+	if !core.ResponderAllowed(idx.ResponderScope, st.Created.GetEndUser(), responder) {
 		return nil, policy.ErrDenied
 	}
 	if _, err := policy.NormalizeLabels(req.DataLabels); err != nil {
@@ -204,7 +204,7 @@ func (s *Service) SubmitInteractionResponse(ctx context.Context, sid string, act
 				return nil, ErrConflict
 			}
 		} else {
-			if st.Closed != nil || idx.InvalidatedSeq != 0 || !interactionSourceOpen(st, idx.ExecID) || (!idx.Deadline.IsZero() && !s.Store.Clock.Now().Before(idx.Deadline)) {
+			if st.Closed != nil || idx.InvalidatedSeq != 0 || !core.InteractionSourceOpen(st, idx.ExecID) || (!idx.Deadline.IsZero() && !s.Store.Clock.Now().Before(idx.Deadline)) {
 				return nil, ErrConflict
 			}
 			if s.Artifacts == nil {
@@ -323,12 +323,12 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if err := effect.ApplyDispatchStarted(&preview, effect.Dispatch{Proof: verified, ReconcileAt: reconcileAt}, now); err != nil {
 			return txPlan{}, err
 		}
-		dec, err := transition.PlanInteractionOpen(st, exec, preview, &v1.InteractionOpened{
+		dec, err := core.PlanInteractionOpen(st, exec, effectRecord(preview), &v1.InteractionOpened{
 			InteractionId: key.EffectID, ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
 			ResponderScope: slices.Clone(req.ResponderScope), Deadline: deadline, PayloadRef: req.PayloadRef,
 		})
 		if err != nil {
-			if errors.Is(err, transition.ErrInvalid) {
+			if errors.Is(err, core.ErrInvalid) {
 				return txPlan{}, effect.ErrInvalid
 			}
 			return txPlan{}, err
@@ -352,7 +352,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 				return nil
 			},
 		}
-		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
+		return txPlan{Decision: session.DecisionFromCore(dec), Effects: []storage.EffectMutation{mut}}, nil
 	})
 }
 
@@ -408,7 +408,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if indexed.OpenedSeq == 0 || indexed.ExecID != row.ExecID {
 			return txPlan{}, ErrConflict
 		}
-		if !responderAllowed(indexed.ResponderScope, user, resp.Responder) {
+		if !core.ResponderAllowed(indexed.ResponderScope, user, resp.Responder) {
 			return txPlan{}, policy.ErrDenied
 		}
 		if indexed.RespondedSeq != 0 {
@@ -424,7 +424,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			}
 			prior := events[0]
 			if !proto.Equal(prior.GetInteractionResponded(), response) ||
-				!interactionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
+				!core.InteractionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
 				return txPlan{}, ErrConflict
 			}
 			return txPlan{}, nil
@@ -433,7 +433,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if !ok || !track.Dispatched ||
 			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE ||
 			track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
-			indexed.InvalidatedSeq != 0 || !interactionSourceOpen(st, indexed.ExecID) || indexed.Version != resp.Version {
+			indexed.InvalidatedSeq != 0 || !core.InteractionSourceOpen(st, indexed.ExecID) || indexed.Version != resp.Version {
 			return txPlan{}, ErrConflict
 		}
 		if resp.ResponseRef != "" {
@@ -470,9 +470,9 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if !inserted || preview.OutcomeKnowledge != effect.Succeeded || preview.CancelDisposition != effect.CancelNone {
 			return txPlan{}, ErrConflict
 		}
-		dec, err := transition.PlanInteractionRespond(st, exec, preview, response, provenance, labels)
+		dec, err := core.PlanInteractionRespond(st, exec, effectRecord(preview), response, provenance, labels)
 		if err != nil {
-			if errors.Is(err, transition.ErrInvalid) {
+			if errors.Is(err, core.ErrInvalid) {
 				return txPlan{}, effect.ErrInvalid
 			}
 			return txPlan{}, err
@@ -495,12 +495,8 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 				return nil
 			},
 		}
-		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
+		return txPlan{Decision: session.DecisionFromCore(dec), Effects: []storage.EffectMutation{mut}}, nil
 	})
-}
-
-func responderAllowed(scope []string, user, responder string) bool {
-	return transition.ResponderAllowed(scope, user, responder)
 }
 
 func interactionEffectError(err error) error {
@@ -508,14 +504,6 @@ func interactionEffectError(err error) error {
 		return errors.Join(ErrNotFound, err)
 	}
 	return err
-}
-
-func interactionSourceOpen(st *session.State, execID string) bool {
-	return transition.InteractionSourceOpen(st, execID)
-}
-
-func interactionResponseTaintMatches(prior *v1.EventEnvelope, provenance v1.Provenance, labels []string) bool {
-	return transition.InteractionResponseTaintMatches(prior, provenance, labels)
 }
 
 func interactionEffectInTx(ctx context.Context, store *session.Store, view storage.SessionView, st *session.State, key effect.Key) (effect.Effect, error) {

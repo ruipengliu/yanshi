@@ -10,10 +10,10 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // updateFixture 是一个有活跃 Run（r1，Attempt 1）的 Session，以及读写它的 Store 与已加载的投影。
@@ -43,7 +43,7 @@ func head(t *testing.T, log eventlog.Log) uint64 {
 // 冲突后以同步后的投影重新决策，而不是重放原来的事件。
 func TestUpdateRedecidesAfterConflict(t *testing.T) {
 	ctx := context.Background()
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	store, st := updateFixture(t, log)
 	var seen []uint64
 	err := store.Update(ctx, st, func(st *State) (Decision, error) {
@@ -72,7 +72,7 @@ func TestUpdateRedecidesAfterConflict(t *testing.T) {
 }
 
 func TestUpdateStopsOnDecideError(t *testing.T) {
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	store, st := updateFixture(t, log)
 	boom := errors.New("boom")
 	calls := 0
@@ -89,7 +89,7 @@ func TestUpdateStopsOnDecideError(t *testing.T) {
 }
 
 func TestUpdateZeroEventsWritesNothing(t *testing.T) {
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	store, st := updateFixture(t, log)
 	calls := 0
 	err := store.Update(context.Background(), st, func(*State) (Decision, error) {
@@ -106,7 +106,7 @@ func TestUpdateZeroEventsWritesNothing(t *testing.T) {
 
 // 校验错误不重试：同样的写入再试也不会成功。
 func TestUpdateReturnsInvalid(t *testing.T) {
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	store, st := updateFixture(t, log)
 	calls := 0
 	err := store.Update(context.Background(), st, func(*State) (Decision, error) {
@@ -120,7 +120,7 @@ func TestUpdateReturnsInvalid(t *testing.T) {
 
 func TestUpdateWake(t *testing.T) {
 	ctx := context.Background()
-	ready := func(q *memqueue.Queue) int {
+	ready := func(q workqueue.Queue) int {
 		depths, err := q.Depths(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -132,10 +132,10 @@ func TestUpdateWake(t *testing.T) {
 		return n
 	}
 	t.Run("wake", func(t *testing.T) {
-		log := memlog.New()
-		q := memqueue.New(clock.Real{})
+		cores := memstore.New(memstore.Options{}).CoreStores()
+		log, q := cores.Log, cores.Queue
 		store, st := updateFixture(t, log)
-		store.Waking = log.Waking(q)
+		store.Waking = cores.Waking
 		if err := store.Update(ctx, st, func(*State) (Decision, error) {
 			return Decision{Events: []*v1.Event{steered("r1")}, Wake: true}, nil
 		}); err != nil {
@@ -146,10 +146,10 @@ func TestUpdateWake(t *testing.T) {
 		}
 	})
 	t.Run("no wake", func(t *testing.T) {
-		log := memlog.New()
-		q := memqueue.New(clock.Real{})
+		cores := memstore.New(memstore.Options{}).CoreStores()
+		log, q := cores.Log, cores.Queue
 		store, st := updateFixture(t, log)
-		store.Waking = log.Waking(q)
+		store.Waking = cores.Waking
 		if err := store.Update(ctx, st, func(*State) (Decision, error) {
 			return Decision{Events: []*v1.Event{steered("r1")}}, nil
 		}); err != nil {
@@ -160,7 +160,7 @@ func TestUpdateWake(t *testing.T) {
 		}
 	})
 	t.Run("no waking log", func(t *testing.T) {
-		log := memlog.New()
+		log := memstore.New(memstore.Options{}).CoreStores().Log
 		store, st := updateFixture(t, log)
 		err := store.Update(ctx, st, func(*State) (Decision, error) {
 			return Decision{Events: []*v1.Event{steered("r1")}, Wake: true}, nil
@@ -174,7 +174,7 @@ func TestUpdateWake(t *testing.T) {
 // 日志在决策与提交之间被删除：冲突后同步读不到新事件，返回 ErrGone，不再重试。
 func TestUpdateGoneAfterDeletion(t *testing.T) {
 	ctx := context.Background()
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	store, st := updateFixture(t, log)
 	calls := 0
 	err := store.Update(ctx, st, func(*State) (Decision, error) {
@@ -190,7 +190,7 @@ func TestUpdateGoneAfterDeletion(t *testing.T) {
 }
 
 // alwaysConflicting 每次追加都先让日志前进一条（别的写入方抢先），再报告冲突。
-type alwaysConflicting struct{ *memlog.Log }
+type alwaysConflicting struct{ eventlog.Log }
 
 func (l alwaysConflicting) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, _ ...*v1.Event) (uint64, error) {
 	if _, err := l.Log.Append(ctx, scope, expected, nil, steered("r1")); err != nil {
@@ -201,7 +201,7 @@ func (l alwaysConflicting) Append(ctx context.Context, scope lifecycle.Scope, ex
 
 func TestUpdateTooManyConflicts(t *testing.T) {
 	ctx := context.Background()
-	inner := memlog.New()
+	inner := memstore.New(memstore.Options{}).CoreStores().Log
 	store, st := updateFixture(t, inner)
 	store.Log = alwaysConflicting{inner}
 	calls := 0
@@ -223,7 +223,7 @@ func TestUpdateTooManyConflicts(t *testing.T) {
 
 // 外层事务负责回滚与重试。单次提交通知调用者冲突，不同步也不消费投影。
 func TestCommitDecisionReturnsConflictWithoutSync(t *testing.T) {
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	store, st := updateFixture(t, log)
 	if err := store.Commit(t.Context(), st.Clone(), steered("r1")); err != nil {
 		t.Fatal(err)

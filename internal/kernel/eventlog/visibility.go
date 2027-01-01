@@ -16,6 +16,9 @@ type LiveHeadReader = storage.LiveHeadReader
 func CheckLiveHead(ctx context.Context, log Log, d lifecycle.TombstoneReader, scope lifecycle.Scope, expected uint64) (bool, error) {
 	if reader, ok := log.(LiveHeadReader); ok {
 		deleted, headErr := reader.CheckLiveHead(ctx, scope, expected)
+		if errors.Is(headErr, storage.ErrConflict) && !errors.Is(headErr, ErrConflict) {
+			headErr = errors.Join(ErrConflict, headErr)
+		}
 		if deleted || (headErr != nil && !errors.Is(headErr, ErrConflict)) {
 			return deleted, headErr
 		}

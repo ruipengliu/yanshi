@@ -8,7 +8,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type staticAgents []capability.AgentInfo
@@ -37,7 +38,7 @@ func (d *countingDir) List(ctx context.Context, scope node.Scope) ([]*node.Info,
 func TestNodeListCached(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
-	dir := &countingDir{Directory: node.NewMemDirectory(clk)}
+	dir := &countingDir{Directory: memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Nodes}
 	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
 	register := func(id, label string) {
 		t.Helper()
@@ -132,7 +133,7 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 func TestRoutedToolsHaveNoReadOnlyEvidence(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
-	dir := node.NewMemDirectory(clk)
+	dir := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Nodes
 	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
 	spec := &v1.CapabilitySpec{Name: "read_file", Idempotent: true, Risk: v1.Risk_RISK_LOW, ParamsSchemaJson: []byte(`{"type":"object"}`)}
 	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "phone", Kind: "phone", Capabilities: []*v1.CapabilitySpec{spec}}); err != nil {
@@ -160,7 +161,7 @@ func TestRoutedToolsHaveNoReadOnlyEvidence(t *testing.T) {
 func TestToolNamesAndProvenance(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Unix(0, 0))
-	dir := node.NewMemDirectory(clk)
+	dir := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Nodes
 	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
 	spec := &v1.CapabilitySpec{Name: "read_file", Risk: v1.Risk_RISK_LOW}
 	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "phone", Capabilities: []*v1.CapabilitySpec{spec}}); err != nil {
@@ -195,8 +196,8 @@ func TestToolNamesAndProvenance(t *testing.T) {
 			continue
 		}
 		delete(want, name)
-		if capname.IsRouted(name) != (w.from == session.FromExternal) || capname.IsDelegation(name) != w.delegation {
-			t.Errorf("%q: routed=%t, delegation=%t", name, capname.IsRouted(name), capname.IsDelegation(name))
+		if core.IsRoutedCap(name) != (w.from == session.FromExternal) || core.IsDelegationCap(name) != w.delegation {
+			t.Errorf("%q: routed=%t, delegation=%t", name, core.IsRoutedCap(name), core.IsDelegationCap(name))
 		}
 	}
 	if len(want) != 0 {

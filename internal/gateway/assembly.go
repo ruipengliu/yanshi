@@ -88,12 +88,14 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		keys := kopts.Security.KernelKeys
 		jwks = keys.JWKSHandler()
 		// 密钥环没有独立代次，固定为 1，轮换以当前公钥集指纹为准。
-		k.Hub.KeysetInfo = func() (string, uint64) {
-			fp, err := auth.KeysetFingerprint(keys.JWKS())
-			if err != nil {
-				return "", 0
+		if k.Hub != nil {
+			k.Hub.KeysetInfo = func() (string, uint64) {
+				fp, err := auth.KeysetFingerprint(keys.JWKS())
+				if err != nil {
+					return "", 0
+				}
+				return fp, 1
 			}
-			return fp, 1
 		}
 	}
 	httpSrv := &httpapi.Server{

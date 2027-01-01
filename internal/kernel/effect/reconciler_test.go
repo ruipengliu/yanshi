@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type fakeAdapter struct {
@@ -62,7 +63,7 @@ func reconcilerFixture(t *testing.T) (effect.Reconciler, effect.Effect, *clock.F
 		CapabilityVersion: "v1", Recipient: "recipient", Resource: "resource", DispatchStage: effect.Ready,
 		ParamsSHA256: digest, ProjectionSHA256: digest, ReconcileUntil: c.Now().Add(5 * time.Second), AcceptsLateEvidence: true}
 	a := &fakeAdapter{}
-	ledger, _ := effect.NewMem(c, nil)
+	ledger := effect.NewLedger(memstore.New(memstore.Options{Now: c.Now}).CoreStores().Effects, c, nil)
 	return effect.Reconciler{Clock: c, Effects: ledger, Adapter: a, StartRetry: ledger.MarkDispatchStarted,
 		SessionStatus: func(context.Context, effect.Effect) (effect.SessionStatus, error) {
 			return effect.SessionStatus{Open: true}, nil

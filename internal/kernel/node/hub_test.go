@@ -12,15 +12,14 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/node/nodetest"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func textBlocks(s string) []*v1.ContentBlock {
@@ -28,7 +27,7 @@ func textBlocks(s string) []*v1.ContentBlock {
 }
 
 func TestConnectAcceptsExplicitCapabilityRisks(t *testing.T) {
-	h := &node.Hub{Dir: node.NewMemDirectory(clock.Real{}), Auth: node.InsecureDevAuth{}}
+	h := &node.Hub{Dir: memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores().Nodes, Auth: node.InsecureDevAuth{}}
 	_, err := h.Connect(t.Context(), &v1.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
 		Capabilities: []*v1.CapabilitySpec{{Name: "read", Risk: v1.Risk_RISK_LOW}, {Name: "send", Risk: v1.Risk_RISK_HIGH}}})
 	if err != nil {
@@ -51,7 +50,7 @@ func TestConnectRejectsInvalidCapability(t *testing.T) {
 		{"unknown risk", &v1.CapabilitySpec{Name: "send", Risk: v1.Risk(99)}, "risk"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := &node.Hub{Dir: node.NewMemDirectory(clock.Real{}), Auth: node.InsecureDevAuth{}}
+			h := &node.Hub{Dir: memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores().Nodes, Auth: node.InsecureDevAuth{}}
 			hello := &v1.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
 				Capabilities: []*v1.CapabilitySpec{{Name: "read", Risk: v1.Risk_RISK_LOW}, tc.spec}}
 			if conn, err := h.Connect(t.Context(), hello); conn != nil || err == nil || !strings.Contains(err.Error(), tc.field) {
@@ -88,12 +87,12 @@ func (d unavailableDirectory) Get(context.Context, string, string) (*node.Info, 
 func TestDispatchDeletionRecheckReturnsDirectoryError(t *testing.T) {
 	ctx := t.Context()
 	const sid = "ses_v1_000_000_deleted"
-	dels := lifecycle.NewMemDeletions()
+	dels := memstore.New(memstore.Options{}).CoreStores().Deletions
 	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", Reason: "end_user", RequestedAt: time.Unix(1000, 0)}); err != nil {
 		t.Fatal(err)
 	}
 	want := errors.New("directory unavailable")
-	h := &node.Hub{Inbox: node.NewMemInbox(), Dir: unavailableDirectory{err: want}, Deletions: dels}
+	h := &node.Hub{Inbox: memstore.New(memstore.Options{}).CoreStores().Inbox, Dir: unavailableDirectory{err: want}, Deletions: dels}
 	if err := h.Dispatch(ctx, "u", "n", &v1.DispatchInvoke{SessionId: sid, CallId: "c"}); !errors.Is(err, want) {
 		t.Fatalf("dispatch = %v, want %v", err, want)
 	}
@@ -118,7 +117,7 @@ func TestLateResultAcknowledgment(t *testing.T) {
 			ctx := t.Context()
 			res := &v1.InvokeResult{CallId: "withdrawn", Content: textBlocks("结果")}
 			calls := 0
-			h := &node.Hub{Inbox: node.NewMemInbox(), LateResults: lateResultFunc(func(gotCtx context.Context, user, id string, got *v1.InvokeResult) error {
+			h := &node.Hub{Inbox: memstore.New(memstore.Options{}).CoreStores().Inbox, LateResults: lateResultFunc(func(gotCtx context.Context, user, id string, got *v1.InvokeResult) error {
 				calls++
 				if gotCtx != ctx || user != "u" || id != "n" || got != res {
 					t.Errorf("forwarded wrong late result: %s/%s: %v", user, id, got)
@@ -144,10 +143,11 @@ func (l *downLog) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, e
 func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Unix(1000, 0))
-	mlog, queue := memlog.New(), memqueue.New(clk)
-	log := &downLog{WakingLog: mlog.Waking(queue)}
-	store := &session.Store{Log: mlog, Waking: log, IDs: ids.Sequential("e"), Clock: clk}
-	h := &node.Hub{Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(), Store: store, Results: nodeTestResultWriter{store: store}, Clock: clk}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	queue := cores.Queue
+	log := &downLog{WakingLog: cores.Waking}
+	store := &session.Store{Log: cores.Log, Waking: log, IDs: ids.Sequential("e"), Clock: clk}
+	h := &node.Hub{Dir: cores.Nodes, Inbox: cores.Inbox, Store: store, Results: nodeTestResultWriter{store: store}, Clock: clk}
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
 	if err := store.Commit(ctx, st,
@@ -239,7 +239,8 @@ func (w nodeTestResultWriter) NodeResult(ctx context.Context, sid, execID, callI
 
 func TestControlledNegotiation(t *testing.T) {
 	ctx := t.Context()
-	dir, in := node.NewMemStores(clock.Real{})
+	memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
+	dir, in := memCores.Nodes, memCores.Inbox
 	h := &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}, KeysetInfo: func() (string, uint64) { return "fp", 4 }}
 	for i := range 5 {
 		f := &v1.DispatchFeatures{SupportedVersions: []uint32{2, 1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
@@ -301,7 +302,7 @@ func (w *controlledWriter) NodeReceipt(_ context.Context, sid, exec string, res 
 func TestControlledReceiptAfterRetry(t *testing.T) {
 	ctx := t.Context()
 	w := &controlledWriter{}
-	h := &node.Hub{Inbox: node.NewMemInbox(), Results: w}
+	h := &node.Hub{Inbox: memstore.New(memstore.Options{}).CoreStores().Inbox, Results: w}
 	ci := nodetest.ControlledCall(2)
 	if err := h.Inbox.PutItem(ctx, "u", "pc", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: ci}}); err != nil {
 		t.Fatal(err)

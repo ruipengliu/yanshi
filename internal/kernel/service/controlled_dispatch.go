@@ -13,10 +13,10 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
@@ -24,14 +24,6 @@ import (
 type ControlledDispatchOptions struct {
 	Audience, ReceiverID, Operation, PolicyVersion string
 	MaxProofTTL                                    time.Duration
-}
-
-func dispatchDeadline(row effect.Effect) time.Time {
-	return transition.EffectDispatchDeadline(row)
-}
-
-func dispatchable(row effect.Effect, now time.Time) bool {
-	return transition.IsEffectDispatchable(row, now)
 }
 
 func (s *Service) controlledCommand(ctx context.Context, st *session.State, row effect.Effect) (effect.ApprovalInput, error) {
@@ -73,7 +65,7 @@ func executionBinding(st *session.State, row effect.Effect, d *disclosureBinding
 		CanonicalizerVersion: cmp.Or(d.CanonicalizerVersion, "jcs-v1"), PolicyVersion: cmp.Or(d.PolicyVersion, "v1"),
 		ParamsSHA256: row.ParamsSHA256, ProjectionSHA256: row.ProjectionSHA256, DataLabelsSHA256: digest,
 		SessionSeq: d.SessionSeq, DispatchEpoch: uint64(row.DispatchEpoch), DeliveryNo: uint64(row.DeliveryNo),
-		Deadline: dispatchDeadline(row), RevocationEpoch: row.AuthorizationEpoch,
+		Deadline: core.EffectDispatchDeadline(effectRecord(row)), RevocationEpoch: row.AuthorizationEpoch,
 		ApprovalRequired: row.ApprovalProofID != "", ApprovalJTI: row.ApprovalProofID,
 	}, labels, nil
 }
@@ -95,7 +87,7 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 		return nil, err
 	}
 	now := s.Store.Clock.Now()
-	if !executionSourceRunOpen(st, st.Executions.Get(row.ExecID)) || row.Key != key || !dispatchable(row, now) || row.AuthorizationEpoch == 0 ||
+	if !executionSourceRunOpen(st, st.Executions.Get(row.ExecID)) || row.Key != key || !core.IsEffectDispatchable(effectRecord(row), now) || row.AuthorizationEpoch == 0 ||
 		(row.DeliveryNo >= 2 && (row.IdempotencyMode != v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY || !now.Before(row.RetryDeadline()))) {
 		return nil, effect.ErrTransition
 	}
@@ -259,7 +251,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequ
 			return nil, err
 		}
 		if denialReason == "" {
-			denialReason = checkRejectionReason(code, err)
+			denialReason = core.CheckRejectionReason(code, err)
 		}
 		return &v1.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: code}, nil
 	}
@@ -311,7 +303,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequ
 		return deny("caller_forbidden", nil)
 	}
 	checkedAt := s.Store.Clock.Now()
-	if !dispatchable(row, checkedAt) {
+	if !core.IsEffectDispatchable(effectRecord(row), checkedAt) {
 		switch {
 		case row.CancelDisposition != effect.CancelNone:
 			denialReason = "cancelled"
@@ -384,8 +376,4 @@ func (s *Service) CheckExecution(ctx context.Context, req *v1.ExecutionCheckRequ
 		return deny("execution_proof_expired", nil)
 	}
 	return &v1.ExecutionCheckResponse{RequestId: req.RequestId, Authorized: true, RevocationEpoch: consumed.AuthorizationEpoch, ValidUntil: timestamppb.New(until.UTC())}, nil
-}
-
-func checkRejectionReason(code string, err error) string {
-	return transition.CheckRejectionReason(code, err)
 }

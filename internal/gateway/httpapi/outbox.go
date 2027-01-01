@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 var (
@@ -457,7 +458,7 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	}
 	response := &v1.RecoverOutboxResponse{ThroughSeq: after, SnapshotSeq: snapshot}
 	if after == snapshot {
-		return response, st.LifecycleScope(), nil
+		return response, session.LifecycleScope(st), nil
 	}
 	limit := min(req.Limit, 256)
 	if limit <= 0 {
@@ -484,5 +485,5 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 		}
 	}
 	response.More = response.ThroughSeq < snapshot
-	return response, st.LifecycleScope(), nil
+	return response, session.LifecycleScope(st), nil
 }

@@ -75,12 +75,6 @@ type Closer interface {
 	Close(ctx context.Context) error
 }
 
-// Validator is implemented by strategy configurations or providers to enforce
-// implementation-specific invariants before external connections are opened.
-type Validator interface {
-	Validate(prod ProductionMode) error
-}
-
 // Capabilities declares the semantic security and durability guarantees of a
 // strategy implementation for kernel-level fail-closed preflight checks.
 type Capabilities struct {
@@ -88,12 +82,6 @@ type Capabilities struct {
 	Authenticated    bool
 	EncryptedTransit bool
 	ControlledKeys   bool
-}
-
-// CapabilityReporter exposes a strategy's semantic capabilities to the kernel
-// preflight validator without hardcoding provider names.
-type CapabilityReporter interface {
-	Capabilities() Capabilities
 }
 
 // RawConfig carries a strategy-specific configuration block decoded on demand

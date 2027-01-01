@@ -7,7 +7,7 @@
 | [EventLogTombstone.tla](EventLogTombstone.tla) | [EventLogTombstone.cfg](EventLogTombstone.cfg) | `internal/kernel/eventlog`、`internal/kernel/lifecycle` | `TypeOK`、`ContiguousMonotonicSeq`、`NonResurrection` |
 | [EffectLifecycle.tla](EffectLifecycle.tla) | [EffectLifecycle.cfg](EffectLifecycle.cfg) | `internal/kernel/effect`、`sdk/go/adapter/controlled_guard.go` | `TypeOK`、`SingleShotAtMostOnceExecution`、`ApprovalBindingSafety`、`MonotonicOutcomeConvergence`（`PROPERTY`） |
 | [OutboxWatermark.tla](OutboxWatermark.tla) | [OutboxWatermark.cfg](OutboxWatermark.cfg) | `internal/kernel/outbox`、`internal/kernel/outbox/pgoutbox` | `TypeOK`、`GaplessOrExplicitCursorExpiry` |
-| [ExecutionBarrier.tla](ExecutionBarrier.tla) | [ExecutionBarrier.cfg](ExecutionBarrier.cfg) | `internal/kernel/transition`、`internal/kernel/service`、`internal/kernel/runtime` | `TypeOK`、`FencedEpochCommit`、`BarrierSafety`、`IdempotentProposalReplay` |
+| [ExecutionBarrier.tla](ExecutionBarrier.tla) | [ExecutionBarrier.cfg](ExecutionBarrier.cfg) | `internal/kernel/core`、`internal/kernel/service`、`internal/kernel/runtime` | `TypeOK`、`FencedEpochCommit`、`BarrierSafety`、`IdempotentProposalReplay` |
 | [SealedArchive.tla](SealedArchive.tla) | [SealedArchive.cfg](SealedArchive.cfg) | `internal/kernel/session/archive.go`、`internal/kernel/eventlog/pglog/archive.go`、`internal/kernel/janitor` | `TypeOK`、`LinearizableHistory`、`SnapshotAnchorInvariant`、`OutboxSafety`、`NonResurrection`、`NoUntrackedColdBlobs`、`ActiveBlobProtected`、`SingleActiveLedgerEntry` |
 
 ## 规约要点

@@ -18,7 +18,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -34,6 +33,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func textBlocks(s string) []*v1.ContentBlock {
@@ -97,7 +97,7 @@ func checkStreamingCheckCeiling(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 
-	dels := lifecycle.NewMemDeletions()
+	dels := memstore.New(memstore.Options{}).CoreStores().Deletions
 	counted := &gateCountingDeletions{Deletions: dels}
 	const sid = "ses_v1_000_000_feed"
 	bus := gateBufferedLive{deltas: make(chan live.Delta, 256)}
@@ -108,7 +108,7 @@ func checkStreamingCheckCeiling(t *testing.T) {
 	var dirty atomic.Bool
 	sent := 0
 	src := feed.Source{
-		Log:       memlog.New(),
+		Log:       memstore.New(memstore.Options{}).CoreStores().Log,
 		Live:      bus,
 		Deletions: counted,
 		Clock:     clk,

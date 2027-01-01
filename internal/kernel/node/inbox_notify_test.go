@@ -6,11 +6,12 @@ import (
 	"testing/synctest"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		in := NewMemInbox()
+		in := memstore.New(memstore.Options{}).CoreStores().Inbox
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)

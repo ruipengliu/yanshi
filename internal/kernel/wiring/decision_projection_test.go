@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -217,7 +218,7 @@ func TestProposalChecksOwnerInTransaction(t *testing.T) {
 			}
 			k, st := activeProjection(t, stores)
 			if backend == "postgres_no_cache" {
-				k.Store.Snapshots = session.NewMemSnapshots()
+				k.Store.Snapshots = memstore.New(memstore.Options{}).CoreStores().Snapshots
 			}
 			before := st.Seq
 			start := k.Service.SessionTx

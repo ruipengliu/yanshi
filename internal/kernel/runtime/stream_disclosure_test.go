@@ -10,24 +10,23 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
-func restrictedStream(t *testing.T) (*clock.Fake, *memqueue.Queue, *session.Store, *session.State) {
+func restrictedStream(t *testing.T) (*clock.Fake, workqueue.Queue, *session.Store, *session.State) {
 	t.Helper()
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))
-	q := memqueue.New(clk)
-	store := &session.Store{Log: memlog.New(), IDs: ids.Sequential("id"), Clock: clk}
+	q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
+	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("id"), Clock: clk}
 	st := &session.State{SessionID: "ses_v1_s1"}
 	if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{
 		Envelope: &v1.EventEnvelope{ArtifactRefs: []string{"artifact://art_v1_1"}},
@@ -228,9 +227,9 @@ func TestStreamFirstFrameWithPlainInput(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(100, 0))
-			q := memqueue.New(clk)
-			deletions := lifecycle.NewMemDeletions()
-			store := &session.Store{Log: memlog.New(), Deletions: deletions, Clock: clk, IDs: ids.Sequential("id")}
+			q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
+			deletions := memstore.New(memstore.Options{}).CoreStores().Deletions
+			store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Deletions: deletions, Clock: clk, IDs: ids.Sequential("id")}
 			st := &session.State{SessionID: "ses_v1_stream"}
 			if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{
 				InputAccepted: &v1.InputAccepted{ExecId: "exec", Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "plain"}}}}},

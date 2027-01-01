@@ -18,8 +18,9 @@ Concrete architecture, module boundaries, contracts, and invariants are defined 
 
 - Use [Makefile](Makefile) targets to run local formatting, linting, tests, and simulations appropriate for your changes.
 - Rely on automated checks and CI as the source of truth for quality gates; do not weaken linters, tests, or assertions to silence failures.
+- **Surface-area ratchet**: `scripts/archlint/budget.json` enforces upper bounds on HTTP routes, event variants, exported `spi/` and `sdk/go/` symbols, YAML keys, and kernel LOC. Inspect current metrics with `go run ./scripts/archlint -print-metrics`. When deleting or slimming code, ratchet the budget down; adding surface area requires explicit justification against [docs/vision.md](docs/vision.md).
 
 ## Pull Requests
 
 - Open an issue first for substantial direction or contract changes.
-- Keep pull requests focused, well-tested, and passing all CI checks.
+- Keep commits small, focused, and atomic; ensure pull requests pass all CI checks.

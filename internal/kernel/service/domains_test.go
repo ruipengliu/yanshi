@@ -4,11 +4,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestServiceCoreDependenciesAndCapabilities(t *testing.T) {
@@ -16,7 +16,7 @@ func TestServiceCoreDependenciesAndCapabilities(t *testing.T) {
 		"nil":       nil,
 		"empty":     {},
 		"no log":    {Store: &session.Store{}},
-		"no waking": {Store: &session.Store{Log: memlog.New()}},
+		"no waking": {Store: &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := svc.ValidateCoreDependencies(); !errors.Is(err, service.ErrExecutionConfiguration) {

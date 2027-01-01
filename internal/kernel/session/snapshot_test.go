@@ -2,7 +2,6 @@ package session_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -10,40 +9,18 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshottest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestMemSnapshots(t *testing.T) {
-	snapshottest.Run(t, func(*testing.T) session.Snapshots { return session.NewMemSnapshots() })
+	snapshottest.Run(t, func(*testing.T) session.Snapshots { return memstore.New(memstore.Options{}).CoreStores().Snapshots })
 }
 
 func TestMemHeadRepair(t *testing.T) {
-	snaps := session.NewMemSnapshots()
-	snapshottest.RunHeadRepair(t, memlog.New(), snaps, func(_ *testing.T, id string) { snaps.CorruptSnapshot(id) })
-}
-
-type failingSnapshotDeletions struct {
-	lifecycle.Deletions
-	err error
-}
-
-func (d failingSnapshotDeletions) Get(context.Context, string) (*lifecycle.Tombstone, error) {
-	return nil, d.err
-}
-
-func TestMemSnapshotsRejectFailedDeletionCheck(t *testing.T) {
-	want := errors.New("tombstone lookup failed")
-	s := session.NewMemSnapshotsWithDeletions(failingSnapshotDeletions{err: want})
-	const id = "ses_v1_000_000_s1"
-	if err := s.Put(t.Context(), &v1.SessionSnapshot{SessionId: id, Seq: 1}); !errors.Is(err, want) {
-		t.Fatalf("Put = %v, want %v", err, want)
-	}
-	if s.Has(id) {
-		t.Fatal("snapshot stored after failed tombstone lookup")
-	}
+	snaps := session.NewTestSnapshots()
+	snapshottest.RunHeadRepair(t, memstore.New(memstore.Options{}).CoreStores().Log, snaps, func(_ *testing.T, id string) { snaps.CorruptSnapshot(id) })
 }
 
 // richLog 覆盖核心事件类型，供快照与信封测试共用；末尾以 SessionClosed 收尾。
@@ -140,8 +117,8 @@ func TestSnapshotAtEveryPositionMatchesReplay(t *testing.T) {
 
 func TestSnapshotIgnoredAfterLogDeleted(t *testing.T) {
 	ctx := context.Background()
-	log := memlog.New()
-	snaps := session.NewMemSnapshots()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
+	snaps := memstore.New(memstore.Options{}).CoreStores().Snapshots
 	store := &session.Store{Log: log, Snapshots: snaps, SnapshotEvery: 1}
 	st, err := session.Reduce(richLog()[:2])
 	if err != nil {
@@ -169,7 +146,7 @@ func TestRestoredEffectDisclosuresDoNotShareMap(t *testing.T) {
 	}
 	snap.EffectDisclosures["e1"][0] = 'X'
 	restored.Snapshot().EffectDisclosures["e1"][0] = 'Y'
-	data, err := restored.EffectDisclosure(t.Context(), nil, "e1")
+	data, err := session.EffectDisclosure(t.Context(), restored, nil, "e1")
 	if err != nil || string(data) != `{"ok":true}` {
 		t.Fatal("snapshot restore shared EffectDisclosures backing bytes")
 	}

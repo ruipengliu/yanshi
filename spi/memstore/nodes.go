@@ -288,6 +288,12 @@ func shouldReplaceInboxItem(cur, next *v1.InboxItem) (bool, error) {
 		if cd == nil || nd == nil {
 			return false, storage.ErrNodeConflict
 		}
+		if cd.GetCommand().GetSessionId() != nd.GetCommand().GetSessionId() ||
+			cd.GetRequest().GetEffectId() != nd.GetRequest().GetEffectId() ||
+			cd.GetRequest().GetParamsSha256() != nd.GetRequest().GetParamsSha256() ||
+			cd.GetCommand().GetProjectionSha256() != nd.GetCommand().GetProjectionSha256() {
+			return false, storage.ErrNodeConflict
+		}
 		if nd.GetRequest().GetDispatchEpoch() != cd.GetRequest().GetDispatchEpoch() {
 			return nd.GetRequest().GetDispatchEpoch() > cd.GetRequest().GetDispatchEpoch(), nil
 		}
@@ -360,9 +366,11 @@ func (in nodeInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.
 	}
 	var out []*v1.DispatchInvoke
 	for _, it := range items {
-		if inv := it.GetInvoke(); inv != nil {
-			out = append(out, inv)
+		inv := it.GetInvoke()
+		if inv == nil || inv.GetDispatch() != nil {
+			return nil, 0, storage.ErrNodeUnsupportedPayload
 		}
+		out = append(out, inv)
 	}
 	return out, ver, nil
 }

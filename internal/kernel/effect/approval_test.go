@@ -15,12 +15,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestMemory(t *testing.T) {
 	effecttest.Run(t, func(_ *testing.T, c clock.Clock) effecttest.Stores {
-		d := lifecycle.NewMemDeletions()
-		e, p := effect.NewMem(c, d)
+		cores := memstore.New(memstore.Options{Now: c.Now}).CoreStores()
+		d := cores.Deletions
+		e, p := effect.NewLedger(cores.Effects, c, d), effect.NewProposals(cores.Effects, c, d)
 		return effecttest.Stores{Effects: e, Proposals: p, Deletions: d}
 	})
 }
@@ -42,7 +44,7 @@ func approvalFixture(t *testing.T) (effect.Approval, *auth.KernelKeyring, effect
 	sha, err := jcs.ParamsSHA256(raw)
 	must(t, err)
 	p := &v1.SafetyProjection{Recipient: target.Recipient, PayloadSha256: sha}
-	return effect.Approval{Clock: c, IDs: gen, Artifacts: artifact.NewMemMeta()}, r,
+	return effect.Approval{Clock: c, IDs: gen, Artifacts: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta}, r,
 		effect.ApprovalInput{ApprovalTarget: target, ParamsJSON: raw, RequiredParams: []string{"amount"}, Projection: p}, c
 }
 
@@ -177,7 +179,7 @@ func TestApprovalConsumption(t *testing.T) {
 	for _, keyed := range []bool{false, true} {
 		a, r, in, c := approvalFixture(t)
 		ctx := t.Context()
-		ledger, _ := effect.NewMem(c, nil)
+		ledger := effect.NewLedger(memstore.New(memstore.Options{Now: c.Now}).CoreStores().Effects, c, nil)
 		binding, err := a.Bind(ctx, in)
 		must(t, err)
 		proof, err := a.Sign(ctx, r, in, time.Minute)
@@ -264,8 +266,9 @@ func TestWriteRecheckSurvivesCancellation(t *testing.T) {
 	a, _, in, c := approvalFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	d := &deletionDuringWrite{Deletions: lifecycle.NewMemDeletions(), cancel: cancel, at: c.Now()}
-	s, _ := effect.NewMem(c, d)
+	ms := memstore.New(memstore.Options{Now: c.Now}).CoreStores()
+	d := &deletionDuringWrite{Deletions: ms.Deletions, cancel: cancel, at: c.Now()}
+	s := effect.NewLedger(ms.Effects, c, d)
 	binding, err := a.Bind(ctx, in)
 	must(t, err)
 	e := effect.Effect{Key: in.Key, ExecID: "exec", AdapterID: "adapter", CapabilityID: in.CapabilityID,

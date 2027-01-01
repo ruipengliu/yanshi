@@ -9,15 +9,16 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // 通知已到，但前两次读取无法取得对应事件。
 type delayedLog struct {
-	*memlog.Log
+	eventlog.Log
 	reads atomic.Int32
 }
 
@@ -33,7 +34,7 @@ func (l *delayedLog) Read(ctx context.Context, sid string, after uint64, limit i
 
 func TestHubEmptyReadBacksOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := &delayedLog{Log: memlog.New()}
+		l := &delayedLog{Log: memstore.New(memstore.Options{}).CoreStores().Log}
 		appendN(t, l.Log, 1, 2)
 		h := &Hub{Log: l}
 		f, leave := h.join("ses_v1_000_000_s1", 0)
@@ -56,7 +57,7 @@ func TestHubEmptyReadBacksOff(t *testing.T) {
 }
 
 type drainingLog struct {
-	*memlog.Log
+	eventlog.Log
 	release chan struct{}
 }
 
@@ -68,7 +69,7 @@ func (l drainingLog) Wait(ctx context.Context, sid string, after uint64) (uint64
 
 func TestHubLastLeaveDrainsOutsideLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := drainingLog{memlog.New(), make(chan struct{})}
+		l := drainingLog{memstore.New(memstore.Options{}).CoreStores().Log, make(chan struct{})}
 		h := &Hub{Log: l}
 		_, leave := h.join("s", 0)
 		synctest.Wait()
@@ -93,9 +94,9 @@ func TestHubLastLeaveDrainsOutsideLock(t *testing.T) {
 // 慢端写第一条时已收到删除通知，不能继续发送同一批里的第二条。
 func TestDeletionStopsSlowBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := memlog.New()
+		l := memstore.New(memstore.Options{}).CoreStores().Log
 		appendN(t, l, 1, 2)
-		dels := lifecycle.NewMemDeletions()
+		dels := memstore.New(memstore.Options{}).CoreStores().Deletions
 		src := Source{Log: l, Hub: &Hub{Log: l}, Live: live.Discard{}, Deletions: dels}
 		const sid = "ses_v1_000_000_s1"
 		sink := slowSink{chanSink: chanSink{events: make(chan *v1.Event, 2)}, gate: make(chan struct{})}

@@ -12,6 +12,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func ev(id string) *v1.Event {
@@ -59,7 +60,7 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 			t.Fatal(err)
 		}
 		for _, expected := range []uint64{0, 2} {
-			if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), expected, nil, ev("x"), ev("y")); !errors.Is(err, eventlog.ErrConflict) {
+			if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), expected, nil, ev("x"), ev("y")); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 				t.Fatalf("expected=%d: err = %v, want ErrConflict", expected, err)
 			}
 		}
@@ -76,7 +77,7 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 			t.Fatal(err)
 		}
 		x := ev("x")
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, x); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, x); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("err = %v, want ErrConflict", err)
 		}
 		if x.GetSeq() != 0 || x.GetSessionId() != "" {

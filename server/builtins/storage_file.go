@@ -9,6 +9,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/memstore/filestore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -49,10 +50,12 @@ func (FileStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts sto
 	if cfg.MigrateOnStart != nil {
 		migrateOnStart = *cfg.MigrateOnStart
 	}
-	return memstore.OpenDir(ctx, cfg.Dir, migrateOnStart, memstore.Options{
-		Now:               opts.Now,
-		EventBus:          opts.EventBus,
-		CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+	return filestore.OpenDir(ctx, cfg.Dir, migrateOnStart, filestore.Options{
+		Options: memstore.Options{
+			Now:               opts.Now,
+			EventBus:          opts.EventBus,
+			CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+		},
 	})
 }
 
@@ -61,9 +64,11 @@ func (FileStorageProvider) Migrate(ctx context.Context, raw spi.RawConfig, opts 
 	if err != nil {
 		return err
 	}
-	applied, err := memstore.MigrateDir(ctx, cfg.Dir, memstore.Options{
-		Now:               opts.Now,
-		CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+	applied, err := filestore.MigrateDir(ctx, cfg.Dir, filestore.Options{
+		Options: memstore.Options{
+			Now:               opts.Now,
+			CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+		},
 	})
 	if err != nil {
 		return err
@@ -83,9 +88,11 @@ func (FileStorageProvider) RotateOutboxEpoch(ctx context.Context, raw spi.RawCon
 	if err != nil {
 		return err
 	}
-	if err := memstore.RotateOutboxEpochDir(ctx, cfg.Dir, memstore.Options{
-		Now:               opts.Now,
-		CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+	if err := filestore.RotateOutboxEpochDir(ctx, cfg.Dir, filestore.Options{
+		Options: memstore.Options{
+			Now:               opts.Now,
+			CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+		},
 	}); err != nil {
 		return err
 	}
@@ -105,5 +112,5 @@ func (FileStorageProvider) Diagnose(ctx context.Context, raw spi.RawConfig, _ st
 			Summary: "invalid file storage configuration",
 		}}
 	}
-	return memstore.DiagnoseDir(ctx, cfg.Dir)
+	return filestore.DiagnoseDir(ctx, cfg.Dir)
 }

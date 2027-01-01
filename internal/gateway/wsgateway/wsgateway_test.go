@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func dialGateway(ctx context.Context, srv *httptest.Server) (*websocket.Conn, *http.Response, error) {
@@ -27,7 +28,8 @@ func TestHelloRejectsInvalidCapabilityRisk(t *testing.T) {
 	for _, typ := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
 		for _, risk := range []v1.Risk{v1.Risk_RISK_UNSPECIFIED, v1.Risk(99)} {
 			t.Run(typ.String()+"/"+risk.String(), func(t *testing.T) {
-				dir, inbox := node.NewMemStores(clock.Real{})
+				memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
+				dir, inbox := memCores.Nodes, memCores.Inbox
 				g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: inbox, Auth: node.InsecureDevAuth{}}}
 				srv := httptest.NewTestServer(t, g)
 				defer g.Shutdown()

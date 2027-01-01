@@ -11,6 +11,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestExecutionTakeoverAndSnapshot(t *testing.T) {
@@ -399,7 +400,7 @@ func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 			snap.Executions[0].CallBudget = nil
 			snap.Executions[0].StateRev = 99
 		}
-		store.Snapshots = session.NewMemSnapshots()
+		store.Snapshots = memstore.New(memstore.Options{}).CoreStores().Snapshots
 		if err := store.Snapshots.Put(ctx, snap); err != nil {
 			t.Fatal(err)
 		}

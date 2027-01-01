@@ -10,15 +10,16 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // countingLog 统计读取日志的次数。
 type countingLog struct {
-	*memlog.Log
+	eventlog.Log
 	reads atomic.Int32
 }
 
@@ -35,7 +36,7 @@ type slowSink struct {
 
 func (s slowSink) Event(e *v1.Event) error { <-s.gate; return s.chanSink.Event(e) }
 
-func appendN(t *testing.T, l *memlog.Log, from, n int) {
+func appendN(t *testing.T, l eventlog.Log, from, n int) {
 	t.Helper()
 	for i := range n {
 		e := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: fmt.Sprint(from + i)}}}
@@ -67,7 +68,7 @@ func TestHubSharesOneReader(t *testing.T) {
 
 func checkSharedReader(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	log := &countingLog{Log: memlog.New()}
+	log := &countingLog{Log: memstore.New(memstore.Options{}).CoreStores().Log}
 	appendN(t, log.Log, 1, 3)
 	hub := &Hub{Log: log}
 	src := Source{Log: log, Live: live.Discard{}, Hub: hub}
@@ -128,7 +129,7 @@ func checkSharedReader(t *testing.T) {
 func TestHubIgnoresCursorBeyondHead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	appendN(t, log, 1, 3)
 	hub := &Hub{Log: log}
 	src := Source{Log: log, Live: live.Discard{}, Hub: hub}
@@ -155,7 +156,7 @@ func TestHubIgnoresCursorBeyondHead(t *testing.T) {
 }
 
 func TestHubIndependentSessions(t *testing.T) {
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	h := &Hub{Log: log}
 	_, leave := h.join("blocked", 0)
 	defer leave()
@@ -192,7 +193,7 @@ func TestHubIndependentSessions(t *testing.T) {
 }
 
 func TestHubConcurrentJoinLeave(t *testing.T) {
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	h := &Hub{Log: log}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

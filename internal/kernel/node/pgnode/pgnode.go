@@ -13,7 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
@@ -326,7 +326,7 @@ func inboxKey(endUser, nodeID string) string {
 }
 
 func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) error {
-	sandboxID := capname.SandboxNodeID(sessionID)
+	sandboxID := core.SandboxNodeID(sessionID)
 	if endUser == "" {
 		// 仅在 Session 索引已删的离线恢复中按 Node ID 扫描版本表，删除逐 EndUser 执行。
 		rows, err := in.pool.Query(ctx, `
@@ -381,7 +381,7 @@ func (in *Inbox) HasSandboxInbox(ctx context.Context, sessionID string) (bool, e
 	var has bool
 	err := in.pool.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM inbox WHERE node_id = $1)
-		    OR EXISTS (SELECT 1 FROM inbox_versions WHERE node_id = $1)`, capname.SandboxNodeID(sessionID)).Scan(&has)
+		    OR EXISTS (SELECT 1 FROM inbox_versions WHERE node_id = $1)`, core.SandboxNodeID(sessionID)).Scan(&has)
 	return has, err
 }
 
@@ -416,7 +416,7 @@ func (d *Directory) DeleteScope(ctx context.Context, scope node.Scope) ([]string
 			SELECT node_id FROM inbox WHERE end_user = $1 AND NOT starts_with(node_id, $2)
 			UNION SELECT node_id FROM inbox_versions WHERE end_user = $1 AND NOT starts_with(node_id, $2)
 			EXCEPT SELECT node_id FROM nodes WHERE end_user = $1
-			ORDER BY node_id`, scope.EndUser, capname.SandboxNodePrefix)
+			ORDER BY node_id`, scope.EndUser, core.SandboxNodePrefix)
 		if err != nil {
 			return err
 		}

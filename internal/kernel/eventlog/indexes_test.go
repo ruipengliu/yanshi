@@ -5,16 +5,17 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/eventlogtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestMemInputIndex(t *testing.T) {
 	eventlogtest.RunInputIndex(t, func(*testing.T) eventlog.InputIndexStore {
-		return eventlog.NewMemInputIndex()
+		return memstore.New(memstore.Options{}).CoreStores().InputIndex
 	})
 }
 
 func TestMemInteractionIndex(t *testing.T) {
 	eventlogtest.RunInteractionIndex(t, func(*testing.T) eventlog.InteractionIndexStore {
-		return eventlog.NewMemInteractionIndex()
+		return memstore.New(memstore.Options{}).CoreStores().Interactions
 	})
 }

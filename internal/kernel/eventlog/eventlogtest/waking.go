@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // WakingStores 是同一存储上的日志、Session 工作队列与二者的原子组合。
@@ -132,7 +133,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 			t.Fatalf("accepted %d, denied %d, limit %d", len(accepted), len(denied), limit)
 		}
 		// 写冲突优先于队满，调用方才能在重算时找回成功回执。
-		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(accepted[0]), 0, wake, nil, ev("retry")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(accepted[0]), 0, wake, nil, ev("retry")); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("stale write at capacity: %v", err)
 		}
 		// 领取释放一个等待名额，即使持有者仍在处理。
@@ -233,7 +234,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 			response := &v1.Event{Payload: &v1.Event_InteractionResponded{
 				InteractionResponded: &v1.InteractionResponded{InteractionId: id, ResponseId: "rejected"},
 			}}
-			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), expected, unbounded, nil, response); !errors.Is(err, eventlog.ErrConflict) {
+			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), expected, unbounded, nil, response); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 				t.Fatalf("expected %d: err = %v", expected, err)
 			}
 			seq, err := s.Interactions.Watermark(ctx, sid)
@@ -251,7 +252,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, e); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("retry err = %v", err)
 		}
 		l := claim(t, s.Queue)
@@ -274,7 +275,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		redo := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
 			ExecId: "new", RedoOf: "old", InputId: "redo",
 		}}}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, redo); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, redo); !errors.Is(err, eventlog.ErrInteractionIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
 			t.Fatalf("cold redo: %v", err)
 		}
 		events, err := s.Log.Read(ctx, sid, 1, 1)
@@ -303,7 +304,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		}
 		empty(t, s.Queue)
 		// 冲突不能把到期表恢复成可认领项，且恢复本身必须回滚。
-		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, ev("conflict")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, ev("conflict")); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("parked conflict = %v", err)
 		}
 		empty(t, s.Queue)
@@ -465,7 +466,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		if err := s.Log.Delete(ctx, "ses_v1_000_000_s"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("late append err = %v", err)
 		}
 		empty(t, s.Queue)

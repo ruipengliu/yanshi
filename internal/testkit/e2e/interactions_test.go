@@ -596,7 +596,7 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 			return storage.SessionCommit{}, err
 		}
 		return storage.SessionCommit{
-			Scope:       projection.LifecycleScope(),
+			Scope:       session.LifecycleScope(projection),
 			ExpectedSeq: projection.Seq,
 			Events:      prepared.Events,
 			Outbox:      prepared.Outbox,

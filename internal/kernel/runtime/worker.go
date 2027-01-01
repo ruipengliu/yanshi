@@ -13,11 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -120,7 +120,7 @@ type Worker struct {
 	failingSince  time.Time
 	readDeadline  time.Time
 
-	barrier transition.BarrierTracker
+	barrier core.BarrierTracker
 
 	killed atomic.Bool
 	killMu sync.Mutex
@@ -326,7 +326,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			return true, w.release(ctx, false)
 		}
 	}
-	if !w.cfg.Pool.Admits(w.st.WorkClass()) {
+	if !w.cfg.Pool.Admits(session.WorkClass(w.st)) {
 		return true, w.handOff(ctx, exec, "pool")
 	}
 	if w.st.Closed != nil {

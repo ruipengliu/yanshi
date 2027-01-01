@@ -10,11 +10,11 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 	"google.golang.org/protobuf/proto"
 )
@@ -22,10 +22,8 @@ import (
 func TestSealedArchivePruneHydrateCorruptAndPurge(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC))
-	dels := lifecycle.NewMemDeletions()
-	log := memlog.NewWithStores(dels, nil)
-	snaps := session.NewMemSnapshotsWithDeletions(dels)
-	log.WithSnapshots(snaps)
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	dels, log, snaps, archives := cores.Deletions, cores.Log, cores.Snapshots, cores.Archives
 	blobs := artifact.NewMemBlobs()
 
 	store := &session.Store{
@@ -34,7 +32,7 @@ func TestSealedArchivePruneHydrateCorruptAndPurge(t *testing.T) {
 		Clock:     clk,
 		Snapshots: snaps,
 		Deletions: dels,
-		Archives:  log,
+		Archives:  archives,
 		Blobs:     blobs,
 	}
 
@@ -131,7 +129,7 @@ func TestSealedArchivePruneHydrateCorruptAndPurge(t *testing.T) {
 	if err := store.PurgeArchive(ctx, sid); err != nil {
 		t.Fatalf("PurgeArchive: %v", err)
 	}
-	if _, ok, err := log.GetManifest(ctx, sid); err != nil || ok {
+	if _, ok, err := archives.GetManifest(ctx, sid); err != nil || ok {
 		t.Fatalf("manifest still exists after purge: ok=%v err=%v", ok, err)
 	}
 	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{
@@ -162,9 +160,10 @@ func (l lostArchiveReply) CommitStagedArchiveAndPrune(ctx context.Context, m sto
 
 func TestArchiveLostCommitReply(t *testing.T) {
 	ctx := t.Context()
-	log := memlog.NewWithStores(lifecycle.NewMemDeletions(), nil)
+	cores := memstore.New(memstore.Options{CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	log, archives := cores.Log, cores.Archives
 	blobs := artifact.NewMemBlobs()
-	store := session.Store{Log: log, Archives: lostArchiveReply{log}, Blobs: blobs, Clock: clock.Real{}, IDs: ids.Sequential("ev")}
+	store := session.Store{Log: log, Archives: lostArchiveReply{archives}, Blobs: blobs, Clock: clock.Real{}, IDs: ids.Sequential("ev")}
 	const sid = "lost-reply"
 	if err := store.Commit(ctx, &session.State{SessionID: sid},
 		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "t", Version: "1"}}}},

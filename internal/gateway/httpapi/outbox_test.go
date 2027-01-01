@@ -9,13 +9,15 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
+	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestOutboxWithoutV2Keys(t *testing.T) {
-	api := &httpapi.Server{Outbox: memoutbox.New(), OutboxWait: time.Millisecond}
+	api := &httpapi.Server{Outbox: memstore.New(memstore.Options{}).CoreStores().Outbox, OutboxWait: time.Millisecond}
 	handler := api.Handler()
 	for _, path := range []string{
 		"/v1/outbox/partitions",
@@ -35,8 +37,8 @@ func TestOutboxWithoutV2Keys(t *testing.T) {
 
 func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 	e := newAuthzEnv(t)
-	store := memoutbox.New()
-	e.api.Outbox = store
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	e.api.Outbox = cores.Outbox
 	delivered := outbox.Envelope{
 		EnvelopeID: outbox.ID("ses_v1_000_000_o", 1, outbox.OutputDelivered), BusinessLine: "demo", EndUser: "u1",
 		SessionID: "ses_v1_000_000_o", Seq: 1, Kind: outbox.OutputDelivered,
@@ -47,7 +49,10 @@ func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 		SessionID: "ses_v1_000_000_o", Seq: 2, Kind: outbox.OutputBlocked,
 		ExecID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
 	}
-	if err := store.Commit(context.Background(), []outbox.Envelope{delivered, blocked}, func() error { return nil }); err != nil {
+	if _, err := cores.Log.Append(context.Background(), storage.Scope{SessionID: "ses_v1_000_000_o", BusinessLine: "demo", EndUser: "u1"}, 0, []outbox.Envelope{delivered, blocked},
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "demo", EndUser: "u1"}}},
+		&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "u1"}}},
+	); err != nil {
 		t.Fatal(err)
 	}
 	handle := e.api.OutboxTokens.Handle("demo", 0)

@@ -9,6 +9,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -115,12 +116,12 @@ func TestCommitBarrierUsesFullLogBeforeFiltering(t *testing.T) {
 func TestActiveFactLabelsIncludeNonHistoryFacts(t *testing.T) {
 	st := &session.State{CreatedEnvelope: &v1.EventEnvelope{DataLabels: []string{"sensitivity:customer"}}}
 	e := &v1.Event{Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_OTHER_PARTY}}
-	got, err := activeFactLabels(st, []*v1.Event{e, e})
+	got, err := core.ActiveFactLabels(st, []*v1.Event{e, e})
 	if err != nil || !slices.Equal(got, []string{"sensitivity:customer", policy.UntrustedExternal}) {
 		t.Fatalf("增量事实的限制未生效: %v, %v", got, err)
 	}
 	e.Envelope.DataLabels = []string{"unknown"}
-	if _, err := activeFactLabels(st, []*v1.Event{e}); !errors.Is(err, policy.ErrDenied) {
+	if _, err := core.ActiveFactLabels(st, []*v1.Event{e}); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("未知标签未拒绝: %v", err)
 	}
 }
@@ -139,7 +140,7 @@ func TestActiveLabelsMatchFullTaintMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := activeFactLabels(st, facts)
+	got, err := core.ActiveFactLabels(st, facts)
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("labels %v, want %v: %v", got, want, err)
 	}

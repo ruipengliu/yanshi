@@ -19,7 +19,7 @@ check-affected:
 check-docs:
 	go run ./scripts/docrefs
 
-FUZZ_PKGS := ./api/jcs ./api/yanshi/v1 ./sdk/go/adapter ./internal/platform/pg ./internal/kernel/auth ./internal/kernel/session ./internal/kernel/outbox ./internal/kernel/policy
+FUZZ_PKGS := ./api/jcs ./api/yanshi/v1 ./sdk/go/adapter ./internal/platform/pg ./internal/kernel/auth ./internal/kernel/core ./internal/kernel/outbox ./internal/kernel/policy
 FUZZ_TIME ?= 2s
 
 fuzz-smoke:

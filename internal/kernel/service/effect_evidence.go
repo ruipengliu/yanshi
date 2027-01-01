@@ -6,10 +6,10 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -96,7 +96,7 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 		if err != nil {
 			return txPlan{}, err
 		}
-		dec, err := transition.PlanEffectEvidence(st, exec, prior, row, transition.EvidenceSpec{
+		dec, err := core.PlanEffectEvidence(st, exec, prior, effectRecord(row), core.EvidenceSpec{
 			EffectID:          ev.EffectID,
 			FactID:            factID,
 			ReceiverReceiptID: ev.ReceiverReceiptID,
@@ -108,7 +108,7 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 			AfterClose:        ev.AfterClose,
 		}, preEvents)
 		if err != nil {
-			if errors.Is(err, transition.ErrInvalid) {
+			if errors.Is(err, core.ErrInvalid) {
 				return txPlan{}, effect.ErrInvalid
 			}
 			return txPlan{}, err
@@ -131,7 +131,7 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 				return nil
 			},
 		}
-		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
+		return txPlan{Decision: session.DecisionFromCore(dec), Effects: []storage.EffectMutation{mut}}, nil
 	})
 
 	return updatedSt, committed, err
@@ -165,8 +165,8 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 		if err != nil {
 			return txPlan{}, err
 		}
-		dec, err := transition.PlanUnknownEffect(st, preview, factID)
-		if errors.Is(err, transition.ErrInvalid) {
+		dec, err := core.PlanUnknownEffect(st, effectRecord(preview), factID)
+		if errors.Is(err, core.ErrInvalid) {
 			return txPlan{}, effect.ErrInvalid
 		}
 		if err != nil {
@@ -187,7 +187,7 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 				return nil
 			},
 		}
-		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
+		return txPlan{Decision: session.DecisionFromCore(dec), Effects: []storage.EffectMutation{mut}}, nil
 	})
 	if err != nil {
 		switch {

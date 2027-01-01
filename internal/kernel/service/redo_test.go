@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type hookedWaking struct {
@@ -142,7 +143,7 @@ func TestRedoReceiptPrecedesInteractionBackfill(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			index := &redoBackfillFailure{InteractionIndexStore: eventlog.NewMemInteractionIndex(), err: errors.New("backfill unavailable")}
+			index := &redoBackfillFailure{InteractionIndexStore: memstore.New(memstore.Options{}).CoreStores().Interactions, err: errors.New("backfill unavailable")}
 			s.Interactions = index
 			result, err := s.Redo(ctx, sid, id, original)
 			wantCalls := 0

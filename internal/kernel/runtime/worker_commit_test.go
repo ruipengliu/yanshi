@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type commitFixture struct {
@@ -213,7 +214,7 @@ func TestDisclosureDenialAfterDeletionStopsWorker(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			f := newCommitFixture(t)
 			h := f.w.st.Seq
-			d := lifecycle.NewMemDeletions()
+			d := memstore.New(memstore.Options{}).CoreStores().Deletions
 			f.store.Deletions = d
 			f.w.cfg.ExecutionService = fakeExecService{build: func(ctx context.Context, st *session.State, _ string) (*v1.DecideRequest, error) {
 				var err error

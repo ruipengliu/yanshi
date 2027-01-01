@@ -154,10 +154,23 @@ func buildMetricsServer(ctx context.Context, ready http.Handler, metricsHandler 
 	}
 }
 
-func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel *wiring.Kernel, ready http.Handler, clk clock.Clock, logger *slog.Logger) (*http.Server, *gateway.Runtime, any, error) {
+func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel *wiring.Kernel, ready http.Handler, clk clock.Clock, logger *slog.Logger, extraRoutes ...map[string]http.Handler) (*http.Server, *gateway.Runtime, any, error) {
 	extensions, err := reg.HTTPExtensions(cfg)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	for _, routes := range extraRoutes {
+		if len(routes) == 0 {
+			continue
+		}
+		if extensions == nil {
+			extensions = make(map[string]http.Handler, len(routes))
+		}
+		for pattern, h := range routes {
+			if h != nil {
+				extensions[pattern] = h
+			}
+		}
 	}
 	rt := gateway.New(kernel, gateway.Options{
 		ReadyHandler:     ready,

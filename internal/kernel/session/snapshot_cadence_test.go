@@ -15,7 +15,7 @@ func TestSnapshotCadence(t *testing.T) {
 	var buckets [10]int
 	first := func(sid string, every int) uint64 {
 		t.Helper()
-		snaps := NewMemSnapshots()
+		snaps := newTestSnapshots()
 		store := Store{Snapshots: snaps, SnapshotEvery: every}
 		st := &State{SessionID: sid, Created: &v1.SessionCreated{}}
 		for st.Seq = 1; st.Seq <= 200; st.Seq++ {
@@ -39,7 +39,7 @@ func TestSnapshotCadence(t *testing.T) {
 		if first(sid, 8) != 8 {
 			t.Fatal("explicit snapshot interval ignored")
 		}
-		snaps := NewMemSnapshots()
+		snaps := newTestSnapshots()
 		store := Store{Snapshots: snaps}
 		st := &State{SessionID: sid, Created: &v1.SessionCreated{}, Seq: seq + 199}
 		if err := store.SnapshotIfDue(ctx, st, seq); err != nil || snaps.Has(sid) {

@@ -10,10 +10,10 @@ import (
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -129,8 +129,8 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 		}
 		return st, nil, err
 	}
-	payloadTexts, payloadRefs, ok := transition.ExtractOutputDeliverable([]byte(row.ParamsJSON))
-	if !ok || !transition.SafetyProjectionCoversDeliverable(proj, payloadTexts, payloadRefs) {
+	payloadTexts, payloadRefs, ok := core.ExtractOutputDeliverable([]byte(row.ParamsJSON))
+	if !ok || !core.SafetyProjectionCoversDeliverable(proj, payloadTexts, payloadRefs) {
 		nextSt, err := s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 		if nextSt != nil {
 			return nextSt, nil, err
@@ -257,15 +257,15 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 		if err != nil {
 			return txPlan{}, err
 		}
-		dec, err := transition.PlanReviewedOutput(st, curExec, sent, factID, receiptID, []byte(row.ParamsJSON), command.Projection)
+		dec, err := core.PlanReviewedOutput(st, curExec, effectRecord(sent), factID, receiptID, []byte(row.ParamsJSON), command.Projection)
 		if err != nil {
-			if errors.Is(err, transition.ErrInvalid) {
+			if errors.Is(err, core.ErrInvalid) {
 				return txPlan{}, effect.ErrInvalid
 			}
 			return txPlan{}, err
 		}
 		return txPlan{
-			Decision: dec,
+			Decision: session.DecisionFromCore(dec),
 			Effects: []storage.EffectMutation{{
 				EffectID: effectID,
 				FastCAS: &storage.EffectFastCAS{
@@ -278,7 +278,7 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 			}},
 		}, nil
 	})
-	if errors.Is(err, effect.ErrConflict) {
+	if errors.Is(err, effect.ErrConflict) || errors.Is(err, storage.ErrConflict) {
 		err = ErrConflict
 	}
 	return advanced, updatedSt, committedEvents, err
@@ -348,7 +348,7 @@ func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, 
 			cancelled = append(cancelled, id)
 		}
 		return txPlan{
-			Decision: transition.PlanBlockedOutput(st, exec, effectID, proposalID, reason, labels, cancelled),
+			Decision: session.DecisionFromCore(core.PlanBlockedOutput(st, exec, effectID, proposalID, reason, labels, cancelled)),
 			Effects:  muts,
 		}, nil
 	})

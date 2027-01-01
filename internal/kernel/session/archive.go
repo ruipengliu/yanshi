@@ -69,13 +69,6 @@ func (s *Store) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *Store) archiveLedger() (storage.ArchiveStore, bool) {
-	if s == nil || s.Archives == nil {
-		return nil, false
-	}
-	return s.Archives, true
-}
-
 func isBlobNotFound(err error) bool {
 	return errors.Is(err, blob.ErrNotFound) || errors.Is(err, storage.ErrNotFound)
 }
@@ -156,19 +149,14 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 	digest := hex.EncodeToString(sum[:])
 	blobKey := ArchiveBlobKey(sessionID, throughSeq)
 
-	ledger, hasLedger := s.archiveLedger()
-	if hasLedger {
-		if err := ledger.StageArchiveObject(ctx, sessionID, blobKey, now, now.Add(s.archiveStageTTL())); err != nil {
-			return storage.ArchiveManifest{}, false, err
-		}
+	if err := s.Archives.StageArchiveObject(ctx, sessionID, blobKey, now, now.Add(s.archiveStageTTL())); err != nil {
+		return storage.ArchiveManifest{}, false, err
 	}
 
 	cleanupUncommitted := func(key string) {
 		post := context.WithoutCancel(ctx)
 		if delErr := s.Blobs.Delete(post, key); delErr == nil || isBlobNotFound(delErr) {
-			if hasLedger {
-				_ = ledger.CompleteArchiveObjectDelete(post, key)
-			}
+			_ = s.Archives.CompleteArchiveObjectDelete(post, key)
 		}
 	}
 
@@ -190,12 +178,7 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 		SizeBytes:          int64(len(raw)),
 		SealedAt:           now,
 	}
-	var commitErr error
-	if hasLedger {
-		commitErr = ledger.CommitStagedArchiveAndPrune(ctx, manifest, snap)
-	} else {
-		commitErr = s.Archives.CommitArchiveAndPrune(ctx, manifest, snap)
-	}
+	commitErr := s.Archives.CommitStagedArchiveAndPrune(ctx, manifest, snap)
 	if commitErr != nil {
 		// 连接中断时提交可能还在进行。仅清理存储已明确拒绝的独占对象；未知提交保留给后台账本对账。
 		if errors.Is(commitErr, storage.ErrConflict) || errors.Is(commitErr, storage.ErrGone) || errors.Is(commitErr, storage.ErrInvalid) || errors.Is(commitErr, storage.ErrNotFound) {
@@ -295,61 +278,46 @@ func (s *Store) PurgeArchive(ctx context.Context, sessionID string) error {
 	if s.Archives == nil {
 		return nil
 	}
-	if ledger, ok := s.archiveLedger(); ok {
-		now := s.nowUTC()
-		objs, err := ledger.FenceSessionArchiveObjects(ctx, sessionID, now)
-		if err != nil {
-			return err
-		}
-		manifest, hasManifest, err := s.Archives.GetManifest(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		if (len(objs) > 0 || (hasManifest && manifest.BlobKey != "")) && s.Blobs == nil {
-			return ErrArchiveNotConfigured
-		}
-		deleted := make(map[string]bool, len(objs))
-		var completable []string
-		for _, obj := range objs {
-			if obj.BlobKey == "" {
-				continue
-			}
-			if err := s.Blobs.Delete(ctx, obj.BlobKey); err != nil && !isBlobNotFound(err) {
-				return err
-			}
-			deleted[obj.BlobKey] = true
-			if obj.ExpiresAt.IsZero() || !obj.ExpiresAt.After(now) {
-				completable = append(completable, obj.BlobKey)
-			}
-		}
-		if hasManifest && manifest.BlobKey != "" && !deleted[manifest.BlobKey] {
-			if err := s.Blobs.Delete(ctx, manifest.BlobKey); err != nil && !isBlobNotFound(err) {
-				return err
-			}
-		}
-		if err := s.Archives.DeleteSession(ctx, sessionID); err != nil {
-			return err
-		}
-		for _, key := range completable {
-			if err := ledger.CompleteArchiveObjectDelete(ctx, key); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	manifest, ok, err := s.Archives.GetManifest(ctx, sessionID)
+	now := s.nowUTC()
+	objs, err := s.Archives.FenceSessionArchiveObjects(ctx, sessionID, now)
 	if err != nil {
 		return err
 	}
-	if ok && manifest.BlobKey != "" {
-		if s.Blobs == nil {
-			return ErrArchiveNotConfigured
+	manifest, hasManifest, err := s.Archives.GetManifest(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if (len(objs) > 0 || (hasManifest && manifest.BlobKey != "")) && s.Blobs == nil {
+		return ErrArchiveNotConfigured
+	}
+	deleted := make(map[string]bool, len(objs))
+	var completable []string
+	for _, obj := range objs {
+		if obj.BlobKey == "" {
+			continue
 		}
+		if err := s.Blobs.Delete(ctx, obj.BlobKey); err != nil && !isBlobNotFound(err) {
+			return err
+		}
+		deleted[obj.BlobKey] = true
+		if obj.ExpiresAt.IsZero() || !obj.ExpiresAt.After(now) {
+			completable = append(completable, obj.BlobKey)
+		}
+	}
+	if hasManifest && manifest.BlobKey != "" && !deleted[manifest.BlobKey] {
 		if err := s.Blobs.Delete(ctx, manifest.BlobKey); err != nil && !isBlobNotFound(err) {
 			return err
 		}
 	}
-	return s.Archives.DeleteSession(ctx, sessionID)
+	if err := s.Archives.DeleteSession(ctx, sessionID); err != nil {
+		return err
+	}
+	for _, key := range completable {
+		if err := s.Archives.CompleteArchiveObjectDelete(ctx, key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReconcileArchiveObjects 回收已过期 staging 与待删除 obsolete 冷归档对象，实现崩溃孤儿、提交回包丢失与旧段删除失败的自动收敛。
@@ -357,11 +325,7 @@ func (s *Store) ReconcileArchiveObjects(ctx context.Context, limit int) (int, er
 	if s == nil || s.Archives == nil || s.Blobs == nil {
 		return 0, nil
 	}
-	ledger, ok := s.archiveLedger()
-	if !ok {
-		return 0, nil
-	}
-	objs, err := ledger.ReclaimableArchiveObjects(ctx, s.nowUTC(), limit)
+	objs, err := s.Archives.ReclaimableArchiveObjects(ctx, s.nowUTC(), limit)
 	if err != nil {
 		return 0, err
 	}
@@ -378,7 +342,7 @@ func (s *Store) ReconcileArchiveObjects(ctx context.Context, limit int) (int, er
 			}
 			continue
 		}
-		if err := ledger.CompleteArchiveObjectDelete(ctx, obj.BlobKey); err != nil {
+		if err := s.Archives.CompleteArchiveObjectDelete(ctx, obj.BlobKey); err != nil {
 			metrics.ArchiveReconcileErrors.WithLabelValues().Inc()
 			if firstErr == nil {
 				firstErr = err
@@ -391,13 +355,12 @@ func (s *Store) ReconcileArchiveObjects(ctx context.Context, limit int) (int, er
 	return reclaimed, firstErr
 }
 
-// ArchiveObjectStats 返回冷归档对象账本的各状态计数；后端未实现 ArchiveObjectLedger 时返回 ok=false。
+// ArchiveObjectStats 返回冷归档对象账本的各状态计数；未配置归档存储时返回 ok=false。
 func (s *Store) ArchiveObjectStats(ctx context.Context) (storage.ArchiveObjectStats, bool, error) {
-	ledger, ok := s.archiveLedger()
-	if !ok {
+	if s == nil || s.Archives == nil {
 		return storage.ArchiveObjectStats{}, false, nil
 	}
-	st, err := ledger.ArchiveObjectStats(ctx)
+	st, err := s.Archives.ArchiveObjectStats(ctx)
 	return st, true, err
 }
 

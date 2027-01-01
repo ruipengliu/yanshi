@@ -55,9 +55,6 @@ type Key struct {
 	EffectID  string
 }
 
-// EffectKey is an alias for Key for external callers importing spi/storage.
-type EffectKey = Key
-
 // Effect is the canonical strongly-typed effect ledger row persisted by every
 // Yanshi StorageProvider (built-in or third-party).
 type Effect struct {
@@ -147,10 +144,10 @@ type EffectBackend interface {
 	ReconcileStats(ctx context.Context) (EffectReconcileStats, error)
 	SessionChecker
 	Insert(ctx context.Context, row Effect) error
-	Get(ctx context.Context, key EffectKey) (Effect, error)
+	Get(ctx context.Context, key Key) (Effect, error)
 	// GetReceipt returns the stored evidence receipt for receiptID, or (zero, false, nil) when absent.
-	GetReceipt(ctx context.Context, key EffectKey, receiptID string) (EffectReceipt, bool, error)
-	Update(ctx context.Context, key EffectKey, fn func(*Effect, PutEffectReceipt) error) (Effect, error)
+	GetReceipt(ctx context.Context, key Key, receiptID string) (EffectReceipt, bool, error)
+	Update(ctx context.Context, key Key, fn func(*Effect, PutEffectReceipt) error) (Effect, error)
 	Claim(ctx context.Context, now, leaseUntil time.Time, limit int) ([]Effect, error)
 	GetProposalReceipt(ctx context.Context, sessionID, proposalID string) (ProposalReceipt, error)
 	PutProposalReceipt(ctx context.Context, receipt ProposalReceipt) (ProposalReceipt, error)

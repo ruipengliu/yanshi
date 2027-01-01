@@ -12,8 +12,8 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi"
@@ -86,12 +86,7 @@ func (s *Service) admitRun(ctx context.Context, st *session.State, admission boo
 
 // CheckClientInput 在传输层解码事件级字段后拒绝定时与重答标记；普通 Submit API 不接收这些字段。
 func CheckClientInput(input []*v1.ContentBlock, mark *v1.ScheduleMark, redoOf ...string) error {
-	return transition.CheckClientInput(input, mark, redoOf...)
-}
-
-// checkInputID 与普通输入共享去重键的边界；空 ID 沿用无去重的既有语义。
-func checkInputID(inputID string) error {
-	return transition.ValidateInputID(inputID)
+	return core.CheckClientInput(input, mark, redoOf...)
 }
 
 // newExecutionInput 只在决定开启新执行的那次重算中检查准入。插话在冲突后可能变成新执行。
@@ -119,14 +114,14 @@ func (s *Service) newExecutionInput(ctx context.Context, st *session.State, req 
 
 // WithDevice 返回注明了用户所在设备的输入（返回新切片，不修改调用方的输入）。
 func WithDevice(input []*v1.ContentBlock, device string, override bool) []*v1.ContentBlock {
-	return transition.WithDevice(input, device, override)
+	return core.WithDevice(input, device, override)
 }
 
 // 结构化上下文各字段上限：它随每条输入进入日志与上下文窗口，过长会挤占窗口。
 const (
-	MaxStructuredContextSchemaURI = transition.MaxStructuredContextSchemaURI
-	MaxStructuredContextMediaType = transition.MaxStructuredContextMediaType
-	MaxStructuredContextBytes     = transition.MaxStructuredContextBytes
+	MaxStructuredContextSchemaURI = core.MaxStructuredContextSchemaURI
+	MaxStructuredContextMediaType = core.MaxStructuredContextMediaType
+	MaxStructuredContextBytes     = core.MaxStructuredContextBytes
 )
 
 // normalizeMedia 把输入中的 Media 规范为本 Session 工件的引用：
@@ -182,7 +177,7 @@ type SubmitResult struct {
 }
 
 // MaxInputIDLen 是客户端输入 ID 的长度上限。
-const MaxInputIDLen = transition.MaxInputIDLen
+const MaxInputIDLen = core.MaxInputIDLen
 
 // Submit 提交用户输入：有活跃 Run 时作为 Steer，否则开启新 Run。
 func (s *Service) Submit(ctx context.Context, sessionID string, input []*v1.ContentBlock) (*SubmitResult, error) {
@@ -220,7 +215,7 @@ func (s *Service) submitInput(ctx context.Context, sessionID string, in submitte
 	if len(in.blocks) == 0 {
 		return nil, fmt.Errorf("%w: empty input", ErrInvalid)
 	}
-	if err := checkInputID(in.inputID); err != nil {
+	if err := core.ValidateInputID(in.inputID); err != nil {
 		return nil, err
 	}
 	st, err := s.Load(ctx, sessionID)
@@ -251,7 +246,7 @@ func (s *Service) prepareInput(ctx context.Context, st *session.State, p *prepar
 		return prior, gone(st.SessionID, err)
 	}
 	p.checkedThrough = st.Seq
-	if err := transition.ValidateStructuredContext(p.blocks); err != nil {
+	if err := core.ValidateStructuredContext(p.blocks); err != nil {
 		return nil, err
 	}
 	if p.blocks, err = s.normalizeMedia(ctx, st.SessionID, p.blocks); err != nil {
@@ -271,7 +266,7 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 	res := &SubmitResult{}
 	var decision session.Decision
 	if active := st.Active(); active != nil {
-		decision = transition.PlanSteerInput(active, p.inputID, p.blocks, p.copies)
+		decision = session.DecisionFromCore(core.PlanSteerInput(active, p.inputID, p.blocks, p.copies))
 		res.ExecID, res.Steered = active.ExecID, true
 	} else {
 		req := &v1.InputAccepted{Input: p.blocks, InputId: p.inputID}
@@ -279,7 +274,8 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 		if err != nil {
 			return session.Decision{}, nil, err
 		}
-		decision = transition.PrependArtifactCopies(decision, p.copies)
+		coreDec := core.PrependArtifactCopies(core.Decision{Events: decision.Events, Wake: decision.Wake, PreserveEventID: decision.PreserveEventID}, p.copies)
+		decision.Events, decision.Wake, decision.PreserveEventID = coreDec.Events, coreDec.Wake, coreDec.PreserveEventID
 		res.ExecID = req.GetExecId()
 	}
 	// 仅新接受的输入与唤醒同批提交，重放返回零事件。
@@ -347,7 +343,7 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedExecID s
 	if expectedExecID == "" {
 		return nil, fmt.Errorf("%w: expected_exec_id is required", ErrInvalid)
 	}
-	if err := checkInputID(inputID); err != nil {
+	if err := core.ValidateInputID(inputID); err != nil {
 		return nil, err
 	}
 	st, err := s.Load(ctx, sessionID)
@@ -361,7 +357,7 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedExecID s
 		if res, err = s.duplicateInput(ctx, st, inputID); res != nil || err != nil {
 			return session.Decision{}, err
 		}
-		input, reason := transition.ExtractRedoInput(st, expectedExecID)
+		input, reason := core.ExtractRedoInput(st, expectedExecID)
 		if reason != "" {
 			return session.Decision{}, &ReasonError{Err: fmt.Errorf("%w: redo: %s", ErrConflict, reason), Reason: reason}
 		}

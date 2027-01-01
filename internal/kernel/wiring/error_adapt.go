@@ -182,15 +182,15 @@ func (e adaptedEffects) Insert(ctx context.Context, row storage.Effect) error {
 	return adaptEffectErr(e.base.Insert(ctx, row))
 }
 
-func (e adaptedEffects) Get(ctx context.Context, key storage.EffectKey) (storage.Effect, error) {
+func (e adaptedEffects) Get(ctx context.Context, key storage.Key) (storage.Effect, error) {
 	return e.base.Get(ctx, key)
 }
 
-func (e adaptedEffects) GetReceipt(ctx context.Context, key storage.EffectKey, receiptID string) (storage.EffectReceipt, bool, error) {
+func (e adaptedEffects) GetReceipt(ctx context.Context, key storage.Key, receiptID string) (storage.EffectReceipt, bool, error) {
 	return e.base.GetReceipt(ctx, key, receiptID)
 }
 
-func (e adaptedEffects) Update(ctx context.Context, key storage.EffectKey, fn func(*storage.Effect, storage.PutEffectReceipt) error) (storage.Effect, error) {
+func (e adaptedEffects) Update(ctx context.Context, key storage.Key, fn func(*storage.Effect, storage.PutEffectReceipt) error) (storage.Effect, error) {
 	row, err := e.base.Update(ctx, key, fn)
 	return row, adaptEffectErr(err)
 }

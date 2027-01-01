@@ -9,13 +9,12 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestDelegatorWriteSpanOutcome(t *testing.T) {
@@ -30,10 +29,11 @@ func TestDelegatorWriteSpanOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
-			l := memlog.New()
-			store := &session.Store{Log: l, Waking: l.Waking(memqueue.New(clk)), Clock: clk, IDs: ids.Sequential("sp")}
-			ledger, proposals, memTx := effect.NewMemWithTx(clk, nil)
-			arts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clk}
+			cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+			store := &session.Store{Log: cores.Log, Waking: cores.Waking, Clock: clk, IDs: ids.Sequential("sp")}
+			ledger := effect.NewLedger(cores.Effects, clk, cores.Deletions)
+			proposals := effect.NewProposals(cores.Effects, clk, cores.Deletions)
+			arts := &artifact.Service{Meta: cores.ArtifactMeta, Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clk}
 			const sid, execID = "ses_v1_000_000_parent", "exec_1"
 			key, err := effect.NewKey(store.IDs, sid)
 			if err != nil {
@@ -79,12 +79,7 @@ func TestDelegatorWriteSpanOutcome(t *testing.T) {
 				ExecutionDependencies: service.ExecutionDependencies{
 					Effects:          ledger,
 					ProposalReceipts: proposals,
-					SessionTx: effect.NewMemSessionTx(memTx, effect.MemSessionTxConfig{
-						Log:       store.Log,
-						Waking:    store.Waking,
-						Effects:   ledger.Backend(),
-						Proposals: proposals.Backend(),
-					}),
+					SessionTx:        cores.SessionTx,
 				},
 			}
 			d := &Delegator{Service: svc, Tracer: tracer}

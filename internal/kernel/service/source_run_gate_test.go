@@ -4,8 +4,8 @@ import (
 	"testing"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 func TestExecutionSourceRunOpenMatchesTransitionAndProtectsParent(t *testing.T) {
@@ -93,8 +93,8 @@ func TestExecutionSourceRunOpenMatchesTransitionAndProtectsParent(t *testing.T) 
 			for _, id := range tc.superseded {
 				st.SupersededExecs[id] = true
 			}
-			if got := transition.ExecutionSourceRunOpen(st, tc.exec); got != tc.wantTransition {
-				t.Fatalf("transition.ExecutionSourceRunOpen = %v, want %v", got, tc.wantTransition)
+			if got := core.ExecutionSourceRunOpen(st, tc.exec); got != tc.wantTransition {
+				t.Fatalf("core.ExecutionSourceRunOpen = %v, want %v", got, tc.wantTransition)
 			}
 			if got := executionSourceRunOpen(st, tc.exec); got != tc.wantService {
 				t.Fatalf("service.executionSourceRunOpen = %v, want %v", got, tc.wantService)

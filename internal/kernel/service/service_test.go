@@ -13,15 +13,14 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
@@ -54,8 +53,8 @@ func (failingInputPolicy) Evaluate(context.Context, spipolicy.Request, spipolicy
 // TestInputPolicy：被外部策略拒绝的输入（新 Execution 与插话）不写入日志；策略服务不可用时不放行。
 func TestInputPolicy(t *testing.T) {
 	ctx := context.Background()
-	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
 	allow := false
 	svc := &service.Service{
 		Store:   store,
@@ -178,8 +177,8 @@ func TestDecideAfterRunEnded(t *testing.T) {
 // TestStructuredContextLimits：每条输入至多一个结构化上下文，字段不超过上限，且须伴随用户的话。
 func TestStructuredContextLimits(t *testing.T) {
 	ctx := context.Background()
-	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	sc := func(c *v1.StructuredContext) *v1.ContentBlock {
@@ -207,8 +206,8 @@ func TestStructuredContextLimits(t *testing.T) {
 // TestSubmitWithIDIsIdempotent：同一输入 ID 的重复提交返回首次的结果，不再写入；投影移出旧输入后仍返回原回执。
 func TestSubmitWithIDIsIdempotent(t *testing.T) {
 	ctx := context.Background()
-	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	head := func() uint64 { st, _ := svc.Load(ctx, sid); return st.Seq }

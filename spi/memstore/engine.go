@@ -1,10 +1,10 @@
-// Package memstore provides Yanshi's single canonical in-memory and
-// single-directory durable (snapshot + CRC32C WAL) storage engine implementing
-// spi/storage.Backend.
+// Package memstore provides Yanshi's single canonical in-memory storage engine
+// implementing spi/storage.Backend.
 //
-// It depends strictly on the Go standard library, api/, and spi/ so it serves
-// spi/storagetest, local development, deterministic simulation, and zero-Docker
-// single-binary persistence without duplicating storage logic.
+// It performs zero disk or OS I/O and depends strictly on the Go standard
+// library, api/, and spi/ so it serves spi/storagetest, local development,
+// deterministic simulation, and external journal wrappers (such as
+// spi/memstore/filestore) without duplicating storage logic.
 package memstore
 
 import (
@@ -28,6 +28,23 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
+// Journal receives serialized WAL frames from Engine mutations and triggers
+// periodic snapshot compaction. Nil disables persistence (pure in-memory mode).
+type Journal interface {
+	Append(op uint8, payload []byte) error
+	MaybeCompact(exportSnapshot func() ([]byte, error)) error
+	Close() error
+}
+
+// SnapshotStats summarizes in-memory state counts for read-only diagnostics.
+type SnapshotStats struct {
+	Sessions        int64
+	ArchiveStaging  int64
+	ArchiveActive   int64
+	ArchiveObsolete int64
+	OutboxRows      int64
+}
+
 // Options configures a memstore Engine.
 type Options struct {
 	Now func() time.Time
@@ -36,12 +53,8 @@ type Options struct {
 	// CanRepairSnapshot optionally approves same-seq snapshot repairs when an existing
 	// snapshot differs from a newly encoded snapshot at the same seq.
 	CanRepairSnapshot func(oldSnap, newSnap *v1.SessionSnapshot) bool
-	// DisableSync skips fsync when using OpenDir (intended for non-durability unit tests only).
-	DisableSync bool
-	// CompactThresholdFrames controls automatic WAL compaction in OpenDir (0 uses default).
-	CompactThresholdFrames int
-	// CompactThresholdBytes controls automatic WAL compaction in OpenDir (0 uses default).
-	CompactThresholdBytes int64
+	// Journal optionally attaches a persistence journal (e.g. spi/memstore/filestore).
+	Journal Journal
 }
 
 func (o Options) now() time.Time {
@@ -248,7 +261,7 @@ type memSnapshotRow struct {
 type Engine struct {
 	opts Options
 	bus  eventbus.Bus
-	wal  *journal
+	wal  Journal
 
 	// sessionMu serializes per-session Transact callbacks without blocking other sessions.
 	sessionMuLock sync.Mutex
@@ -302,6 +315,7 @@ func New(opts Options) *Engine {
 	return &Engine{
 		opts:               opts,
 		bus:                bus,
+		wal:                opts.Journal,
 		sessionMus:         map[string]*sync.Mutex{},
 		logs:               map[string]*logStream{},
 		archives:           map[string]storage.ArchiveManifest{},
@@ -383,9 +397,17 @@ func (e *Engine) Close() error {
 	w := e.wal
 	e.mu.Unlock()
 	if w != nil {
-		return w.close()
+		return w.Close()
 	}
 	return nil
+}
+
+// AttachJournal binds an optional persistence journal to this Engine (typically
+// called by a durable wrapper after replaying snapshot and WAL frames).
+func (e *Engine) AttachJournal(j Journal) {
+	e.mu.Lock()
+	e.wal = j
+	e.mu.Unlock()
 }
 
 func (e *Engine) Health() storage.HealthChecker { return storage.StaticHealth{} }
@@ -418,12 +440,16 @@ func (e *Engine) persistLocked(op walOp, payload any) error {
 	if e.wal == nil {
 		return nil
 	}
-	return e.wal.append(op, payload)
+	raw, err := encodeWALPayload(payload)
+	if err != nil {
+		return err
+	}
+	return e.wal.Append(uint8(op), raw)
 }
 
 func (e *Engine) maybeCompactLocked() {
 	if e.wal != nil {
-		_ = e.wal.maybeCompactLocked()
+		_ = e.wal.MaybeCompact(e.exportSnapshotBytesLocked)
 	}
 }
 

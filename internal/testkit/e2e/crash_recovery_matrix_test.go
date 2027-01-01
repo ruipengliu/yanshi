@@ -48,6 +48,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/testkit/e2e/workflow20"
 	adaptercore "github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -1318,7 +1319,7 @@ func checkP2InputIndex(t *testing.T, core *wiring.Kernel) {
 		t.Fatalf("长历史索引未返回原输入，接受序号=%d，日志头=%d", status.AcceptedSeq, status.AsOfSeq)
 	}
 	cold := s
-	cold.InputAcceptances = eventlog.NewMemInputIndex()
+	cold.InputAcceptances = memstore.New(memstore.Options{}).CoreStores().InputIndex
 	_, err = cold.InputStatus(ctx, sid, "first")
 	goldenError(t, err, service.ErrInputIndexNotReady)
 	goldenMust(t, s.Close(ctx, sid, goldenUser, "completed"))

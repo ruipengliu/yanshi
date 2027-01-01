@@ -8,16 +8,15 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type duringEndUserDeletion func(context.Context) error
@@ -29,11 +28,11 @@ func (f duringEndUserDeletion) DeleteEndUser(ctx context.Context, _, _ string) e
 func TestEndUserBarrierWithdrawsSessionAndAllowsReuseAfterGrace(t *testing.T) {
 	ctx := context.Background()
 	c := clock.Real{}
-	log, q, d := memlog.New(), memqueue.New(c), lifecycle.NewMemDeletions()
-	x := lifecycle.NewMemIndex()
+	cores := memstore.New(memstore.Options{Now: c.Now}).CoreStores()
+	log, d, x := cores.Log, cores.Deletions, cores.Index
 	svc := &service.Service{
-		Store:   &session.Store{Log: log, Waking: log.Waking(q), IDs: ids.Sequential("id"), Clock: c, Deletions: d},
-		Targets: serviceTargets(t, "a"), Index: x, Deletions: d, Janitor: memqueue.New(c),
+		Store:   &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: c, Deletions: d},
+		Targets: serviceTargets(t, "a"), Index: x, Deletions: d, Janitor: cores.JanitorQueue,
 	}
 	create := func() (string, error) {
 		return svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})

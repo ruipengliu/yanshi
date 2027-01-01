@@ -6,11 +6,11 @@ import (
 	"testing"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestCreateSessionIDs(t *testing.T) {
@@ -29,7 +29,7 @@ func TestCreateSessionIDs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gen := ids.Sequential("id")
 			consumed := 0
-			store := &session.Store{Log: memlog.New(), Clock: clock.Real{}, IDs: func() string { consumed++; return gen() }}
+			store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clock.Real{}, IDs: func() string { consumed++; return gen() }}
 			svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 			sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", SessionID: tc.id})
 			if tc.invalid {

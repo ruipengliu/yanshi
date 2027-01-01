@@ -35,7 +35,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v1.Deci
 		st.Created.GetBusinessLine() == "" || st.Target.GetTargetId() == "" {
 		return policy.ErrDenied
 	}
-	base, err := st.DecisionDisclosure(ctx, evaluator)
+	base, err := session.DecisionDisclosure(ctx, st, evaluator)
 	if err != nil {
 		if failure := decideCheckFailure(ctx, err, evaluator.IsUnavailable); failure != nil {
 			return failure

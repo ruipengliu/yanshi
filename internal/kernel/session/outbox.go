@@ -73,9 +73,9 @@ func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 }
 
 // prepareCommit 只预演一次。出站信封依赖每个事件应用前的状态，唤醒与提交使用最终投影。
-func (s *State) prepareCommit(events ...*v1.Event) (*State, []outbox.Envelope, error) {
+func prepareCommit(s *State, events ...*v1.Event) (*State, []outbox.Envelope, error) {
 	var envelopes []outbox.Envelope
-	next, err := s.preview(events, func(before *State, e *v1.Event) {
+	next, err := s.Preview(events, func(before *State, e *v1.Event) {
 		if env := SelectEnvelope(before, e); env != nil {
 			envelopes = append(envelopes, *env)
 		}
@@ -83,14 +83,12 @@ func (s *State) prepareCommit(events ...*v1.Event) (*State, []outbox.Envelope, e
 	if err != nil {
 		return nil, nil, err
 	}
-	s.shareMaps()
-	next.copyTaintCache(s)
 	return next, envelopes, nil
 }
 
 // ReplayOutboxIDs 按与在线提交相同的信封规则重建前缀中的 Outbox ID。
 func ReplayOutboxIDs(events []*v1.Event) ([]string, error) {
-	_, envelopes, err := (&State{}).prepareCommit(events...)
+	_, envelopes, err := prepareCommit(&State{}, events...)
 	if err != nil {
 		return nil, err
 	}

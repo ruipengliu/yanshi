@@ -11,9 +11,9 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
@@ -81,7 +81,7 @@ func scheduleCallID(callID string) string {
 func (c scheduleCapability) parse(inv capability.Invocation) (scheduleArguments, service.CreateScheduleRequest, error) {
 	var in scheduleArguments
 	invalid := func(reason string) (scheduleArguments, service.CreateScheduleRequest, error) {
-		return in, service.CreateScheduleRequest{}, fmt.Errorf("%w: %s", transition.ErrScheduleInvalid, reason)
+		return in, service.CreateScheduleRequest{}, fmt.Errorf("%w: %s", core.ErrScheduleInvalid, reason)
 	}
 	if json.Unmarshal([]byte(inv.Arguments), &in) != nil {
 		return invalid("arguments must be a JSON object with action: create, list, or cancel")
@@ -102,7 +102,7 @@ func (c scheduleCapability) parse(inv capability.Invocation) (scheduleArguments,
 		if strings.TrimSpace(in.Input) == "" {
 			return invalid("input is required for create")
 		}
-		due, err := transition.ParseScheduleDueAt(in.DueAt, c.clk.Now())
+		due, err := core.ParseScheduleDueAt(in.DueAt, c.clk.Now())
 		if err != nil {
 			return in, service.CreateScheduleRequest{}, err
 		}
@@ -119,7 +119,7 @@ func (c scheduleCapability) Check(_ context.Context, inv capability.Invocation) 
 		return err
 	}
 	if inv.State != nil && len(inv.State.OpenSchedules()) >= session.MaxSchedules {
-		return fmt.Errorf("%w: at most %d active schedules", transition.ErrScheduleInvalid, session.MaxSchedules)
+		return fmt.Errorf("%w: at most %d active schedules", core.ErrScheduleInvalid, session.MaxSchedules)
 	}
 	return nil
 }
@@ -183,11 +183,11 @@ func (c scheduleCapability) Invoke(ctx context.Context, inv capability.Invocatio
 		}
 	}
 	if err != nil {
-		if errors.Is(err, transition.ErrScheduleInvalid) {
+		if errors.Is(err, core.ErrScheduleInvalid) {
 			return nil, err
 		}
 		if errors.Is(err, service.ErrInvalid) {
-			return nil, fmt.Errorf("%w: %s", transition.ErrScheduleInvalid, strings.TrimPrefix(err.Error(), service.ErrInvalid.Error()+": "))
+			return nil, fmt.Errorf("%w: %s", core.ErrScheduleInvalid, strings.TrimPrefix(err.Error(), service.ErrInvalid.Error()+": "))
 		}
 		return nil, errors.New("schedule operation failed")
 	}

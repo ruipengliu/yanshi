@@ -6,20 +6,20 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 )
 
 // CreateScheduleRequest 声明一次单次延时唤醒（WakeAt）。
-type CreateScheduleRequest = transition.ScheduleCreateSpec
+type CreateScheduleRequest = core.ScheduleCreateSpec
 
 func (s *Service) CreateSchedule(ctx context.Context, sessionID string, req CreateScheduleRequest) (*session.Schedule, error) {
 	st, err := s.Load(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if err := transition.ValidateScheduleCreate(st, req); err != nil {
+	if err := core.ValidateScheduleCreate(st, req); err != nil {
 		return nil, err
 	}
 	if err := s.checkInputPolicy(ctx, st.Created.GetBusinessLine(), st.Created.GetEndUser(), st.SessionID); err != nil {
@@ -29,16 +29,16 @@ func (s *Service) CreateSchedule(ctx context.Context, sessionID string, req Crea
 		req.ScheduleID = "sched_" + s.Store.IDs()
 	}
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
-		decision, err := transition.PlanScheduleCreate(st, req, s.Store.Clock.Now())
+		decision, err := core.PlanScheduleCreate(st, req, s.Store.Clock.Now())
 		if err != nil || len(decision.Events) == 0 {
-			return decision, err
+			return session.DecisionFromCore(decision), err
 		}
 		envelope, err := s.scheduleDisclosure(ctx, st, nil, req.By)
 		if err != nil {
 			return session.Decision{}, err
 		}
 		decision.Events[0].Envelope = envelope
-		return decision, nil
+		return session.DecisionFromCore(decision), nil
 	})
 	if err != nil {
 		return nil, gone(sessionID, err)
@@ -63,7 +63,8 @@ func (s *Service) CancelSchedule(ctx context.Context, sessionID, scheduleID, by 
 		return err
 	}
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
-		return transition.PlanScheduleCancel(st, scheduleID, by)
+		dec, err := core.PlanScheduleCancel(st, scheduleID, by)
+		return session.DecisionFromCore(dec), err
 	})
 	if err != nil {
 		return gone(sessionID, err)
@@ -82,23 +83,23 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 	var denied error
 	err := s.Store.Update(ctx, next, func(st *session.State) (session.Decision, error) {
 		fired, denied = false, nil
-		item := transition.DueSchedule(st, scheduleID, s.Store.Clock.Now())
+		item := core.DueSchedule(st, scheduleID, s.Store.Clock.Now())
 		if item == nil {
 			return session.Decision{}, nil
 		}
 		if st.Closed != nil {
-			return transition.DropDueSchedule(scheduleID), nil
+			return session.DecisionFromCore(core.DropDueSchedule(scheduleID)), nil
 		}
 		envelope, err := s.scheduleDisclosure(ctx, st, item, "")
 		if errors.Is(err, policy.ErrDenied) {
 			denied = err
-			return transition.DropDueSchedule(scheduleID), nil
+			return session.DecisionFromCore(core.DropDueSchedule(scheduleID)), nil
 		}
 		if err != nil {
 			return session.Decision{}, err
 		}
 		fired, prev = true, st.Executions.LastRequestedAt()
-		return transition.FireDueSchedule(item, "exec_"+s.Store.IDs(), envelope), nil
+		return session.DecisionFromCore(core.FireDueSchedule(item, "exec_"+s.Store.IDs(), envelope)), nil
 	})
 	if err != nil {
 		return st, err

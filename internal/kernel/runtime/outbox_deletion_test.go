@@ -6,25 +6,21 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestExecutionFailureAfterDeletionDropsWorker(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC))
-	o := memoutbox.New()
-	deletions := lifecycle.NewMemDeletionsWithOutbox(o)
-	log := memlog.NewWithOutbox(o)
-	q := memqueue.New(clk)
-	store := &session.Store{Log: log, IDs: ids.Sequential("id"), Clock: clk, Outbox: o, Deletions: deletions}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	o, deletions, q := cores.Outbox, cores.Deletions, cores.Queue
+	store := &session.Store{Log: cores.Log, IDs: ids.Sequential("id"), Clock: clk, Outbox: o, Deletions: deletions}
 
 	const sid = "ses_v1_000_000_s1"
 	st := &session.State{SessionID: sid}

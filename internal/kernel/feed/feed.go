@@ -138,7 +138,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 	if clk == nil {
 		clk = clock.Real{}
 	}
-	scope := st.LifecycleScope()
+	scope := session.LifecycleScope(st)
 	var authWatch policy.AuthorityWatch
 	if s.WatchAuthority != nil && s.Deletions != nil {
 		authWatch = s.WatchAuthority(ctx, scope.SessionID, scope.EndUser)

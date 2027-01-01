@@ -10,10 +10,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -138,7 +138,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	w.pending = nil
 	w.generationSeq = 0
 	w.attemptActive, w.attemptSpan = true, span
-	w.barrier = transition.BarrierTracker{}
+	w.barrier = core.BarrierTracker{}
 	metrics.ExecutionEpochs.WithLabelValues(kind).Inc()
 	if exhausted {
 		w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", "max_takeovers_exceeded")
@@ -243,7 +243,7 @@ func (w *Worker) recordFailure(ctx context.Context, execID string, reason func(*
 		}
 		// 有些授权路径在删除期间只能返回拒绝。先核实是否还需要构造失败事件，
 		// 避免为已删除的会话分配事件 ID，提交时仍需串行核验。
-		if gone, err := lifecycle.Blocked(ctx, w.cfg.Store.Deletions, st.LifecycleScope()); err != nil {
+		if gone, err := lifecycle.Blocked(ctx, w.cfg.Store.Deletions, session.LifecycleScope(st)); err != nil {
 			return session.Decision{}, err
 		} else if gone {
 			return session.Decision{}, session.ErrGone

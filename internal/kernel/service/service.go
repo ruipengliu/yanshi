@@ -1,3 +1,5 @@
+// Package service 协调内核写入路径 Session → Execution → Proposal → Effect → Evidence，
+// 读取 session 投影并委托 pure core 决策，通过单会话事务原子提交事件、唤醒、提案回执与效果账本。
 package service
 
 import (
@@ -10,12 +12,12 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
@@ -23,8 +25,8 @@ import (
 )
 
 var (
-	ErrNotFound     = transition.ErrNotFound
-	ErrInvalid      = transition.ErrInvalid
+	ErrNotFound     = core.ErrNotFound
+	ErrInvalid      = core.ErrInvalid
 	ErrSourceErased = tracing.NewError("source_erased", "source erased")
 )
 
@@ -110,7 +112,7 @@ type ArtifactStore interface {
 }
 
 // ErrConflict 表示请求与 Session 当前状态冲突（如审批已决定）。
-var ErrConflict = transition.ErrConflict
+var ErrConflict = core.ErrConflict
 
 type accessKey struct{}
 
@@ -151,7 +153,7 @@ func (s *Service) syncVisible(ctx context.Context, known *session.State) (*sessi
 		}
 		return s.loadVisible(ctx, known.SessionID)
 	}
-	st, _, err := s.Store.LoadOrSyncReadOnly(ctx, known.LifecycleScope(), known)
+	st, _, err := s.Store.LoadOrSyncReadOnly(ctx, session.LifecycleScope(known), known)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +175,7 @@ func (s *Service) checkSessionAccess(ctx context.Context, st *session.State) err
 	if !hasSessionAccess(ctx, st) {
 		return ErrNotFound
 	}
-	if gone, err := lifecycle.Blocked(ctx, s.Deletions, st.LifecycleScope()); err != nil {
+	if gone, err := lifecycle.Blocked(ctx, s.Deletions, session.LifecycleScope(st)); err != nil {
 		return err
 	} else if gone {
 		return session.ErrGone
@@ -189,7 +191,7 @@ func (s *Service) checkLiveHead(ctx context.Context, st *session.State) error {
 	if !hasSessionAccess(ctx, st) {
 		return ErrNotFound
 	}
-	deleted, err := eventlog.CheckLiveHead(ctx, s.Store.Log, s.Deletions, st.LifecycleScope(), st.Seq)
+	deleted, err := eventlog.CheckLiveHead(ctx, s.Store.Log, s.Deletions, session.LifecycleScope(st), st.Seq)
 	if err != nil {
 		if errors.Is(err, eventlog.ErrConflict) {
 			return errors.Join(ErrConflict, err)

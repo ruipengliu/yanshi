@@ -11,44 +11,36 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type (
-	disclosureBinding = transition.DisclosureBinding
-	disclosureRecord  = transition.DisclosureRecord
+	disclosureBinding = core.DisclosureBinding
+	disclosureRecord  = core.DisclosureRecord
 )
 
-const disclosureVersion = transition.DisclosureVersion
-
-func encodeDisclosure(st *session.State, id string, b disclosureBinding) ([]byte, error) {
-	return transition.EncodeEffectDisclosure(st, id, b)
-}
-
-func decodeDisclosure(st *session.State, id string, data []byte) (*disclosureBinding, error) {
-	return transition.DecodeEffectDisclosure(st, id, data)
-}
+const disclosureVersion = core.DisclosureVersion
 
 func effectDisclosure(ctx context.Context, store *session.Store, st *session.State, id string) (*disclosureBinding, error) {
-	data, err := st.EffectDisclosure(ctx, store.History(), id)
+	data, err := session.EffectDisclosure(ctx, st, store.History(), id)
 	if err != nil {
 		return nil, err
 	}
-	return decodeDisclosure(st, id, data)
+	return core.DecodeEffectDisclosure(st, id, data)
 }
 
 func effectDisclosureInTx(ctx context.Context, store *session.Store, view storage.SessionView, st *session.State, id string) (*disclosureBinding, error) {
-	data, err := st.EffectDisclosure(ctx, viewLogAdapter{store: store, view: view}, id)
+	data, err := session.EffectDisclosure(ctx, st, viewLogAdapter{store: store, view: view}, id)
 	if err != nil {
 		return nil, err
 	}
-	return decodeDisclosure(st, id, data)
+	return core.DecodeEffectDisclosure(st, id, data)
 }
 
 type viewLogAdapter struct {
@@ -94,12 +86,8 @@ func (s *Service) disclosureEvaluator() *policy.Evaluator {
 	return e
 }
 
-func intentExit(kind v1.EffectKind, explicit policy.ExitKind) policy.ExitKind {
-	return transition.IntentExit(kind, explicit)
-}
-
 func effectDisclosureRequest(st *session.State, intent *v1.EffectIntent, rules EffectPolicy, t policy.TaintContext, exit policy.ExitKind) policy.DisclosureRequest {
-	return transition.BuildEffectDisclosureRequest(st, intent, transition.IntentDisclosureSpec{
+	return core.BuildEffectDisclosureRequest(st, intent, core.IntentDisclosureSpec{
 		AdapterID:               rules.AdapterID,
 		Capability:              rules.Capability,
 		DestinationBusinessLine: rules.DestinationBusinessLine,
@@ -111,7 +99,7 @@ func effectDisclosureRequest(st *session.State, intent *v1.EffectIntent, rules E
 }
 
 func effectIntentExit(intent *v1.EffectIntent, rules EffectPolicy) policy.ExitKind {
-	return intentExit(intent.GetKind(), rules.ExitKind)
+	return core.IntentExit(intent.GetKind(), rules.ExitKind)
 }
 
 func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, _ *session.Execution, p *v1.Proposal, _ string, mandatory v1.MandatoryValidator) ([]checkedDisclosure, error) {
@@ -137,7 +125,7 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, _
 			Operation: rules.Operation, ReceiverID: rules.ReceiverID, SessionSeq: st.Seq,
 		}
 		source := base
-		t := transition.MergeProposalIntentTaint(source, p.GetMandatory(), intent, rules.AllowedDestinations)
+		t := core.MergeProposalIntentTaint(source, p.GetMandatory(), intent, rules.AllowedDestinations)
 		req := effectDisclosureRequest(st, intent, rules, t, exit)
 		req.MandatoryValidator = mandatory
 		req.ArtifactRefs = slices.Concat(intent.GetArtifactRefs(), intent.GetSafetyProjection().GetArtifactRefs(), rules.Prepared.GetSafetyProjection().GetArtifactRefs())
@@ -373,10 +361,6 @@ func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent 
 	return recheck()
 }
 
-func approvalSummary(row effect.Effect, deadline time.Time, names []string) (string, error) {
-	return transition.FormatApprovalSummary(row, deadline, names)
-}
-
 // 旧待办缺少可复核的清单时只允许否决和到期取消。JWT 使用整秒，剩余不足一秒不能签发。
 func (s *Service) checkedApprovalDeadline(ctx context.Context, store *session.Store, st *session.State, row effect.Effect) (time.Time, error) {
 	track := st.EffectStates.Get(row.EffectID)
@@ -386,7 +370,7 @@ func (s *Service) checkedApprovalDeadline(ctx context.Context, store *session.St
 		return time.Time{}, ErrConflict
 	}
 	deadline := a.Deadline.AsTime()
-	summary, err := approvalSummary(row, deadline, binding.ApprovalParams)
+	summary, err := core.FormatApprovalSummary(effectRecord(row), deadline, binding.ApprovalParams)
 	if err != nil || summary != a.Summary || deadline.After(row.ReconcileUntil) || deadline.Sub(s.Store.Clock.Now()) < time.Second {
 		return time.Time{}, ErrConflict
 	}
@@ -414,7 +398,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 				fallbackExecID = row.ExecID
 			}
 		}
-		idempotent, a, err := transition.ValidateApprovalDecision(st, id, fallbackExecID, approve, by, s.Store.Clock.Now())
+		idempotent, a, err := core.ValidateApprovalDecision(st, id, fallbackExecID, approve, by, s.Store.Clock.Now())
 		if err != nil || idempotent {
 			return txPlan{}, err
 		}
@@ -473,7 +457,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 			}
 		}
 		return txPlan{
-			Decision: transition.PlanApprovalDecision(st, a.GetExecId(), row.ExecID, id, approve, by),
+			Decision: session.DecisionFromCore(core.PlanApprovalDecision(st, a.GetExecId(), row.ExecID, id, approve, by)),
 			Effects:  []storage.EffectMutation{mut},
 		}, nil
 	})

@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "description": "SSOT golden vectors for Yanshi v1 EffectOutcome knowledge states, inline completeness, and core ledger transitions.",
+  "outcome_states": [
+    {
+      "name": "pending",
+      "proto": "OUTCOME_KNOWLEDGE_PENDING",
+      "terminal": false,
+      "complete_inline_allowed": false
+    },
+    {
+      "name": "succeeded",
+      "proto": "OUTCOME_KNOWLEDGE_SUCCEEDED",
+      "terminal": true,
+      "complete_inline_allowed": true
+    },
+    {
+      "name": "failed_confirmed",
+      "proto": "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED",
+      "terminal": true,
+      "complete_inline_allowed": false
+    },
+    {
+      "name": "unknown",
+      "proto": "OUTCOME_KNOWLEDGE_UNKNOWN",
+      "terminal": false,
+      "complete_inline_allowed": false
+    },
+    {
+      "name": "conflicted_review",
+      "proto": "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW",
+      "terminal": true,
+      "complete_inline_allowed": false
+    }
+  ],
+  "inline_completeness": [
+    {
+      "name": "succeeded_complete_inline",
+      "effect_id": "eff_1",
+      "knowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED",
+      "evidence_ref": "artifact://ev_1",
+      "evidence_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "inline_omitted": false,
+      "has_body": true,
+      "is_error": false,
+      "truncated": false,
+      "want_complete": true
+    },
+    {
+      "name": "succeeded_inline_omitted",
+      "effect_id": "eff_2",
+      "knowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED",
+      "evidence_ref": "artifact://ev_2",
+      "evidence_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "inline_omitted": true,
+      "has_body": true,
+      "is_error": false,
+      "truncated": false,
+      "want_complete": false
+    },
+    {
+      "name": "succeeded_truncated_body",
+      "effect_id": "eff_3",
+      "knowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED",
+      "evidence_ref": "artifact://ev_3",
+      "evidence_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "inline_omitted": false,
+      "has_body": true,
+      "is_error": false,
+      "truncated": true,
+      "want_complete": false
+    },
+    {
+      "name": "succeeded_error_body",
+      "effect_id": "eff_4",
+      "knowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED",
+      "evidence_ref": "artifact://ev_4",
+      "evidence_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "inline_omitted": false,
+      "has_body": true,
+      "is_error": true,
+      "truncated": false,
+      "want_complete": false
+    },
+    {
+      "name": "succeeded_missing_evidence_ref",
+      "effect_id": "eff_5",
+      "knowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED",
+      "evidence_ref": "",
+      "evidence_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "inline_omitted": false,
+      "has_body": true,
+      "is_error": false,
+      "truncated": false,
+      "want_complete": false
+    },
+    {
+      "name": "unknown_never_complete",
+      "effect_id": "eff_6",
+      "knowledge": "OUTCOME_KNOWLEDGE_UNKNOWN",
+      "evidence_ref": "artifact://ev_6",
+      "evidence_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "inline_omitted": false,
+      "has_body": true,
+      "is_error": false,
+      "truncated": false,
+      "want_complete": false
+    },
+    {
+      "name": "failed_confirmed_never_complete",
+      "effect_id": "eff_7",
+      "knowledge": "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED",
+      "evidence_ref": "artifact://ev_7",
+      "evidence_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "inline_omitted": false,
+      "has_body": true,
+      "is_error": false,
+      "truncated": false,
+      "want_complete": false
+    },
+    {
+      "name": "conflicted_review_never_complete",
+      "effect_id": "eff_8",
+      "knowledge": "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW",
+      "evidence_ref": "artifact://ev_8",
+      "evidence_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "inline_omitted": false,
+      "has_body": true,
+      "is_error": false,
+      "truncated": false,
+      "want_complete": false
+    }
+  ],
+  "transitions": [
+    {
+      "name": "pending_to_succeeded",
+      "from": "pending",
+      "evidence": "succeeded",
+      "want": "succeeded"
+    },
+    {
+      "name": "pending_to_failed_confirmed",
+      "from": "pending",
+      "evidence": "failed_confirmed",
+      "want": "failed_confirmed"
+    },
+    {
+      "name": "pending_unknown_polled_stays_pending",
+      "adapter_kind": "polled",
+      "from": "pending",
+      "evidence": "unknown",
+      "want": "pending"
+    },
+    {
+      "name": "pending_unknown_node_becomes_unknown",
+      "adapter_kind": "node",
+      "from": "pending",
+      "evidence": "unknown",
+      "want": "unknown"
+    },
+    {
+      "name": "unknown_to_succeeded",
+      "from": "unknown",
+      "evidence": "succeeded",
+      "want": "succeeded"
+    },
+    {
+      "name": "unknown_to_failed_confirmed",
+      "from": "unknown",
+      "evidence": "failed_confirmed",
+      "want": "failed_confirmed"
+    },
+    {
+      "name": "succeeded_plus_failed_is_conflicted_review",
+      "from": "succeeded",
+      "evidence": "failed_confirmed",
+      "want": "conflicted_review"
+    },
+    {
+      "name": "failed_plus_succeeded_is_conflicted_review",
+      "from": "failed_confirmed",
+      "evidence": "succeeded",
+      "want": "conflicted_review"
+    },
+    {
+      "name": "succeeded_replay_stays_succeeded",
+      "from": "succeeded",
+      "evidence": "succeeded",
+      "want": "succeeded"
+    }
+  ]
+}

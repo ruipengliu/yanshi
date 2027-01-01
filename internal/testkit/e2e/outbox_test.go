@@ -10,15 +10,17 @@ import (
 	"testing"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
+	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type eraseDuringRecovery struct {
@@ -81,7 +83,8 @@ func TestOutboxV1RecoveryErasureDuringEpochCheck(t *testing.T) {
 }
 
 func TestOutboxV1SDKExpired(t *testing.T) {
-	store := memoutbox.New()
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	store := cores.Outbox
 	tokens := testOutboxCodec(t)
 	srv := httptest.NewServer((&httpapi.Server{Outbox: store, OutboxTokens: tokens}).Handler())
 	defer srv.Close()
@@ -100,7 +103,13 @@ func TestOutboxV1SDKExpired(t *testing.T) {
 	}
 	abaUntil(t, c, abaFollowing(state, key))
 	old := state.data.progress[key].Cursor
-	if err := store.Commit(t.Context(), nil, func() error { return nil }); err != nil {
+	ev := outbox.Envelope{
+		EnvelopeID: outbox.ID("ses_v1_000_000_a", 1, outbox.SessionClosed), BusinessLine: "bl", EndUser: "u",
+		SessionID: "ses_v1_000_000_a", Seq: 1, Kind: outbox.SessionClosed,
+	}
+	if _, err := cores.Log.Append(t.Context(), storage.Scope{SessionID: "ses_v1_000_000_a", BusinessLine: "bl", EndUser: "u"}, 0, []outbox.Envelope{ev}, &v1.Event{
+		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Unix(10, 0)

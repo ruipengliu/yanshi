@@ -9,7 +9,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -17,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func keyedCreateService(t *testing.T) (*service.Service, *clock.Fake, service.CreateRequest) {
@@ -32,8 +32,8 @@ func keyedCreateService(t *testing.T) (*service.Service, *clock.Fake, service.Cr
 		t.Fatal(err)
 	}
 	svc := &service.Service{
-		Store:   &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("id")},
-		Targets: testTargets{reg}, Index: lifecycle.NewMemIndex(), Deletions: lifecycle.NewMemDeletions(),
+		Store:   &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clk, IDs: ids.Sequential("id")},
+		Targets: testTargets{reg}, Index: memstore.New(memstore.Options{}).CoreStores().Index, Deletions: memstore.New(memstore.Options{}).CoreStores().Deletions,
 		SessionKeySecret: []byte("yanshi-test-session-key-secret-v1"),
 	}
 	return svc, clk, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", IdempotencyKey: "intent-1"}

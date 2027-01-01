@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // runUserAdmission 让所有存储重复同一批交错，防止用户额度依赖网关或单一内存实例。
@@ -83,7 +83,7 @@ func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, WakingS
 		l := claim(a)
 		full()
 		// 并发重试必须能找回回执。同一会话若在归还前再次提交，不重复占一个名额。
-		add(a, 0, user, eventlog.ErrConflict)
+		add(a, 0, user, storage.ErrConflict)
 		add(a, 1, user, nil)
 		add(a, 2, workqueue.Wake{Class: class}, nil)
 		must(s.Queue.Enqueue(ctx, a, class))

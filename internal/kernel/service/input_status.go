@@ -6,11 +6,12 @@ import (
 	"fmt"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 const inputStatusPageSize = 64
@@ -74,7 +75,7 @@ func (s *Service) InputStatus(ctx context.Context, sessionID, inputID string) (I
 func (s *Service) indexedInputStatus(ctx context.Context, st *session.State, inputID string) (InputStatus, error) {
 	out := InputStatus{AsOfSeq: st.Seq}
 	parent := st.Created.GetParent()
-	if capname.IsScheduleInput(inputID) || (parent != nil && inputID == session.DelegatedInputID(parent.GetEffectId())) {
+	if core.IsScheduleInput(inputID) || (parent != nil && inputID == session.DelegatedInputID(parent.GetEffectId())) {
 		return out, nil
 	}
 	hits, err := s.inputAcceptances(ctx, st, inputID)
@@ -108,7 +109,10 @@ func (s *Service) inputAcceptances(ctx context.Context, st *session.State, input
 		return nil, ErrInputIndexNotReady
 	}
 	hits, err := index.Lookup(ctx, st.SessionID, inputID, st.Seq)
-	if !errors.Is(err, ErrInputIndexNotReady) || s.DisableInputBackfill {
+	if (!errors.Is(err, ErrInputIndexNotReady) && !errors.Is(err, storage.ErrNotReady)) || s.DisableInputBackfill {
+		if errors.Is(err, storage.ErrNotReady) && !errors.Is(err, ErrInputIndexNotReady) {
+			return hits, errors.Join(ErrInputIndexNotReady, err)
+		}
 		return hits, err
 	}
 	state, err := index.State(ctx, st.SessionID)
@@ -116,7 +120,7 @@ func (s *Service) inputAcceptances(ctx context.Context, st *session.State, input
 		return nil, err
 	}
 	if err := s.backfillDerived(ctx, index, st.SessionID, state.IndexedThroughSeq, st.Seq, eventlog.ErrInputIndexGap); err != nil {
-		if errors.Is(err, eventlog.ErrInputIndexGap) {
+		if errors.Is(err, eventlog.ErrInputIndexGap) || errors.Is(err, storage.ErrGap) {
 			return nil, errors.Join(ErrInputIndexNotReady, err)
 		}
 		return nil, err

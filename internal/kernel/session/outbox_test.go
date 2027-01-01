@@ -9,12 +9,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func TestSelectEnvelope(t *testing.T) {
@@ -95,10 +93,9 @@ func TestSelectEnvelope(t *testing.T) {
 // 同批创建、切版本、结束多个 Execution：必须按每个事件之前的投影选择，不能都套最终版本。
 func TestCommitEnvelopeUsesPerEventTarget(t *testing.T) {
 	for _, wake := range []bool{false, true} {
-		o := memoutbox.New()
-		log := memlog.NewWithOutbox(o)
-		q := memqueue.New(clock.Real{})
-		s := &Store{Log: log, Waking: log.Waking(q), Outbox: o, Clock: clock.Real{}, IDs: ids.Sequential("e")}
+		cores := memstore.New(memstore.Options{}).CoreStores()
+		o := cores.Outbox
+		s := &Store{Log: cores.Log, Waking: cores.Waking, Outbox: o, Clock: clock.Real{}, IDs: ids.Sequential("e")}
 		st := &State{SessionID: "ses_v1_000_000_s"}
 		switchTarget := &v1.Event{Payload: &v1.Event_TargetSwitched{TargetSwitched: &v1.TargetSwitched{
 			From: &v1.TargetRef{TargetId: "a", Version: "1"}, To: &v1.TargetRef{TargetId: "a", Version: "2"}}}}
@@ -124,9 +121,9 @@ func TestCommitEnvelopeUsesPerEventTarget(t *testing.T) {
 }
 
 func TestInvalidBatchLeavesNoEnvelopes(t *testing.T) {
-	o := memoutbox.New()
-	log := memlog.NewWithOutbox(o)
-	s := &Store{Log: log, Outbox: o, Clock: clock.Real{}, IDs: ids.Sequential("e")}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	o := cores.Outbox
+	s := &Store{Log: cores.Log, Outbox: o, Clock: clock.Real{}, IDs: ids.Sequential("e")}
 	st := &State{SessionID: "ses_v1_000_000_s"}
 	err := s.Commit(context.Background(), st, created(), requested("r1"), attempt("r1", 1), completed("r1", 1), failed("r1", 1))
 	if err == nil {

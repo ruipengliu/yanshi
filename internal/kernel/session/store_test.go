@@ -10,13 +10,13 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // stampingLog 在判定冲突之前就给事件编号（早先 pglog 的行为）。
-type stampingLog struct{ *memlog.Log }
+type stampingLog struct{ eventlog.Log }
 
 func (l stampingLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	for i, e := range events {
@@ -28,7 +28,7 @@ func (l stampingLog) Append(ctx context.Context, scope lifecycle.Scope, expected
 // 冲突后同步、以同一批事件重试必须成功：Worker 与 Hub 的冲突重试都复用原来的事件。
 func TestCommitRetriesSameEventsAfterConflict(t *testing.T) {
 	ctx := context.Background()
-	for name, log := range map[string]eventlog.Log{"memlog": memlog.New(), "stamping": stampingLog{memlog.New()}} {
+	for name, log := range map[string]eventlog.Log{"memlog": memstore.New(memstore.Options{}).CoreStores().Log, "stamping": stampingLog{memstore.New(memstore.Options{}).CoreStores().Log}} {
 		t.Run(name, func(t *testing.T) {
 			store := &Store{Log: log, IDs: ids.Sequential("e"), Clock: clock.Real{}}
 			if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, build(created(), requested("r1"), attempt("r1", 1))...); err != nil {
@@ -63,7 +63,7 @@ func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
 	ctx := t.Context()
 	const sid = "ses_v1_000_000_current"
 	gen := ids.Sequential("e")
-	store := &Store{Log: memlog.New(), IDs: gen, Clock: clock.Real{}}
+	store := &Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: gen, Clock: clock.Real{}}
 	st := &State{SessionID: sid}
 	e := created()
 	update := func() error {
@@ -88,7 +88,7 @@ func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
 }
 
 type wrongSnapshotLog struct {
-	*memlog.Log
+	eventlog.Log
 	snap *v1.SessionSnapshot
 }
 
@@ -110,7 +110,7 @@ func (integratedCache) IntegratedWithLog(eventlog.Log) bool { return true }
 
 func TestIntegratedSnapshotBoundToSession(t *testing.T) {
 	ctx := t.Context()
-	log := memlog.New()
+	log := memstore.New(memstore.Options{}).CoreStores().Log
 	for _, sid := range []string{"target", "other"} {
 		if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, build(created(), requested(sid))...); err != nil {
 			t.Fatal(err)

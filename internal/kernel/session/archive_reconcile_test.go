@@ -8,16 +8,16 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type lostReplyLedger struct {
-	*memlog.Log
+	storage.ArchiveStore
 	dropCommitReply bool
 	failBeforeWrite bool
 }
@@ -26,7 +26,7 @@ func (l *lostReplyLedger) CommitArchiveAndPrune(ctx context.Context, m storage.A
 	if l.failBeforeWrite {
 		return context.DeadlineExceeded
 	}
-	if err := l.Log.CommitArchiveAndPrune(ctx, m, snap); err != nil {
+	if err := l.ArchiveStore.CommitArchiveAndPrune(ctx, m, snap); err != nil {
 		return err
 	}
 	if l.dropCommitReply {
@@ -39,7 +39,7 @@ func (l *lostReplyLedger) CommitStagedArchiveAndPrune(ctx context.Context, m sto
 	if l.failBeforeWrite {
 		return context.DeadlineExceeded
 	}
-	if err := l.Log.CommitStagedArchiveAndPrune(ctx, m, snap); err != nil {
+	if err := l.ArchiveStore.CommitStagedArchiveAndPrune(ctx, m, snap); err != nil {
 		return err
 	}
 	if l.dropCommitReply {
@@ -74,19 +74,17 @@ func seedEvents(t *testing.T, store *session.Store, sid string, count int) {
 func TestArchiveObjectLedgerReconcilesCrashesSupersededAndLostReplies(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC))
-	dels := lifecycle.NewMemDeletions()
-	log := memlog.NewWithStores(dels, nil)
-	snaps := session.NewMemSnapshotsWithDeletions(dels)
-	log.WithSnapshots(snaps)
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	dels, snaps, archives := cores.Deletions, cores.Snapshots, cores.Archives
 	blobs := &customErrBlobStore{data: map[string][]byte{}}
 
 	store := &session.Store{
-		Log:             log,
+		Log:             cores.Log,
 		IDs:             ids.Sequential("ev"),
 		Clock:           clk,
 		Snapshots:       snaps,
 		Deletions:       dels,
-		Archives:        log,
+		Archives:        archives,
 		Blobs:           blobs,
 		ArchiveStageTTL: 10 * time.Minute,
 	}
@@ -95,7 +93,7 @@ func TestArchiveObjectLedgerReconcilesCrashesSupersededAndLostReplies(t *testing
 	sid := "ses-reconcile-1"
 	seedEvents(t, store, sid, 5)
 	crashedKey := session.ArchiveBlobKey(sid, 2)
-	if err := log.StageArchiveObject(ctx, sid, crashedKey, clk.Now(), clk.Now().Add(10*time.Minute)); err != nil {
+	if err := archives.StageArchiveObject(ctx, sid, crashedKey, clk.Now(), clk.Now().Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if err := blobs.Put(ctx, crashedKey, bytes.NewReader([]byte("orphan-cold-bytes"))); err != nil {
@@ -147,7 +145,7 @@ func TestArchiveObjectLedgerReconcilesCrashesSupersededAndLostReplies(t *testing
 	// 4. 提交回包丢失（已提交 vs 已回滚）两种分支：
 	// 4a. 已提交但丢回包 -> 账本已原子转为 active，推进时间后对账绝不误删。
 	sidCommitted := "ses-lost-committed"
-	wrapper := &lostReplyLedger{Log: log, dropCommitReply: true}
+	wrapper := &lostReplyLedger{ArchiveStore: archives, dropCommitReply: true}
 	storeLost := *store
 	storeLost.Archives = wrapper
 	seedEvents(t, &storeLost, sidCommitted, 3)
@@ -186,19 +184,17 @@ func TestArchiveObjectLedgerReconcilesCrashesSupersededAndLostReplies(t *testing
 func TestPurgeArchiveFencesConcurrentStagingAndSweepsLateUpload(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC))
-	dels := lifecycle.NewMemDeletions()
-	log := memlog.NewWithStores(dels, nil)
-	snaps := session.NewMemSnapshotsWithDeletions(dels)
-	log.WithSnapshots(snaps)
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	dels, snaps, archives := cores.Deletions, cores.Snapshots, cores.Archives
 	blobs := &customErrBlobStore{data: map[string][]byte{}}
 
 	store := &session.Store{
-		Log:             log,
+		Log:             cores.Log,
 		IDs:             ids.Sequential("ev"),
 		Clock:           clk,
 		Snapshots:       snaps,
 		Deletions:       dels,
-		Archives:        log,
+		Archives:        archives,
 		Blobs:           blobs,
 		ArchiveStageTTL: 10 * time.Minute,
 	}
@@ -212,7 +208,7 @@ func TestPurgeArchiveFencesConcurrentStagingAndSweepsLateUpload(t *testing.T) {
 
 	// 并发归档器在墓碑写入前登记了 stagingKey，但 Blobs.Put 延迟到 PurgeArchive 之后才落盘。
 	lateKey := session.ArchiveBlobKey(sid, 4)
-	if err := log.StageArchiveObject(ctx, sid, lateKey, clk.Now(), clk.Now().Add(10*time.Minute)); err != nil {
+	if err := archives.StageArchiveObject(ctx, sid, lateKey, clk.Now(), clk.Now().Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "acme", Reason: "user_request", RequestedAt: clk.Now()}); err != nil {
@@ -225,7 +221,7 @@ func TestPurgeArchiveFencesConcurrentStagingAndSweepsLateUpload(t *testing.T) {
 	if _, exists := blobs.data[m1.BlobKey]; exists {
 		t.Fatal("active blob m1 survived PurgeArchive")
 	}
-	if has, err := log.HasSession(ctx, sid); err != nil || !has {
+	if has, err := archives.HasSession(ctx, sid); err != nil || !has {
 		t.Fatalf("expected fenced in-flight staging row to remain until lease expiry, has=%v err=%v", has, err)
 	}
 
@@ -240,7 +236,7 @@ func TestPurgeArchiveFencesConcurrentStagingAndSweepsLateUpload(t *testing.T) {
 	if _, exists := blobs.data[lateKey]; exists {
 		t.Fatal("late-uploaded blob survived post-lease reconciliation")
 	}
-	if has, err := log.HasSession(ctx, sid); err != nil || has {
+	if has, err := archives.HasSession(ctx, sid); err != nil || has {
 		t.Fatalf("HasSession after post-lease reconciliation = (%v, %v), want (false, nil)", has, err)
 	}
 }

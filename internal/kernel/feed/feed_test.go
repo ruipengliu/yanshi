@@ -9,16 +9,17 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 // flakyWait 的前 n 次 Wait 立即失败（数据库短暂不可用）。
 type flakyWait struct {
-	*memlog.Log
+	eventlog.Log
 	mu sync.Mutex
 	n  int
 }
@@ -46,7 +47,7 @@ func TestStreamRecoversFromWaitErrors(t *testing.T) {
 	waitRetryMin, waitRetryMax = time.Millisecond, 5*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	log := &flakyWait{Log: memlog.New(), n: 3}
+	log := &flakyWait{Log: memstore.New(memstore.Options{}).CoreStores().Log, n: 3}
 	ev := func(i int) *v1.Event {
 		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r" + string(rune('0'+i))}}}
 	}
@@ -82,7 +83,7 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const sid = "ses_v1_000_000_s1"
-	log := &streamCursorLog{Log: memlog.New(), reads: make(chan uint64, 4)}
+	log := &streamCursorLog{Log: memstore.New(memstore.Options{}).CoreStores().Log, reads: make(chan uint64, 4)}
 	visible := func() *v1.Event {
 		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}}
 	}
@@ -134,7 +135,7 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 }
 
 type streamCursorLog struct {
-	*memlog.Log
+	eventlog.Log
 	reads chan uint64
 }
 
@@ -152,7 +153,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const sid, run = "ses_v1_000_000_s1", "r"
-	log := &streamCursorLog{Log: memlog.New(), reads: make(chan uint64, 8)}
+	log := &streamCursorLog{Log: memstore.New(memstore.Options{}).CoreStores().Log, reads: make(chan uint64, 8)}
 	tracer, recorder := tracing.NewRecorder()
 	hub := &Hub{Log: sharedGapLog{Log: log.Log, skip: 3}, Tracer: tracer}
 	bus := bufferedLive{deltas: make(chan live.Delta, 2)}
@@ -236,7 +237,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 
 // sharedGapLog 仅在共享读者的批次中制造缺口，订阅者补读时仍能读取完整日志。
 type sharedGapLog struct {
-	*memlog.Log
+	eventlog.Log
 	skip uint64
 }
 
@@ -273,10 +274,10 @@ func receiveStreamValue[T any](ctx context.Context, t *testing.T, ch <-chan T) T
 // TestStreamEndsWhenSessionDeleted：删除记录写入后流立即结束（ErrDeleted），不等保活周期的复查。
 func TestStreamEndsWhenSessionDeleted(t *testing.T) {
 	ctx := context.Background()
-	dels := lifecycle.NewMemDeletions()
+	dels := memstore.New(memstore.Options{}).CoreStores().Deletions
 	done := make(chan error, 1)
 	go func() {
-		src := Source{Log: memlog.New(), Live: live.Discard{}, Deletions: dels, PingInterval: time.Hour}
+		src := Source{Log: memstore.New(memstore.Options{}).CoreStores().Log, Live: live.Discard{}, Deletions: dels, PingInterval: time.Hour}
 		done <- src.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, chanSink{events: make(chan *v1.Event, 8)})
 	}()
 	time.Sleep(20 * time.Millisecond)
@@ -300,7 +301,7 @@ func TestLiveStreamTrace(t *testing.T) {
 			defer cancel()
 			tracer, recorder := tracing.NewRecorder()
 			const sid, run = "ses_v1_000_000_s1", "run_1"
-			log := memlog.New()
+			log := memstore.New(memstore.Options{}).CoreStores().Log
 			bus := bufferedLive{deltas: make(chan live.Delta, 3)}
 			bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, Text: "private"}
 			bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, End: true}

@@ -11,10 +11,10 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 func tlaDispatchStage(s effect.DispatchStage) string {
@@ -67,8 +67,9 @@ func tlaCancel(c effect.CancelDisposition) string {
 func TestTraceEffectLifecycle(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 8, 3, 0, 0, 0, 0, time.UTC))
-	dels := lifecycle.NewMemDeletions()
-	ledger, _ := effect.NewMem(clk, dels)
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	dels := cores.Deletions
+	ledger := effect.NewLedger(cores.Effects, clk, dels)
 
 	keys, err := auth.NewKernelKeyring(clk, effect.MaxApprovalTTL)
 	if err != nil {

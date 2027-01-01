@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
 type draftFrame struct {
@@ -60,7 +60,7 @@ func TestStreamKeepsDraftFencesAfterClearingProjection(t *testing.T) {
 		ready:     sync.OnceFunc(func() { *st = session.State{} }),
 		traceSink: traceSink{delta: got.record},
 	}
-	err := (Source{Log: memlog.New(), Live: bus}).Stream(t.Context(), st, st.Seq, sink)
+	err := (Source{Log: memstore.New(memstore.Options{}).CoreStores().Log, Live: bus}).Stream(t.Context(), st, st.Seq, sink)
 	want := draftFrames{{cancelID: "cancel"}, {text: "current"}, {text: "new"}}
 	if !errors.Is(err, ErrLiveDisconnected) || !slices.Equal(got, want) {
 		t.Fatalf("drafts %v, err %v", got, err)

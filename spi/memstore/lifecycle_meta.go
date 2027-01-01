@@ -2,6 +2,7 @@ package memstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -350,19 +351,24 @@ func (d deletionStore) AddEndUserSessions(ctx context.Context, b *storage.EndUse
 	d.e.mu.Lock()
 	defer d.e.mu.Unlock()
 	cur := d.e.euTombstones[k]
-	if cur == nil {
-		return storage.ErrNotFound
+	if cur == nil || cur.RequestID != b.RequestID || !cur.CompletedAt.IsZero() {
+		return nil
 	}
 	seen := make(map[string]bool, len(cur.Sessions))
 	for _, s := range cur.Sessions {
 		seen[s] = true
 	}
 	merged := slices.Clone(cur.Sessions)
+	added := false
 	for _, s := range sids {
 		if !seen[s] {
 			seen[s] = true
 			merged = append(merged, s)
+			added = true
 		}
+	}
+	if !added {
+		return nil
 	}
 	cp := *cur
 	cp.Sessions = merged
@@ -382,13 +388,12 @@ func (d deletionStore) SealEndUser(ctx context.Context, b *storage.EndUserTombst
 	d.e.mu.Lock()
 	defer d.e.mu.Unlock()
 	cur := d.e.euTombstones[k]
-	if cur == nil {
-		return storage.ErrNotFound
+	if cur == nil || cur.RequestID != b.RequestID || !cur.CompletedAt.IsZero() || cur.Sealed {
+		return nil
 	}
 	cp := *cur
 	cp.Sessions = slices.Clone(cur.Sessions)
 	cp.Sealed = true
-	cp.Revision++
 	if err := d.e.persistLocked(walOpPutEndUser, cp); err != nil {
 		return err
 	}
@@ -430,11 +435,8 @@ func (d deletionStore) CompleteEndUser(ctx context.Context, b *storage.EndUserTo
 	d.e.mu.Lock()
 	defer d.e.mu.Unlock()
 	cur := d.e.euTombstones[k]
-	if cur == nil {
-		return storage.ErrNotFound
-	}
-	if cur.Revision != b.Revision {
-		return storage.ErrConflict
+	if cur == nil || cur.RequestID != b.RequestID || !cur.Sealed || cur.Revision != b.Revision || !cur.CompletedAt.IsZero() {
+		return nil
 	}
 	cp := *cur
 	cp.Sessions = slices.Clone(cur.Sessions)
@@ -454,33 +456,42 @@ func (d deletionStore) PruneEndUsers(ctx context.Context, now time.Time, limit i
 	d.e.mu.Lock()
 	var expired []*storage.EndUserTombstone
 	for _, b := range d.e.euTombstones {
-		if !b.CompletedAt.IsZero() && !b.ExpiresAt.IsZero() && !now.Before(b.ExpiresAt) {
+		if b.Sealed && !b.CompletedAt.IsZero() && !b.ExpiresAt.IsZero() && !now.Before(b.ExpiresAt) {
 			cp := *b
 			expired = append(expired, &cp)
 		}
 	}
 	d.e.mu.Unlock()
+	sort.Slice(expired, func(i, j int) bool {
+		if expired[i].BusinessLine != expired[j].BusinessLine {
+			return expired[i].BusinessLine < expired[j].BusinessLine
+		}
+		return expired[i].EndUser < expired[j].EndUser
+	})
 	if limit > 0 && len(expired) > limit {
 		expired = expired[:limit]
 	}
+	var errs []error
 	for _, b := range expired {
 		if cleanup != nil {
 			if err := cleanup(ctx, b.BusinessLine, b.EndUser); err != nil {
-				return err
+				errs = append(errs, err)
+				continue
 			}
 		}
 		k := [2]string{b.BusinessLine, b.EndUser}
 		d.e.mu.Lock()
-		if cur := d.e.euTombstones[k]; cur != nil && cur.Revision == b.Revision {
+		if cur := d.e.euTombstones[k]; cur != nil && cur.RequestID == b.RequestID && cur.Revision == b.Revision {
 			if err := d.e.persistLocked(walOpDeleteEndUser, k); err != nil {
 				d.e.mu.Unlock()
-				return err
+				errs = append(errs, err)
+				continue
 			}
 			delete(d.e.euTombstones, k)
 		}
 		d.e.mu.Unlock()
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // --- SessionIndex ---
@@ -907,7 +918,7 @@ func (a artifactMetaStore) BlockSession(ctx context.Context, sessionID string, a
 		return err
 	}
 	for id, m := range a.e.artifacts {
-		if m.SessionID == sessionID && m.BlockedAt.IsZero() {
+		if m.SessionID == sessionID && m.PurgeState != storage.ArtifactPurgePurged && m.BlockedAt.IsZero() {
 			cp := *m
 			cp.BlockedAt = at
 			cp.PurgeState = storage.ArtifactPurgeBlocked

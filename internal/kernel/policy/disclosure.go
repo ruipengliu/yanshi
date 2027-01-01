@@ -9,77 +9,12 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 	"github.com/ruipengliu/yanshi/spi"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
-
-var ErrDenied = tracing.NewError("policy_denied", "disclosure denied")
-
-// ErrWithdrawn 表示权威查询确认缺少授权或来源已撤回，区别于暂时无法核验。
-var ErrWithdrawn = tracing.NewError("authority_withdrawn", "authority withdrawn")
-
-// ErrSnapshotUnavailable 表示必需的恢复快照未通过核验，不能仅省略当前证据正文。
-var ErrSnapshotUnavailable = tracing.NewError("snapshot_unavailable", "snapshot unavailable")
-
-// ErrCheckUnavailable 表示策略核验因外部依赖暂时不可用而无法给出权威结论，调用方可退避重试。
-var ErrCheckUnavailable = tracing.NewError("policy_check_unavailable", "policy check unavailable")
-
-type ExitKind uint8
-
-const (
-	ExitReplyArtifact ExitKind = iota + 1
-	ExitInteractionCard
-	ExitCapabilityAdapter
-	ExitScheduleWrite
-	ExitExternalLoop
-)
-
-func (k ExitKind) String() string {
-	switch k {
-	case ExitReplyArtifact:
-		return "reply_artifact"
-	case ExitInteractionCard:
-		return "interaction"
-	case ExitCapabilityAdapter:
-		return "capability_adapter"
-	case ExitScheduleWrite:
-		return "schedule_write"
-	case ExitExternalLoop:
-		return "external_loop"
-	default:
-		return "unknown"
-	}
-}
-
-type DisclosureRequest struct {
-	Exit ExitKind
-	TaintContext
-	SessionID, BusinessLine, EndUser     string
-	Destination, DestinationBusinessLine string
-	Resource                             string
-	Local                                bool
-	AllowedLabels                        []string
-	Capability                           *v1.CapabilityVersion
-	ArtifactRefs                         []string
-	MandatoryValidator                   v1.MandatoryValidator
-	// 精确快照可为保留型工件，不能用普通附件权限核验。
-	ExactSnapshotArtifactRef string
-	// AllowUntrusted 仅适用于目的端显式允许的非敏感数据。
-	AllowUntrusted bool
-	// ReadOnly 区分读取既有定时与创建新写入。
-	ReadOnly bool
-}
-
-type DisclosureDecision struct {
-	Decision             Decision
-	RequiredApproval     bool
-	Labels               []string
-	Destinations         []string
-	RestrictDestinations bool
-}
 
 type ArtifactCheck func(context.Context, string, string) (*artifact.Meta, error)
 
@@ -105,19 +40,8 @@ type Evaluator struct {
 	External spipolicy.Evaluator
 }
 
-// DisclosureFailure 保留核验失败的原始错误，供调用方区分暂时故障和明确拒绝。
-type DisclosureFailure struct {
-	reason string
-	Cause  error
-}
-
-func (e *DisclosureFailure) Error() string {
-	return fmt.Sprintf("%s: %s: %v", ErrDenied, e.reason, e.Cause)
-}
-func (e *DisclosureFailure) Unwrap() []error { return []error{ErrDenied, e.Cause} }
-
 func deny(reason string, err error) (DisclosureDecision, error) {
-	return DisclosureDecision{Decision: Deny}, &DisclosureFailure{reason: reason, Cause: err}
+	return DisclosureDecision{Decision: Deny}, &DisclosureFailure{Reason: reason, Cause: err}
 }
 
 func denied(reason string) (DisclosureDecision, error) {
@@ -126,7 +50,7 @@ func denied(reason string) (DisclosureDecision, error) {
 
 // CheckBoundary 核对纯数据约束，可在 Session 事务内再次执行。
 func CheckBoundary(req DisclosureRequest) ([]string, error) {
-	if req.Exit < ExitReplyArtifact || req.Exit > ExitExternalLoop || provenanceRank(req.Provenance) == 7 {
+	if req.Exit < ExitReplyArtifact || req.Exit > ExitExternalLoop || core.ProvenanceRank(req.Provenance) == 7 {
 		return nil, fmt.Errorf("%w: unknown exit or provenance", ErrDenied)
 	}
 	labels, err := NormalizeLabels(req.AppendLabels(nil))
@@ -158,7 +82,7 @@ func CheckBoundary(req DisclosureRequest) ([]string, error) {
 // CheckWindow 在阻塞操作后复核取消与期限，只能收紧已经取得的授权。
 func (e *Evaluator) CheckWindow(ctx context.Context, req DisclosureRequest) error {
 	if err := ctx.Err(); err != nil {
-		return &DisclosureFailure{reason: "evaluation cancelled", Cause: err}
+		return &DisclosureFailure{Reason: "evaluation cancelled", Cause: err}
 	}
 	if req.ExpiresAt.IsZero() && !req.ExplicitApproved {
 		return nil
@@ -330,7 +254,7 @@ func needsApproval(req DisclosureRequest, labels []string) bool {
 	if req.Exit == ExitReplyArtifact || (req.Exit == ExitScheduleWrite && req.ReadOnly && req.Local) {
 		return false
 	}
-	return !req.AllowUntrusted || sensitive(labels)
+	return !req.AllowUntrusted || HasSensitiveLabel(labels)
 }
 
 func (e *Evaluator) checkAuthorities(ctx context.Context, req DisclosureRequest) error {
@@ -392,3 +316,47 @@ func RecordRead(ctx context.Context, t TaintContext) {
 		sink(t)
 	}
 }
+
+const (
+	UntrustedExternal     = core.UntrustedExternal
+	ThirdParty            = core.ThirdParty
+	businessLinePrefix    = "origin:bl:"
+	ExitReplyArtifact     = core.ExitReplyArtifact
+	ExitInteractionCard   = core.ExitInteractionCard
+	ExitCapabilityAdapter = core.ExitCapabilityAdapter
+	ExitScheduleWrite     = core.ExitScheduleWrite
+	ExitExternalLoop      = core.ExitExternalLoop
+	Allow                 = core.PolicyAllow
+	RequireApproval       = core.PolicyRequireApproval
+	Deny                  = core.PolicyDeny
+)
+
+var (
+	ErrDenied              = core.ErrDenied
+	ErrWithdrawn           = core.ErrWithdrawn
+	ErrSnapshotUnavailable = core.ErrSnapshotUnavailable
+	ErrCheckUnavailable    = core.ErrCheckUnavailable
+)
+
+type (
+	ExitKind           = core.ExitKind
+	SourceRef          = core.SourceRef
+	TaintContext       = core.TaintContext
+	TaintAccumulator   = core.TaintAccumulator
+	CapabilityScope    = core.CapabilityScope
+	Decision           = core.PolicyDecision
+	DisclosureRequest  = core.DisclosureRequest
+	DisclosureDecision = core.DisclosureDecision
+	DisclosureFailure  = core.DisclosureFailure
+)
+
+var (
+	NormalizeLabels          = core.NormalizeLabels
+	OriginBusinessLines      = core.OriginBusinessLines
+	HasSensitiveLabel        = core.HasSensitiveLabel
+	ExternalProvenance       = core.ExternalProvenance
+	Merge                    = core.MergeTaint
+	IntersectCapabilityScope = core.IntersectCapabilityScope
+	TightenDecision          = core.TightenDecision
+	Tighten                  = core.TightenDisclosure
+)
