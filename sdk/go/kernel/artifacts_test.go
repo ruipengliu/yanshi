@@ -24,13 +24,13 @@ func TestArtifactUploadChecksReceipt(t *testing.T) {
 		change func(receipt)
 	}{
 		{"ok", nil},
-		{"different_session", func(r receipt) { r["session_id"] = "other" }},
+		{"different_session", func(r receipt) { r["sessionId"] = "other" }},
 		{"different_id", func(r receipt) { r["uri"] = "artifact://wrong" }},
 		{"missing_size", func(r receipt) { delete(r, "size") }},
-		{"different_size", func(r receipt) { r["size"] = len(payload) - 1 }},
+		{"different_size", func(r receipt) { r["size"] = fmt.Sprint(len(payload) - 1) }},
 		{"different_digest", func(r receipt) { r["sha256"] = fmt.Sprintf("%x", sha256.Sum256(nil)) }},
 		{"missing_id", func(r receipt) { delete(r, "id") }},
-		{"missing_type", func(r receipt) { delete(r, "mime_type") }},
+		{"missing_type", func(r receipt) { delete(r, "mimeType") }},
 		{"large", func(r receipt) { r["name"] = strings.Repeat("a", kernel.MaxBodyBytes) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,7 +39,7 @@ func TestArtifactUploadChecksReceipt(t *testing.T) {
 				if err != nil || string(data) != payload || r.URL.Path != endpoint || r.URL.Query().Get("name") != "a+b" || r.Header.Get("Authorization") != "Bearer token" {
 					t.Error("invalid upload request")
 				}
-				out := receipt{"id": "art_a", "uri": "artifact://art_a", "session_id": "s", "name": "a+b", "mime_type": "text/plain", "size": len(data), "sha256": fmt.Sprintf("%x", sha256.Sum256(data))}
+				out := receipt{"id": "art_a", "uri": "artifact://art_a", "sessionId": "s", "name": "a+b", "mimeType": "text/plain", "size": fmt.Sprint(len(data)), "sha256": fmt.Sprintf("%x", sha256.Sum256(data))}
 				if tc.change != nil {
 					tc.change(out)
 				}

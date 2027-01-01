@@ -11,8 +11,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type storeFault struct{ written bool }
@@ -45,48 +45,36 @@ func (l flakyLog) Append(ctx context.Context, scope lifecycle.Scope, expected ui
 
 type inExecTxKey struct{}
 
-type simExecTxWake struct {
-	eventlog.WakingLog
-	woke *bool
-}
-
-func (w simExecTxWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	head, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
-	if err == nil {
-		*w.woke = true
-	}
-	return head, err
-}
-
-func (w *World) wrapExecutionTx(base service.ExecutionTransaction) service.ExecutionTransaction {
+func (w *World) wrapSessionTx(base storage.SessionTx) storage.SessionTx {
 	if base == nil {
 		return nil
 	}
-	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+	return storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 		if w.faults && w.chance(0.02) {
 			w.Stats.WakeFaults++
-			return &storeFault{}
+			return storage.SessionCommitResult{}, &storeFault{}
 		}
 		woke := false
 		txCtx := context.WithValue(ctx, inExecTxKey{}, true)
-		err := base(txCtx, scope, func(txCtx context.Context, stores service.ExecutionStores) error {
-			if stores.Store != nil && stores.Store.Waking != nil {
-				stores.Store.Waking = simExecTxWake{WakingLog: stores.Store.Waking, woke: &woke}
+		res, err := base.Transact(txCtx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			commit, err := fn(txCtx, view)
+			if err == nil && commit.Wake != nil && len(commit.Events) > 0 {
+				woke = true
 			}
-			return fn(txCtx, stores)
+			return commit, err
 		})
 		if err != nil || !woke {
-			return err
+			return res, err
 		}
 		if w.faults && w.chance(0.02) {
 			w.Stats.WakeFaults++
 			if ierr := w.interleave(); ierr != nil {
-				return ierr
+				return res, ierr
 			}
-			return &storeFault{written: true}
+			return res, &storeFault{written: true}
 		}
-		return w.interleave()
-	}
+		return res, w.interleave()
+	})
 }
 
 type flakyWaking struct {

@@ -58,8 +58,8 @@ func TestDelegationRoundTrip(t *testing.T) {
 	}
 	var list struct {
 		Sessions []struct {
-			SessionID string `json:"session_id"`
-			TargetID  string `json:"target_id"`
+			SessionID string `json:"sessionId"`
+			TargetID  string `json:"targetId"`
 		} `json:"sessions"`
 	}
 	e.do(http.MethodGet, "/v1/sessions", nil, &list)
@@ -74,7 +74,7 @@ func TestDelegationRoundTrip(t *testing.T) {
 	}
 	var view struct {
 		Parent struct {
-			SessionID string `json:"session_id"`
+			SessionID string `json:"sessionId"`
 		} `json:"parent"`
 	}
 	e.do(http.MethodGet, "/v1/sessions/"+child, nil, &view)
@@ -91,7 +91,7 @@ func TestDelegationArtifactHandoff(t *testing.T) {
 	sid := e.newSession()
 	type art struct {
 		ID        string `json:"id"`
-		SessionID string `json:"session_id"`
+		SessionID string `json:"sessionId"`
 		Name      string `json:"name"`
 	}
 	var shared, private art
@@ -301,7 +301,7 @@ func TestDelegationOrphanStops(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code := e.do(http.MethodPost, "/v1/sessions/"+child+"/interactions/"+interactionID+"/responses", map[string]any{"version": 1, "response_id": "r1", "response": map[string]string{"text": "继续"}}, nil); code >= 300 {
+	if code := e.do(http.MethodPost, "/v1/sessions/"+child+"/interactions/"+interactionID+"/responses", map[string]any{"version": "1", "responseId": "r1", "response": []byte(`{"text":"继续"}`)}, nil); code >= 300 {
 		t.Fatalf("respond interaction: %d", code)
 	}
 	e.until(child, func(v sessionView) bool { st, _ := lastExec(v); return st == "interrupted" })

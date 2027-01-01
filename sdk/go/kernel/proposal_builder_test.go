@@ -93,3 +93,89 @@ func TestProposalBuilderCapabilityAndWaitTimer(t *testing.T) {
 		t.Fatalf("control=%v", prop.GetControl())
 	}
 }
+
+func TestMatchEffectOutcomeAndProposalControl(t *testing.T) {
+	cases := []struct {
+		knowledge v1.OutcomeKnowledge
+		want      string
+	}{
+		{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING, "pending"},
+		{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, "succeeded"},
+		{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED, "failed"},
+		{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN, "unknown"},
+		{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW, "conflicted"},
+	}
+	matcher := kernel.EffectOutcomeMatcher[string]{
+		Pending:          func(kernel.EffectOutcome) string { return "pending" },
+		Succeeded:        func(kernel.EffectOutcome, *v1.EffectResultBody) string { return "succeeded" },
+		FailedConfirmed:  func(kernel.EffectOutcome) string { return "failed" },
+		Unknown:          func(kernel.EffectOutcome) string { return "unknown" },
+		ConflictedReview: func(kernel.EffectOutcome) string { return "conflicted" },
+	}
+	for _, tc := range cases {
+		got, err := kernel.MatchEffectOutcome(kernel.EffectOutcome{Knowledge: tc.knowledge}, matcher)
+		if err != nil || got != tc.want {
+			t.Fatalf("%s: got=%q err=%v want=%q", tc.knowledge, got, err, tc.want)
+		}
+	}
+	if _, err := kernel.MatchEffectOutcome(kernel.EffectOutcome{}, matcher); err == nil {
+		t.Fatal("unspecified knowledge must fail closed")
+	}
+	req := &v1.DecideRequest{ExecId: "e", ExecEpoch: 1, StateRev: 2, FactsThrough: 3}
+	prop, err := kernel.NewProposal(req).Control(kernel.FailControl{FailureCode: "boom"}).Build()
+	if err != nil || prop.GetControl().GetKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL || prop.GetControl().GetFailureCode() != "boom" {
+		t.Fatalf("Control(FailControl) = %v, %v", prop.GetControl(), err)
+	}
+	if _, err := kernel.NewProposal(req).Control(nil).Build(); err == nil {
+		t.Fatal("nil control must fail closed")
+	}
+}
+
+func TestCapabilitySpec(t *testing.T) {
+	type transfer struct {
+		Amount string `json:"amount"`
+		To     string `json:"to"`
+	}
+	spec := kernel.DefineCapability("transfer", "", func(p transfer) (kernel.CapabilityBinding, error) {
+		return kernel.CapabilityBinding{
+			Recipient:    "bank",
+			Resource:     p.To,
+			Texts:        []string{"Transfer " + p.Amount},
+			ArtifactRefs: []string{"artifact://memo"},
+			ExternalURLs: []string{"https://bank.example/tx"},
+			DataLabels:   []string{"financial"},
+		}, nil
+	})
+	req := &v1.DecideRequest{
+		Capabilities: []*v1.CapabilitySummary{{CapabilityId: "transfer", CapabilityVersion: "v2"}},
+	}
+	intent, err := spec.IntentFor(req, "i1", transfer{Amount: "500", To: "acct-1"})
+	if err != nil {
+		t.Fatalf("IntentFor: %v", err)
+	}
+	if intent.GetCapabilityId() != "transfer" || intent.GetCapabilityVersion() != "v2" ||
+		intent.GetRecipient() != "bank" || intent.GetResource() != "acct-1" ||
+		intent.GetSafetyProjection().GetRecipient() != "bank" ||
+		len(intent.GetSafetyProjection().GetPayloadSha256()) != 64 ||
+		len(intent.GetArtifactRefs()) != 1 || len(intent.GetDataLabels()) != 1 {
+		t.Fatalf("unexpected intent: %+v", intent)
+	}
+	// Missing advertised version when defaultVersion is empty must fail closed.
+	if _, err := spec.IntentFor(&v1.DecideRequest{}, "i1", transfer{Amount: "1", To: "a"}); err == nil {
+		t.Fatal("missing version must fail closed")
+	}
+	// Conflicting default vs advertised version must fail closed.
+	pinned := kernel.DefineCapability("transfer", "v1", func(p transfer) (kernel.CapabilityBinding, error) {
+		return kernel.CapabilityBinding{Recipient: "bank", Resource: p.To}, nil
+	})
+	if _, err := pinned.IntentFor(req, "i1", transfer{Amount: "1", To: "a"}); err == nil {
+		t.Fatal("version mismatch must fail closed")
+	}
+	// Non-object params must fail closed.
+	bad := kernel.DefineCapability("bad", "v1", func([]string) (kernel.CapabilityBinding, error) {
+		return kernel.CapabilityBinding{Recipient: "bank"}, nil
+	})
+	if _, err := bad.Intent("i1", []string{"x"}); err == nil {
+		t.Fatal("non-object params must fail closed")
+	}
+}

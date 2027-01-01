@@ -11,7 +11,11 @@ import {
   ProposalBuilder,
   TIER_L0_MEDIATED,
   capabilityIntent,
+  classifyEffectOutcome,
+  defineCapability,
+  matchEffectOutcome,
   outputIntent,
+  type EffectOutcome,
 } from "../src/index.js";
 
 function sampleDecidePayload() {
@@ -472,4 +476,112 @@ test("DeciderApp streams NDJSON deltas incrementally before decide finishes", as
   assert.equal(lines.length, 2);
   assert.equal((lines[0]!.delta as { text?: string }).text, "chunk-2");
   assert.ok(lines[1]!.proposal);
+});
+
+test("classifyEffectOutcome, matchEffectOutcome, and ProposalBuilder WaitOrDoneJSON are exhaustive sum types", async () => {
+  const baseOutcome = (overrides: Partial<EffectOutcome>): EffectOutcome => ({
+    effectId: "eff_1",
+    outcomeKnowledge: "OUTCOME_KNOWLEDGE_PENDING",
+    cancelDisposition: "CANCEL_DISPOSITION_NONE",
+    receiverReceiptId: "",
+    dispatchEpoch: 1n,
+    evidenceRef: "",
+    evidenceSha256: "",
+    evidenceMediaType: "",
+    inlineOmitted: false,
+    pending: false,
+    succeeded: false,
+    failedConfirmed: false,
+    unknown: false,
+    conflictedReview: false,
+    ...overrides,
+  });
+
+  const body = { ok: true };
+  const cases: { outcome: EffectOutcome; state: string; label: string }[] = [
+    { outcome: baseOutcome({ outcomeKnowledge: "OUTCOME_KNOWLEDGE_PENDING", pending: true }), state: "pending", label: "pending" },
+    {
+      outcome: baseOutcome({ outcomeKnowledge: "OUTCOME_KNOWLEDGE_SUCCEEDED", succeeded: true, completeInlineBody: body }),
+      state: "succeeded",
+      label: "succeeded:true",
+    },
+    {
+      outcome: baseOutcome({ outcomeKnowledge: "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED", failedConfirmed: true }),
+      state: "failed_confirmed",
+      label: "failed_confirmed",
+    },
+    { outcome: baseOutcome({ outcomeKnowledge: "OUTCOME_KNOWLEDGE_UNKNOWN", unknown: true }), state: "unknown", label: "unknown" },
+    {
+      outcome: baseOutcome({ outcomeKnowledge: "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW", conflictedReview: true }),
+      state: "conflicted_review",
+      label: "conflicted_review",
+    },
+  ];
+
+  for (const tc of cases) {
+    const classified = classifyEffectOutcome(tc.outcome);
+    assert.equal(classified.state, tc.state);
+    if (classified.state === "succeeded") {
+      assert.deepEqual(classified.completeInlineBody, body);
+    }
+    const dispatched = matchEffectOutcome(tc.outcome, {
+      pending: () => "pending",
+      succeeded: (_, inline) => `succeeded:${Boolean(inline?.ok)}`,
+      failedConfirmed: () => "failed_confirmed",
+      unknown: () => "unknown",
+      conflictedReview: () => "conflicted_review",
+    });
+    assert.equal(dispatched, tc.label);
+  }
+
+  assert.throws(
+    () => classifyEffectOutcome(baseOutcome({ outcomeKnowledge: "OUTCOME_KNOWLEDGE_UNSPECIFIED" })),
+    /unrecognized outcome knowledge/,
+  );
+
+  const ctx = DecideContext.fromPayload(sampleDecidePayload());
+  const built = [
+    (await new ProposalBuilder(ctx).done().build()).control,
+    (await new ProposalBuilder(ctx).continueRun().build()).control,
+    (await new ProposalBuilder(ctx).waitEffects(["eff_1"]).build()).control,
+    (await new ProposalBuilder(ctx).waitTimer("2027-01-01T00:00:00.000Z").build()).control,
+    (await new ProposalBuilder(ctx).fail("business_error").build()).control,
+  ];
+  assert.deepEqual(built, [
+    { kind: "EXECUTION_CONTROL_KIND_DONE" },
+    { kind: "EXECUTION_CONTROL_KIND_CONTINUE" },
+    { kind: "EXECUTION_CONTROL_KIND_WAIT_EFFECTS", effectIds: ["eff_1"] },
+    { kind: "EXECUTION_CONTROL_KIND_WAIT_TIMER", resumeAt: "2027-01-01T00:00:00.000Z" },
+    { kind: "EXECUTION_CONTROL_KIND_FAIL", failureCode: "business_error" },
+  ]);
+});
+
+test("defineCapability derives JCS SafetyProjection and enforces version rules", async () => {
+  const transfer = defineCapability<{ amount: string; to: string }>("transfer", "", (p) => ({
+    recipient: "bank",
+    resource: p.to,
+    texts: [`Transfer ${p.amount}`],
+    artifactRefs: ["artifact://memo"],
+    externalUrls: ["https://bank.example/tx"],
+    dataLabels: ["financial"],
+  }));
+  const ctx = DecideContext.fromPayload({
+    ...sampleDecidePayload(),
+    capabilities: [{ capabilityId: "transfer", capabilityVersion: "v2" }],
+  });
+  const intent = await transfer.intent("i1", { amount: "500", to: "acct-1" }, { ctx });
+  assert.equal(intent.capabilityVersion, "v2");
+  assert.equal(intent.recipient, "bank");
+  assert.equal(intent.resource, "acct-1");
+  assert.equal(intent.safetyProjection?.recipient, "bank");
+  assert.match(intent.safetyProjection?.payloadSha256 ?? "", /^[0-9a-f]{64}$/);
+  assert.deepEqual(intent.artifactRefs, ["artifact://memo"]);
+  assert.deepEqual(intent.dataLabels, ["financial"]);
+
+  await assert.rejects(transfer.intent("i1", { amount: "1", to: "a" }), /resolved version/);
+  const pinned = defineCapability<{ amount: string }>("transfer", "v1", () => ({
+    recipient: "bank",
+    resource: "acct-1",
+  }));
+  await assert.rejects(pinned.intent("i1", { amount: "1" }, { ctx }), /version mismatch/);
 });

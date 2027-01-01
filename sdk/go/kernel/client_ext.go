@@ -10,93 +10,62 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/ruipengliu/yanshi/api/controljson"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // WaitingView describes a pending approval blocking an execution.
 type WaitingView struct {
 	Kind     string    `json:"kind"`
-	EffectID string    `json:"effect_id,omitempty"`
+	EffectID string    `json:"effectId,omitempty"`
 	Summary  string    `json:"summary,omitempty"`
 	Deadline time.Time `json:"deadline"`
 }
 
 // ExecutionView describes one execution inside a session detail response.
 type ExecutionView struct {
-	ExecID      string         `json:"exec_id"`
+	ExecID      string         `json:"execId"`
 	Status      string         `json:"status"`
-	StateRev    uint64         `json:"state_rev,string"`
-	ExecEpoch   uint64         `json:"exec_epoch,string"`
+	StateRev    uint64         `json:"stateRev,string"`
+	ExecEpoch   uint64         `json:"execEpoch,string"`
 	Active      bool           `json:"active"`
-	Waiting     *WaitingView   `json:"waiting,omitempty"`
-	WaitingAll  []*WaitingView `json:"waiting_all,omitempty"`
-	FailureCode string         `json:"failure_code,omitempty"`
+	WaitingAll  []*WaitingView `json:"waitingAll,omitempty"`
+	FailureCode string         `json:"failureCode,omitempty"`
 }
 
 // SessionTargetRef identifies the target locked onto a session.
 type SessionTargetRef struct {
-	TargetID string `json:"target_id"`
+	TargetID string `json:"targetId"`
 	Version  string `json:"version"`
 }
 
 // ParentRef links a delegated child session back to its parent execution and effect.
 type ParentRef struct {
-	SessionID string `json:"session_id"`
-	ExecID    string `json:"exec_id"`
-	EffectID  string `json:"effect_id"`
+	SessionID string `json:"sessionId"`
+	ExecID    string `json:"execId"`
+	EffectID  string `json:"effectId"`
 }
 
 // SessionDetail is returned by GET /v1/sessions/{id}.
 type SessionDetail struct {
-	SessionID    string           `json:"session_id"`
-	Seq          uint64           `json:"seq"`
-	BusinessLine string           `json:"business_line"`
-	EndUser      string           `json:"end_user"`
+	SessionID    string           `json:"sessionId"`
+	Seq          uint64           `json:"seq,string"`
+	BusinessLine string           `json:"businessLine"`
+	EndUser      string           `json:"endUser"`
 	Target       SessionTargetRef `json:"target"`
 	Executions   []ExecutionView  `json:"executions"`
 	Closed       bool             `json:"closed"`
 	Parent       *ParentRef       `json:"parent,omitempty"`
 }
 
-// UnmarshalJSON accepts both numeric and decimal-string sequence numbers.
-func (s *SessionDetail) UnmarshalJSON(data []byte) error {
-	type detail SessionDetail
-	aux := struct {
-		*detail
-		Seq controljson.Uint64 `json:"seq"`
-	}{detail: (*detail)(s)}
-	if err := json.Unmarshal(data, &aux); err != nil {
-		return err
-	}
-	s.Seq = uint64(aux.Seq)
-	return nil
-}
-
-// UnmarshalJSON preserves the revision limit across the full uint64 range.
-func (t *TargetSummary) UnmarshalJSON(data []byte) error {
-	type summary TargetSummary
-	aux := struct {
-		*summary
-		MaxRevisions controljson.Uint64 `json:"max_revisions"`
-	}{summary: (*summary)(t)}
-	if err := json.Unmarshal(data, &aux); err != nil {
-		return err
-	}
-	t.MaxRevisions = uint64(aux.MaxRevisions)
-	return nil
-}
-
 // SessionSummary is an entry in GET /v1/sessions.
 type SessionSummary struct {
-	SessionID   string     `json:"session_id"`
-	EndUser     string     `json:"end_user"`
-	TargetID    string     `json:"target_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	LastInputAt time.Time  `json:"last_input_at"`
-	ClosedAt    *time.Time `json:"closed_at,omitempty"`
+	SessionID   string     `json:"sessionId"`
+	EndUser     string     `json:"endUser"`
+	TargetID    string     `json:"targetId"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	LastInputAt time.Time  `json:"lastInputAt"`
+	ClosedAt    *time.Time `json:"closedAt,omitempty"`
 }
 
 // ListSessionsOptions configures GET /v1/sessions pagination and scope filters.
@@ -111,14 +80,14 @@ type ListSessionsOptions struct {
 // SessionPage is a paginated response from GET /v1/sessions.
 type SessionPage struct {
 	Sessions   []SessionSummary `json:"sessions"`
-	NextCursor string           `json:"next_cursor,omitempty"`
+	NextCursor string           `json:"nextCursor,omitempty"`
 }
 
 // SessionDeletion reports tombstone deletion status for a session.
 type SessionDeletion struct {
 	Reason      string     `json:"reason"`
-	RequestedAt time.Time  `json:"requested_at"`
-	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	RequestedAt time.Time  `json:"requestedAt"`
+	CompletedAt *time.Time `json:"completedAt,omitempty"`
 }
 
 // ListEventsOptions configures GET /v1/sessions/{id}/events pagination.
@@ -137,35 +106,35 @@ type EventPage struct {
 
 // InteractionResponseRequest submits a response to a pending EFFECT_KIND_INTERACTION.
 type InteractionResponseRequest struct {
-	Version        uint64          `json:"version"`
-	ResponseID     string          `json:"response_id"`
-	Response       json.RawMessage `json:"response,omitempty"`
-	ResponseRef    string          `json:"response_ref,omitempty"`
-	ResponseSHA256 string          `json:"response_sha256,omitempty"`
-	DataLabels     []string        `json:"data_labels,omitempty"`
+	Version        uint64   `json:"version,string"`
+	ResponseID     string   `json:"responseId"`
+	Response       []byte   `json:"response,omitempty"`
+	ResponseRef    string   `json:"responseRef,omitempty"`
+	ResponseSHA256 string   `json:"responseSha256,omitempty"`
+	DataLabels     []string `json:"dataLabels,omitempty"`
 }
 
 // InteractionResponseReceipt acknowledges a recorded interaction response.
 type InteractionResponseReceipt struct {
-	InteractionID  string `json:"interaction_id"`
-	ResponseID     string `json:"response_id"`
-	ResponseSHA256 string `json:"response_sha256"`
-	ResponseRef    string `json:"response_ref,omitempty"`
+	InteractionID  string `json:"interactionId"`
+	ResponseID     string `json:"responseId"`
+	ResponseSHA256 string `json:"responseSha256"`
+	ResponseRef    string `json:"responseRef,omitempty"`
 }
 
 // CreateScheduleRequest creates a one-shot UTC wake trigger on a session.
 type CreateScheduleRequest struct {
-	ScheduleID string    `json:"schedule_id,omitempty"`
+	ScheduleID string    `json:"scheduleId,omitempty"`
 	Input      string    `json:"input"`
-	DueAt      time.Time `json:"due_at"`
+	DueAt      time.Time `json:"dueAt"`
 }
 
 // Schedule describes a scheduled one-shot trigger returned by /v1/sessions/{id}/schedules.
 type Schedule struct {
-	ScheduleID string     `json:"schedule_id"`
+	ScheduleID string     `json:"scheduleId"`
 	Input      string     `json:"input"`
-	DueAt      time.Time  `json:"due_at"`
-	NextDue    *time.Time `json:"next_due,omitempty"`
+	DueAt      time.Time  `json:"dueAt"`
+	NextDue    *time.Time `json:"nextDue,omitempty"`
 	By         string     `json:"by"`
 }
 
@@ -196,34 +165,40 @@ func (c *Client) GetInputStatus(ctx context.Context, sessionID, inputID string) 
 		return nil, err
 	}
 	var out v1.InputStatusResponse
-	if protojson.Unmarshal(raw, &out) != nil || !completeInputEvidence(raw, out.ProtoReflect().Descriptor(), out.Found) {
-		return nil, ErrInvalidResponse
-	}
-	if out.Found && (out.InputId != inputID || out.ExecId == "" || out.EventId == "" || out.AcceptedSeq == 0 || out.AcceptedSeq > out.AsOfSeq) {
+	if protojson.Unmarshal(raw, &out) != nil || !validInputStatus(&out, inputID) {
 		return nil, ErrInvalidResponse
 	}
 	return &out, nil
 }
 
-// 原始字段须完整，不能把解码后的默认值当成未发生写入的证据。
-func completeInputEvidence(raw json.RawMessage, desc protoreflect.MessageDescriptor, found bool) bool {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
+// validInputStatus 直接依赖 proto3 optional 存在性核对证据字段，避免误把缺失值当作零。
+func validInputStatus(out *v1.InputStatusResponse, inputID string) bool {
+	if out.Found == nil || out.AsOfSeq == nil {
 		return false
 	}
-	for i := range desc.Fields().Len() {
-		f := desc.Fields().Get(i)
-		rule := controljson.Field(f)
-		value, present := fields[string(f.Name())]
-		if rule.FoundOnly && !found || !present && rule.OmitEmpty {
-			continue
-		}
-		if !present || string(value) == "null" || f.Message() != nil && !completeInputEvidence(value, f.Message(), found) {
+	if !*out.Found {
+		return out.InputId == nil && out.ExecId == nil && out.EventId == nil &&
+			out.AcceptedSeq == nil && out.AcceptanceKind == nil && out.ExecStatus == nil &&
+			out.ExecEpoch == nil && out.Calls == nil && out.SinceAcceptance == nil
+	}
+	if out.InputId == nil || *out.InputId != inputID ||
+		out.ExecId == nil || *out.ExecId == "" ||
+		out.EventId == nil || *out.EventId == "" ||
+		out.AcceptedSeq == nil || *out.AcceptedSeq == 0 || *out.AcceptedSeq > *out.AsOfSeq ||
+		out.AcceptanceKind == nil || out.ExecStatus == nil || out.ExecEpoch == nil ||
+		!validCallEvidence(out.Calls) {
+		return false
+	}
+	if sa := out.SinceAcceptance; sa != nil {
+		if sa.AttemptsWithoutPriorSuspend == nil || !validCallEvidence(sa.Calls) {
 			return false
 		}
-		delete(fields, string(f.Name()))
 	}
-	return len(fields) == 0
+	return true
+}
+
+func validCallEvidence(c *v1.InputCallEvidence) bool {
+	return c != nil && c.WritesWithoutResult != nil && c.WritesWithError != nil && c.ResumesWithPendingWrites != nil
 }
 
 // ListSessions fetches a page of sessions from GET /v1/sessions.
@@ -253,7 +228,7 @@ func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*S
 		return nil, err
 	}
 	if out.Sessions == nil {
-		return nil, ErrInvalidResponse
+		out.Sessions = []SessionSummary{}
 	}
 	return &out, nil
 }
@@ -319,15 +294,12 @@ func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEven
 		path += "?" + q.Encode()
 	}
 	var raw struct {
-		Events          []json.RawMessage  `json:"events"`
-		NextAfter       controljson.Uint64 `json:"next_after"`
-		SupersededExecs []string           `json:"superseded_execs"`
+		Events          []json.RawMessage `json:"events"`
+		NextAfter       uint64            `json:"nextAfter,string"`
+		SupersededExecs []string          `json:"supersededExecs"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw, http.StatusOK); err != nil {
 		return nil, err
-	}
-	if raw.Events == nil {
-		return nil, ErrInvalidResponse
 	}
 	events := make([]*v1.Event, 0, len(raw.Events))
 	for _, item := range raw.Events {
@@ -339,7 +311,7 @@ func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEven
 	}
 	return &EventPage{
 		Events:          events,
-		NextAfter:       uint64(raw.NextAfter),
+		NextAfter:       raw.NextAfter,
 		SupersededExecs: raw.SupersededExecs,
 	}, nil
 }
@@ -396,7 +368,7 @@ func (c *Client) ListSchedules(ctx context.Context, sessionID string) ([]Schedul
 		return nil, err
 	}
 	if resp.Schedules == nil {
-		return nil, ErrInvalidResponse
+		return []Schedule{}, nil
 	}
 	return resp.Schedules, nil
 }

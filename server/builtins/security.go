@@ -231,22 +231,5 @@ func memoryRateLimitFactory(_ context.Context, raw spi.RawConfig, opts spirateli
 		LineBurst:      cfg.LineBurst,
 		MaxUserStreams: maxStreams,
 	})
-	return memRateLimiterSPI{rl: rl}, nil
-}
-
-type memRateLimiterSPI struct {
-	rl *httpapi.RateLimiter
-}
-
-func (m memRateLimiterSPI) AllowRequest(_ context.Context, t spi.TenantContext) (bool, error) {
-	rel, ok := m.rl.Acquire(t.BusinessLine, t.EndUser, false)
-	if ok && rel != nil {
-		rel()
-	}
-	return ok, nil
-}
-
-func (m memRateLimiterSPI) AcquireStream(_ context.Context, t spi.TenantContext) (func(), bool, error) {
-	rel, ok := m.rl.AcquireStream(t.BusinessLine, t.EndUser)
-	return rel, ok, nil
+	return rl, nil
 }

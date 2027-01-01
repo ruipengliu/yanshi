@@ -197,7 +197,7 @@ func (k *Kernel) initService() error {
 	stores, opts := &k.Stores, &k.opts
 	// 策略回查与重试授权引用同一接收者。只绑定方法，校验完成前不调用或对外发布。
 	svc := new(service.Service)
-	tx := stores.BuildExecutionTx(k.Store)
+	tx := stores.BuildSessionTx()
 	if stores.Effects != nil {
 		stores.Effects = disclosureEffects{Effects: stores.Effects, checkRetry: svc.AuthorizeEffectRetry}
 	}
@@ -207,7 +207,7 @@ func (k *Kernel) initService() error {
 		SessionKeySecret:  opts.Security.SessionKeySecret,
 		EffectCallTimeout: opts.Limits.EffectCallTimeout,
 		ExecutionDependencies: service.ExecutionDependencies{
-			ExecutionTransaction: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects,
+			SessionTx: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects,
 		},
 		AuthorityDependencies: k.serviceAuthority(svc),
 		AdmissionOptions:      opts.Admission,

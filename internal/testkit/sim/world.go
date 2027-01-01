@@ -313,7 +313,7 @@ func New(opts Options) (*World, error) {
 	w.store = w.core.Store
 	w.store.SnapshotEvery = 5
 	w.svc = w.core.Service
-	w.svc.ExecutionTransaction = w.wrapExecutionTx(w.svc.ExecutionTransaction)
+	w.svc.SessionTx = w.wrapSessionTx(w.svc.SessionTx)
 	w.hub = w.core.Hub
 	w.artifacts = w.core.Artifacts
 	if opts.Effects {

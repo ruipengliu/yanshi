@@ -6,7 +6,6 @@ From the repository root, run `go test ./sdk/go/kernel` or `make check-modules`.
 ## Session client
 
 Use `kernel.Client` for the HTTP gateway and `kernel.NewAgentClient(client, targetID)` for request/reply over SSE.
-The deprecated Go names `SimpleAgent` and `NewSimpleAgent` still refer to the session client.
 
 ```go
 key := kernel.NewInputID() // Persist before sending.
@@ -30,7 +29,7 @@ handler := decider.Handler()
 
 Mount the handler on an HTTP server. It serves negotiation and decision requests, proposing a single output and DONE.
 Use `orchestrator.Workflow` for multi-step durable state, automatic `exact_snapshot` spillover, `effect_id` receipt binding, and explicit `EffectOutcome` (`Succeeded` / `FailedConfirmed` / `Unknown`) checks.
-Use `kernel.DeciderHandler`, `kernel.NewProposal`, and `kernel.LatestEffectOutcome` for direct control over barriers and intents.
+Use `kernel.DeciderHandler`, `kernel.NewProposal`, `kernel.DefineCapability`, `kernel.LatestEffectOutcome`, and `kernel.MatchEffectOutcome` for direct control over barriers, typed projections, and exhaustive outcome handling.
 
 ## Publishing the two modules
 

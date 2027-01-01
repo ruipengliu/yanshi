@@ -190,9 +190,9 @@ func post(t *testing.T, url string, body any, out any) int {
 
 func createSession(t *testing.T, srv *httptest.Server, targetID string) string {
 	var res struct {
-		SessionID string `json:"session_id"`
+		SessionID string `json:"sessionId"`
 	}
-	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"business_line": "bl", "end_user": "u", "target_id": targetID}, &res); code != http.StatusCreated {
+	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"businessLine": "bl", "endUser": "u", "targetId": targetID}, &res); code != http.StatusCreated {
 		t.Fatalf("create: %d", code)
 	}
 	return res.SessionID
@@ -268,7 +268,7 @@ func TestExecutionStreamsAndCompletes(t *testing.T) {
 	srv, _ := setup(t)
 	sid := createSession(t, srv, "echo")
 	var sub struct {
-		ExecID  string `json:"exec_id"`
+		ExecID  string `json:"execId"`
 		Steered bool   `json:"steered"`
 	}
 	if code := post(t, srv.URL+"/v1/sessions/"+sid+"/inputs", map[string]string{"text": "你好"}, &sub); code != http.StatusAccepted || sub.Steered || sub.ExecID == "" {
@@ -299,7 +299,7 @@ func TestInterruptCancelsInFlightDeciderCall(t *testing.T) {
 	srv, blk := setup(t)
 	sid := createSession(t, srv, "slow")
 	var sub struct {
-		ExecID string `json:"exec_id"`
+		ExecID string `json:"execId"`
 	}
 	post(t, srv.URL+"/v1/sessions/"+sid+"/inputs", map[string]string{"text": "hi"}, &sub)
 
@@ -347,7 +347,7 @@ func TestInterruptCancelsInFlightDeciderCall(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	srv, _ := setup(t)
-	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"business_line": "bl", "end_user": "u", "target_id": "nope"}, nil); code != http.StatusBadRequest {
+	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"businessLine": "bl", "endUser": "u", "targetId": "nope"}, nil); code != http.StatusBadRequest {
 		t.Fatalf("unknown target: %d", code)
 	}
 	if code := post(t, srv.URL+"/v1/sessions/missing/inputs", map[string]string{"text": "x"}, nil); code != http.StatusNotFound {
@@ -365,8 +365,8 @@ func TestArtifacts(t *testing.T) {
 	}
 	var m struct {
 		ID, URI, Name string
-		MimeType      string `json:"mime_type"`
-		Size          int
+		MimeType      string `json:"mimeType"`
+		Size          int    `json:"size,string"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&m)
 	resp.Body.Close()

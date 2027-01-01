@@ -67,6 +67,11 @@ func scanStoredProposal(row pgx.Row, in effect.ProposalReceipt) (effect.Proposal
 	return out, nil
 }
 
+// InsertProposalBatch 在已开启的 PostgreSQL 单会话事务内批量原子写入提案回执与全部 planned 效果行。
+func (b backend) InsertProposalBatch(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
+	return b.InsertWithProposalReceipt(ctx, other, rows, in)
+}
+
 func (b backend) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
 	p, ok := other.(proposals)
 	if !ok || p.pool != b.pool {

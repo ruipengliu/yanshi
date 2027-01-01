@@ -44,6 +44,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	nodesdk "github.com/ruipengliu/yanshi/sdk/go/node"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type y5AdapterStub struct {
@@ -1143,32 +1144,26 @@ func TestPublicEffectApproval(t *testing.T) {
 					return
 				}
 				if mode == "rollback" || mode == "lost_reply" || mode == "before_wake" {
-					tx := core.Service.ExecutionTransaction
+					tx := core.Service.SessionTx
 					crash := errors.New("crash")
-					core.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-						err := tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
-							if mode == "before_wake" {
-								copyStore := *stores.Store
-								copyStore.Waking = crashApprovalWake{}
-								stores.Store = &copyStore
+					switch mode {
+					case "before_wake":
+						core.Service.SessionTx = overrideSessionTxLog(tx, nil, crashApprovalWake{})
+					case "rollback":
+						core.Service.SessionTx = afterExecution(tx, stores, pg, func(context.Context) error { return crash })
+					case "lost_reply":
+						core.Service.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+							res, err := tx.Transact(ctx, scope, fn)
+							if err != nil {
+								return res, err
 							}
-							if err := fn(ctx, stores); err != nil {
-								return err
-							}
-							if mode == "rollback" {
-								return crash
-							}
-							return nil
+							return res, crash
 						})
-						if err != nil {
-							return err
-						}
-						return crash
 					}
 					if request("POST", "/approvals/"+effID, `{"approve":true}`).Code < 500 {
 						t.Fatal("fault missing")
 					}
-					core.Service.ExecutionTransaction = tx
+					core.Service.SessionTx = tx
 					if strings.Contains(request("GET", "", "").Body.String(), effID) != (mode != "lost_reply") {
 						t.Fatal("non-atomic decision")
 					}

@@ -20,14 +20,13 @@ const vectors = JSON.parse(readFileSync(new URL("../../../../testdata/control/co
 const seq = 9007199254740993n;
 
 test("control response projections preserve bigint values and pending approvals", () => {
-  assert.equal(vectors.session.parent, null);
+  assert.equal(vectors.session.parent, undefined);
   const session = fromJson(GetSessionResponseSchema, vectors.session);
   assert.equal(session.parent, undefined);
   assert.equal(session.seq, seq);
   const execution = session.executions[0]!;
   assert.equal(execution.execEpoch, 2n ** 64n - 1n);
   assert.equal(execution.stateRev, seq - 1n);
-  assert.deepEqual(execution.waiting, execution.waitingAll[0]);
   assert.deepEqual(
     execution.waitingAll.map((wait) => wait.effectId),
     ["a", "b"],
@@ -43,7 +42,7 @@ test("control response projections preserve bigint values and pending approvals"
 });
 
 test("input status and error classification use structured fields", () => {
-  assert.deepEqual(vectors.miss, { found: false, as_of_seq: String(seq) });
+  assert.deepEqual(vectors.miss, { found: false, asOfSeq: String(seq) });
   const miss = fromJson(InputStatusResponseSchema, vectors.miss);
   assert.equal(miss.found, false);
   assert.equal(miss.asOfSeq, seq);
@@ -103,14 +102,14 @@ test("HTTP input status uses fresh credentials without a socket and validates ev
 test("input status fails closed on malformed responses and credential failure", async () => {
   const cfg = { url: "ws://gw/v1/connect", deviceId: "d" };
   for (const doc of [
-    { ...vectors.hit, input_id: "other" },
+    { ...vectors.hit, inputId: "other" },
     { ...vectors.hit, calls: {} },
-    { ...vectors.hit, since_acceptance: {} },
-    { ...vectors.hit, accepted_seq: "0" },
-    { ...vectors.hit, as_of_seq: "1" },
+    { ...vectors.hit, sinceAcceptance: {} },
+    { ...vectors.hit, acceptedSeq: "0" },
+    { ...vectors.hit, asOfSeq: "1" },
     { ...vectors.miss, calls: {} },
     { found: false },
-    { ...vectors.miss, as_of_seq: 2 ** 54 },
+    { ...vectors.miss, asOfSeq: 2 ** 54 },
   ]) {
     const c = new Client({ ...cfg, fetch: async () => Response.json(doc) });
     await assert.rejects(c.getInputStatus("s", "i1"), /invalid input status/);

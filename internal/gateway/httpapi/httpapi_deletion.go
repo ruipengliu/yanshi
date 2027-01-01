@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -108,8 +109,8 @@ func (s *Server) deletion(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, &v1.DeletionRequestResponse{
 		RequestId: req.ID,
 		CreatedAt: timestamppb.New(req.CreatedAt),
-		Sessions:  clampUint32(req.Sessions),
-		Completed: clampUint32(req.Completed),
-		Done:      req.Completed == req.Sessions,
+		Sessions:  proto.Uint32(clampUint32(req.Sessions)),
+		Completed: proto.Uint32(clampUint32(req.Completed)),
+		Done:      proto.Bool(req.Completed == req.Sessions),
 	})
 }

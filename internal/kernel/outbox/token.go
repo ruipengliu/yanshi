@@ -10,6 +10,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 )
 
 type TokenConfig struct {
@@ -23,6 +25,19 @@ type TokenCodec struct {
 	active       string
 	keys         map[string]cipher.AEAD
 	partitionKey [32]byte
+}
+
+// NewTokenCodecFromKeyRing 从 spi/secrets.OutboxKeyRing 构造 TokenCodec；
+// 未配置任何密钥时返回 (nil, nil)。
+func NewTokenCodecFromKeyRing(ring spisecrets.OutboxKeyRing) (*TokenCodec, error) {
+	if ring.ActiveKID == "" && len(ring.Keys) == 0 && len(ring.PartitionKey) == 0 {
+		return nil, nil
+	}
+	return NewTokenCodec(TokenConfig{
+		ActiveKID:    ring.ActiveKID,
+		Keys:         ring.Keys,
+		PartitionKey: ring.PartitionKey,
+	})
 }
 
 func NewTokenCodec(cfg TokenConfig) (*TokenCodec, error) {

@@ -483,14 +483,8 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 			EffectAdapters: map[string]effect.AdapterClient{
 				"async-ext": &y5AdapterStub{onDispatch: func(context.Context, effect.Effect) (*effect.Evidence, error) { return nil, nil }},
 			}})
-		origTx := core.Service.ExecutionTransaction
-		core.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, service.ExecutionStores) error) error {
-			return origTx(ctx, scope, func(tx context.Context, es service.ExecutionStores) error {
-				wrapped := failAppendLog{Log: es.Store.Log, WakingLog: es.Store.Waking, fail: &failLogAppend}
-				es.Store = &session.Store{Log: wrapped, Waking: wrapped, IDs: es.Store.IDs, Clock: es.Store.Clock}
-				return apply(tx, es)
-			})
-		}
+		wrapped := failAppendLog{Log: stores.Log, WakingLog: stores.Waking, fail: &failLogAppend}
+		core.Service.SessionTx = overrideSessionTxLog(core.Service.SessionTx, wrapped, wrapped)
 		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 		executionMust(t, err)
 		sub, err := core.Service.Submit(t.Context(), sid, textBlocks("hi"))

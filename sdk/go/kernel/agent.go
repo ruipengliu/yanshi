@@ -24,18 +24,6 @@ func NewAgentClient(client *Client, targetID string) *AgentClient {
 	return &AgentClient{Client: client, TargetID: targetID}
 }
 
-// SimpleAgent is the original session client name.
-//
-// Deprecated: use AgentClient for session clients; SimpleAgent is reserved for Decider helpers in Python/TypeScript SDKs.
-type SimpleAgent = AgentClient
-
-// NewSimpleAgent constructs a session client.
-//
-// Deprecated: use NewAgentClient.
-func NewSimpleAgent(client *Client, targetID string) *SimpleAgent {
-	return NewAgentClient(client, targetID)
-}
-
 // SimpleDecider adapts a text handler to a streaming Decider. The handler
 // receives the latest user text and can send drafts before returning a reply.
 // A successful reply proposes one end_user output and DONE.

@@ -125,23 +125,8 @@ func recheck(ctx context.Context, d lifecycle.TombstoneReader, sid string, withd
 	return errors.Join(writeErr, err)
 }
 
-func initializeEffect(e Effect, now time.Time) (Effect, error) {
-	e.ReconcileUntil = storageTime(e.ReconcileUntil)
-	if err := validateNewEffect(e, now); err != nil {
-		return Effect{}, err
-	}
-	e.OutcomeKnowledge, e.CancelDisposition = Pending, CancelNone
-	e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, e.ApprovalRevocationEpoch, e.ApprovalConsumed = "", "", "", 0, false
-	e.AuthorizationEpoch, e.ConsumedDeliveryNo = 1, 0
-	e.ExecutionProofID, e.ExecutionProofExpiresAt = "", time.Time{}
-	e.DeliveryNo, e.DispatchEpoch, e.ReconcileClaim, e.LastRetryClaim = 0, 0, 0, 0
-	e.DispatchedAt, e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}, time.Time{}
-	e.CreatedAt, e.UpdatedAt = now, now
-	return e, nil
-}
-
 func (l *Ledger) Create(ctx context.Context, row Effect) (Effect, error) {
-	e, err := initializeEffect(row, storageTime(l.clock.Now()))
+	e, err := InitializeEffect(row, l.clock.Now())
 	if err != nil {
 		return Effect{}, err
 	}
@@ -189,55 +174,14 @@ func (l *Ledger) update(ctx context.Context, key Key, f func(*Effect, PutReceipt
 
 func (l *Ledger) Approve(ctx context.Context, key Key, proof VerifiedApproval) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		stage, err := ApproveDispatchStage(e.DispatchStage)
-		if err != nil || e.CancelDisposition != CancelNone {
-			return ErrTransition
-		}
-		if err := proof.matches(*e, approvalStage, now); err != nil {
-			return err
-		}
-		e.DispatchStage, e.ApprovalProofID = stage, proof.life.JTI
-		e.ApprovalProofToken, e.ApprovalApprover, e.ApprovalRevocationEpoch = proof.token, proof.target.Approver, proof.target.RevocationEpoch
-		return nil
+		return ApplyApprove(e, proof, now)
 	})
 }
 
 func (l *Ledger) MarkDispatchStarted(ctx context.Context, key Key, d Dispatch) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		return startDispatch(e, d, now)
+		return ApplyDispatchStarted(e, d, now)
 	})
-}
-
-func startDispatch(e *Effect, d Dispatch, now time.Time) error {
-	if e.CancelDisposition != CancelNone || e.OutcomeKnowledge != Pending || !now.Before(e.ReconcileUntil) {
-		return ErrTransition
-	}
-	if e.ApprovalProofID != "" {
-		if err := d.Proof.matches(*e, dispatchStage, now); err != nil {
-			return err
-		}
-	}
-	switch e.DispatchStage {
-	case Ready:
-		if d.Claim != 0 {
-			return ErrClaimLost
-		}
-		e.DispatchStage, e.DispatchedAt = DispatchStarted, now
-		e.DispatchEpoch++
-		e.NextReconcileAt = boundedReconcileAt(d.ReconcileAt, now, e.ReconcileUntil)
-	case DispatchStarted:
-		if err := checkClaim(*e, d.Claim, now); err != nil {
-			return err
-		}
-		if !canRetryEffect(*e, now) || e.LastRetryClaim == d.Claim {
-			return ErrTransition
-		}
-		e.LastRetryClaim = d.Claim
-	default:
-		return ErrTransition
-	}
-	e.DeliveryNo++
-	return nil
 }
 
 // CheckRetryHandoff 要求投递已记在当前领取轮次上。查询目录或等待策略回调不能延长租约与去重窗口。
@@ -260,23 +204,7 @@ func checkClaim(e Effect, claim int64, now time.Time) error {
 
 func (l *Ledger) ConsumeApproval(ctx context.Context, key Key, proof VerifiedApproval) error {
 	_, err := l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		if e.DispatchStage != DispatchStarted || e.ApprovalProofID == "" {
-			return ErrTransition
-		}
-		if err := proof.matches(*e, executionStage, now); err != nil {
-			return err
-		}
-		if e.ApprovalConsumed {
-			if !canRetryEffect(*e, now) || e.DeliveryNo < 2 {
-				return ErrReplay
-			}
-			return nil
-		}
-		if e.CancelDisposition != CancelNone || e.OutcomeKnowledge != Pending || !now.Before(e.ReconcileUntil) {
-			return ErrTransition
-		}
-		e.ApprovalConsumed = true
-		return nil
+		return ApplyConsumeApproval(e, proof, now)
 	})
 	return err
 }
@@ -284,40 +212,14 @@ func (l *Ledger) ConsumeApproval(ctx context.Context, key Key, proof VerifiedApp
 // ConsumeExecution 在同一把锁内复核许可和账本状态，并消费本次投递。
 func (l *Ledger) ConsumeExecution(ctx context.Context, key Key, permit VerifiedExecution) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		if e.DispatchStage != DispatchStarted || e.CancelDisposition != CancelNone ||
-			e.OutcomeKnowledge != Pending || !now.Before(e.ReconcileUntil) {
-			return ErrTransition
-		}
-		if err := permit.matches(*e, now); err != nil {
-			return err
-		}
-		if e.ConsumedDeliveryNo >= e.DeliveryNo {
-			return ErrDeliveryConsumed
-		}
-		if e.DeliveryNo >= 2 && !canRetryEffect(*e, now) {
-			if e.ApprovalProofID != "" && e.ApprovalConsumed {
-				return ErrReplay
-			}
-			return ErrTransition
-		}
-		if e.ApprovalProofID != "" {
-			e.ApprovalConsumed = true
-		}
-		e.ConsumedDeliveryNo = e.DeliveryNo
-		e.ExecutionProofID = permit.ExecutionJTI()
-		e.ExecutionProofExpiresAt = storageTime(permit.ExecutionExpiresAt())
-		return nil
+		return ApplyConsumeExecution(e, permit, now)
 	})
 }
 
 // BumpAuthorizationEpoch 使此前签发的执行许可失效，保留已消费投递的记录。
 func (l *Ledger) BumpAuthorizationEpoch(ctx context.Context, key Key) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, _ time.Time) error {
-		if e.OutcomeKnowledge.Terminal() {
-			return ErrTransition
-		}
-		e.AuthorizationEpoch++
-		return nil
+		return ApplyBumpAuthorizationEpoch(e)
 	})
 }
 
@@ -328,18 +230,7 @@ func clearEffectPayload(e *Effect) {
 
 func (l *Ledger) RequestCancel(ctx context.Context, key Key) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		if e.CancelDisposition != CancelNone {
-			return nil
-		}
-		if e.DispatchStage != DispatchStarted {
-			e.CancelDisposition, e.OutcomeKnowledge = CancelledBeforeDispatch, FailedConfirmed
-			clearEffectPayload(e)
-			return nil
-		}
-		e.CancelDisposition = CancelRequested
-		if !e.OutcomeKnowledge.Terminal() && now.Before(e.ReconcileUntil) {
-			e.NextReconcileAt, e.ReconcileLeaseUntil = now, time.Time{}
-		}
+		ApplyRequestCancel(e, now)
 		return nil
 	})
 }
@@ -348,7 +239,7 @@ func (l *Ledger) RecordEvidence(ctx context.Context, evidence Evidence) (Effect,
 	var inserted bool
 	effect, err := l.update(ctx, evidence.Key, func(e *Effect, put PutReceipt, now time.Time) error {
 		var err error
-		inserted, err = recordEffectEvidence(e, evidence, put, now)
+		inserted, err = ApplyRecordEvidence(e, evidence, put, now)
 		return err
 	})
 	return effect, inserted && err == nil, err
@@ -360,35 +251,14 @@ func (l *Ledger) CompleteOutput(ctx context.Context, expected Effect, proof Veri
 	if expected.AdapterID != OutputAdapterID {
 		return Effect{}, ErrInvalid
 	}
-	if fast, ok := l.backend.(storage.OutputFastCompleter); ok {
-		if err := checkDeleted(ctx, l.deleted, expected.SessionID); err != nil {
-			return Effect{}, err
-		}
-		now := storageTime(l.clock.Now())
-		updated := expected
-		if err := startDispatch(&updated, Dispatch{Proof: proof}, now); err == nil {
-			inserted, recErr := recordEffectEvidence(&updated, Evidence{
-				Key: updated.Key, AdapterID: OutputAdapterID, Recipient: updated.Recipient, ParamsSHA256: updated.ParamsSHA256,
-				DispatchEpoch: updated.DispatchEpoch, ReceiverReceiptID: receiptID, Outcome: Succeeded,
-			}, func(string, Receipt, time.Time) (bool, error) { return true, nil }, now)
-			if recErr == nil && inserted {
-				updated.UpdatedAt = now
-				err := fast.CompleteOutputFast(ctx, expected, updated, receiptID, now)
-				if err := recheck(ctx, l.deleted, expected.SessionID, l.DeleteSession, err); err != nil {
-					return Effect{}, err
-				}
-				return updated, nil
-			}
-		}
-	}
 	return l.update(ctx, expected.Key, func(e *Effect, put PutReceipt, now time.Time) error {
 		if *e != expected {
 			return ErrConflict
 		}
-		if err := startDispatch(e, Dispatch{Proof: proof}, now); err != nil {
+		if err := ApplyDispatchStarted(e, Dispatch{Proof: proof}, now); err != nil {
 			return err
 		}
-		inserted, err := recordEffectEvidence(e, Evidence{
+		inserted, err := ApplyRecordEvidence(e, Evidence{
 			Key: e.Key, AdapterID: OutputAdapterID, Recipient: e.Recipient, ParamsSHA256: e.ParamsSHA256,
 			DispatchEpoch: e.DispatchEpoch, ReceiverReceiptID: receiptID, Outcome: Succeeded,
 		}, put, now)
@@ -400,58 +270,6 @@ func (l *Ledger) CompleteOutput(ctx context.Context, expected Effect, proof Veri
 		}
 		return nil
 	})
-}
-
-func recordEffectEvidence(e *Effect, evidence Evidence, put PutReceipt, now time.Time) (bool, error) {
-	if e.DispatchStage != DispatchStarted || (evidence.AfterClose && !e.AcceptsLateEvidence) {
-		return false, ErrTransition
-	}
-	if evidence.ReceiverReceiptID == "" || evidence.DispatchEpoch != e.DispatchEpoch ||
-		evidence.AdapterID != e.AdapterID || evidence.Recipient != e.Recipient || evidence.ParamsSHA256 != e.ParamsSHA256 {
-		return false, ErrInvalid
-	}
-	switch evidence.Outcome {
-	case Pending, Succeeded, FailedConfirmed, Unknown:
-	default:
-		return false, ErrInvalid
-	}
-	cancel := CancelNone
-	if evidence.CancellationVerified {
-		if evidence.Outcome != FailedConfirmed || evidence.EvidenceRef == "" ||
-			(e.CancelDisposition != CancelRequested && e.CancelDisposition != CancellationAcknowledged) {
-			return false, ErrInvalid
-		}
-		cancel = CancellationAcknowledged
-	}
-	receipt, err := evidence.receipt(cancel)
-	if err != nil {
-		return false, err
-	}
-	inserted, err := put(evidence.ReceiverReceiptID, receipt, now)
-	if err != nil || !inserted {
-		return false, err
-	}
-	if e.OutcomeKnowledge == Unknown && !e.AcceptsLateEvidence {
-		return false, ErrTransition
-	}
-	if cancel == CancellationAcknowledged {
-		e.CancelDisposition = cancel
-	}
-	switch {
-	case e.OutcomeKnowledge == ConflictedReview:
-	case e.AdapterID == NodeAdapterID && e.OutcomeKnowledge == Pending && evidence.Outcome == Unknown:
-		e.OutcomeKnowledge = Unknown
-		e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
-	case e.OutcomeKnowledge.Terminal() && evidence.Outcome.Terminal() && e.OutcomeKnowledge != evidence.Outcome:
-		e.OutcomeKnowledge = ConflictedReview
-	case !e.OutcomeKnowledge.Terminal() && evidence.Outcome.Terminal():
-		e.OutcomeKnowledge = evidence.Outcome
-	}
-	if e.OutcomeKnowledge.Terminal() {
-		e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
-		clearEffectPayload(e)
-	}
-	return true, nil
 }
 
 func (l *Ledger) ClaimDueReconciles(ctx context.Context, lease time.Duration, limit int) ([]Effect, error) {
@@ -474,17 +292,7 @@ func (l *Ledger) ClaimDueReconciles(ctx context.Context, lease time.Duration, li
 
 func (l *Ledger) FinishReconcile(ctx context.Context, key Key, claim int64, next time.Time) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		if err := checkClaim(*e, claim, now); err != nil {
-			return err
-		}
-		e.ReconcileLeaseUntil = time.Time{}
-		// 等待行锁时若跨过截止点，仍将任务排在截止点，供下一次认领立即处理。
-		if next.IsZero() {
-			e.OutcomeKnowledge, e.NextReconcileAt = Unknown, time.Time{}
-			return nil
-		}
-		e.NextReconcileAt = boundedReconcileAt(next, now, e.ReconcileUntil)
-		return nil
+		return ApplyFinishReconcile(e, claim, next, now)
 	})
 }
 

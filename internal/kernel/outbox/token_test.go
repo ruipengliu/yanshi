@@ -22,10 +22,10 @@ func TestTokenScopeAndRotation(t *testing.T) {
 	}
 	handle := old.Handle(req.BusinessLine, 0)
 	state := NewStreamState()
-	v1 := state.Encode(req, Position{XID: 314159, ID: 8})
+	v1 := state.Encode(req, Position{Watermark: 314159, Ordinal: 8})
 	v1Body, _, _ := strings.Cut(v1, ".")
 	cleartext, _ := base64.RawURLEncoding.DecodeString(v1Body)
-	if !json.Valid(cleartext) || !bytes.Contains(cleartext, []byte(`"xid8":314159`)) {
+	if !json.Valid(cleartext) || !bytes.Contains(cleartext, []byte(`"w":314159`)) {
 		t.Fatalf("v1 cursor wire format changed: %s", cleartext)
 	}
 	token := old.Seal(handle, req, v1)

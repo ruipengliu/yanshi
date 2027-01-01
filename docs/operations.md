@@ -37,7 +37,7 @@ yanshi doctor -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gat
 
 设置服务令牌环境变量 `YANSHI_TOKEN` 后运行 `yanshi inspect -addr https://gateway -session "$SESSION_ID"`。只读视图 `event_view=audit.v1` 仅允许所属业务线的服务令牌。检视固定首页的 `audit_through`，沿 `next_after` 逐页核对会话指纹与序号，缺页、游标异常或旧网关缺少水位时拒绝出具报告。未进入因果树的事件仅保留序号等元数据。标识以指纹显示，不输出正文、审批摘要或自由文本原因。离线文件的覆盖范围标记为 `unverified`。
 
-连续性仅说明该水位前的审计投影已读完。派发记录证明已分配投递尝试，不能证明接收端已执行。旧日志未记录的重投、能力标识或投影摘要无法补推。输入状态的 `writes_backgrounded` 是兼容保留字段，当前没有独立的后台转移事件，零值不能证明未转入后台。
+连续性仅说明该水位前的审计投影已读完。派发记录证明已分配投递尝试，不能证明接收端已执行。旧日志未记录的重投、能力标识或投影摘要无法补推。
 
 ### 封存冷归档启用边界与对象对账
 

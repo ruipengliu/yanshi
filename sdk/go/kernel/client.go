@@ -87,15 +87,15 @@ type Client struct {
 
 // CreateSessionRequest binds an optional idempotency key to a session creation.
 type CreateSessionRequest struct {
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
-	BusinessLine   string `json:"business_line,omitempty"`
-	EndUser        string `json:"end_user,omitempty"`
-	TargetID       string `json:"target_id"`
-	TargetVersion  string `json:"target_version,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	BusinessLine   string `json:"businessLine,omitempty"`
+	EndUser        string `json:"endUser,omitempty"`
+	TargetID       string `json:"targetId"`
+	TargetVersion  string `json:"targetVersion,omitempty"`
 }
 
 type SessionResponse struct {
-	SessionID string `json:"session_id"`
+	SessionID string `json:"sessionId"`
 }
 
 // SubmitInputRequest supplies text followed by typed content. Reuse InputID
@@ -108,18 +108,18 @@ type SubmitInputRequest struct {
 
 // SubmitInputResponse acknowledges an input, not the completion of its execution.
 type SubmitInputResponse struct {
-	ExecID    string `json:"exec_id"`
+	ExecID    string `json:"execId"`
 	Steered   bool   `json:"steered"`
 	Duplicate bool   `json:"duplicate"`
 }
 
 type TargetSummary struct {
-	BusinessLine string   `json:"business_line"`
+	BusinessLine string   `json:"businessLine"`
 	ID           string   `json:"id"`
 	Version      string   `json:"version"`
 	Default      bool     `json:"default,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
-	MaxRevisions uint64   `json:"max_revisions,omitempty"`
+	MaxRevisions uint64   `json:"maxRevisions,string,omitempty"`
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -214,7 +214,7 @@ func (c *Client) ListTargets(ctx context.Context, businessLine string) ([]Target
 		return nil, err
 	}
 	if resp.Targets == nil {
-		return nil, ErrInvalidResponse
+		return []TargetSummary{}, nil
 	}
 	return resp.Targets, nil
 }
@@ -267,7 +267,7 @@ func (c *Client) SubmitText(ctx context.Context, sessionID, text string) (string
 func (c *Client) SubmitInput(ctx context.Context, sessionID string, in SubmitInputRequest) (SubmitInputResponse, error) {
 	var req struct {
 		Text    string            `json:"text,omitempty"`
-		InputID string            `json:"input_id,omitempty"`
+		InputID string            `json:"inputId,omitempty"`
 		Content []json.RawMessage `json:"content,omitempty"`
 	}
 	req.Text, req.InputID = in.Text, in.InputID
@@ -320,7 +320,7 @@ func withScope(path, businessLine, endUser string) string {
 func (c *Client) DeleteEndUser(ctx context.Context, businessLine, endUser string) (string, error) {
 	path := withScope("/v1/end_users/"+url.PathEscape(endUser), businessLine, "")
 	var resp struct {
-		ID string `json:"request_id"`
+		ID string `json:"requestId"`
 	}
 	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &resp, http.StatusAccepted); err != nil {
 		return "", err
@@ -333,8 +333,8 @@ func (c *Client) DeleteEndUser(ctx context.Context, businessLine, endUser string
 
 // DeletionProgress reports the gateway's recorded per-session cleanup counts.
 type DeletionProgress struct {
-	RequestID string    `json:"request_id"`
-	CreatedAt time.Time `json:"created_at"`
+	RequestID string    `json:"requestId"`
+	CreatedAt time.Time `json:"createdAt"`
 	Sessions  int       `json:"sessions"`
 	Completed int       `json:"completed"`
 	Done      bool      `json:"done"`
@@ -344,8 +344,8 @@ type DeletionProgress struct {
 func (c *Client) GetDeletion(ctx context.Context, businessLine, requestID string) (DeletionProgress, error) {
 	path := withScope("/v1/deletions/"+url.PathEscape(requestID), businessLine, "")
 	var reply struct {
-		RequestID string    `json:"request_id"`
-		CreatedAt time.Time `json:"created_at"`
+		RequestID string    `json:"requestId"`
+		CreatedAt time.Time `json:"createdAt"`
 		Sessions  *int      `json:"sessions"`
 		Completed *int      `json:"completed"`
 		Done      *bool     `json:"done"`
@@ -353,9 +353,16 @@ func (c *Client) GetDeletion(ctx context.Context, businessLine, requestID string
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, &reply, http.StatusOK); err != nil {
 		return DeletionProgress{}, err
 	}
-	if requestID == "" || reply.RequestID != requestID || reply.CreatedAt.IsZero() || reply.Sessions == nil || reply.Completed == nil || reply.Done == nil ||
+	if requestID == "" || reply.RequestID != requestID || reply.CreatedAt.IsZero() ||
+		reply.Sessions == nil || reply.Completed == nil || reply.Done == nil ||
 		*reply.Completed < 0 || *reply.Completed > *reply.Sessions || *reply.Done != (*reply.Completed == *reply.Sessions) {
 		return DeletionProgress{}, ErrInvalidResponse
 	}
-	return DeletionProgress{RequestID: reply.RequestID, CreatedAt: reply.CreatedAt, Sessions: *reply.Sessions, Completed: *reply.Completed, Done: *reply.Done}, nil
+	return DeletionProgress{
+		RequestID: reply.RequestID,
+		CreatedAt: reply.CreatedAt,
+		Sessions:  *reply.Sessions,
+		Completed: *reply.Completed,
+		Done:      *reply.Done,
+	}, nil
 }

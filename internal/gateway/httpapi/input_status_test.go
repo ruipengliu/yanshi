@@ -47,21 +47,21 @@ func TestInputStatusHTTP(t *testing.T) {
 		get("/events", principal, want)
 		body := get("/inputs?input_id=lookup", principal, want)
 		if want == http.StatusOK {
-			if _, ok := body["as_of_seq"].(string); !ok {
-				t.Fatalf("as_of_seq is not a decimal string: %v", body)
+			if _, ok := body["asOfSeq"].(string); !ok {
+				t.Fatalf("asOfSeq is not a decimal string: %v", body)
 			}
-			if _, ok := body["accepted_seq"].(string); !ok {
-				t.Fatalf("accepted_seq is not a decimal string: %v", body)
+			if _, ok := body["acceptedSeq"].(string); !ok {
+				t.Fatalf("acceptedSeq is not a decimal string: %v", body)
 			}
-			if body["found"] != true || body["input_id"] != "lookup" || body["exec_id"] != res.ExecID ||
-				body["event_id"] == "" || body["acceptance_kind"] != "steered" || body["calls"] == nil {
+			if body["found"] != true || body["inputId"] != "lookup" || body["execId"] != res.ExecID ||
+				body["eventId"] == "" || body["acceptanceKind"] != "steered" || body["calls"] == nil {
 				t.Fatalf("hit: %v", body)
 			}
 		} else if body["code"] != "not_found" {
 			t.Fatalf("lookup must use structured 404: %v", body)
 		}
 	}
-	if got := get("/inputs?input_id=missing", "demo/", http.StatusOK); len(got) != 2 || got["found"] != false || got["as_of_seq"] == nil {
+	if got := get("/inputs?input_id=missing", "demo/", http.StatusOK); len(got) != 2 || got["found"] != false || got["asOfSeq"] == nil {
 		t.Fatalf("miss: %v", got)
 	}
 	if got := get("/inputs", "demo/", http.StatusBadRequest); got["code"] != "invalid_argument" {

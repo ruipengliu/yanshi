@@ -1,8 +1,8 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"math"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
 )
 
 type wireSchema struct {
@@ -35,7 +36,7 @@ type wireSchema struct {
 }
 
 // openapigen 的确定性测试把磁盘产物与生成器逐字节比较。这里独立于元规则，
-// 把该产物与真实编码器的零值、命中、临界整数和最大整数逐字段比较。
+// 把该产物与真实 protojson 编码器的字段名、必填字段、临界整数和最大整数逐字段比较。
 func TestOpenAPIControlWire(t *testing.T) {
 	data, err := os.ReadFile("../../../api/openapi/yanshi.v1.yaml")
 	if err != nil {
@@ -63,8 +64,9 @@ func TestOpenAPIControlWire(t *testing.T) {
 			}
 			msg := mt.New()
 			for j := range fields.Len() {
-				if _, ok := spec.Properties[string(fields.Get(j).Name())]; !ok {
-					t.Fatalf("missing %s", fields.Get(j).Name())
+				f := fields.Get(j)
+				if _, ok := spec.Properties[f.JSONName()]; !ok {
+					t.Fatalf("missing %s", f.JSONName())
 				}
 			}
 			if strings.HasSuffix(name, "Request") {
@@ -73,87 +75,120 @@ func TestOpenAPIControlWire(t *testing.T) {
 				}
 				if req, ok := msg.Interface().(*v1.RespondInteractionRequest); ok {
 					inline := spec.Properties["response"]
-					if inline.Type != "" || inline.Format != "" || inline.Description == "" || len(spec.Properties["version"].OneOf) != 2 {
-						t.Fatal("inline JSON or version schema")
+					if inline.Type != "string" || inline.Format != "byte" || spec.Properties["version"].Type != "string" || spec.Properties["version"].Format != "uint64" {
+						t.Fatalf("unexpected RespondInteractionRequest schema: response=%+v version=%+v", inline, spec.Properties["version"])
 					}
-					if err := decodeObject([]byte(`{"response":{"k":1},"version":"9007199254740993"}`), req); err != nil || string(req.Response) != `{"k":1}` || req.Version != 9007199254740993 {
+					if err := decodeObject([]byte(`{"response":"eyJrIjoxfQ==","version":"9007199254740993"}`), req); err != nil || string(req.Response) != `{"k":1}` || req.Version != 9007199254740993 {
 						t.Fatal("interaction request")
 					}
 				}
 				return
 			}
-			required := spec.Required
-			wire := func() map[string]any {
-				raw, err := marshalControlJSON(msg.Interface())
-				if err != nil {
-					t.Fatal(err)
-				}
-				return jsonValue(t, raw).(map[string]any)
-			}
-			zero := wire()
-			if status, ok := msg.Interface().(*v1.InputStatusResponse); ok {
-				if len(zero) != 2 || spec.Else.MaxProperties != 2 || len(required) != 2 || !slices.Contains(required, "found") || !slices.Contains(required, "as_of_seq") {
-					t.Fatal("miss shape")
-				}
-				status.Found = true
-				required = slices.Concat(required, spec.Then.Required)
-				zero = wire()
-			}
-			if len(zero) != len(required) {
-				t.Fatalf("required %v, emitted %v", required, zero)
-			}
-			for _, key := range required {
-				value, present := zero[key]
-				prop := spec.Properties[key]
-				nullable := slices.ContainsFunc(prop.OneOf, func(s wireSchema) bool { return s.Type == "null" })
-				if !present || (value == nil) != nullable {
-					t.Errorf("%s required/null mismatch", key)
-				}
-				if nullable && !slices.ContainsFunc(prop.OneOf, func(s wireSchema) bool {
-					return s.Ref == "#/components/schemas/"+string(fields.ByName(protoreflect.Name(key)).Message().Name())
-				}) {
-					t.Errorf("%s nullable reference", key)
+			if name == "InputStatusResponse" {
+				found := false
+				asOf := uint64(42)
+				status := msg.Interface().(*v1.InputStatusResponse)
+				status.Found = &found
+				status.AsOfSeq = &asOf
+				w := marshalWire(t, status)
+				if len(w) != 2 || spec.Else.MaxProperties != 2 || len(spec.Required) != 2 ||
+					!slices.Contains(spec.Required, "found") || !slices.Contains(spec.Required, "asOfSeq") {
+					t.Fatalf("miss shape: %v", w)
 				}
 			}
 			for j := range fields.Len() {
 				f := fields.Get(j)
-				key := string(f.Name())
+				key := f.JSONName()
 				prop := spec.Properties[key]
-				if (key == "waiting" && !strings.Contains(prop.Description, "waiting_all")) || (key == "next_due" && !strings.Contains(prop.Description, "one-shot")) {
-					t.Errorf("missing compatibility notes for %s", key)
+				if key == "nextDue" && !strings.Contains(prop.Description, "one-shot") {
+					t.Errorf("missing compatibility note for %s", key)
 				}
 				if f.Kind() != protoreflect.Uint64Kind {
 					continue
 				}
+				if prop.Type != "string" || prop.Format != "uint64" {
+					t.Fatalf("%s must be canonical ProtoJSON uint64 string, got %+v", key, prop)
+				}
+				re := regexp.MustCompile(prop.Pattern)
 				for _, n := range []uint64{1, 9007199254740991, 9007199254740992, math.MaxUint64} {
 					msg.Set(f, protoreflect.ValueOfUint64(n))
-					value := wire()[key]
-					variants := prop.OneOf
-					if len(variants) == 0 {
-						variants = []wireSchema{prop}
-					}
+					value := marshalWire(t, msg.Interface())[key]
 					decimal := strconv.FormatUint(n, 10)
-					matches := 0
-					for _, variant := range variants {
-						if variant.Format != "uint64" {
-							continue
-						}
-						switch variant.Type {
-						case "string":
-							if value == decimal && regexp.MustCompile(variant.Pattern).MatchString(decimal) {
-								matches++
-							}
-						case "integer":
-							if value == json.Number(decimal) && n <= variant.Maximum && variant.Maximum == 9007199254740991 {
-								matches++
-							}
-						}
-					}
-					if matches != 1 {
-						t.Errorf("%s=%d does not match a unique lossless schema", key, n)
+					if value != decimal || !re.MatchString(decimal) {
+						t.Errorf("%s=%d emitted %#v, want %q matching %q", key, n, value, decimal, prop.Pattern)
 					}
 				}
 			}
 		})
+	}
+}
+
+func marshalWire(t *testing.T, msg interface{ ProtoReflect() protoreflect.Message }) map[string]any {
+	t.Helper()
+	raw, err := pj.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jsonValue(t, raw).(map[string]any)
+}
+
+func TestControlRouteTableParity(t *testing.T) {
+	reg, err := target.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{ExecutionNegotiation: http.NotFoundHandler(), Targets: reg}
+	mounted := map[string]bool{executionCheckRoute: true}
+	for _, r := range srv.Routes() {
+		mounted[r] = true
+	}
+	jwtRoutes := map[string]bool{}
+	specOps := map[string]bool{}
+	for _, r := range v1.ControlRoutes() {
+		pat := r.Pattern()
+		specOps[pat] = true
+		if r.Auth == v1.ControlAuthBusinessJWT {
+			jwtRoutes[pat] = true
+			if !mounted[pat] {
+				t.Errorf("ControlRoutes JWT route %q not mounted on httpapi.Server", pat)
+			}
+			group, svcOnly, known := ClassifyClientRoute(pat)
+			if !known || group != r.ClientRouteGroup || svcOnly != r.ServiceOnly {
+				t.Errorf("ClassifyClientRoute(%q) = (%q, %v, %v), want (%q, %v, true)",
+					pat, group, svcOnly, known, r.ClientRouteGroup, r.ServiceOnly)
+			}
+		}
+	}
+	for pat := range mounted {
+		if !jwtRoutes[pat] {
+			t.Errorf("mounted httpapi route %q missing from v1.ControlRoutes JWT entries", pat)
+		}
+	}
+
+	data, err := os.ReadFile("../../../api/openapi/yanshi.v1.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]map[string]any `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	yamlOps := map[string]bool{}
+	for p, methods := range doc.Paths {
+		for m := range methods {
+			yamlOps[strings.ToUpper(m)+" "+p] = true
+		}
+	}
+	for pat := range specOps {
+		if !yamlOps[pat] {
+			t.Errorf("v1.ControlRoutes entry %q missing from OpenAPI YAML", pat)
+		}
+	}
+	for pat := range yamlOps {
+		if !specOps[pat] {
+			t.Errorf("OpenAPI YAML operation %q missing from v1.ControlRoutes", pat)
+		}
 	}
 }

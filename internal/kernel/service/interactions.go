@@ -7,6 +7,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var ErrInteractionIndexNotReady = interaction.ErrNotReady
@@ -66,23 +67,16 @@ func readInteractionEvent(ctx context.Context, store *session.Store, sid string,
 
 // updateInteraction 补齐冷索引后重开提交事务，以便回填写后能在事务外复查墓碑。
 func (s *Service) updateInteraction(ctx context.Context, sid, id string,
-	decide func(context.Context, ExecutionStores, *session.State, interaction.Row) (session.Decision, error)) error {
+	decide func(context.Context, storage.SessionView, *session.State, interaction.Row) (txPlan, error)) error {
 	var through uint64
 	try := func() error {
-		return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-			index := stores.Interactions
-			if index == nil {
-				index = s.interactionIndex()
-			}
-			if index == nil {
-				return session.Decision{}, ErrExecutionConfiguration
-			}
-			row, err := index.Lookup(ctx, sid, id, st.Seq)
+		return s.updateExecution(ctx, sid, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
+			row, err := view.LookupInteraction(ctx, id, st.Seq)
 			if err != nil {
 				through = st.Seq
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
-			return decide(ctx, stores, st, row)
+			return decide(ctx, view, st, row)
 		})
 	}
 	err := try()

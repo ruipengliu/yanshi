@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func eachSessionTx(t *testing.T, test func(*testing.T, *service.Service, string)) {
@@ -43,21 +44,23 @@ func TestProposalWriteIsConfinedToOneSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := effect.ProposalReceipt{SessionID: sid, ProposalID: id, ProposalDigest: digest, AcceptedSeq: 3, ResultJSON: []byte("{}")}
+		now := c.Now().UTC().Truncate(time.Microsecond)
 		row := func(sessionID, token string) effect.Effect {
 			key, err := effect.NewKey(ids.Sequential(token), sessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return effect.Effect{Key: key, ExecID: "exec", AdapterID: "adapter", CapabilityID: "cap", CapabilityVersion: "v1", Recipient: "recipient", Resource: "resource", DispatchStage: effect.Ready, ParamsSHA256: digest, ProjectionSHA256: digest, ReconcileUntil: c.Now().Add(time.Hour)}
+			e, err := effect.InitializeEffect(effect.Effect{Key: key, ExecID: "exec", AdapterID: "adapter", CapabilityID: "cap", CapabilityVersion: "v1", Recipient: "recipient", Resource: "resource", DispatchStage: effect.Ready, ParamsSHA256: digest, ProjectionSHA256: digest, ReconcileUntil: now.Add(time.Hour)}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return e
 		}
 		other, err := ids.Sequential("other").Session("u")
 		if err != nil {
 			t.Fatal(err)
 		}
 		one, two, foreign := row(sid, "one"), row(sid, "two"), row(other, "foreign")
-		write := func(tx context.Context, e effect.Effects, p effect.ProposalReceipts, rows []effect.Effect) ([]effect.Effect, error) {
-			return effect.CommitProposal(tx, e, p, r, rows)
-		}
 		checkNothing := func() {
 			t.Helper()
 			for _, e := range []effect.Effect{one, two, foreign} {
@@ -77,39 +80,28 @@ func TestProposalWriteIsConfinedToOneSession(t *testing.T) {
 			{"mixed sessions", []effect.Effect{one, foreign}, effect.ErrInvalid},
 			{"duplicate effect", []effect.Effect{one, one}, effect.ErrConflict},
 		} {
-			err := svc.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(tx context.Context, s service.ExecutionStores) error {
-				_, err := write(tx, s.Effects, s.Proposals, tc.rows)
-				return err
+			_, err := svc.SessionTx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+				return storage.SessionCommit{Proposal: &storage.ProposalCommit{Receipt: r, Effects: tc.rows}}, nil
 			})
 			if !errors.Is(err, tc.want) {
 				t.Errorf("%s err=%v, want=%v", tc.name, err, tc.want)
 			}
 			checkNothing()
 		}
-		if _, err := write(ctx, svc.Effects, svc.ProposalReceipts, []effect.Effect{one, two}); !errors.Is(err, effect.ErrInvalid) {
+		if _, err := effect.CommitProposal(ctx, svc.Effects, svc.ProposalReceipts, r, []effect.Effect{one, two}); !errors.Is(err, effect.ErrInvalid) {
 			t.Errorf("unscoped batch accepted, err=%v", err)
 		}
 		checkNothing()
 		stop := errors.New("rollback after insert")
-		err = svc.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(tx context.Context, s service.ExecutionStores) error {
-			if _, err := write(tx, s.Effects, s.Proposals, []effect.Effect{one, two}); err != nil {
-				return err
-			}
-			return stop
+		_, err = svc.SessionTx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+			return storage.SessionCommit{Proposal: &storage.ProposalCommit{Receipt: r, Effects: []effect.Effect{one, two}}}, stop
 		})
 		if !errors.Is(err, stop) {
 			t.Fatal(err)
 		}
 		checkNothing()
-		err = svc.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(tx context.Context, s service.ExecutionStores) error {
-			created, err := write(tx, s.Effects, s.Proposals, []effect.Effect{one, two})
-			if err != nil {
-				return err
-			}
-			if len(created) != 2 || created[0].Key != one.Key || created[1].Key != two.Key {
-				t.Error("unexpected result order")
-			}
-			return nil
+		_, err = svc.SessionTx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+			return storage.SessionCommit{Proposal: &storage.ProposalCommit{Receipt: r, Effects: []effect.Effect{one, two}}}, nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -133,14 +125,14 @@ func TestTransactionAllowsOnlyLocalDisclosureChecks(t *testing.T) {
 		if _, err := evaluator.AuthorizeDisclosure(ctx, req); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(tx context.Context, _ service.ExecutionStores) error {
+		if _, err := svc.SessionTx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(tx context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
 			if _, err := policy.CheckBoundary(req); err != nil {
-				return err
+				return storage.SessionCommit{}, err
 			}
 			if _, err := evaluator.AuthorizeDisclosure(context.WithoutCancel(tx), req); !errors.Is(err, policy.ErrDenied) {
 				t.Errorf("external disclosure inside transaction err=%v", err)
 			}
-			return nil
+			return storage.SessionCommit{}, nil
 		}); err != nil {
 			t.Fatal(err)
 		}

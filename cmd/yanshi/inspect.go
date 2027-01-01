@@ -13,7 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ruipengliu/yanshi/api/controljson"
+	"google.golang.org/protobuf/encoding/protojson"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
@@ -110,14 +111,11 @@ func fetchSessionEvents(ctx context.Context, addr, sessionID, businessLine, endU
 		if err != nil {
 			return nil, err
 		}
-		var meta struct {
-			Through controljson.Uint64 `json:"audit_through"`
-			Next    controljson.Uint64 `json:"next_after"`
-		}
-		if json.Unmarshal(body, &meta) != nil || meta.Through == 0 || (through != 0 && through != uint64(meta.Through)) {
+		var meta v1.ListEventsResponse
+		if protojson.Unmarshal(body, &meta) != nil || meta.GetAuditThrough() == 0 || (through != 0 && through != meta.GetAuditThrough()) {
 			return nil, errors.New("missing or inconsistent audit watermark")
 		}
-		through = uint64(meta.Through)
+		through = meta.GetAuditThrough()
 		page, err := cli.DecodeEventsJSON(body)
 		if err != nil {
 			return nil, err
@@ -132,10 +130,10 @@ func fetchSessionEvents(ctx context.Context, addr, sessionID, businessLine, endU
 			after = ev.GetSeq()
 		}
 		events = append(events, page...)
-		if after == through && meta.Next == 0 {
+		if after == through && meta.GetNextAfter() == 0 {
 			return events, nil
 		}
-		if uint64(meta.Next) != after || after >= through {
+		if meta.GetNextAfter() != after || after >= through {
 			return nil, errors.New("invalid audit cursor")
 		}
 	}

@@ -533,11 +533,11 @@ func prepareAuthStrategy(
 				return nil, nil, "", nil, nil, fmt.Errorf("strategies.auth %q: %w", cfg.Strategies.Auth.Provider, ferr)
 			}
 			mgr.RegisterCloser("auth", res.Close)
-			v, na, ca, df, aerr := adaptSPIAuth(res, prod)
+			v, ca, df, aerr := auth.FromSPI(res, prod)
 			if aerr != nil {
 				return nil, nil, "", nil, nil, aerr
 			}
-			verifier, nodeAuth = v, na
+			verifier, nodeAuth = v, node.AuthenticatorFromSPI(res.NodeAuthenticator, v)
 			if ca != nil {
 				clientAccessPolicy = ca
 			}

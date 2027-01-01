@@ -11,6 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var errOwnerUnavailable = errors.New("owner store unavailable")
@@ -64,22 +65,22 @@ func TestEvidenceRechecksOwnerAtTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := wake.count
-			tx, d := s.ExecutionTransaction, s.Deletions
-			s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+			tx, d := s.SessionTx, s.Deletions
+			s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 				switch phase {
 				case "deleted":
 					if _, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "user", RequestID: "erase", RequestedAt: s.Store.Clock.Now()}); err != nil {
-						return err
+						return storage.SessionCommitResult{}, err
 					}
 				case "offline":
 					s.Deletions = unavailableOwner{d}
 				}
-				return tx(ctx, scope, f)
-			}
+				return tx.Transact(ctx, scope, f)
+			})
 			row = read()
 			ev := interactionEvidence(row)
 			err = s.RecordEffectEvidence(ctx, ev)
-			s.Deletions, s.ExecutionTransaction = d, tx
+			s.Deletions, s.SessionTx = d, tx
 			if phase != "live" {
 				if phase == "deleted" && (!errors.Is(err, session.ErrGone) || !errors.Is(err, effect.ErrDeleted)) {
 					t.Errorf("deleted owner: %v", err)

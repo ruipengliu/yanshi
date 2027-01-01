@@ -49,6 +49,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/testkit/e2e/workflow20"
 	adaptercore "github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var plugpullSeed = flag.Int64("plugpull.seed", 207306, "20 步拔线矩阵的故障交错种子")
@@ -816,28 +817,28 @@ func (p *plugpullRun) answer() {
 	first := p.random.IntN(len(replies))
 	txEntered, contenderAtTx := make(chan struct{}), make(chan struct{})
 	var enteredOnce, contenderOnce sync.Once
-	transaction := p.svc.ExecutionTransaction
-	defer func() { p.svc.ExecutionTransaction = transaction }()
-	p.svc.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, service.ExecutionStores) error) error {
+	transaction := p.svc.SessionTx
+	defer func() { p.svc.SessionTx = transaction }()
+	p.svc.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 		i, competing := ctx.Value(deviceKey{}).(int)
 		if !competing {
-			return transaction(ctx, scope, apply)
+			return transaction.Transact(ctx, scope, apply)
 		}
 		if i == first {
-			return transaction(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
+			return transaction.Transact(ctx, scope, func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
 				enteredOnce.Do(func() { close(txEntered) })
 				if err := goldenWait(ctx, contenderAtTx); err != nil {
-					return err
+					return storage.SessionCommit{}, err
 				}
-				return apply(ctx, stores)
+				return apply(ctx, view)
 			})
 		}
 		if err := goldenWait(ctx, txEntered); err != nil {
-			return err
+			return storage.SessionCommitResult{}, err
 		}
 		contenderOnce.Do(func() { close(contenderAtTx) })
-		return transaction(ctx, scope, apply)
-	}
+		return transaction.Transact(ctx, scope, apply)
+	})
 	done := make(chan result, 2)
 	for i := range replies {
 		go func() {

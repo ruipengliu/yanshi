@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -13,31 +15,29 @@ func (s *Server) inputStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := &v1.InputStatusResponse{
-		Found:   status.Found,
-		AsOfSeq: status.AsOfSeq,
+		Found:   proto.Bool(status.Found),
+		AsOfSeq: proto.Uint64(status.AsOfSeq),
 	}
 	if status.Found {
-		out.InputId = status.InputID
-		out.ExecId = status.ExecID
-		out.EventId = status.EventID
-		out.AcceptedSeq = status.AcceptedSeq
-		out.AcceptanceKind = status.AcceptanceKind
-		out.ExecStatus = string(status.ExecStatus)
-		out.ExecEpoch = status.ExecEpoch
+		out.InputId = proto.String(status.InputID)
+		out.ExecId = proto.String(status.ExecID)
+		out.EventId = proto.String(status.EventID)
+		out.AcceptedSeq = proto.Uint64(status.AcceptedSeq)
+		out.AcceptanceKind = proto.String(status.AcceptanceKind)
+		out.ExecStatus = proto.String(string(status.ExecStatus))
+		out.ExecEpoch = proto.Uint64(status.ExecEpoch)
 		out.Calls = &v1.InputCallEvidence{
-			WritesWithoutResult:      clampUint32(status.Calls.WritesWithoutResult),
-			WritesWithError:          clampUint32(status.Calls.WritesWithError),
-			WritesBackgrounded:       clampUint32(status.Calls.WritesBackgrounded), //nolint:staticcheck // SA1019: wire compatibility with v1 clients
-			ResumesWithPendingWrites: clampUint32(status.Calls.ResumesWithPendingWrites),
+			WritesWithoutResult:      proto.Uint32(clampUint32(status.Calls.WritesWithoutResult)),
+			WritesWithError:          proto.Uint32(clampUint32(status.Calls.WritesWithError)),
+			ResumesWithPendingWrites: proto.Uint32(clampUint32(status.Calls.ResumesWithPendingWrites)),
 		}
 		if status.SinceAcceptance != nil {
 			out.SinceAcceptance = &v1.InputAcceptanceEvidence{
-				AttemptsWithoutPriorSuspend: status.SinceAcceptance.AttemptsWithoutPriorSuspend,
+				AttemptsWithoutPriorSuspend: proto.Uint32(status.SinceAcceptance.AttemptsWithoutPriorSuspend),
 				Calls: &v1.InputCallEvidence{
-					WritesWithoutResult:      clampUint32(status.SinceAcceptance.Calls.WritesWithoutResult),
-					WritesWithError:          clampUint32(status.SinceAcceptance.Calls.WritesWithError),
-					WritesBackgrounded:       clampUint32(status.SinceAcceptance.Calls.WritesBackgrounded), //nolint:staticcheck // SA1019: wire compatibility with v1 clients
-					ResumesWithPendingWrites: clampUint32(status.SinceAcceptance.Calls.ResumesWithPendingWrites),
+					WritesWithoutResult:      proto.Uint32(clampUint32(status.SinceAcceptance.Calls.WritesWithoutResult)),
+					WritesWithError:          proto.Uint32(clampUint32(status.SinceAcceptance.Calls.WritesWithError)),
+					ResumesWithPendingWrites: proto.Uint32(clampUint32(status.SinceAcceptance.Calls.ResumesWithPendingWrites)),
 				},
 			}
 		}

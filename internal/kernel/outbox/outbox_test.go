@@ -118,7 +118,7 @@ func holdEarlierTransaction(t *testing.T, d time.Duration) {
 
 func TestDefaultCursorDeterminism(t *testing.T) {
 	state := outbox.StreamState{Epoch: "test-epoch", Key: []byte("test-key")}
-	want := outbox.Position{XID: 42, ID: 7}
+	want := outbox.Position{Watermark: 42, Ordinal: 7}
 	base, err := (outbox.Request{BusinessLine: "bl"}).Normalize()
 	if err != nil {
 		t.Fatal(err)

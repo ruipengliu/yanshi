@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -137,7 +138,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	w.pending = nil
 	w.generationSeq = 0
 	w.attemptActive, w.attemptSpan = true, span
-	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
+	w.barrier = transition.BarrierTracker{}
 	metrics.ExecutionEpochs.WithLabelValues(kind).Inc()
 	if exhausted {
 		w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", "max_takeovers_exceeded")

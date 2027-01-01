@@ -8,6 +8,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func approvalSummary(row effect.Effect, deadline time.Time, names []string) (string, error) {
@@ -59,52 +60,74 @@ func (s *Service) ExpireEffectApproval(ctx context.Context, sid, id string) erro
 }
 
 func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool, by string) error {
-	key := effect.Key{SessionID: sid, EffectID: id}
-	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	return s.updateExecution(ctx, sid, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
 		var fallbackExecID string
 		if st != nil && st.EffectStates.Get(id).Approval.GetExecId() == "" {
-			if row, err := stores.Effects.Get(ctx, key); err == nil {
+			if row, err := view.GetEffect(ctx, id); err == nil {
 				fallbackExecID = row.ExecID
 			}
 		}
 		idempotent, a, err := transition.ValidateApprovalDecision(st, id, fallbackExecID, approve, by, s.Store.Clock.Now())
 		if err != nil || idempotent {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-		row, err := stores.Effects.Get(ctx, key)
+		row, err := view.GetEffect(ctx, id)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
 		if row.DispatchStage != effect.AwaitingApproval || row.CancelDisposition != effect.CancelNone {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
+		var mut storage.EffectMutation
 		if approve {
-			deadline, err := s.checkedApprovalDeadline(ctx, stores.Store, st, row)
+			deadline, err := s.checkedApprovalDeadline(ctx, s.Store, st, row)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 			cmd, err := ApprovalInputFromEffect(st, row)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 			cmd.ApprovalTarget = approvalTarget(st, row, by, row.AuthorizationEpoch)
 			proof, err := s.EffectApproval.SignUntil(ctx, s.KernelKeys, cmd, effect.MaxApprovalTTL, deadline)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 			verified, err := s.EffectApproval.VerifyApproval(ctx, s.KernelKeys, proof.Token, cmd)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
-			if _, err = stores.Effects.Approve(ctx, key, verified); err != nil {
-				return session.Decision{}, err
+			mut = storage.EffectMutation{
+				EffectID: id,
+				Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+					now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+					before := *e
+					if err := effect.ApplyApprove(e, verified, now); err != nil {
+						return err
+					}
+					if *e != before {
+						e.UpdatedAt = now
+					}
+					return nil
+				},
 			}
 		} else {
-			if _, err = stores.Effects.RequestCancel(ctx, key); err != nil {
-				return session.Decision{}, err
+			mut = storage.EffectMutation{
+				EffectID: id,
+				Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+					now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+					before := *e
+					effect.ApplyRequestCancel(e, now)
+					if *e != before {
+						e.UpdatedAt = now
+					}
+					return nil
+				},
 			}
 		}
-		return transition.PlanApprovalDecision(st, a.GetExecId(), row.ExecID, id, approve, by), nil
+		return txPlan{
+			Decision: transition.PlanApprovalDecision(st, a.GetExecId(), row.ExecID, id, approve, by),
+			Effects:  []storage.EffectMutation{mut},
+		}, nil
 	})
-	return err
 }

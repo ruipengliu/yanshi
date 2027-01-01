@@ -27,6 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type executionConflict struct {
@@ -137,9 +138,9 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 						ParamsSHA256: sent.ParamsSHA256, DispatchEpoch: sent.DispatchEpoch, ReceiverReceiptID: "receipt", Outcome: effect.Succeeded}
 					return nil, nil
 				}}
-			tx := s.ExecutionTransaction
+			tx := s.SessionTx
 			injected := errors.New("after execution callback")
-			s.ExecutionTransaction = afterExecution(tx, func(context.Context, service.ExecutionStores) error { return injected })
+			s.SessionTx = afterExecution(tx, stores, pool != nil, func(context.Context) error { return injected })
 			if err := s.DispatchEffect(ctx, sid, key.EffectID, adapter, effect.ApprovalProof{}); !errors.Is(err, injected) || calls != 0 {
 				t.Fatalf("failed dispatch = %v, calls=%d", err, calls)
 			}
@@ -149,7 +150,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 				t.Fatalf("uncommitted dispatch leaked: %+v", row)
 			}
 			assertExecutionLog(ctx, t, stores, sid, 3, 0)
-			s.ExecutionTransaction = tx
+			s.SessionTx = tx
 			executionMust(t, s.DispatchEffect(ctx, sid, key.EffectID, adapter, effect.ApprovalProof{}))
 			st, err := core.Store.Load(ctx, sid)
 			executionMust(t, err)
@@ -162,13 +163,13 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			closeEvs = append(closeEvs, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}})
 			executionMust(t, core.Store.Commit(ctx, st, closeEvs...))
 
-			s.ExecutionTransaction = afterExecution(tx, func(ctx context.Context, exec service.ExecutionStores) error {
+			s.SessionTx = afterExecution(tx, stores, pool != nil, func(ctx context.Context) error {
 				if pool != nil {
-					events, err := exec.Store.Log.Read(ctx, sid, 6, 1)
+					events, err := stores.Log.Read(ctx, sid, 6, 1)
 					if err != nil || len(events) != 1 || events[0].GetEffectEvidenceRecorded() == nil {
 						return errors.New("transaction could not read its evidence event")
 					}
-					head, err := exec.Store.Log.Wait(ctx, sid, 6)
+					head, err := stores.Log.Wait(ctx, sid, 6)
 					if err != nil || head != 7 {
 						return errors.New("transaction could not observe its evidence event head")
 					}
@@ -186,7 +187,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			assertExecutionLog(ctx, t, stores, sid, 6, 1)
 			assertExecutionRows(ctx, t, pool, sid, [7]int{1, 1, 0, 6, 1, 0, 0})
 
-			s.ExecutionTransaction = tx
+			s.SessionTx = tx
 			clk.Advance(5 * time.Second)
 			outcomes := 0
 			reconciler := effect.Reconciler{
@@ -232,14 +233,14 @@ func TestExplicitExecutionOptions(t *testing.T) {
 			},
 		},
 	})
-	core.Service.ExecutionTransaction = func(context.Context, lifecycle.Scope, func(context.Context, service.ExecutionStores) error) error {
-		return explicit
-	}
+	core.Service.SessionTx = storage.SessionTxFunc(func(context.Context, lifecycle.Scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return storage.SessionCommitResult{}, explicit
+	})
 	approval := core.Service.EffectApproval
 	if approval.Clock != approvalClock || approval.IDs() != "approval-1" || approval.Artifacts != approvalArtifacts {
 		t.Fatal("explicit approval configuration was replaced")
 	}
-	if err := core.Service.ExecutionTransaction(t.Context(), lifecycle.Scope{SessionID: "session"}, nil); !errors.Is(err, explicit) {
+	if _, err := core.Service.SessionTx.Transact(t.Context(), lifecycle.Scope{SessionID: "session"}, nil); !errors.Is(err, explicit) {
 		t.Fatalf("explicit transaction = %v", err)
 	}
 }
@@ -253,8 +254,8 @@ func TestMemoryExecutionTombstoneRollsBack(t *testing.T) {
 	stores := wiring.Memory(clk)
 	core, proposal, _ := newExecutionCore(t, stores, clk, gen)
 	seedExecution(ctx, t, core.Store, sid)
-	tx := core.Service.ExecutionTransaction
-	core.Service.ExecutionTransaction = afterExecution(tx, func(context.Context, service.ExecutionStores) error {
+	tx := core.Service.SessionTx
+	core.Service.SessionTx = afterExecution(tx, stores, false, func(context.Context) error {
 		_, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
 			SessionID: sid, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
 		})
@@ -302,18 +303,19 @@ func TestExecutionRecheckRequeuesCompletedDeletion(t *testing.T) {
 
 	injected := errors.New("temporary failure deleting execution log")
 	core.Store.Log = &failOnceExecutionLogDelete{Log: stores.Log, err: injected}
-	tx := core.Service.ExecutionTransaction
-	core.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-		if err := tx(ctx, scope, fn); err != nil {
-			return err
+	tx := core.Service.SessionTx
+	core.Service.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		res, err := tx.Transact(ctx, scope, fn)
+		if err != nil {
+			return res, err
 		}
 		if _, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
 			SessionID: scope.SessionID, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
 		}); err != nil {
-			return err
+			return res, err
 		}
-		return stores.Deletions.Complete(ctx, scope.SessionID, clk.Now())
-	}
+		return res, stores.Deletions.Complete(ctx, scope.SessionID, clk.Now())
+	})
 	if reply, err := core.Service.SubmitProposal(ctx, sid, proposal, nil); reply != nil || !errors.Is(err, session.ErrGone) || !errors.Is(err, injected) {
 		t.Fatalf("submission racing a completed deletion = %v, %v", reply, err)
 	}
@@ -356,15 +358,80 @@ func (a executionPoller) Reconcile(context.Context, effect.Effect) (*effect.Evid
 	return &a.evidence, nil
 }
 
-func afterExecution(tx service.ExecutionTransaction, after func(context.Context, service.ExecutionStores) error) service.ExecutionTransaction {
-	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-		return tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
-			if err := fn(ctx, stores); err != nil {
-				return err
-			}
-			return after(ctx, stores)
-		})
+type afterExecLog struct {
+	eventlog.Log
+	pgMode bool
+	after  func(context.Context) error
+}
+
+func (l afterExecLog) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	if !l.pgMode {
+		if err := l.after(ctx); err != nil {
+			return 0, err
+		}
 	}
+	head, err := l.Log.Append(ctx, scope, expectedSeq, envelopes, events...)
+	if err != nil {
+		return 0, err
+	}
+	if l.pgMode {
+		if err := l.after(ctx); err != nil {
+			return 0, err
+		}
+	}
+	return head, nil
+}
+
+type afterExecWake struct {
+	eventlog.WakingLog
+	pgMode bool
+	after  func(context.Context) error
+}
+
+func (w afterExecWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	if !w.pgMode {
+		if err := w.after(ctx); err != nil {
+			return 0, err
+		}
+	}
+	head, err := w.WakingLog.AppendAndEnqueue(ctx, scope, expectedSeq, wake, envelopes, events...)
+	if err != nil {
+		return 0, err
+	}
+	if w.pgMode {
+		if err := w.after(ctx); err != nil {
+			return 0, err
+		}
+	}
+	return head, nil
+}
+
+func overrideSessionTxLog(tx storage.SessionTx, log eventlog.Log, waking eventlog.WakingLog) storage.SessionTx {
+	return tx.(interface {
+		WithLogOverride(storage.EventLog, storage.WakingLog) storage.SessionTx
+	}).WithLogOverride(log, waking)
+}
+
+func afterExecution(tx storage.SessionTx, stores wiring.Stores, pgMode bool, after func(context.Context) error) storage.SessionTx {
+	overridden := overrideSessionTxLog(
+		tx,
+		afterExecLog{Log: stores.Log, pgMode: pgMode, after: after},
+		afterExecWake{WakingLog: stores.Waking, pgMode: pgMode, after: after},
+	)
+	return storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return overridden.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			commit, err := fn(txCtx, view)
+			if err != nil {
+				return storage.SessionCommit{}, err
+			}
+			if len(commit.Events) == 0 {
+				if err := after(txCtx); err != nil {
+					return storage.SessionCommit{}, err
+				}
+			}
+			return commit, nil
+		})
+	})
 }
 
 func newExecutionCore(t *testing.T, stores wiring.Stores, clk clock.Clock, gen ids.Generator) (*wiring.Kernel, *v1.Proposal, effect.ApprovalInput) {

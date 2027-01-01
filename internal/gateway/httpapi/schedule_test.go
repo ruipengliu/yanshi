@@ -10,19 +10,19 @@ import (
 func TestScheduleHTTP(t *testing.T) {
 	srv, _ := setup(t)
 	var created struct {
-		SessionID string `json:"session_id"`
+		SessionID string `json:"sessionId"`
 	}
-	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"business_line": "demo", "end_user": "u", "target_id": "echo"}, &created); code != http.StatusCreated {
+	if code := post(t, srv.URL+"/v1/sessions", map[string]string{"businessLine": "demo", "endUser": "u", "targetId": "echo"}, &created); code != http.StatusCreated {
 		t.Fatalf("create session: %d", code)
 	}
 	base := srv.URL + "/v1/sessions/" + created.SessionID
 	dueAt := time.Now().Add(time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
 	var item map[string]any
-	body := map[string]string{"schedule_id": "one", "input": "提醒", "due_at": dueAt}
+	body := map[string]string{"scheduleId": "one", "input": "提醒", "dueAt": dueAt}
 	if code := post(t, base+"/schedules", body, &item); code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, item)
 	}
-	if item["next_due"] == nil || item["due_at"] != dueAt {
+	if item["nextDue"] == nil || item["dueAt"] != dueAt {
 		t.Fatalf("schedule: %v", item)
 	}
 	if code := post(t, base+"/schedules", body, nil); code != http.StatusCreated {

@@ -8,10 +8,10 @@ import contextlib
 import hashlib
 import inspect
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, is_dataclass
 from datetime import datetime, timezone
 from email.message import Message
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Generic, Mapping, TypeVar
 
 try:
     from starlette.applications import Starlette
@@ -24,12 +24,94 @@ except ImportError:  # pragma: no cover - optional ASGI server dependency
     Starlette = Request = JSONResponse = Response = StreamingResponse = Route = None  # type: ignore[assignment,misc]
     _HAS_STARLETTE = False
 
-from .tools import output_intent
+from .tools import capability_intent, output_intent
 from .wire import decode_message, load_json
 from .wire_schema import ENUMS
 
 if TYPE_CHECKING:
     from .snapshots import SnapshotClient
+
+_ParamsT = TypeVar("_ParamsT")
+
+
+@dataclass(frozen=True)
+class CapabilityBinding:
+    """Derived recipient, resource, safety projection fields, and labels for a typed capability."""
+
+    recipient: str
+    resource: str
+    texts: tuple[str, ...] = ()
+    artifact_refs: tuple[str, ...] = ()
+    external_urls: tuple[str, ...] = ()
+    data_labels: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CapabilitySpec(Generic[_ParamsT]):
+    """Typed capability definition that binds JCS params and SafetyProjection automatically."""
+
+    capability_id: str
+    default_version: str
+    bind: Callable[[_ParamsT], CapabilityBinding]
+
+    def intent(
+        self,
+        intent_id: str,
+        params: _ParamsT,
+        *,
+        ctx: DecideContext | None = None,
+        version: str | None = None,
+    ) -> dict[str, Any]:
+        if not intent_id or not self.capability_id:
+            raise ValueError("CapabilitySpec requires intent_id and capability_id")
+        if is_dataclass(params) and not isinstance(params, type):
+            payload: Any = asdict(params)
+        elif isinstance(params, Mapping):
+            payload = dict(params)
+        else:
+            raise ValueError(f"capability {self.capability_id!r} params must be a mapping or dataclass")
+        resolved = version if version is not None else self.default_version
+        if ctx is not None:
+            advertised = ctx.capability_version(self.capability_id)
+            if advertised:
+                if resolved and advertised != resolved:
+                    raise ValueError(
+                        f"capability {self.capability_id!r} version mismatch: advertised {advertised!r} != {resolved!r}"
+                    )
+                resolved = advertised
+        if not resolved:
+            raise ValueError(f"capability {self.capability_id!r} requires a resolved version")
+        binding = self.bind(params)
+        if not binding.recipient:
+            raise ValueError(f"capability {self.capability_id!r} binding requires recipient")
+        intent = capability_intent(
+            intent_id,
+            self.capability_id,
+            payload,
+            capability_version=resolved,
+            recipient=binding.recipient,
+            resource=binding.resource,
+            texts=list(binding.texts) if binding.texts else [],
+        )
+        proj = intent["safetyProjection"]
+        if binding.artifact_refs:
+            proj["artifactRefs"] = list(binding.artifact_refs)
+            intent["artifactRefs"] = list(binding.artifact_refs)
+        if binding.external_urls:
+            proj["externalUrls"] = list(binding.external_urls)
+        if binding.data_labels:
+            intent["dataLabels"] = list(binding.data_labels)
+        return intent
+
+
+def define_capability(
+    capability_id: str,
+    default_version: str,
+    bind: Callable[[_ParamsT], CapabilityBinding],
+) -> CapabilitySpec[_ParamsT]:
+    """Define a typed capability with automatic RFC 8785 JCS SafetyProjection derivation."""
+    return CapabilitySpec(capability_id=capability_id, default_version=default_version, bind=bind)
+
 
 TIER_L0_MEDIATED = "TIER_L0_MEDIATED"
 TIER_STEP_CHECKPOINT = "TIER_STEP_CHECKPOINT"
@@ -162,6 +244,113 @@ class EffectOutcome:
         ):
             return None
         return self.inline_body
+
+    def classify(self) -> EffectOutcomeState:
+        """Classify this outcome into a closed algebraic sum type; fails closed on unknown values."""
+        if self.outcome_knowledge == "OUTCOME_KNOWLEDGE_PENDING":
+            return EffectPending(self)
+        if self.outcome_knowledge == "OUTCOME_KNOWLEDGE_SUCCEEDED":
+            return EffectSucceeded(self, self.complete_inline_body)
+        if self.outcome_knowledge == "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED":
+            return EffectFailedConfirmed(self)
+        if self.outcome_knowledge == "OUTCOME_KNOWLEDGE_UNKNOWN":
+            return EffectUnknown(self)
+        if self.outcome_knowledge == "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW":
+            return EffectConflictedReview(self)
+        raise ValueError(f"unrecognized outcome knowledge: {self.outcome_knowledge!r}")
+
+
+@dataclass(frozen=True)
+class EffectPending:
+    outcome: EffectOutcome
+
+
+@dataclass(frozen=True)
+class EffectSucceeded:
+    outcome: EffectOutcome
+    complete_inline_body: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
+class EffectFailedConfirmed:
+    outcome: EffectOutcome
+
+
+@dataclass(frozen=True)
+class EffectUnknown:
+    outcome: EffectOutcome
+
+
+@dataclass(frozen=True)
+class EffectConflictedReview:
+    outcome: EffectOutcome
+
+
+EffectOutcomeState = EffectPending | EffectSucceeded | EffectFailedConfirmed | EffectUnknown | EffectConflictedReview
+
+
+def match_effect_outcome(
+    outcome: EffectOutcome,
+    *,
+    pending: Callable[[EffectOutcome], Any],
+    succeeded: Callable[[EffectOutcome, dict[str, Any] | None], Any],
+    failed_confirmed: Callable[[EffectOutcome], Any],
+    unknown: Callable[[EffectOutcome], Any],
+    conflicted_review: Callable[[EffectOutcome], Any],
+) -> Any:
+    """Exhaustively dispatch over an ``EffectOutcome``; fails closed on unknown variants."""
+    state = outcome.classify()
+    if isinstance(state, EffectPending):
+        return pending(state.outcome)
+    if isinstance(state, EffectSucceeded):
+        return succeeded(state.outcome, state.complete_inline_body)
+    if isinstance(state, EffectFailedConfirmed):
+        return failed_confirmed(state.outcome)
+    if isinstance(state, EffectUnknown):
+        return unknown(state.outcome)
+    return conflicted_review(state.outcome)
+
+
+@dataclass(frozen=True)
+class ControlContinue:
+    def to_proto_json(self) -> dict[str, Any]:
+        return {"kind": "EXECUTION_CONTROL_KIND_CONTINUE"}
+
+
+@dataclass(frozen=True)
+class ControlWaitEffects:
+    effect_ids: tuple[str, ...] = ()
+
+    def to_proto_json(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"kind": "EXECUTION_CONTROL_KIND_WAIT_EFFECTS"}
+        if self.effect_ids:
+            out["effectIds"] = list(self.effect_ids)
+        return out
+
+
+@dataclass(frozen=True)
+class ControlWaitTimer:
+    resume_at: str | datetime
+
+    def to_proto_json(self) -> dict[str, Any]:
+        return {"kind": "EXECUTION_CONTROL_KIND_WAIT_TIMER", "resumeAt": _format_rfc3339(self.resume_at)}
+
+
+@dataclass(frozen=True)
+class ControlDone:
+    def to_proto_json(self) -> dict[str, Any]:
+        return {"kind": "EXECUTION_CONTROL_KIND_DONE"}
+
+
+@dataclass(frozen=True)
+class ControlFail:
+    failure_code: str
+
+    def to_proto_json(self) -> dict[str, Any]:
+        return {"kind": "EXECUTION_CONTROL_KIND_FAIL", "failureCode": self.failure_code}
+
+
+ProposalControl = ControlContinue | ControlWaitEffects | ControlWaitTimer | ControlDone | ControlFail
 
 
 @dataclass(frozen=True)

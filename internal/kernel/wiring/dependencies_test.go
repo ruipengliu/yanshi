@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -37,24 +37,26 @@ func TestBuildRejectsIncompleteServiceBeforeAdapters(t *testing.T) {
 	}
 }
 
-type incompleteTransaction struct{ storage.SessionTxManager }
-
-func (m incompleteTransaction) RunSessionTx(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.TxStores) error) error {
-	return m.SessionTxManager.RunSessionTx(ctx, scope, func(ctx context.Context, tx storage.TxStores) error {
-		tx.Waking = nil
-		return fn(ctx, tx)
-	})
-}
-
-func TestExecutionTxRejectsMissingBoundWaking(t *testing.T) {
+func TestSessionTxRejectsMissingWakingAndInvalidWake(t *testing.T) {
+	scope := storage.Scope{SessionID: "ses_v1_000_000_test"}
+	if err := storage.ValidateSessionCommit(scope, storage.SessionCommit{Wake: &storage.Wake{}}); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("wake without events: %v", err)
+	}
 	stores := Memory(clock.Real{})
-	stores.SessionTx = incompleteTransaction{stores.SessionTx}
-	tx := stores.BuildExecutionTx(&session.Store{Clock: clock.Real{}, Waking: stores.Waking})
-	err := tx(t.Context(), storage.Scope{SessionID: "ses_v1_000_000_test"}, func(context.Context, service.ExecutionStores) error {
-		t.Fatal("transaction used an unbound wake queue")
-		return nil
+	effs, props, memTx := effect.NewMemWithTx(clock.Real{}, stores.Deletions)
+	tx := effect.NewMemSessionTx(memTx, effect.MemSessionTxConfig{
+		Log:       stores.Log,
+		Effects:   effs.Backend(),
+		Proposals: props.Backend(),
+		Deletions: stores.Deletions,
+	})
+	_, err := tx.Transact(t.Context(), scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			Wake:   &storage.Wake{},
+			Events: []*v1.Event{{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}}},
+		}, nil
 	})
 	if !errors.Is(err, storage.ErrInvalid) {
-		t.Fatalf("incomplete transaction: %v", err)
+		t.Fatalf("missing waking log: %v", err)
 	}
 }

@@ -4,42 +4,27 @@ import (
 	"fmt"
 	"slices"
 	"sync/atomic"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// 端侧可达路由的能力组标签常量。
+// 端侧可达路由的能力组标签常量（与 api/yanshi/v1 路由表单一事实源保持一致）。
 const (
-	RouteSessionsCreate     = "sessions.create"
-	RouteSessionsRead       = "sessions.read"
-	RouteSessionsInput      = "sessions.input"
-	RouteSessionsRedo       = "sessions.redo"
-	RouteSessionsStream     = "sessions.stream"
-	RouteSessionsInterrupt  = "sessions.interrupt"
-	RouteSessionsClose      = "sessions.close"
-	RouteSessionsDelete     = "sessions.delete"
-	RouteSessionsApprovals  = "sessions.approvals"
-	RouteSessionsAnswers    = "sessions.answers"
-	RouteSessionsBackground = "sessions.background"
-	RouteSchedules          = "schedules"
-	RouteArtifacts          = "artifacts"
-	RouteNodes              = "nodes"
+	RouteSessionsCreate     = v1.RouteGroupSessionsCreate
+	RouteSessionsRead       = v1.RouteGroupSessionsRead
+	RouteSessionsInput      = v1.RouteGroupSessionsInput
+	RouteSessionsRedo       = v1.RouteGroupSessionsRedo
+	RouteSessionsStream     = v1.RouteGroupSessionsStream
+	RouteSessionsInterrupt  = v1.RouteGroupSessionsInterrupt
+	RouteSessionsClose      = v1.RouteGroupSessionsClose
+	RouteSessionsDelete     = v1.RouteGroupSessionsDelete
+	RouteSessionsApprovals  = v1.RouteGroupSessionsApprovals
+	RouteSessionsAnswers    = v1.RouteGroupSessionsAnswers
+	RouteSessionsBackground = v1.RouteGroupSessionsBackground
+	RouteSchedules          = v1.RouteGroupSchedules
+	RouteArtifacts          = v1.RouteGroupArtifacts
+	RouteNodes              = v1.RouteGroupNodes
 )
-
-var validClientRouteGroups = map[string]bool{
-	RouteSessionsCreate:     true,
-	RouteSessionsRead:       true,
-	RouteSessionsInput:      true,
-	RouteSessionsRedo:       true,
-	RouteSessionsStream:     true,
-	RouteSessionsInterrupt:  true,
-	RouteSessionsClose:      true,
-	RouteSessionsDelete:     true,
-	RouteSessionsApprovals:  true,
-	RouteSessionsAnswers:    true,
-	RouteSessionsBackground: true,
-	RouteSchedules:          true,
-	RouteArtifacts:          true,
-	RouteNodes:              true,
-}
 
 // ClientRouteSettings 声明业务线端侧用户令牌可访问的路由能力组白名单。
 // Allow 为 nil 表示未配置白名单（兼容旧行为）；非 nil（含空列表 []）启用默认拒绝。
@@ -49,7 +34,7 @@ type ClientRouteSettings struct {
 
 // ValidClientRouteGroup 报告 group 是否为已知的端侧路由能力组。
 func ValidClientRouteGroup(group string) bool {
-	return validClientRouteGroups[group]
+	return v1.ValidClientRouteGroup(group)
 }
 
 // Validate 校验端侧路由白名单配置；未知或空能力组名称一律拒绝，防止配置拼写错误静默失效。

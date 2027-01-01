@@ -40,20 +40,20 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotImplemented, newErrorResponse("schedules are disabled", codeNotImplemented, ""))
 		return
 	}
-	var req struct {
-		ScheduleID string    `json:"schedule_id"`
-		Input      string    `json:"input"`
-		DueAt      time.Time `json:"due_at"`
-	}
+	var req v1.CreateScheduleRequest
 	if err := decode(r, &req); err != nil {
 		s.fail(w, err)
 		return
 	}
-	input := []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: req.Input}}}}
+	var dueAt time.Time
+	if req.GetDueAt() != nil {
+		dueAt = req.GetDueAt().AsTime()
+	}
+	input := []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: req.GetInput()}}}}
 	item, err := s.Service.CreateSchedule(owned(r), r.PathValue("id"), service.CreateScheduleRequest{
-		ScheduleID: req.ScheduleID,
+		ScheduleID: req.GetScheduleId(),
 		Input:      input,
-		DueAt:      req.DueAt,
+		DueAt:      dueAt,
 		By:         scheduleActor(r),
 	})
 	if err != nil {

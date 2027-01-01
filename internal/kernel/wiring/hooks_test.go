@@ -9,9 +9,9 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
@@ -19,10 +19,10 @@ func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 	stores := Memory(clk)
 
 	txCalled := false
-	stores.ExecutionTx = func(_ context.Context, _ lifecycle.Scope, _ func(context.Context, service.ExecutionStores) error) error {
+	stores.SessionTx = storage.SessionTxFunc(func(_ context.Context, _ lifecycle.Scope, _ func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 		txCalled = true
-		return nil
-	}
+		return storage.SessionCommitResult{}, nil
+	})
 	watchCalled := false
 	stores.AuthorityWatch = func(context.Context, string, string) policy.AuthorityWatch {
 		watchCalled = true
@@ -42,11 +42,13 @@ func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 
 	k := New(stores, Options{Clock: clk, Targets: reg})
 
-	if k.Service.ExecutionTransaction == nil {
-		t.Fatal("expected ExecutionTransaction hook to be wired")
+	if k.Service.SessionTx == nil {
+		t.Fatal("expected SessionTx hook to be wired")
 	}
-	if err := k.Service.ExecutionTransaction(t.Context(), lifecycle.Scope{SessionID: "sid"}, nil); err != nil || !txCalled {
-		t.Fatalf("ExecutionTx hook not called (err=%v, called=%v)", err, txCalled)
+	if _, err := k.Service.SessionTx.Transact(t.Context(), lifecycle.Scope{SessionID: "sid"}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{}, nil
+	}); err != nil || !txCalled {
+		t.Fatalf("SessionTx hook not called (err=%v, called=%v)", err, txCalled)
 	}
 	if k.Service.Policy == nil || k.Service.Policy.WatchAuthority == nil {
 		t.Fatal("expected AuthorityWatch hook to be wired")

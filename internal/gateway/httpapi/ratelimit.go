@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/spi"
+	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
 )
 
 const (
@@ -194,19 +196,28 @@ func (l *RateLimiter) acquireStreamLocked(us *rateShard, userKey string) (func()
 }
 
 // AcquireStream 仅为持久流（SSE 或 WebSocket）占用单用户并发流槽位，不消耗请求令牌。
-func (l *RateLimiter) AcquireStream(businessLine, endUser string) (func(), bool) {
-	if l == nil || endUser == "" || l.cfg.MaxUserStreams <= 0 {
-		return func() {}, true
+func (l *RateLimiter) AcquireStream(_ context.Context, tenant spi.TenantContext) (func(), bool, error) {
+	if l == nil || tenant.EndUser == "" || l.cfg.MaxUserStreams <= 0 {
+		return func() {}, true, nil
 	}
-	userKey := businessLine + "\x00" + endUser
+	userKey := tenant.BusinessLine + "\x00" + tenant.EndUser
 	us := &l.shards[l.shardIndex(userKey)]
 	us.mu.Lock()
 	defer us.mu.Unlock()
-	return l.acquireStreamLocked(us, userKey)
+	rel, ok := l.acquireStreamLocked(us, userKey)
+	return rel, ok, nil
 }
 
-// Acquire 校验令牌桶与并发流额度，并返回一个在流式请求结束时必须调用的释放函数。
-func (l *RateLimiter) Acquire(businessLine, endUser string, isStream bool) (func(), bool) {
+// AllowRequest 校验业务线与单用户请求令牌桶，不占用并发流槽位。
+func (l *RateLimiter) AllowRequest(_ context.Context, tenant spi.TenantContext) (bool, error) {
+	rel, ok := l.acquire(tenant.BusinessLine, tenant.EndUser, false)
+	if ok && rel != nil {
+		rel()
+	}
+	return ok, nil
+}
+
+func (l *RateLimiter) acquire(businessLine, endUser string, isStream bool) (func(), bool) {
 	if l == nil {
 		return func() {}, true
 	}
@@ -236,19 +247,7 @@ func (l *RateLimiter) Acquire(businessLine, endUser string, isStream bool) (func
 	return func() {}, true
 }
 
-// Limiter 抽象网关请求限流与持久流（SSE / WebSocket）并发槽位控制。
-// 内置 *RateLimiter 与外部分布式 spi/ratelimit.Limiter 适配器均实现此接口。
-type Limiter interface {
-	Acquire(businessLine, endUser string, isStream bool) (func(), bool)
-	AcquireStream(businessLine, endUser string) (func(), bool)
-}
-
-// ContextLimiter 是支持请求上下文传递的可选扩展限流接口（例如 Redis / 远端限流服务）。
-type ContextLimiter interface {
-	Limiter
-	AcquireContext(ctx context.Context, businessLine, endUser string, isStream bool) (func(), bool)
-	AcquireStreamContext(ctx context.Context, businessLine, endUser string) (func(), bool)
-}
+var _ spiratelimit.Limiter = (*RateLimiter)(nil)
 
 func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	if s.RateLimiter == nil {
@@ -258,19 +257,25 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 	isStream := pattern == streamPattern
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := auth.FromContext(r.Context())
-		var release func()
-		var ok bool
-		if cl, hasCtx := s.RateLimiter.(ContextLimiter); hasCtx {
-			release, ok = cl.AcquireContext(r.Context(), p.BusinessLine, p.EndUser, isStream)
+		tenant := spi.TenantContext{BusinessLine: p.BusinessLine, EndUser: p.EndUser}
+		var (
+			release func()
+			ok      bool
+			err     error
+		)
+		if isStream {
+			release, ok, err = s.RateLimiter.AcquireStream(r.Context(), tenant)
 		} else {
-			release, ok = s.RateLimiter.Acquire(p.BusinessLine, p.EndUser, isStream)
+			ok, err = s.RateLimiter.AllowRequest(r.Context(), tenant)
 		}
-		if !ok {
+		if err != nil || !ok {
 			w.Header().Set("Retry-After", "1")
 			writeJSON(w, http.StatusTooManyRequests, newErrorResponse("rate_limited", codeRateLimited, ""))
 			return
 		}
-		defer release()
+		if release != nil {
+			defer release()
+		}
 		next(w, r)
 	}
 }
@@ -279,17 +284,8 @@ func (s *Server) allowModelPrincipal(ctx context.Context, businessLine, endUser 
 	if s.RateLimiter == nil {
 		return true
 	}
-	var release func()
-	var ok bool
-	if cl, hasCtx := s.RateLimiter.(ContextLimiter); hasCtx {
-		release, ok = cl.AcquireContext(ctx, businessLine, endUser, false)
-	} else {
-		release, ok = s.RateLimiter.Acquire(businessLine, endUser, false)
-	}
-	if ok {
-		release()
-	}
-	return ok
+	ok, err := s.RateLimiter.AllowRequest(ctx, spi.TenantContext{BusinessLine: businessLine, EndUser: endUser})
+	return err == nil && ok
 }
 
 func (s *Server) allowModel(ctx context.Context, w http.ResponseWriter, businessLine, endUser string) bool {

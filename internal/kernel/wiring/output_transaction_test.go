@@ -11,13 +11,12 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // 账本先于事件更新。故意用旧序号追加，验证两种存储都能回滚派发、载荷清理和回执。
@@ -58,15 +57,30 @@ func TestOutputAppendRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tx := stores.BuildExecutionTx(&session.Store{Clock: clk, IDs: gen})
+			tx := stores.BuildSessionTx()
 			commit := func(seq uint64) error {
-				return tx(ctx, lifecycle.Scope{SessionID: sid}, func(ctx context.Context, x service.ExecutionStores) error {
-					if _, err := x.Effects.CompleteOutput(ctx, before, effect.VerifiedApproval{}, "receipt"); err != nil {
-						return err
-					}
-					_, err := x.Store.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{EffectId: key.EffectID}}})
+				now := clk.Now().UTC().Truncate(time.Microsecond)
+				sent, rcpt, err := effect.ApplyCompleteOutput(before, effect.VerifiedApproval{}, "receipt", now)
+				if err != nil {
 					return err
+				}
+				_, err = tx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+					return storage.SessionCommit{
+						ExpectedSeq: seq,
+						Effects: []storage.EffectMutation{{
+							EffectID: key.EffectID,
+							FastCAS: &storage.EffectFastCAS{
+								Expected:  before,
+								Updated:   sent,
+								ReceiptID: "receipt",
+								Receipt:   rcpt,
+								Now:       now,
+							},
+						}},
+						Events: []*v1.Event{{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{EffectId: key.EffectID}}}},
+					}, nil
 				})
+				return err
 			}
 			if err := commit(0); !errors.Is(err, eventlog.ErrConflict) {
 				t.Fatalf("stale append: %v", err)

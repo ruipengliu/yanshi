@@ -11,9 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func NewMem(clk clock.Clock, deleted lifecycle.TombstoneReader) (*Ledger, *Proposals) {
@@ -196,6 +198,16 @@ func (m *memEffects) Get(ctx context.Context, key Key) (Effect, error) {
 		return Effect{}, ErrNotFound
 	}
 	return e, nil
+}
+
+func (m *memEffects) GetReceipt(ctx context.Context, key Key, receiptID string) (Receipt, bool, error) {
+	unlock, err := m.tx.lock(ctx, key.SessionID)
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	defer unlock()
+	r, ok := m.receipts[key][receiptID]
+	return r, ok, nil
 }
 
 func (m *memEffects) Update(ctx context.Context, key Key, f func(*Effect, PutReceipt) error) (Effect, error) {
@@ -452,4 +464,213 @@ func (m *memEffects) ReconcileStats(ctx context.Context) (ReconcileStats, error)
 		}
 	}
 	return stats, nil
+}
+
+// MemSessionTxConfig 绑定内存单会话声明式事务所协调的各存储组件。
+type MemSessionTxConfig struct {
+	Log          storage.EventLog
+	Waking       storage.WakingLog
+	Effects      storage.EffectBackend
+	Proposals    storage.ProposalStore
+	Deletions    lifecycle.TombstoneReader
+	Interactions storage.InteractionIndexStore
+}
+
+// NewMemSessionTx 基于 MemTx 构造满足 spi/storage.SessionTx 契约的内存单会话原子事务。
+func NewMemSessionTx(tx *MemTx, cfg MemSessionTxConfig) storage.SessionTx {
+	return memSessionTx{
+		tx:           tx,
+		log:          cfg.Log,
+		waking:       cfg.Waking,
+		effects:      cfg.Effects,
+		proposals:    cfg.Proposals,
+		deletions:    cfg.Deletions,
+		interactions: cfg.Interactions,
+	}
+}
+
+type memSessionTx struct {
+	tx           *MemTx
+	log          storage.EventLog
+	waking       storage.WakingLog
+	effects      storage.EffectBackend
+	proposals    storage.ProposalStore
+	deletions    lifecycle.TombstoneReader
+	interactions storage.InteractionIndexStore
+}
+
+func (m memSessionTx) WithLogOverride(log storage.EventLog, waking storage.WakingLog) storage.SessionTx {
+	if log != nil {
+		m.log = log
+	}
+	if waking != nil {
+		m.waking = waking
+	}
+	return m
+}
+
+type memSessionView struct {
+	scope        storage.Scope
+	log          storage.EventLog
+	effects      storage.EffectBackend
+	proposals    storage.ProposalStore
+	deletions    lifecycle.TombstoneReader
+	interactions storage.InteractionIndexStore
+}
+
+func (v memSessionView) Scope() storage.Scope { return v.scope }
+
+func (v memSessionView) LoadProjection(ctx context.Context, includeSnapshot, skipIfDeleted bool) (storage.LogProjection, error) {
+	if pl, ok := v.log.(storage.ProjectionLoader); ok {
+		return pl.LoadProjection(ctx, v.scope.SessionID, includeSnapshot, skipIfDeleted)
+	}
+	events, err := v.log.Read(ctx, v.scope.SessionID, 0, 0)
+	if err != nil {
+		return storage.LogProjection{}, err
+	}
+	return storage.LogProjection{Events: events}, nil
+}
+
+func (v memSessionView) SyncProjection(ctx context.Context, afterSeq uint64) (storage.LogProjectionDelta, error) {
+	if pl, ok := v.log.(storage.ProjectionLoader); ok {
+		return pl.SyncProjection(ctx, v.scope, afterSeq)
+	}
+	return storage.LogProjectionDelta{AnchorOK: false}, nil
+}
+
+func (v memSessionView) ReadEvents(ctx context.Context, after uint64, limit int) ([]*v1.Event, error) {
+	return v.log.Read(ctx, v.scope.SessionID, after, limit)
+}
+
+func (v memSessionView) GetEffect(ctx context.Context, effectID string) (storage.Effect, error) {
+	return v.effects.Get(ctx, storage.Key{SessionID: v.scope.SessionID, EffectID: effectID})
+}
+
+func (v memSessionView) GetEffectReceipt(ctx context.Context, effectID, receiptID string) (storage.EffectReceipt, bool, error) {
+	return v.effects.GetReceipt(ctx, storage.Key{SessionID: v.scope.SessionID, EffectID: effectID}, receiptID)
+}
+
+func (v memSessionView) GetProposalReceipt(ctx context.Context, proposalID string) (storage.ProposalReceipt, error) {
+	return v.proposals.GetProposalReceipt(ctx, v.scope.SessionID, proposalID)
+}
+
+func (v memSessionView) LookupInteraction(ctx context.Context, interactionID string, throughSeq uint64) (storage.InteractionRecord, error) {
+	if v.interactions == nil {
+		return storage.InteractionRecord{}, storage.ErrNotReady
+	}
+	return v.interactions.Lookup(ctx, v.scope.SessionID, interactionID, throughSeq)
+}
+
+func (v memSessionView) Blocked(ctx context.Context) (bool, error) {
+	return lifecycle.Blocked(ctx, v.deletions, v.scope)
+}
+
+func (v memSessionView) CoversDeletions(storage.TombstoneReader) bool { return false }
+
+func (m memSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+	if m.tx == nil || m.log == nil || m.effects == nil || m.proposals == nil {
+		return storage.SessionCommitResult{}, ErrInvalid
+	}
+	if err := scope.Validate(); err != nil {
+		return storage.SessionCommitResult{}, err
+	}
+	ctx, err := storage.EnterSessionTxContext(ctx, scope.SessionID)
+	if err != nil {
+		return storage.SessionCommitResult{}, err
+	}
+	sid := scope.SessionID
+	var res storage.SessionCommitResult
+	err = m.tx.Run(ctx, sid, func(txCtx context.Context) error {
+		closed := &atomic.Bool{}
+		view := memSessionView{
+			scope:        scope,
+			log:          m.log,
+			effects:      m.effects,
+			proposals:    m.proposals,
+			deletions:    m.deletions,
+			interactions: m.interactions,
+		}
+		commit, err := fn(txCtx, storage.GuardSessionView(closed, view))
+		closed.Store(true)
+		if err != nil {
+			return err
+		}
+		effectiveScope, err := storage.ResolveCommitScope(scope, commit.Scope)
+		if err != nil {
+			return err
+		}
+		if m.deletions != nil {
+			if blocked, err := lifecycle.Blocked(txCtx, m.deletions, effectiveScope); err != nil {
+				return err
+			} else if blocked {
+				return ErrDeleted
+			}
+		}
+		if commit.Empty() {
+			return nil
+		}
+		if err := storage.ValidateSessionCommit(effectiveScope, commit); err != nil {
+			return err
+		}
+		if commit.Proposal != nil {
+			stored, err := m.proposals.PutProposalReceipt(txCtx, commit.Proposal.Receipt)
+			if err != nil {
+				return err
+			}
+			if stored.ProposalDigest != commit.Proposal.Receipt.ProposalDigest {
+				return ErrProposalDigestConflict
+			}
+			if stored.AcceptedSeq != commit.Proposal.Receipt.AcceptedSeq {
+				return ErrConflict
+			}
+			for _, row := range commit.Proposal.Effects {
+				if err := m.effects.Insert(txCtx, row); err != nil {
+					return err
+				}
+			}
+		}
+		for _, mut := range commit.Effects {
+			key := storage.Key{SessionID: sid, EffectID: mut.EffectID}
+			if mut.FastCAS != nil {
+				fc := mut.FastCAS
+				if _, err := m.effects.Update(txCtx, key, func(cur *storage.Effect, put storage.PutEffectReceipt) error {
+					if *cur != fc.Expected {
+						return ErrConflict
+					}
+					inserted, err := put(fc.ReceiptID, fc.Receipt, fc.Now)
+					if err != nil {
+						return err
+					}
+					if !inserted {
+						return ErrConflict
+					}
+					*cur = fc.Updated
+					return nil
+				}); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := m.effects.Update(txCtx, key, mut.Apply); err != nil {
+				return err
+			}
+		}
+		if len(commit.Events) > 0 {
+			var head uint64
+			if commit.Wake != nil {
+				if m.waking == nil {
+					return fmt.Errorf("%w: missing waking log", ErrInvalid)
+				}
+				head, err = m.waking.AppendAndEnqueue(txCtx, effectiveScope, commit.ExpectedSeq, *commit.Wake, commit.Outbox, commit.Events...)
+			} else {
+				head, err = m.log.Append(txCtx, effectiveScope, commit.ExpectedSeq, commit.Outbox, commit.Events...)
+			}
+			if err != nil {
+				return err
+			}
+			res.HeadSeq = head
+		}
+		return nil
+	})
+	return res, err
 }

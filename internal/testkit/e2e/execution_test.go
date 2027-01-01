@@ -765,7 +765,7 @@ func TestExecutionV2RedoCreatesNewExecutionAndFiltersHistory(t *testing.T) {
 	}
 	var payload struct {
 		Events         []json.RawMessage `json:"events"`
-		SupersededRuns []string          `json:"superseded_execs"`
+		SupersededRuns []string          `json:"supersededExecs"`
 	}
 	executionMust(t, json.Unmarshal(rec.Body.Bytes(), &payload))
 	if !slices.Equal(payload.SupersededRuns, []string{run1.ExecID}) {

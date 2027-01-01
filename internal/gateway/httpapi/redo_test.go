@@ -56,24 +56,21 @@ func TestHTTPRedoValidationAndConflict(t *testing.T) {
 	path := "/v1/sessions/" + sid + "/inputs"
 	for _, body := range []string{
 		`{"redo":true}`,
-		`{"redo":true,"expected_exec_id":""}`,
-		`{"redo":true,"expected_exec_id":"r","text":""}`,
-		`{"redo":true,"expected_exec_id":"r","content":[]}`,
-		`{"redo":true,"expected_exec_id":"r","content":null}`,
-		`{"redo":true,"expected_exec_id":"r","input":"hi"}`,
-		`{"redo":true,"expected_exec_id":"r","schedule":null}`,
+		`{"redo":true,"expectedExecId":""}`,
+		`{"redo":true,"expectedExecId":"r","input":"hi"}`,
+		`{"redo":true,"expectedExecId":"r","schedule":null}`,
 		`{"text":"hi","redo_of":"r"}`,
 		`{"text":"hi","redo_of":null}`,
-		`{"redo":true,"expected_exec_id":"r","redo_of":"r"}`,
-		`{"redo":true,"expected_exec_id":"r","input_id":"schedule_forged"}`,
-		`{"text":"hi","expected_exec_id":"r"}`,
-		fmt.Sprintf(`{"redo":true,"expected_exec_id":%q,"input_id":%q}`, execID, strings.Repeat("x", service.MaxInputIDLen+1)),
+		`{"redo":true,"expectedExecId":"r","redo_of":"r"}`,
+		`{"redo":true,"expectedExecId":"r","inputId":"schedule_forged"}`,
+		`{"text":"hi","expectedExecId":"r"}`,
+		fmt.Sprintf(`{"redo":true,"expectedExecId":%q,"inputId":%q}`, execID, strings.Repeat("x", service.MaxInputIDLen+1)),
 	} {
 		if code, reply := postRedo(t, handler, path, token, body); code != http.StatusBadRequest {
 			t.Fatalf("%s: %d %s", body, code, reply)
 		}
 	}
-	body := fmt.Sprintf(`{"redo":true,"input_id":"redo","expected_exec_id":%q}`, execID)
+	body := fmt.Sprintf(`{"redo":true,"inputId":"redo","expectedExecId":%q}`, execID)
 	code, reply := postRedo(t, handler, path, token, body)
 	if code != http.StatusAccepted {
 		t.Fatalf("redo: %d %s", code, reply)
@@ -87,10 +84,10 @@ func TestHTTPRedoValidationAndConflict(t *testing.T) {
 	if err := json.Unmarshal([]byte(reply), &again); err != nil {
 		t.Fatal(err)
 	}
-	if code != http.StatusAccepted || again["duplicate"] != true || again["exec_id"] != first["exec_id"] || again["steered"] != false {
+	if code != http.StatusAccepted || again["duplicate"] != true || again["execId"] != first["execId"] || again["steered"] != nil {
 		t.Fatalf("duplicate: %d %s", code, reply)
 	}
-	code, reply = postRedo(t, handler, path, token, fmt.Sprintf(`{"redo":true,"input_id":"other-device","expected_exec_id":%q}`, execID))
+	code, reply = postRedo(t, handler, path, token, fmt.Sprintf(`{"redo":true,"inputId":"other-device","expectedExecId":%q}`, execID))
 	var failure map[string]string
 	if code != http.StatusConflict || json.Unmarshal([]byte(reply), &failure) != nil || failure["code"] != "conflict" {
 		t.Fatalf("stale expected exec: %d %s", code, reply)
@@ -109,7 +106,7 @@ func TestHTTPRedoAuthorization(t *testing.T) {
 		t.Run(principal, func(t *testing.T) {
 			e, sid, execID := httpRedoFixture(t)
 			code, body := postRedo(t, e.api.Handler(), "/v1/sessions/"+sid+"/inputs", e.token(t, principal, time.Hour),
-				fmt.Sprintf(`{"redo":true,"input_id":"redo","expected_exec_id":%q}`, execID))
+				fmt.Sprintf(`{"redo":true,"inputId":"redo","expectedExecId":%q}`, execID))
 			if code != want {
 				t.Fatalf("got %d %s, want %d", code, body, want)
 			}

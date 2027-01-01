@@ -316,12 +316,17 @@ class ArtifactClient:
 def _parse_meta(doc: Any, *, default_session: str) -> ArtifactMeta:
     if not isinstance(doc, dict):
         raise ArtifactError("artifact metadata must be a JSON object")
+    raw_size = doc.get("size", 0)
+    try:
+        size = int(raw_size)
+    except (TypeError, ValueError) as exc:
+        raise ArtifactError("artifact metadata has invalid size") from exc
     return ArtifactMeta(
         id=str(doc.get("id", "")),
-        session_id=str(doc.get("session_id", default_session)),
+        session_id=str(doc.get("sessionId", default_session)),
         name=str(doc.get("name", "")),
-        mime_type=str(doc.get("mime_type", "")),
-        size=int(doc.get("size", 0)),
+        mime_type=str(doc.get("mimeType", "")),
+        size=size,
         sha256=str(doc.get("sha256", "")),
         raw=dict(doc),
     )

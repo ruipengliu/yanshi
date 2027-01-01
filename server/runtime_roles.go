@@ -185,7 +185,7 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 		}
 		if lim != nil {
 			rlComp = lim
-			rt.SetRateLimiter(adaptSPIRateLimiter(lim))
+			rt.SetRateLimiter(lim)
 		}
 	}
 	srv := &http.Server{
@@ -215,7 +215,7 @@ func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 				return service.AdmissionOptions{}, nil, fmt.Errorf("strategies.admission %q: %w", cfg.Strategies.Admission.Provider, err)
 			}
 			if ctrl != nil {
-				opts.Admission = adaptSPIAdmission(ctrl)
+				opts.Admission = ctrl
 			}
 			return opts, ctrl, nil
 		}

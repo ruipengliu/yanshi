@@ -27,7 +27,7 @@ func TestEvidenceRequiresMatchingSuspend(t *testing.T) {
 	suspend("x", 1)
 	start(3)
 	start(4)
-	if scan.facts.AttemptsWithoutPriorSuspend != 2 || scan.facts.Calls.WritesBackgrounded != 0 {
+	if scan.facts.AttemptsWithoutPriorSuspend != 2 {
 		t.Fatal(scan.facts)
 	}
 }

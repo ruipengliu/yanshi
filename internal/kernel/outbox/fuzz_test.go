@@ -31,7 +31,7 @@ func FuzzTokenCodecAndCursor(f *testing.F) {
 		f.Fatal(err)
 	}
 	handle := codec.Handle(req.BusinessLine, 0)
-	validCursor := st.Encode(req, outbox.Position{XID: 10, ID: 2})
+	validCursor := st.Encode(req, outbox.Position{Watermark: 10, Ordinal: 2})
 	validToken := codec.Seal(handle, req, validCursor)
 
 	seeds := []struct {

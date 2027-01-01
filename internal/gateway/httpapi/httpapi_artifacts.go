@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -42,7 +43,7 @@ func viewArtifact(m *artifact.Meta) *v1.ArtifactMetaView {
 		SessionId: m.SessionID,
 		Name:      m.Name,
 		MimeType:  m.MimeType,
-		Size:      m.Size,
+		Size:      proto.Int64(m.Size),
 		Sha256:    m.SHA256,
 		CreatedAt: timestamppb.New(m.CreatedAt),
 	}

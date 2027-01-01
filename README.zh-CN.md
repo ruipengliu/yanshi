@@ -45,7 +45,7 @@ Execution [done]
 
 只想接入业务逻辑时，运行 `make test-public-example`。它在独立 Go 模块里用本地公开 SDK 测试[转账提案与回执判断](examples/02-controlled-approval-go/transfer.go)。把上面命令里的 `crash` 换成 `expired`，可以看到恢复过晚时系统记录 `UNKNOWN`。
 
-按内核分配的 `effect_id` 读取本次决策里最新证据对应的完整内联结果，Go 用 `kernel.SuccessfulInlineResult(req, id)`，Python 用 `ctx.successful_inline_result(id)`，TypeScript 用 `ctx.successfulInlineResult(id)`。三者都核对引用和摘要字段。拿到结果后仍需检查业务含义。缺少结果时请核实原交易，避免重复提交。
+按内核分配的 `effect_id` 读取本次决策里最新证据对应的完整内联结果，Go 用 `kernel.SuccessfulInlineResult(req, id)` / `kernel.MatchEffectOutcome`，Python 用 `ctx.successful_inline_result(id)` / `match_effect_outcome`，TypeScript 用 `ctx.successfulInlineResult(id)` / `matchEffectOutcome`。三者都核对引用和摘要字段。拿到结果后仍需检查业务含义。缺少结果时请核实原交易，避免重复提交。强类型能力定义（`kernel.DefineCapability` / `define_capability` / `defineCapability`）会自动绑定规范化 JCS 参数与 `SafetyProjection`。
 
 ## 如何读懂这棵树
 
@@ -71,9 +71,9 @@ Execution [done]
 | [Python 3.12+](sdk/python/README.md) | `KernelClient` | `SimpleAgent`、`Workflow`、ASGI `DeciderApp` | `cd sdk/python && uv run pytest tests` |
 | [TypeScript / Node 22+](sdk/web/README.md) | `Client` | `SimpleAgent`、`Workflow`、Fetch `DeciderApp` | `make web` |
 
-Go 的旧名 `SimpleAgent` 仍是 `AgentClient` 的兼容别名，已标记弃用。模块标签和本地 API 替换的处理见 [Go 发布说明](sdk/go/README.md#publishing-the-two-modules)。
+模块标签和本地 API 替换的处理见 [Go 发布说明](sdk/go/README.md#publishing-the-two-modules)。
 
-发送前生成并保存一个不含业务信息的输入键。超时后在同一会话中按原键查询。命中仅证明输入已接受，未命中只覆盖到 `as_of_seq`。重试时保持原键和内容不变。判错使用协议代码与可选原因，WebSocket 错误仅提供代码。
+发送前生成并保存一个不含业务信息的输入键。超时后在同一会话中按原键查询。命中仅证明输入已接受，未命中只覆盖到 `asOfSeq`。重试时保持原键和内容不变。判错使用协议代码与可选原因，WebSocket 错误仅提供代码。
 
 | SDK | 生成键 | 带键提交 | 状态查询 | 错误判定 |
 | --- | --- | --- | --- | --- |

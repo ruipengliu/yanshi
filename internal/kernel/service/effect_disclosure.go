@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
@@ -38,42 +39,19 @@ func (s *Service) disclosureEvaluator() *policy.Evaluator {
 }
 
 func intentExit(kind v1.EffectKind, explicit policy.ExitKind) policy.ExitKind {
-	var mapped policy.ExitKind
-	switch kind {
-	case v1.EffectKind_EFFECT_KIND_OUTPUT:
-		mapped = policy.ExitReplyArtifact
-	case v1.EffectKind_EFFECT_KIND_INTERACTION:
-		mapped = policy.ExitInteractionCard
-	case v1.EffectKind_EFFECT_KIND_SCHEDULE:
-		mapped = policy.ExitScheduleWrite
-	case v1.EffectKind_EFFECT_KIND_CAPABILITY, v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, v1.EffectKind_EFFECT_KIND_CANCEL:
-		mapped = policy.ExitCapabilityAdapter
-	}
-	if explicit != 0 && explicit != mapped {
-		return 0
-	}
-	return mapped
+	return transition.IntentExit(kind, explicit)
 }
 
 func effectDisclosureRequest(st *session.State, intent *v1.EffectIntent, rules EffectPolicy, t policy.TaintContext, exit policy.ExitKind) policy.DisclosureRequest {
-	allowed := rules.Capability.GetAllowedDataLabels()
-	if allowed == nil {
-		allowed = []string{}
-	}
-	capability := &v1.CapabilityVersion{CapabilityId: rules.Capability.GetCapabilityId(), CapabilityVersion: rules.Capability.GetCapabilityVersion()}
-	// 发给本会话用户的内置回复或本地交互不是目录工具。保留目的端、来源和披露限制。
-	localOutput := intent.Kind == v1.EffectKind_EFFECT_KIND_OUTPUT && rules.AdapterID == effect.OutputAdapterID && exit == policy.ExitReplyArtifact && rules.LocalDestination && intent.Recipient == st.Created.GetEndUser() && intent.Resource != ""
-	localInteraction := intent.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION && rules.AdapterID == effect.InteractionAdapterID && exit == policy.ExitInteractionCard && rules.LocalDestination && intent.GetRecipient() == st.Created.GetEndUser()
-	if localOutput || localInteraction {
-		capability = nil
-		allowed = rules.Capability.GetAllowedDataLabels()
-	}
-	return policy.DisclosureRequest{
-		Exit: exit, TaintContext: t, SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
-		Destination: intent.GetRecipient(), DestinationBusinessLine: rules.DestinationBusinessLine,
-		Local: rules.LocalDestination, AllowUntrusted: rules.AllowUntrusted, AllowedLabels: allowed,
-		Capability: capability,
-	}
+	return transition.BuildEffectDisclosureRequest(st, intent, transition.IntentDisclosureSpec{
+		AdapterID:               rules.AdapterID,
+		Capability:              rules.Capability,
+		DestinationBusinessLine: rules.DestinationBusinessLine,
+		LocalDestination:        rules.LocalDestination,
+		AllowUntrusted:          rules.AllowUntrusted,
+		AllowedDestinations:     rules.AllowedDestinations,
+		ExitKind:                rules.ExitKind,
+	}, t, exit)
 }
 
 func effectIntentExit(intent *v1.EffectIntent, rules EffectPolicy) policy.ExitKind {
@@ -103,12 +81,7 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, _
 			Operation: rules.Operation, ReceiverID: rules.ReceiverID, SessionSeq: st.Seq,
 		}
 		source := base
-		declared := policy.TaintContext{
-			Labels:    slices.Clone(intent.GetDataLabels()),
-			Mandatory: slices.Concat(p.GetMandatory(), intent.GetMandatory()),
-		}
-		t := policy.Merge(source, declared)
-		t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
+		t := transition.MergeProposalIntentTaint(source, p.GetMandatory(), intent, rules.AllowedDestinations)
 		req := effectDisclosureRequest(st, intent, rules, t, exit)
 		req.MandatoryValidator = mandatory
 		req.ArtifactRefs = slices.Concat(intent.GetArtifactRefs(), intent.GetSafetyProjection().GetArtifactRefs(), rules.Prepared.GetSafetyProjection().GetArtifactRefs())

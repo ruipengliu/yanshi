@@ -35,10 +35,8 @@ type InputStatus struct {
 }
 
 type InputCallEvidence struct {
-	WritesWithoutResult int `json:"writes_without_result"`
-	WritesWithError     int `json:"writes_with_error"`
-	// 当前无后台转移事件，保留兼容字段，不能由挂起或未决效果推断。
-	WritesBackgrounded       int `json:"writes_backgrounded"`
+	WritesWithoutResult      int `json:"writes_without_result"`
+	WritesWithError          int `json:"writes_with_error"`
 	ResumesWithPendingWrites int `json:"resumes_with_pending_writes"`
 }
 

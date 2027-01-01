@@ -203,7 +203,7 @@ asyncio.run(main())
 				lastBody = raw.String()
 				var body struct {
 					Nodes []struct {
-						NodeID       string   `json:"node_id"`
+						NodeID       string   `json:"nodeId"`
 						Online       bool     `json:"online"`
 						Capabilities []string `json:"capabilities"`
 					} `json:"nodes"`

@@ -84,7 +84,7 @@ func TestPublicEventEndpointsFilterInternalEvents(t *testing.T) {
 				Events []json.RawMessage `json:"events"`
 			}
 			err := json.Unmarshal(rec.Body.Bytes(), &result)
-			if rec.Code != http.StatusOK || err != nil || result.Events == nil || len(result.Events) != len(tc.want) {
+			if rec.Code != http.StatusOK || err != nil || len(result.Events) != len(tc.want) {
 				t.Fatalf("events response %d: %s (%v)", rec.Code, rec.Body, err)
 			}
 			for i, data := range result.Events {
@@ -155,7 +155,7 @@ func TestPublicEventPageBoundAndResume(t *testing.T) {
 			handler.ServeHTTP(rec, req)
 			var page struct {
 				Events []json.RawMessage `json:"events"`
-				Next   uint64            `json:"next_after"`
+				Next   uint64            `json:"nextAfter,string"`
 			}
 			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Events) != size {
 				t.Fatalf("page %s status=%d length=%d", query, rec.Code, len(page.Events))

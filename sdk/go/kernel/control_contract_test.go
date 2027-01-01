@@ -47,7 +47,7 @@ func TestControlContract(t *testing.T) {
 		t.Fatalf("session: %v", err)
 	}
 	e := s.Executions[0]
-	if e.ExecEpoch != math.MaxUint64 || e.StateRev != seq-1 || len(e.WaitingAll) != 2 || e.Waiting == nil || *e.Waiting != *e.WaitingAll[0] || e.WaitingAll[1].EffectID != "b" {
+	if e.ExecEpoch != math.MaxUint64 || e.StateRev != seq-1 || len(e.WaitingAll) != 2 || e.WaitingAll[1].EffectID != "b" {
 		t.Fatal("execution projection")
 	}
 	targets, err := c.ListTargets(t.Context(), "")
@@ -59,11 +59,11 @@ func TestControlContract(t *testing.T) {
 		t.Fatalf("events: %v", err)
 	}
 	miss, err := c.GetInputStatus(t.Context(), "s1", "missing")
-	if err != nil || miss.Found || miss.AsOfSeq != seq || miss.Calls != nil {
+	if err != nil || miss.GetFound() || miss.GetAsOfSeq() != seq || miss.Calls != nil {
 		t.Fatalf("miss: %v", err)
 	}
 	hit, err := c.InputStatus(t.Context(), "s1", "i1")
-	if err != nil || !hit.Found || hit.AsOfSeq != seq || hit.AcceptedSeq != seq-1 || hit.ExecEpoch != math.MaxUint64 || hit.GetCalls().GetWritesWithoutResult() != 1 {
+	if err != nil || !hit.GetFound() || hit.GetAsOfSeq() != seq || hit.GetAcceptedSeq() != seq-1 || hit.GetExecEpoch() != math.MaxUint64 || hit.GetCalls().GetWritesWithoutResult() != 1 {
 		t.Fatalf("hit: %v", err)
 	}
 	since := hit.GetSinceAcceptance()
@@ -97,7 +97,7 @@ func TestKeyedTextAndInputEvidence(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			var body struct {
-				InputID string `json:"input_id"`
+				InputID string `json:"inputId"`
 				Text    string `json:"text"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body.InputID != key || body.Text != "hello" {
@@ -105,11 +105,11 @@ func TestKeyedTextAndInputEvidence(t *testing.T) {
 			}
 			calls++
 			w.WriteHeader(http.StatusAccepted)
-			fmt.Fprintf(w, `{"exec_id":"e1","steered":false,"duplicate":%t}`, calls > 1)
+			fmt.Fprintf(w, `{"execId":"e1","steered":false,"duplicate":%t}`, calls > 1)
 			return
 		}
 		if r.URL.Query().Get("input_id") == "i1" {
-			_, _ = w.Write([]byte(strings.Replace(string(fixtures["hit"]), `"attempts_without_prior_suspend": 2,`, "", 1)))
+			_, _ = w.Write([]byte(strings.Replace(string(fixtures["hit"]), `"attemptsWithoutPriorSuspend": 2,`, "", 1)))
 			return
 		}
 		_, _ = w.Write(fixtures["hit"])

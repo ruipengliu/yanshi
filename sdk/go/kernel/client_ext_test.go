@@ -24,17 +24,17 @@ func TestClientExtendedControlPlane(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/sessions/s1":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"session_id": "s1", "seq": 3, "business_line": "acme", "end_user": "u1",
-				"target": map[string]string{"target_id": "bot", "version": "v1"},
+				"sessionId": "s1", "seq": "3", "businessLine": "acme", "endUser": "u1",
+				"target": map[string]string{"targetId": "bot", "version": "v1"},
 				"executions": []map[string]any{
-					{"exec_id": "e1", "status": "done", "state_rev": "2", "exec_epoch": "1", "active": false},
+					{"execId": "e1", "status": "done", "stateRev": "2", "execEpoch": "1", "active": false},
 				},
 				"closed": false,
 			})
 		case "GET /v1/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"sessions":    []map[string]any{{"session_id": "s1", "end_user": "u1", "target_id": "bot", "created_at": now, "last_input_at": now}},
-				"next_cursor": "cur-2",
+				"sessions":   []map[string]any{{"sessionId": "s1", "endUser": "u1", "targetId": "bot", "createdAt": now, "lastInputAt": now}},
+				"nextCursor": "cur-2",
 			})
 		case "POST /v1/sessions/s1/close":
 			w.WriteHeader(http.StatusNoContent)
@@ -44,19 +44,19 @@ func TestClientExtendedControlPlane(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusAccepted)
 		case "GET /v1/sessions/s1/deletion":
-			_ = json.NewEncoder(w).Encode(map[string]any{"reason": "erasure", "requested_at": now, "completed_at": now})
+			_ = json.NewEncoder(w).Encode(map[string]any{"reason": "erasure", "requestedAt": now, "completedAt": now})
 		case "GET /v1/sessions/s1/events":
 			evBytes, _ := protojson.Marshal(&v1.Event{Seq: 1, SessionId: "s1"})
-			_ = json.NewEncoder(w).Encode(map[string]any{"events": []json.RawMessage{evBytes}, "next_after": 1, "superseded_execs": []string{"e0"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": []json.RawMessage{evBytes}, "nextAfter": "1", "supersededExecs": []string{"e0"}})
 		case "POST /v1/sessions/s1/interactions/int1/responses":
-			_ = json.NewEncoder(w).Encode(map[string]any{"interaction_id": "int1", "response_id": "r1", "response_sha256": "abc"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"interactionId": "int1", "responseId": "r1", "responseSha256": "abc"})
 		case "POST /v1/sessions/s1/effects/eff1/cancel":
 			w.WriteHeader(http.StatusNoContent)
 		case "POST /v1/sessions/s1/schedules":
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"schedule_id": "sch1", "input": "ping", "due_at": now, "by": "service"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"scheduleId": "sch1", "input": "ping", "dueAt": now, "by": "service"})
 		case "GET /v1/sessions/s1/schedules":
-			_ = json.NewEncoder(w).Encode(map[string]any{"schedules": []map[string]any{{"schedule_id": "sch1", "input": "ping", "due_at": now, "by": "service"}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"schedules": []map[string]any{{"scheduleId": "sch1", "input": "ping", "dueAt": now, "by": "service"}}})
 		case "DELETE /v1/sessions/s1/schedules/sch1":
 			w.WriteHeader(http.StatusNoContent)
 		default:

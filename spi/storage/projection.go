@@ -1,8 +1,55 @@
 package storage
 
 import (
+	"context"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
+
+// Visibility reports deletion visibility established within a single storage
+// read. Live carries only the identity verified by the same storage boundary;
+// callers must compare it against the replayed session owner.
+type Visibility struct {
+	Deleted bool
+	Live    Scope
+}
+
+// LogProjection holds a snapshot cache entry, trailing events, and visibility
+// loaded in a single round-trip by a ProjectionLoader backend.
+type LogProjection struct {
+	Snapshot *v1.SessionSnapshot
+	Events   []*v1.Event
+	Visibility
+}
+
+// LogProjectionDelta separates an in-process projection anchor from the persisted
+// snapshot watermark for single-RTT incremental synchronization.
+type LogProjectionDelta struct {
+	Events      []*v1.Event
+	SnapshotSeq uint64
+	AnchorOK    bool
+	Deleted     bool
+}
+
+// ProjectionLoader is an optional single-RTT read extension on EventLog.
+type ProjectionLoader interface {
+	DeletionGuard
+	LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (LogProjection, error)
+	SyncProjection(ctx context.Context, scope Scope, afterSeq uint64) (LogProjectionDelta, error)
+}
+
+// LiveHeadReader is an optional single-RTT extension on EventLog that verifies
+// the current log head, deletion tombstones, and slot ownership together.
+type LiveHeadReader interface {
+	DeletionGuard
+	CheckLiveHead(ctx context.Context, scope Scope, expected uint64) (deleted bool, err error)
+}
+
+// SnapshotLogIntegrator is an optional extension on SnapshotStore reporting
+// whether it shares a single storage boundary with log for fused reads.
+type SnapshotLogIntegrator interface {
+	IntegratedWithLog(log EventLog) bool
+}
 
 // ValidateEventPage verifies that every event in a backfill page belongs to sid
 // and carries strictly contiguous sequence numbers starting at after+1.

@@ -79,6 +79,107 @@ func (o EffectOutcome) ConflictedReview() bool {
 	return o.Knowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW
 }
 
+// EffectOutcomeMatcher defines exhaustive handlers for every known OutcomeKnowledge variant.
+// All five handlers are required; MatchEffectOutcome fails closed if any handler is nil or
+// the outcome knowledge is unspecified/unrecognized.
+type EffectOutcomeMatcher[T any] struct {
+	Pending          func(EffectOutcome) T
+	Succeeded        func(EffectOutcome, *v1.EffectResultBody) T
+	FailedConfirmed  func(EffectOutcome) T
+	Unknown          func(EffectOutcome) T
+	ConflictedReview func(EffectOutcome) T
+}
+
+// MatchEffectOutcome performs exhaustive fail-closed dispatch over o.Knowledge.
+func MatchEffectOutcome[T any](o EffectOutcome, m EffectOutcomeMatcher[T]) (T, error) {
+	var zero T
+	if m.Pending == nil || m.Succeeded == nil || m.FailedConfirmed == nil || m.Unknown == nil || m.ConflictedReview == nil {
+		return zero, errors.New("sdk/go/kernel: EffectOutcomeMatcher requires all five outcome handlers")
+	}
+	switch o.Knowledge {
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
+		return m.Pending(o), nil
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+		return m.Succeeded(o, o.CompleteInlineBody()), nil
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+		return m.FailedConfirmed(o), nil
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
+		return m.Unknown(o), nil
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+		return m.ConflictedReview(o), nil
+	default:
+		return zero, fmt.Errorf("sdk/go/kernel: unrecognized outcome knowledge %s", o.Knowledge)
+	}
+}
+
+// ProposalControl is a sealed algebraic sum type representing valid WaitOrDone transitions.
+type ProposalControl interface {
+	sealProposalControl()
+	toProto() *v1.WaitOrDone
+}
+
+// ContinueControl requests another execution revision immediately.
+type ContinueControl struct{}
+
+func (ContinueControl) sealProposalControl() {}
+func (ContinueControl) toProto() *v1.WaitOrDone {
+	return &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}
+}
+
+// WaitEffectsControl suspends execution until the named effects report evidence.
+type WaitEffectsControl struct{ EffectIDs []string }
+
+func (WaitEffectsControl) sealProposalControl() {}
+func (c WaitEffectsControl) toProto() *v1.WaitOrDone {
+	return &v1.WaitOrDone{
+		Kind:      v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
+		EffectIds: c.EffectIDs,
+	}
+}
+
+// WaitTimerControl suspends execution until ResumeAt.
+type WaitTimerControl struct{ ResumeAt time.Time }
+
+func (WaitTimerControl) sealProposalControl() {}
+func (c WaitTimerControl) toProto() *v1.WaitOrDone {
+	return &v1.WaitOrDone{
+		Kind:     v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER,
+		ResumeAt: timestamppb.New(c.ResumeAt.UTC()),
+	}
+}
+
+// DoneControl marks the execution complete.
+type DoneControl struct{}
+
+func (DoneControl) sealProposalControl() {}
+func (DoneControl) toProto() *v1.WaitOrDone {
+	return &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}
+}
+
+// FailControl terminates the execution with a controlled failure code.
+type FailControl struct{ FailureCode string }
+
+func (FailControl) sealProposalControl() {}
+func (c FailControl) toProto() *v1.WaitOrDone {
+	return &v1.WaitOrDone{
+		Kind:        v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
+		FailureCode: c.FailureCode,
+	}
+}
+
+// Control sets the proposal's WaitOrDone transition using the sealed ProposalControl sum type.
+func (b *ProposalBuilder) Control(c ProposalControl) *ProposalBuilder {
+	if b.err != nil {
+		return b
+	}
+	if c == nil {
+		b.err = errors.New("sdk/go/kernel: nil proposal control")
+		return b
+	}
+	b.proposal.Control = c.toProto()
+	return b
+}
+
 // CompleteInlineBody returns the inline result body only when the effect succeeded
 // with an unambiguous, non-omitted, non-error, non-truncated payload.
 func (o EffectOutcome) CompleteInlineBody() *v1.EffectResultBody {

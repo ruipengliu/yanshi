@@ -38,11 +38,11 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._check_auth():
             return
         if self.path.startswith("/v1/targets"):
-            self._send_json(200, {"targets": [{"business_line": "acme", "id": "bot", "version": "v1"}]})
+            self._send_json(200, {"targets": [{"businessLine": "acme", "id": "bot", "version": "v1"}]})
         elif self.path == "/v1/sessions/s1":
-            self._send_json(200, {"session_id": "s1", "seq": 2, "business_line": "acme", "end_user": "u1", "executions": []})
+            self._send_json(200, {"sessionId": "s1", "seq": "2", "businessLine": "acme", "endUser": "u1", "executions": []})
         elif self.path.startswith("/v1/sessions/s1/events"):
-            self._send_json(200, {"events": [{"seq": "1", "sessionId": "s1"}], "next_after": 1})
+            self._send_json(200, {"events": [{"seq": "1", "sessionId": "s1"}], "nextAfter": "1"})
         elif self.path.startswith("/v1/sessions/s1/stream"):
             body = b'id: 1\nevent: event\ndata: {"seq":"1"}\n\n'
             self.send_response(200)
@@ -51,13 +51,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif self.path.startswith("/v1/sessions/s1/schedules"):
-            self._send_json(200, {"schedules": [{"schedule_id": "sch1", "input": "ping", "due_at": "2030-01-01T00:00:00Z"}]})
+            self._send_json(200, {"schedules": [{"scheduleId": "sch1", "input": "ping", "dueAt": "2030-01-01T00:00:00Z"}]})
         elif self.path.startswith("/v1/sessions/s1/deletion"):
-            self._send_json(200, {"reason": "erasure", "requested_at": "2026-12-28T00:00:00Z"})
+            self._send_json(200, {"reason": "erasure", "requestedAt": "2026-12-28T00:00:00Z"})
         elif self.path.startswith("/v1/sessions"):
-            self._send_json(200, {"sessions": [{"session_id": "s1"}], "next_cursor": "c2"})
+            self._send_json(200, {"sessions": [{"sessionId": "s1"}], "nextCursor": "c2"})
         elif self.path.startswith("/v1/deletions/del1"):
-            self._send_json(200, {"request_id": "del1", "created_at": "2026-12-28T00:00:00Z", "sessions": 1, "completed": 1, "done": True})
+            self._send_json(200, {"requestId": "del1", "createdAt": "2026-12-28T00:00:00Z", "sessions": 1, "completed": 1, "done": True})
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -68,9 +68,9 @@ class _Handler(BaseHTTPRequestHandler):
         if length:
             _ = self.rfile.read(length)
         if self.path == "/v1/sessions":
-            self._send_json(201, {"session_id": "s1"})
+            self._send_json(201, {"sessionId": "s1"})
         elif self.path == "/v1/sessions/s1/inputs":
-            self._send_json(202, {"exec_id": "e1", "steered": False})
+            self._send_json(202, {"execId": "e1", "steered": False})
         elif self.path in (
             "/v1/sessions/s1/close",
             "/v1/sessions/s1/executions/e1/interrupt",
@@ -80,9 +80,9 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
         elif self.path == "/v1/sessions/s1/interactions/i1/responses":
-            self._send_json(200, {"interaction_id": "i1", "response_id": "r1", "response_sha256": "abc"})
+            self._send_json(200, {"interactionId": "i1", "responseId": "r1", "responseSha256": "abc"})
         elif self.path == "/v1/sessions/s1/schedules":
-            self._send_json(201, {"schedule_id": "sch1", "input": "ping", "due_at": "2030-01-01T00:00:00Z"})
+            self._send_json(201, {"scheduleId": "sch1", "input": "ping", "dueAt": "2030-01-01T00:00:00Z"})
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -96,7 +96,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
         elif self.path.startswith("/v1/end_users/u1"):
-            self._send_json(202, {"request_id": "del1"})
+            self._send_json(202, {"requestId": "del1"})
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -118,15 +118,15 @@ class KernelClientTest(unittest.TestCase):
         c = self.client
         self.assertEqual(c.list_targets("acme")[0]["id"], "bot")
         self.assertEqual(c.create_session(target_id="bot", business_line="acme"), "s1")
-        self.assertEqual(c.get_session("s1")["session_id"], "s1")
-        self.assertEqual(c.list_sessions(business_line="acme")["next_cursor"], "c2")
+        self.assertEqual(c.get_session("s1")["sessionId"], "s1")
+        self.assertEqual(c.list_sessions(business_line="acme")["nextCursor"], "c2")
         self.assertEqual(c.submit_text("s1", "hello"), "e1")
         c.interrupt_execution("s1", "e1")
         c.decide_approval("s1", "eff1", approve=True)
-        self.assertEqual(c.respond_interaction("s1", "i1", version=1, response_id="r1", response={"ok": True})["response_id"], "r1")
+        self.assertEqual(c.respond_interaction("s1", "i1", version=1, response_id="r1", response={"ok": True})["responseId"], "r1")
         c.cancel_effect("s1", "eff1")
-        self.assertEqual(c.list_events("s1", exclude_superseded=True)["next_after"], 1)
-        self.assertEqual(c.create_schedule("s1", input_text="ping", due_at="2030-01-01T00:00:00Z")["schedule_id"], "sch1")
+        self.assertEqual(c.list_events("s1", exclude_superseded=True)["nextAfter"], 1)
+        self.assertEqual(c.create_schedule("s1", input_text="ping", due_at="2030-01-01T00:00:00Z")["scheduleId"], "sch1")
         self.assertEqual(len(c.list_schedules("s1")), 1)
         c.cancel_schedule("s1", "sch1")
         c.close_session("s1", "done")

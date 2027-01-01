@@ -22,7 +22,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -207,10 +206,10 @@ func TestReceiptDeadlineCommit(t *testing.T) {
 			}
 			// 在所有事务内写入之后、提交之前注入一次故障。
 			rollback := errors.New("test: rollback before commit")
-			original := g.svc.ExecutionTransaction
-			g.svc.ExecutionTransaction = afterExecution(original, func(context.Context, service.ExecutionStores) error { return rollback })
+			original := g.svc.SessionTx
+			g.svc.SessionTx = afterExecution(original, g.stores, holdHorizon != nil, func(context.Context) error { return rollback })
 			err := r.Step(g.ctx, 1)
-			g.svc.ExecutionTransaction = original
+			g.svc.SessionTx = original
 			if !errors.Is(err, rollback) {
 				t.Fatalf("expected rollback, got %v", err)
 			}

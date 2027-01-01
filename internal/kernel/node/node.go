@@ -13,6 +13,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	spiauth "github.com/ruipengliu/yanshi/spi/auth"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -64,6 +65,37 @@ func (a TokenAuth) Authenticate(ctx context.Context, h *v1.Hello) (Identity, err
 		return Identity{}, errors.New("hello identity does not match token")
 	}
 	return Identity{BusinessLine: p.BusinessLine, EndUser: p.EndUser, Expires: p.Expires, AuthzVersion: p.AuthzVersion(), Claims: p.ExternalClaims()}, nil
+}
+
+// AuthenticatorFromSPI 将可选 spi/auth.NodeAuthenticator 适配为节点鉴权器；
+// 未提供时回退到基于 Verifier 的 TokenAuth。
+func AuthenticatorFromSPI(na spiauth.NodeAuthenticator, fallback auth.Verifier) Authenticator {
+	if na == nil {
+		return TokenAuth{Verifier: fallback}
+	}
+	return spiNodeAuth{na: na}
+}
+
+type spiNodeAuth struct {
+	na spiauth.NodeAuthenticator
+}
+
+func (a spiNodeAuth) Authenticate(ctx context.Context, h *v1.Hello) (Identity, error) {
+	p, err := a.na.VerifyNode(ctx, h.GetToken())
+	if err != nil || p.Unrestricted || p.IsService || p.Tenant.BusinessLine == "" || p.Tenant.EndUser == "" {
+		return Identity{}, auth.ErrUnauthenticated
+	}
+	if h.GetBusinessLine() != "" && h.GetBusinessLine() != p.Tenant.BusinessLine {
+		return Identity{}, auth.ErrUnauthenticated
+	}
+	if h.GetEndUser() != "" && h.GetEndUser() != p.Tenant.EndUser {
+		return Identity{}, auth.ErrUnauthenticated
+	}
+	return Identity{
+		BusinessLine: p.Tenant.BusinessLine,
+		EndUser:      p.Tenant.EndUser,
+		Claims:       auth.NewExternalClaims(p.Subject, p.ClientID, p.Tenant.IdentityDomain, p.Scopes),
+	}, nil
 }
 
 // InsecureDevAuth 信任 Hello 中自报的身份，仅用于开发（serve -auth none，仅限回环地址）。

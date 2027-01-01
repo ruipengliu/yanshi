@@ -36,14 +36,14 @@ type (
 // ValidCursorSize 限制存储游标的长度。游标的真实性、世代和保留水位仍由存储核验。
 func ValidCursorSize(cursor string) bool { return storage.ValidOutboxCursorSize(cursor) }
 
-// Position 的 ID=0 表示已扫描到 XID 的开头；真实行号从 1 起，不能跳过该事务。
+// Position 的 Ordinal=0 表示已扫描到 Watermark 的开头；真实行号从 1 起，不能跳过该水位批次。
 type Position struct {
-	XID uint64 `json:"xid8"`
-	ID  uint64 `json:"id"`
+	Watermark uint64 `json:"w"`
+	Ordinal   uint64 `json:"o"`
 }
 
 func (p Position) Before(q Position) bool {
-	return p.XID < q.XID || p.XID == q.XID && p.ID < q.ID
+	return p.Watermark < q.Watermark || p.Watermark == q.Watermark && p.Ordinal < q.Ordinal
 }
 
 // StreamState 与信封在同一读取快照中取得。Target 在分批清理期间阻止读到残缺历史。

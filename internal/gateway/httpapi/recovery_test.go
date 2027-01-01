@@ -39,10 +39,10 @@ func TestStableSessionList(t *testing.T) {
 		code, body := e.do(t, http.MethodGet, path+"&cursor="+url.QueryEscape(cursor), serviceToken, "")
 		var page struct {
 			Sessions []struct {
-				ID     string     `json:"session_id"`
-				Closed *time.Time `json:"closed_at"`
+				ID     string     `json:"sessionId"`
+				Closed *time.Time `json:"closedAt"`
 			} `json:"sessions"`
-			Next string `json:"next_cursor"`
+			Next string `json:"nextCursor"`
 		}
 		if code != 200 || json.Unmarshal([]byte(body), &page) != nil || len(page.Sessions) != 1 || page.Sessions[0].ID != want {
 			t.Fatalf("page: %d %s", code, body)
@@ -80,7 +80,7 @@ func TestStableSessionList(t *testing.T) {
 	code, body := e.do(t, http.MethodGet, "/v1/sessions?end_user=u2&limit=1", serviceToken, "")
 	var recent struct {
 		Sessions []struct {
-			ID string `json:"session_id"`
+			ID string `json:"sessionId"`
 		} `json:"sessions"`
 	}
 	if code != 200 || json.Unmarshal([]byte(body), &recent) != nil || len(recent.Sessions) != 1 || recent.Sessions[0].ID != "ses_v1_000_000_b" {

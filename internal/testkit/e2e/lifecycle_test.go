@@ -130,8 +130,8 @@ func TestCloseKeepsHistory(t *testing.T) {
 
 	var list struct {
 		Sessions []struct {
-			SessionID string     `json:"session_id"`
-			ClosedAt  *time.Time `json:"closed_at"`
+			SessionID string     `json:"sessionId"`
+			ClosedAt  *time.Time `json:"closedAt"`
 		} `json:"sessions"`
 	}
 	e.do(http.MethodGet, "/v1/sessions", nil, &list)
@@ -150,12 +150,12 @@ func TestDeleteEndUser(t *testing.T) {
 	svcTok := serviceToken(t)
 
 	var del struct {
-		RequestID string `json:"request_id"`
+		RequestID string `json:"requestId"`
 	}
 	if code := e.doAs(svcTok, http.MethodDelete, "/v1/end_users/u", nil, &del); code != http.StatusAccepted || del.RequestID == "" {
 		t.Fatalf("delete end user: %d %+v", code, del)
 	}
-	if code := e.doAs(svcTok, http.MethodPost, "/v1/sessions", map[string]string{"end_user": "u", "target_id": "dev"}, nil); code != http.StatusNotFound {
+	if code := e.doAs(svcTok, http.MethodPost, "/v1/sessions", map[string]string{"endUser": "u", "targetId": "dev"}, nil); code != http.StatusNotFound {
 		t.Fatalf("create for deleted end user with service token: %d, want 404", code)
 	}
 	if code := e.do(http.MethodDelete, "/v1/end_users/u", nil, nil); code != http.StatusForbidden {

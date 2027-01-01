@@ -52,9 +52,7 @@ type Handler struct {
 	// AuthzChecker 非 nil 时在每次请求与订阅前复核当前授权版本是否仍有效。
 	AuthzChecker auth.AuthzVersionChecker
 	// AllowRequest 非 nil 时在处理客户端请求（NodeMessage_Request）前执行限流检查。
-	AllowRequest func(businessLine, endUser string) bool
-	// AllowRequestContext 优先于 AllowRequest，透传连接上下文给外部限流策略。
-	AllowRequestContext func(ctx context.Context, businessLine, endUser string) bool
+	AllowRequest func(ctx context.Context, businessLine, endUser string) bool
 	// IsUnavailable 非 nil 时识别第三方存储后端的瞬时不可用错误。
 	IsUnavailable func(error) bool
 }
@@ -127,10 +125,8 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 		c.unsubscribe(m.Unsubscribe.GetSessionId())
 	case *v1.NodeMessage_Request:
 		allowed := true
-		if c.h.AllowRequestContext != nil {
-			allowed = c.h.AllowRequestContext(c.ctx, c.id.BusinessLine, c.id.EndUser)
-		} else if c.h.AllowRequest != nil {
-			allowed = c.h.AllowRequest(c.id.BusinessLine, c.id.EndUser)
+		if c.h.AllowRequest != nil {
+			allowed = c.h.AllowRequest(c.ctx, c.id.BusinessLine, c.id.EndUser)
 		}
 		if !allowed {
 			_ = c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Response{Response: &v1.ClientResponse{

@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -119,9 +120,7 @@ type Worker struct {
 	failingSince  time.Time
 	readDeadline  time.Time
 
-	barrierExecID   string
-	barrierStateRev uint64
-	barrierRetries  int
+	barrier transition.BarrierTracker
 
 	killed atomic.Bool
 	killMu sync.Mutex

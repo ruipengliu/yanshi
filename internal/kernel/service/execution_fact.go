@@ -9,6 +9,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // cachedFacts 只复用同一会话的完整连续区间，局部缓存缺页时重新读取权威日志。
@@ -85,6 +86,42 @@ func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State
 	facts, err := executionFactsFromState(ctx, log, st, st.SessionID, p.GetConsumedSeq(), st.Seq)
 	if err != nil {
 		return nil, err
+	}
+	if conflict := transition.EvaluateBarrier(st, exec, p, facts); conflict != nil {
+		return conflict, ErrConflict
+	}
+	return nil, nil
+}
+
+func checkCommitBarrierInTx(ctx context.Context, store *session.Store, view storage.SessionView, st *session.State, exec *session.Execution, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
+	need := transition.NeedsBarrierFacts(st, p)
+	if !need.AllFacts && !need.ControlFacts {
+		return nil, nil
+	}
+	after, through := p.GetConsumedSeq(), st.Seq
+	if cached, ok := cachedFacts(st, st.SessionID, after, through); ok {
+		facts := make([]*v1.Event, len(cached))
+		for i, e := range cached {
+			facts[i] = transition.ProjectFact(e)
+		}
+		if conflict := transition.EvaluateBarrier(st, exec, p, facts); conflict != nil {
+			return conflict, ErrConflict
+		}
+		return nil, nil
+	}
+	var facts []*v1.Event
+	for after < through {
+		page, err := store.ReadHistoryPageInTx(ctx, st.SessionID, view, after, int(min(through-after, 512)))
+		if err != nil {
+			return nil, err
+		}
+		if len(page) == 0 {
+			return nil, session.ErrGone
+		}
+		after += uint64(len(page))
+		for _, e := range page {
+			facts = append(facts, transition.ProjectFact(e))
+		}
 	}
 	if conflict := transition.EvaluateBarrier(st, exec, p, facts); conflict != nil {
 		return conflict, ErrConflict

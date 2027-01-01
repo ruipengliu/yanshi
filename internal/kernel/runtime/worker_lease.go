@@ -8,6 +8,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -37,7 +38,7 @@ func (w *Worker) drop() {
 	w.claimStart = time.Time{}
 	w.generationSeq = 0
 	w.readDeadline = time.Time{}
-	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
+	w.barrier = transition.BarrierTracker{}
 }
 
 // readFailure 与执行步骤的错误预算独立。读取失败时投影可能为空或只重放了一部分，

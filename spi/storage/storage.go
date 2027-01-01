@@ -1,10 +1,10 @@
 // Package storage defines the single public storage algebra for Yanshi.
 //
-// Built-in and third-party backends expose the same CoreStores. Ledger,
-// Coordination, Projection, History and Delivery are views of one backend.
-// Group boundaries do not split a transaction. Use CoreStores.ValidateForRoles
-// for structural checks and spi/storagetest.Run to exercise consistency,
-// including atomic wakeups, rollback, tombstones and outbox visibility.
+// Built-in and third-party backends expose the same CoreStores and declarative
+// single-session transaction contract (SessionView, SessionCommit, SessionTx).
+// Use CoreStores.ValidateForRoles for structural checks and spi/storagetest.Run
+// to exercise consistency, including atomic wakeups, rollback, tombstones and
+// outbox visibility.
 package storage
 
 import (

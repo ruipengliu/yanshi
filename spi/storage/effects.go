@@ -6,7 +6,12 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/spi"
 )
+
+// ErrProposalDigestConflict is returned when a proposal_id was already committed
+// with a different canonical digest.
+var ErrProposalDigestConflict error = spi.NewError("proposal_digest_conflict", "storage: proposal_id already committed with another digest", ErrConflict)
 
 // EffectDispatchStage tracks the dispatch lifecycle phase of an effect row.
 type EffectDispatchStage string
@@ -140,6 +145,8 @@ type EffectBackend interface {
 	SessionChecker
 	Insert(ctx context.Context, row Effect) error
 	Get(ctx context.Context, key EffectKey) (Effect, error)
+	// GetReceipt returns the stored evidence receipt for receiptID, or (zero, false, nil) when absent.
+	GetReceipt(ctx context.Context, key EffectKey, receiptID string) (EffectReceipt, bool, error)
 	Update(ctx context.Context, key EffectKey, fn func(*Effect, PutEffectReceipt) error) (Effect, error)
 	Claim(ctx context.Context, now, leaseUntil time.Time, limit int) ([]Effect, error)
 	// PeekDue reads the earliest due reconcile key (returns ErrNotFound when none).

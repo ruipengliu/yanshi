@@ -337,10 +337,10 @@ def test_artifact_client_upload_download_and_tamper_detection() -> None:
             store[art_id] = (name, mime_type, data)
             resp = json.dumps({
                 "id": art_id,
-                "session_id": "ses-1",
+                "sessionId": "ses-1",
                 "name": name,
-                "mime_type": mime_type,
-                "size": len(data),
+                "mimeType": mime_type,
+                "size": str(len(data)),
                 "sha256": hashlib.sha256(data).hexdigest(),
             }).encode("utf-8")
             self.send_response(201)

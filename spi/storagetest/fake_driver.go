@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -712,44 +711,63 @@ func (b *FakeBackend) sessionLock(sid string) *sync.Mutex {
 	return m
 }
 
-type fakeTxCtxKey struct{}
-
-// 与内存内核一样，每个会话事务暂存一次批量追加。回调失败时不发布唤醒、索引或信封。
-// 作用域、只读墓碑与关闭后拒绝对所有存储统一由 storage.GuardTx 施加。
-type fakeTxLog struct {
-	storage.EventLog
-	backend *FakeBackend
-	commit  func() error
+type fakeSessionView struct {
+	b     *FakeBackend
+	scope storage.Scope
 }
 
-func (l *fakeTxLog) stage(seq uint64, n int, commit func() error) (uint64, error) {
-	if n <= 0 || seq > math.MaxUint64-uint64(n) {
-		return 0, storage.ErrInvalid
+func (v fakeSessionView) Scope() storage.Scope { return v.scope }
+
+func (v fakeSessionView) LoadProjection(ctx context.Context, _ bool, skipIfDeleted bool) (storage.LogProjection, error) {
+	if skipIfDeleted {
+		if gone, err := storage.Blocked(ctx, v.b, v.scope); err != nil {
+			return storage.LogProjection{}, err
+		} else if gone {
+			return storage.LogProjection{Visibility: storage.Visibility{Deleted: true}}, nil
+		}
 	}
-	if l.commit != nil {
-		return 0, storage.ErrInvalid
+	events, err := v.b.Read(ctx, v.scope.SessionID, 0, 0)
+	if err != nil {
+		return storage.LogProjection{}, err
 	}
-	l.commit = commit
-	return seq + uint64(n), nil
+	return storage.LogProjection{Events: events}, nil
 }
 
-func (l *fakeTxLog) Wait(context.Context, string, uint64) (uint64, error) {
-	return 0, storage.ErrInvalid
+func (v fakeSessionView) SyncProjection(ctx context.Context, afterSeq uint64) (storage.LogProjectionDelta, error) {
+	if gone, err := storage.Blocked(ctx, v.b, v.scope); err != nil {
+		return storage.LogProjectionDelta{}, err
+	} else if gone {
+		return storage.LogProjectionDelta{Deleted: true}, nil
+	}
+	_ = afterSeq
+	return storage.LogProjectionDelta{AnchorOK: false}, nil
 }
 
-func (l *fakeTxLog) Append(ctx context.Context, scope storage.Scope, seq uint64, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
-	return l.stage(seq, len(events), func() error {
-		_, err := l.backend.Append(ctx, scope, seq, envelopes, events...)
-		return err
-	})
+func (v fakeSessionView) ReadEvents(ctx context.Context, after uint64, limit int) ([]*v1.Event, error) {
+	return v.b.Read(ctx, v.scope.SessionID, after, limit)
 }
 
-func (l *fakeTxLog) AppendAndEnqueue(ctx context.Context, scope storage.Scope, seq uint64, wake storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
-	return l.stage(seq, len(events), func() error {
-		_, err := l.backend.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
-		return err
-	})
+func (v fakeSessionView) GetEffect(ctx context.Context, effectID string) (storage.Effect, error) {
+	return fakeEffectBackend{v.b}.Get(ctx, storage.Key{SessionID: v.scope.SessionID, EffectID: effectID})
 }
+
+func (v fakeSessionView) GetEffectReceipt(ctx context.Context, effectID, receiptID string) (storage.EffectReceipt, bool, error) {
+	return fakeEffectBackend{v.b}.GetReceipt(ctx, storage.Key{SessionID: v.scope.SessionID, EffectID: effectID}, receiptID)
+}
+
+func (v fakeSessionView) GetProposalReceipt(ctx context.Context, proposalID string) (storage.ProposalReceipt, error) {
+	return fakeProposalStore{v.b}.GetProposalReceipt(ctx, v.scope.SessionID, proposalID)
+}
+
+func (v fakeSessionView) LookupInteraction(ctx context.Context, interactionID string, throughSeq uint64) (storage.InteractionRecord, error) {
+	return fakeInteractionIndex{v.b}.Lookup(ctx, v.scope.SessionID, interactionID, throughSeq)
+}
+
+func (v fakeSessionView) Blocked(ctx context.Context) (bool, error) {
+	return storage.Blocked(ctx, v.b, v.scope)
+}
+
+func (v fakeSessionView) CoversDeletions(storage.TombstoneReader) bool { return false }
 
 type fakeSessionTxSnapshot struct {
 	effects        map[storage.Key]storage.Effect
@@ -848,18 +866,19 @@ func (b *FakeBackend) restoreSessionLocked(sid string, snap fakeSessionTxSnapsho
 	}
 }
 
-// RunSessionTx serializes callbacks for one session and publishes the pending
-// event batch only after the callback succeeds, rolling back per-session mutations
-// on both error and panic without disturbing other sessions.
-func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, tx storage.TxStores) error) error {
+// Transact executes a read-only planning callback against a SessionView and
+// atomically applies the returned SessionCommit for one session, rolling back
+// all per-session mutations on error or panic without disturbing other sessions.
+func (b *FakeBackend) Transact(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 	if err := scope.Validate(); err != nil {
-		return err
+		return storage.SessionCommitResult{}, err
 	}
-	if ctx.Value(fakeTxCtxKey{}) != nil {
-		return fmt.Errorf("%w: nested session transaction", storage.ErrInvalid)
+	txCtx, err := storage.EnterSessionTxContext(ctx, scope.SessionID)
+	if err != nil {
+		return storage.SessionCommitResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return storage.SessionCommitResult{}, err
 	}
 	sid := scope.SessionID
 	sm := b.sessionLock(sid)
@@ -869,7 +888,7 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 	b.mu.Lock()
 	if err := b.checkWriteLocked(scope); err != nil {
 		b.mu.Unlock()
-		return err
+		return storage.SessionCommitResult{}, err
 	}
 	snap := b.snapshotSessionLocked(sid)
 	b.mu.Unlock()
@@ -885,27 +904,88 @@ func (b *FakeBackend) RunSessionTx(ctx context.Context, scope storage.Scope, fn 
 		}
 	}()
 
-	pending := &fakeTxLog{EventLog: b, backend: b}
-	txCtx := context.WithValue(ctx, fakeTxCtxKey{}, sid)
-	guarded := storage.GuardTx(scope, closed, storage.TxStores{
-		Log:          pending,
-		Waking:       pending,
-		Effects:      fakeEffectBackend{b},
-		Proposals:    fakeProposalStore{b},
-		Deletions:    b,
-		Interactions: fakeInteractionIndex{b},
-	}, nil)
-	err := fn(txCtx, guarded)
-	if err == nil && pending.commit != nil {
-		err = pending.commit()
-	} else if err == nil {
-		b.mu.Lock()
-		err = b.checkWriteLocked(scope)
-		b.mu.Unlock()
-	}
+	commit, err := fn(txCtx, storage.GuardSessionView(closed, fakeSessionView{b: b, scope: scope}))
+	closed.Store(true)
 	if err != nil {
-		return err
+		return storage.SessionCommitResult{}, err
+	}
+	effectiveScope, err := storage.ResolveCommitScope(scope, commit.Scope)
+	if err != nil {
+		return storage.SessionCommitResult{}, err
+	}
+	if commit.Empty() {
+		b.mu.Lock()
+		err = b.checkWriteLocked(effectiveScope)
+		b.mu.Unlock()
+		if err != nil {
+			return storage.SessionCommitResult{}, err
+		}
+		committed = true
+		return storage.SessionCommitResult{TombstoneGuarded: true}, nil
+	}
+	if err := storage.ValidateSessionCommit(effectiveScope, commit); err != nil {
+		return storage.SessionCommitResult{}, err
+	}
+	b.mu.Lock()
+	err = b.checkWriteLocked(effectiveScope)
+	b.mu.Unlock()
+	if err != nil {
+		return storage.SessionCommitResult{}, err
+	}
+	if commit.Proposal != nil {
+		stored, err := (fakeProposalStore{b}).PutProposalReceipt(txCtx, commit.Proposal.Receipt)
+		if err != nil {
+			return storage.SessionCommitResult{}, err
+		}
+		if stored.ProposalDigest != commit.Proposal.Receipt.ProposalDigest {
+			return storage.SessionCommitResult{}, storage.ErrProposalDigestConflict
+		}
+		if stored.AcceptedSeq != commit.Proposal.Receipt.AcceptedSeq {
+			return storage.SessionCommitResult{}, storage.ErrConflict
+		}
+		for _, row := range commit.Proposal.Effects {
+			if err := (fakeEffectBackend{b}).Insert(txCtx, row); err != nil {
+				return storage.SessionCommitResult{}, err
+			}
+		}
+	}
+	for _, mut := range commit.Effects {
+		key := storage.Key{SessionID: sid, EffectID: mut.EffectID}
+		if mut.FastCAS != nil {
+			fc := mut.FastCAS
+			if _, err := (fakeEffectBackend{b}).Update(txCtx, key, func(cur *storage.Effect, put storage.PutEffectReceipt) error {
+				if *cur != fc.Expected {
+					return storage.ErrConflict
+				}
+				inserted, err := put(fc.ReceiptID, fc.Receipt, fc.Now)
+				if err != nil {
+					return err
+				}
+				if !inserted {
+					return storage.ErrConflict
+				}
+				*cur = fc.Updated
+				return nil
+			}); err != nil {
+				return storage.SessionCommitResult{}, err
+			}
+			continue
+		}
+		if _, err := (fakeEffectBackend{b}).Update(txCtx, key, mut.Apply); err != nil {
+			return storage.SessionCommitResult{}, err
+		}
+	}
+	var head uint64
+	if len(commit.Events) > 0 {
+		if commit.Wake != nil {
+			head, err = b.AppendAndEnqueue(txCtx, effectiveScope, commit.ExpectedSeq, *commit.Wake, commit.Outbox, commit.Events...)
+		} else {
+			head, err = b.Append(txCtx, effectiveScope, commit.ExpectedSeq, commit.Outbox, commit.Events...)
+		}
+		if err != nil {
+			return storage.SessionCommitResult{}, err
+		}
 	}
 	committed = true
-	return nil
+	return storage.SessionCommitResult{HeadSeq: head, TombstoneGuarded: true}, nil
 }

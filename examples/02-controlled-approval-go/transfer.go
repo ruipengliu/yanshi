@@ -7,15 +7,21 @@ import (
 
 const intentID = "transfer-request"
 
+type transferParams struct {
+	Amount string `json:"amount"`
+}
+
+var transferSpec = kernel.DefineCapability("transfer", "", func(transferParams) (kernel.CapabilityBinding, error) {
+	return kernel.CapabilityBinding{
+		Recipient: "bank",
+		Resource:  "acct-dst",
+		Texts:     []string{"Transfer 500"},
+	}, nil
+})
+
 // 仅在首次决策时提出转账。恢复后使用内核分配的效果 ID 核对回执。
 func transferProposal(req *v1.DecideRequest) (*v1.Proposal, error) {
-	var version string
-	for _, c := range req.GetCapabilities() {
-		if c.GetCapabilityId() == "transfer" {
-			version = c.GetCapabilityVersion()
-		}
-	}
-	intent, err := kernel.NewCapabilityIntent(intentID, "transfer", version, "bank", "acct-dst", map[string]string{"amount": "500"}, &v1.SafetyProjection{Texts: []string{"Transfer 500"}})
+	intent, err := transferSpec.IntentFor(req, intentID, transferParams{Amount: "500"})
 	if err != nil {
 		return nil, err
 	}
@@ -25,6 +31,18 @@ func transferProposal(req *v1.DecideRequest) (*v1.Proposal, error) {
 
 // 银行的业务规则要求单条明确的结算确认。
 func confirmed(req *v1.DecideRequest, id string) bool {
-	body := kernel.SuccessfulInlineResult(req, id)
-	return len(body.GetContent()) == 1 && body.GetContent()[0].GetText().GetText() == "settled"
+	outcome, ok := kernel.LatestEffectOutcome(req, id)
+	if !ok {
+		return false
+	}
+	settled, err := kernel.MatchEffectOutcome(outcome, kernel.EffectOutcomeMatcher[bool]{
+		Pending:          func(kernel.EffectOutcome) bool { return false },
+		FailedConfirmed:  func(kernel.EffectOutcome) bool { return false },
+		Unknown:          func(kernel.EffectOutcome) bool { return false },
+		ConflictedReview: func(kernel.EffectOutcome) bool { return false },
+		Succeeded: func(_ kernel.EffectOutcome, body *v1.EffectResultBody) bool {
+			return len(body.GetContent()) == 1 && body.GetContent()[0].GetText().GetText() == "settled"
+		},
+	})
+	return err == nil && settled
 }

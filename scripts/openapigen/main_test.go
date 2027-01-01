@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	ktarget "github.com/ruipengliu/yanshi/internal/kernel/target"
 )
@@ -21,8 +22,8 @@ func TestOpenAPICoversAllHTTPAPIRoutes(t *testing.T) {
 		Targets:              reg,
 	}
 	docRoutes := map[string]bool{}
-	for _, op := range operations() {
-		docRoutes[op.Method+" "+op.Path] = true
+	for _, op := range v1.ControlRoutes() {
+		docRoutes[op.Pattern()] = true
 	}
 	knownServerRoutes := map[string]bool{
 		"POST /v1/internal/effects/check-execution": true,

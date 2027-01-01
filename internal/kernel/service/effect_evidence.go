@@ -5,14 +5,12 @@ import (
 	"errors"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // EffectSessionStatus 复用对账的关闭检查，尝试追踪沿用该次读取的执行身份。
@@ -57,89 +55,85 @@ func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *se
 	}
 	span := s.Tracer.Start(tracing.EffectReconcile, tracing.Session(ev.SessionID), tracing.EffectID(ev.EffectID))
 	defer func() { span.End(tracing.OutcomeFromError(err)) }()
-	updatedSt, committed, err := s.updateExecutionWithState(ctx, ev.SessionID, knownSt, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	updatedSt, committed, err := s.updateExecutionWithState(ctx, ev.SessionID, knownSt, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
 		prior := st.EffectStates.Get(ev.EffectID)
 		if !prior.Dispatched {
-			return session.Decision{}, effect.ErrTransition
+			return txPlan{}, effect.ErrTransition
 		}
 		ev.AfterClose = st.Closed != nil
 		// 旧交互账本可能仍标记为可收迟到证据，关闭屏障以已固化的效果类型为准。
 		if ev.AfterClose {
-			binding, err := effectDisclosure(ctx, stores.Store, st, ev.EffectID)
+			binding, err := effectDisclosureInTx(ctx, s.Store, view, st, ev.EffectID)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 			if binding.Kind == v1.EffectKind_EFFECT_KIND_INTERACTION {
-				return session.Decision{}, effect.ErrTransition
+				return txPlan{}, effect.ErrTransition
 			}
 		}
-		row, inserted, err := stores.Effects.RecordEvidence(ctx, ev)
+		cur, err := view.GetEffect(ctx, ev.EffectID)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
+		}
+		var existingPtr *storage.EffectReceipt
+		if existing, found, err := view.GetEffectReceipt(ctx, ev.EffectID, ev.ReceiverReceiptID); err != nil {
+			return txPlan{}, err
+		} else if found {
+			existingPtr = &existing
+		}
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		row, _, inserted, err := effect.PreviewEvidence(cur, existingPtr, ev, now)
+		if err != nil {
+			return txPlan{}, err
 		}
 		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
 		if !inserted {
-			return session.Decision{}, nil
+			return txPlan{}, nil
 		}
 		factID, err := executionID("fact", st.SessionID, ev.EffectID, ev.ReceiverReceiptID)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-		outcome, cancel := effectKnowledge(row.OutcomeKnowledge), effectCancellation(row.CancelDisposition)
-		if outcome == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED || cancel == v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
-			return session.Decision{}, effect.ErrInvalid
+		dec, err := transition.PlanEffectEvidence(st, exec, prior, row, transition.EvidenceSpec{
+			EffectID:          ev.EffectID,
+			FactID:            factID,
+			ReceiverReceiptID: ev.ReceiverReceiptID,
+			EvidenceRef:       ev.EvidenceRef,
+			EvidenceSHA256:    ev.EvidenceSHA256,
+			EvidenceMediaType: ev.EvidenceMediaType,
+			Labels:            ev.Labels,
+			Untrusted:         ev.Untrusted,
+			AfterClose:        ev.AfterClose,
+		}, preEvents)
+		if err != nil {
+			if errors.Is(err, transition.ErrInvalid) {
+				return txPlan{}, effect.ErrInvalid
+			}
+			return txPlan{}, err
 		}
-		env := transition.ExecutionEnvelope(st, exec)
-		if len(ev.Labels) > 0 || ev.Untrusted {
-			var labels []string
-			if len(ev.Labels) > 0 {
-				var err error
-				labels, err = policy.NormalizeLabels(ev.Labels)
+		mut := storage.EffectMutation{
+			EffectID: ev.EffectID,
+			Apply: func(e *storage.Effect, put storage.PutEffectReceipt) error {
+				at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+				before := *e
+				ok, err := effect.ApplyRecordEvidence(e, ev, put, at)
 				if err != nil {
-					return session.Decision{}, err
+					return err
 				}
-			}
-			tc := policy.TaintContext{Labels: labels}
-			if ev.Untrusted {
-				tc.Provenance = v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
-			}
-			tainted := session.TaintEnvelope(st, tc)
-			if env == nil {
-				env = tainted
-			} else {
-				env = proto.CloneOf(env)
-				env.DataLabels = tainted.GetDataLabels()
-				env.Provenance = tainted.GetProvenance()
-			}
+				if !ok {
+					return effect.ErrConflict
+				}
+				if *e != before {
+					e.UpdatedAt = at
+				}
+				return nil
+			},
 		}
-		if row.DispatchEpoch < 0 {
-			return session.Decision{}, effect.ErrInvalid
-		}
-		event := &v1.Event{
-			Envelope: env,
-			Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-				EffectId: ev.EffectID, FactId: factID, ReceiverReceiptId: ev.ReceiverReceiptID,
-				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: outcome, CancelDisposition: cancel,
-				EvidenceRef: ev.EvidenceRef, EvidenceSha256: ev.EvidenceSHA256, EvidenceMediaType: ev.EvidenceMediaType,
-			}},
-		}
-		events := make([]*v1.Event, 0, len(preEvents)+1)
-		events = append(events, preEvents...)
-		events = append(events, event)
-		wake := !ev.AfterClose && (prior.OutcomeKnowledge != outcome || prior.CancelDisposition != cancel)
-		return session.Decision{Events: events, Wake: wake}, nil
+		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
 	})
 
 	return updatedSt, committed, err
-}
-
-func effectKnowledge(outcome effect.OutcomeKnowledge) v1.OutcomeKnowledge {
-	return transition.EffectKnowledgeToProto(outcome)
-}
-
-func effectCancellation(cancel effect.CancelDisposition) v1.CancelDisposition {
-	return transition.EffectCancellationToProto(cancel)
 }
 
 // FinishUnknownEffect 将对账超时向 Unknown 的状态转移与事件发布/唤醒放进同一个 Session 事务中原子提交；
@@ -152,21 +146,47 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 		return effect.Effect{}, err
 	}
 	var updated effect.Effect
-	err := s.updateExecution(ctx, row.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		var err error
-		updated, err = stores.Effects.FinishReconcile(ctx, row.Key, claim, time.Time{})
+	err := s.updateExecution(ctx, row.SessionID, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
+		cur, err := view.GetEffect(ctx, row.EffectID)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		preview := cur
+		if err := effect.ApplyFinishReconcile(&preview, claim, time.Time{}, now); err != nil {
+			return txPlan{}, err
+		}
+		if preview != cur {
+			preview.UpdatedAt = now
+		}
+		updated = preview
 		factID, err := executionID("fact", st.SessionID, row.EffectID, "unknown")
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-		dec, err := transition.PlanUnknownEffect(st, updated, factID)
+		dec, err := transition.PlanUnknownEffect(st, preview, factID)
 		if errors.Is(err, transition.ErrInvalid) {
-			return session.Decision{}, effect.ErrInvalid
+			return txPlan{}, effect.ErrInvalid
 		}
-		return dec, err
+		if err != nil {
+			return txPlan{}, err
+		}
+		mut := storage.EffectMutation{
+			EffectID: row.EffectID,
+			Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+				at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+				before := *e
+				if err := effect.ApplyFinishReconcile(e, claim, time.Time{}, at); err != nil {
+					return err
+				}
+				if *e != before {
+					e.UpdatedAt = at
+				}
+				updated = *e
+				return nil
+			},
+		}
+		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
 	})
 	if err != nil {
 		switch {

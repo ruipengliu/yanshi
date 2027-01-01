@@ -12,392 +12,33 @@ import (
 	"strconv"
 	"strings"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/ruipengliu/yanshi/api/controljson"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 const target = "api/openapi/yanshi.v1.yaml"
 
-type paramSpec struct {
-	Name        string
-	In          string // "path" or "query"
-	Required    bool
-	SchemaType  string
-	Description string
-}
-
-type extraRespSpec struct {
-	Code        string
-	Description string
-	Response    proto.Message
-	Mime        string
-}
-
-type headerSpec struct {
-	Name        string
-	Description string
-	SchemaType  string
-}
-
-type opSpec struct {
-	Method          string
-	Path            string
-	OperationID     string
-	Tag             string
-	Summary         string
-	Params          []paramSpec
-	Request         proto.Message
-	RequestMime     string // 默认 application/json
-	ResponseCode    string
-	Response        proto.Message
-	ResponseMime    string // 默认 application/json
-	ResponseHeaders []headerSpec
-	ExtraResponses  []extraRespSpec
-	SecurityOff     bool
-}
-
-func operations() []opSpec {
-	return []opSpec{
-		// Sessions
-		{
-			Method: "POST", Path: "/v1/sessions", OperationID: "createSession", Tag: "Sessions",
-			Summary: "Create a new session (idempotent when idempotency_key is provided)",
-			Request: &v1.CreateSessionRequest{}, ResponseCode: "201", Response: &v1.CreateSessionResponse{},
-			ExtraResponses: []extraRespSpec{
-				{Code: "200", Description: "Idempotent replay of existing session", Response: &v1.CreateSessionResponse{}},
-			},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions", OperationID: "listSessions", Tag: "Sessions",
-			Summary: "List sessions for the authenticated scope",
-			Params: []paramSpec{
-				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode only)"},
-				{Name: "end_user", In: "query", SchemaType: "string", Description: "Filter by end user"},
-				{Name: "cursor", In: "query", SchemaType: "string", Description: "Pagination cursor"},
-				{Name: "limit", In: "query", SchemaType: "integer", Description: "Page size (1..200, default 50)"},
-				{Name: "order", In: "query", SchemaType: "string", Description: "Ordering: recent or session_id"},
-			},
-			ResponseCode: "200", Response: &v1.ListSessionsResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}", OperationID: "getSession", Tag: "Sessions",
-			Summary:      "Get session state and execution summary",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
-			ResponseCode: "200", Response: &v1.GetSessionResponse{},
-		},
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/close", OperationID: "closeSession", Tag: "Sessions",
-			Summary: "Close a session",
-			Params:  []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
-			Request: &v1.CloseSessionRequest{}, ResponseCode: "204",
-		},
-		{
-			Method: "DELETE", Path: "/v1/sessions/{id}", OperationID: "deleteSession", Tag: "Lifecycle",
-			Summary: "Request asynchronous session deletion or erasure",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "reason", In: "query", SchemaType: "string", Description: "Optional explicit reason (erasure requires service token)"},
-			},
-			ResponseCode: "202",
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}/deletion", OperationID: "getSessionDeletion", Tag: "Lifecycle",
-			Summary:      "Inspect session deletion tombstone progress (service token only)",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
-			ResponseCode: "200", Response: &v1.SessionDeletionResponse{},
-		},
-		{
-			Method: "DELETE", Path: "/v1/end_users/{id}", OperationID: "deleteEndUser", Tag: "Lifecycle",
-			Summary:      "Request asynchronous end-user deletion across all sessions (service token only)",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "End-user ID"}},
-			ResponseCode: "202", Response: &v1.DeleteEndUserResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/deletions/{id}", OperationID: "getDeletionRequest", Tag: "Lifecycle",
-			Summary:      "Get batch end-user deletion request status (service token only)",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Deletion request ID"}},
-			ResponseCode: "200", Response: &v1.DeletionRequestResponse{},
-		},
-
-		// Inputs, Events & Stream
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/inputs", OperationID: "submitInput", Tag: "Inputs",
-			Summary: "Submit user input, steer an active execution, or redo the last execution",
-			Params:  []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
-			Request: &v1.SubmitInputRequest{}, ResponseCode: "202", Response: &v1.SubmitInputResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}/inputs", OperationID: "getInputStatus", Tag: "Inputs",
-			Summary: "Query idempotent acceptance status and effect evidence for an input_id",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "input_id", In: "query", Required: true, SchemaType: "string", Description: "Client-generated input ID"},
-			},
-			ResponseCode: "200", Response: &v1.InputStatusResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}/events", OperationID: "listEvents", Tag: "Events",
-			Summary: "Read paginated public events or a service-only audit projection",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "after", In: "query", SchemaType: "integer", Description: "Return events with seq > after"},
-				{Name: "limit", In: "query", SchemaType: "integer", Description: "Page size (1..256)"},
-				{Name: "event_view", In: "query", SchemaType: "string", Description: "Use audit.v1 with a service token for redacted audit events"},
-				{Name: "audit_through", In: "query", SchemaType: "integer", Description: "Pin the audit view to the first page high-water mark"},
-				{Name: "exclude_superseded", In: "query", SchemaType: "boolean", Description: "Exclude events from superseded redo branches"},
-			},
-			ResponseCode: "200", Response: &v1.ListEventsResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}/stream", OperationID: "streamSession", Tag: "Events",
-			Summary: "Stream committed session events and ephemeral live deltas over Server-Sent Events",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "after", In: "query", SchemaType: "integer", Description: "Resume after sequence number"},
-				{Name: "event_view", In: "query", SchemaType: "string", Description: "Optional view filter (interactions.v1)"},
-				{Name: "Last-Event-ID", In: "header", SchemaType: "string", Description: "SSE resume cursor overriding after"},
-			},
-			ResponseCode: "200", ResponseMime: "text/event-stream",
-		},
-
-		// Execution control, approvals, effects, interactions
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/interrupt", OperationID: "interruptExecution", Tag: "Executions",
-			Summary: "Request cooperative interruption of an active execution",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
-			},
-			ResponseCode: "204",
-		},
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/approvals/{effect_id}", OperationID: "decideApproval", Tag: "Effects",
-			Summary: "Approve or reject a pending high-risk effect",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "effect_id", In: "path", Required: true, SchemaType: "string", Description: "Effect ID"},
-			},
-			Request: &v1.DecideApprovalRequest{}, ResponseCode: "204",
-		},
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/effects/{effect_id}/cancel", OperationID: "cancelEffect", Tag: "Effects",
-			Summary: "Request cancellation of a pending or running background effect",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "effect_id", In: "path", Required: true, SchemaType: "string", Description: "Effect ID"},
-			},
-			ResponseCode: "204",
-		},
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/interactions/{interaction_id}/responses", OperationID: "respondInteraction", Tag: "Effects",
-			Summary: "Submit a response to a pending human/external interaction effect",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "interaction_id", In: "path", Required: true, SchemaType: "string", Description: "Interaction effect ID"},
-			},
-			Request: &v1.RespondInteractionRequest{}, ResponseCode: "200", Response: &v1.RespondInteractionResponse{},
-		},
-
-		// Schedules
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/schedules", OperationID: "createSchedule", Tag: "Schedules",
-			Summary: "Create a scheduled wake-up input for a session",
-			Params:  []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
-			Request: &v1.CreateScheduleRequest{}, ResponseCode: "201", Response: &v1.ScheduleView{},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}/schedules", OperationID: "listSchedules", Tag: "Schedules",
-			Summary:      "List active schedules for a session",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
-			ResponseCode: "200", Response: &v1.ListSchedulesResponse{},
-		},
-		{
-			Method: "DELETE", Path: "/v1/sessions/{id}/schedules/{schedule_id}", OperationID: "cancelSchedule", Tag: "Schedules",
-			Summary: "Cancel an active schedule",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "schedule_id", In: "path", Required: true, SchemaType: "string", Description: "Schedule ID"},
-			},
-			ResponseCode: "204",
-		},
-
-		// Nodes & Targets
-		{
-			Method: "GET", Path: "/v1/nodes", OperationID: "listNodes", Tag: "Nodes",
-			Summary: "List registered device nodes and their advertised capabilities",
-			Params: []paramSpec{
-				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted mode)"},
-				{Name: "end_user", In: "query", SchemaType: "string", Description: "End user (service token)"},
-			},
-			ResponseCode: "200", Response: &v1.ListNodesResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/targets", OperationID: "listTargets", Tag: "Targets",
-			Summary:      "List available execution targets for the business line (service token only)",
-			Params:       []paramSpec{{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted mode)"}},
-			ResponseCode: "200", Response: &v1.ListTargetsResponse{},
-		},
-
-		// Artifacts
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/artifacts", OperationID: "uploadArtifact", Tag: "Artifacts",
-			Summary: "Upload a binary artifact bound to a session",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "name", In: "query", SchemaType: "string", Description: "Artifact filename"},
-			},
-			RequestMime: "application/octet-stream", ResponseCode: "201", Response: &v1.ArtifactMetaView{},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}/artifacts", OperationID: "listArtifacts", Tag: "Artifacts",
-			Summary:      "List artifacts belonging to a session",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"}},
-			ResponseCode: "200", Response: &v1.ListArtifactsResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/artifacts/{id}", OperationID: "downloadArtifact", Tag: "Artifacts",
-			Summary:      "Download artifact binary content",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Artifact ID"}},
-			ResponseCode: "200", ResponseMime: "application/octet-stream",
-			ResponseHeaders: []headerSpec{
-				{Name: "X-Yanshi-Session", SchemaType: "string", Description: "Owning session ID"},
-				{Name: "X-Yanshi-Artifact-SHA256", SchemaType: "string", Description: "Lowercase hex SHA-256 of artifact bytes"},
-				{Name: "X-Yanshi-Artifact-Name", SchemaType: "string", Description: "URL-escaped untrusted artifact filename"},
-			},
-		},
-		{
-			Method: "GET", Path: "/v1/artifacts/{id}/meta", OperationID: "getArtifactMeta", Tag: "Artifacts",
-			Summary:      "Get artifact metadata without downloading content",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Artifact ID"}},
-			ResponseCode: "200", Response: &v1.ArtifactMetaView{},
-		},
-
-		// Outbox
-		{
-			Method: "GET", Path: "/v1/outbox/partitions", OperationID: "discoverOutbox", Tag: "Outbox",
-			Summary: "Discover outbox partitions and safe recovery handles (service token only)",
-			Params: []paramSpec{
-				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode)"},
-				{Name: "kinds", In: "query", SchemaType: "string", Description: "Filter event kinds (comma-separated or repeatable)"},
-			},
-			ResponseCode: "200", Response: &v1.DiscoverOutboxResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/outbox/partitions/{handle}/events", OperationID: "readOutbox", Tag: "Outbox",
-			Summary: "Read outbox envelopes from a partition (service token only)",
-			Params: []paramSpec{
-				{Name: "handle", In: "path", Required: true, SchemaType: "string", Description: "Partition handle"},
-				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode)"},
-				{Name: "token", In: "query", SchemaType: "string", Description: "Opaque outbox cursor token (omit to start from partition origin)"},
-				{Name: "kinds", In: "query", SchemaType: "string", Description: "Filter event kinds (comma-separated or repeatable)"},
-				{Name: "limit", In: "query", SchemaType: "integer", Description: "Maximum envelopes per page"},
-				{Name: "wait_ms", In: "query", SchemaType: "integer", Description: "Optional long-poll wait duration in milliseconds"},
-			},
-			ResponseCode: "200", Response: &v1.ReadOutboxResponse{},
-		},
-		{
-			Method: "GET", Path: "/v1/outbox/partitions/{handle}/recovery", OperationID: "recoverOutbox", Tag: "Outbox",
-			Summary: "Recover missed facts for an account or session after cursor expiry (service token only)",
-			Params: []paramSpec{
-				{Name: "handle", In: "path", Required: true, SchemaType: "string", Description: "Partition handle"},
-				{Name: "business_line", In: "query", SchemaType: "string", Description: "Business line (unrestricted dev mode)"},
-				{Name: "token", In: "query", Required: true, SchemaType: "string", Description: "Recovery token H"},
-				{Name: "kinds", In: "query", SchemaType: "string", Description: "Filter event kinds (comma-separated or repeatable)"},
-				{Name: "end_user", In: "query", SchemaType: "string", Description: "Account recovery end user"},
-				{Name: "after_session", In: "query", SchemaType: "string", Description: "Account recovery session pagination cursor"},
-				{Name: "session_id", In: "query", SchemaType: "string", Description: "Session recovery ID"},
-				{Name: "after_seq", In: "query", SchemaType: "integer", Description: "Session recovery cursor"},
-				{Name: "snapshot_seq", In: "query", SchemaType: "integer", Description: "Pinned session recovery snapshot sequence"},
-				{Name: "limit", In: "query", SchemaType: "integer", Description: "Maximum entries per recovery page"},
-			},
-			ResponseCode: "200", Response: &v1.RecoverOutboxResponse{},
-		},
-
-		// Execution Engine Protocol (service token only)
-		{
-			Method: "POST", Path: "/v1/executions/negotiate", OperationID: "negotiateExecution", Tag: "ExecutionProtocol",
-			Summary: "Negotiate execution protocol capabilities and mandatory extensions",
-			Request: &v1.NegotiateRequest{}, ResponseCode: "200", Response: &v1.NegotiateResponse{},
-			ExtraResponses: []extraRespSpec{
-				{Code: "422", Description: "Incompatible execution protocol negotiation", Response: &v1.NegotiateResponse{}},
-			},
-		},
-		{
-			Method: "GET", Path: "/v1/sessions/{id}/executions/{exec_id}", OperationID: "getExecutionStatus", Tag: "ExecutionProtocol",
-			Summary: "Inspect execution state for a business-line service",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
-			},
-			ResponseCode: "200", Response: &v1.ExecutionStatusResponse{},
-		},
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/decide", OperationID: "decideExecution", Tag: "ExecutionProtocol",
-			Summary: "Fetch the current execution decision request",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
-			},
-			ResponseCode: "200", Response: &v1.DecideRequest{},
-		},
-		{
-			Method: "POST", Path: "/v1/sessions/{id}/executions/{exec_id}/proposals", OperationID: "submitExecutionProposal", Tag: "ExecutionProtocol",
-			Summary: "Submit an atomic execution proposal",
-			Params: []paramSpec{
-				{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Session ID"},
-				{Name: "exec_id", In: "path", Required: true, SchemaType: "string", Description: "Execution ID"},
-			},
-			Request: &v1.Proposal{}, ResponseCode: "200", Response: &v1.SubmitProposalResponse{},
-			ExtraResponses: []extraRespSpec{
-				{Code: "409", Description: "Proposal state_rev or barrier conflict with fresh facts", Response: &v1.SubmitProposalResponse{}},
-			},
-		},
-		{
-			Method: "POST", Path: "/v1/internal/effects/check-execution", OperationID: "checkControlledExecution", Tag: "ExecutionProtocol",
-			Summary: "Online single-shot execution proof verification and consumption for controlled adapters",
-			Request: &v1.ExecutionCheckRequest{}, ResponseCode: "200", Response: &v1.ExecutionCheckResponse{},
-		},
-		{
-			Method: "POST", Path: "/v1/snapshots", OperationID: "uploadExactSnapshot", Tag: "ExecutionProtocol",
-			Summary:     "Upload an exact snapshot spillover blob authenticated by a step_token",
-			RequestMime: "application/octet-stream", ResponseCode: "201", ResponseMime: "application/json",
-		},
-		{
-			Method: "GET", Path: "/v1/snapshots/{id}", OperationID: "downloadExactSnapshot", Tag: "ExecutionProtocol",
-			Summary:      "Download an exact snapshot spillover blob authenticated by a step_token",
-			Params:       []paramSpec{{Name: "id", In: "path", Required: true, SchemaType: "string", Description: "Snapshot artifact ID"}},
-			ResponseCode: "200", ResponseMime: "application/octet-stream",
-		},
-
-		// Infrastructure / Auth endpoints
-		{
-			Method: "GET", Path: "/.well-known/yanshi-jwks.json", OperationID: "getKernelJWKS", Tag: "Infrastructure",
-			Summary:      "Fetch kernel public JWKS for verifying controlled dispatch proofs",
-			ResponseCode: "200", ResponseMime: "application/jwk-set+json", SecurityOff: true,
-		},
-		{
-			Method: "GET", Path: "/healthz", OperationID: "healthz", Tag: "Infrastructure",
-			Summary:      "Liveness probe",
-			ResponseCode: "200", SecurityOff: true,
-		},
-		{
-			Method: "GET", Path: "/livez", OperationID: "livez", Tag: "Infrastructure",
-			Summary:      "Gateway liveness probe",
-			ResponseCode: "200", SecurityOff: true,
-		},
-		{
-			Method: "GET", Path: "/readyz", OperationID: "readyz", Tag: "Infrastructure",
-			Summary:      "Gateway readiness probe",
-			ResponseCode: "200", SecurityOff: true,
-		},
-	}
-}
-
 type schemaCollector struct {
 	schemas map[string]string
+}
+
+func isControlDescriptor(d protoreflect.Descriptor) bool {
+	return d.ParentFile() == v1.File_yanshi_v1_control_proto
+}
+
+func isControlRequest(m protoreflect.MessageDescriptor) bool {
+	return isControlDescriptor(m) && strings.HasSuffix(string(m.Name()), "Request")
+}
+
+func isOptionalBody(m protoreflect.MessageDescriptor) bool {
+	return m.FullName() == "yanshi.v1.CloseSessionRequest"
+}
+
+var fieldDescriptions = map[protoreflect.FullName]string{
+	"yanshi.v1.ListEventsResponse.audit_through":    "Fixed audit high-water mark, returned only for audit.v1.",
+	"yanshi.v1.ListEventsResponse.superseded_execs": "Sorted superseded execution IDs. Omitted when empty or auditing.",
+	"yanshi.v1.ScheduleView.next_due":               "Pending one-shot wake time, omitted after firing or cancellation. Does not imply recurrence or guarantee delivery.",
 }
 
 func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) string {
@@ -406,8 +47,7 @@ func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) strin
 		return name
 	}
 	c.schemas[name] = "" // 防止自递归死循环
-	control := controljson.IsControl(m)
-	request := controljson.IsRequest(m)
+	request := isControlRequest(m)
 	var required, foundOnly []string
 	var b bytes.Buffer
 	b.WriteString("      type: object\n")
@@ -420,16 +60,15 @@ func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) strin
 		for i := 0; i < fields.Len(); i++ {
 			f := fields.Get(i)
 			propName := f.JSONName()
-			if control {
-				propName = string(f.Name())
-				rule := controljson.Field(f)
-				if !request && !rule.OmitEmpty {
-					if rule.FoundOnly {
-						foundOnly = append(foundOnly, propName)
-					} else {
-						required = append(required, propName)
-					}
+			switch m.FullName() {
+			case "yanshi.v1.InputStatusResponse":
+				if f.Name() == "found" || f.Name() == "as_of_seq" {
+					required = append(required, propName)
+				} else if f.Name() != "since_acceptance" {
+					foundOnly = append(foundOnly, propName)
 				}
+			case "yanshi.v1.InputCallEvidence", "yanshi.v1.InputAcceptanceEvidence":
+				required = append(required, propName)
 			}
 			fmt.Fprintf(&b, "        %s:\n", yamlKey(propName))
 			c.writeFieldSchema(&b, f, "          ")
@@ -448,20 +87,8 @@ func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) strin
 }
 
 func (c *schemaCollector) writeFieldSchema(b *bytes.Buffer, f protoreflect.FieldDescriptor, indent string) {
-	rule := controljson.Field(f)
-	description := rule.Description
-	if rule.SafeNumber {
-		description = strings.TrimSpace(fmt.Sprintf("%s Values above %d are decimal strings.", description, controljson.MaxSafeInteger))
-	}
-	if description != "" {
+	if description := fieldDescriptions[f.FullName()]; description != "" {
 		fmt.Fprintf(b, "%sdescription: %s\n", indent, yamlStr(description))
-	}
-	if rule.RawJSON {
-		return
-	}
-	if rule.Nullable {
-		fmt.Fprintf(b, "%soneOf:\n%s  - type: 'null'\n%s  -\n", indent, indent, indent)
-		indent += "    "
 	}
 	if f.IsMap() {
 		fmt.Fprintf(b, "%stype: object\n", indent)
@@ -493,24 +120,9 @@ func (c *schemaCollector) writeSingularSchema(b *bytes.Buffer, f protoreflect.Fi
 	case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
 		fmt.Fprintf(b, "%stype: integer\n%sminimum: 0\n%smaximum: 4294967295\n", indent, indent, indent)
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
-		if controljson.IsControl(f) {
-			fmt.Fprintf(b, "%stype: integer\n%sformat: int64\n", indent, indent)
-		} else {
-			fmt.Fprintf(b, "%stype: string\n%sformat: int64\n", indent, indent)
-		}
+		fmt.Fprintf(b, "%stype: string\n%sformat: int64\n", indent, indent)
 	case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
-		if controljson.IsControl(f) {
-			switch {
-			case controljson.Field(f).SafeNumber:
-				fmt.Fprintf(b, "%soneOf:\n%s  - {type: integer, format: uint64, minimum: 0, maximum: %d}\n%s  - {type: string, format: uint64, pattern: '^[0-9]{16,20}$'}\n", indent, indent, controljson.MaxSafeInteger, indent)
-			case controljson.IsRequest(f.ContainingMessage()):
-				fmt.Fprintf(b, "%soneOf:\n%s  - {type: integer, format: uint64, minimum: 0, maximum: 18446744073709551615}\n%s  - {type: string, format: uint64, pattern: '^[0-9]+$'}\n", indent, indent, indent)
-			default:
-				fmt.Fprintf(b, "%stype: string\n%sformat: uint64\n%spattern: '^[0-9]{1,20}$'\n", indent, indent, indent)
-			}
-		} else {
-			fmt.Fprintf(b, "%stype: string\n%sformat: uint64\n", indent, indent)
-		}
+		fmt.Fprintf(b, "%stype: string\n%sformat: uint64\n%spattern: '^[0-9]{1,20}$'\n", indent, indent, indent)
 	case protoreflect.EnumKind:
 		e := f.Enum()
 		fmt.Fprintf(b, "%stype: string\n%senum:\n", indent, indent)
@@ -551,11 +163,11 @@ func yamlStr(s string) string {
 }
 
 func generate() []byte {
-	ops := operations()
+	ops := v1.ControlRoutes()
 	col := &schemaCollector{schemas: map[string]string{}}
 	col.collectMessage((&v1.ErrorResponse{}).ProtoReflect().Descriptor())
 
-	byPath := map[string][]opSpec{}
+	byPath := map[string][]v1.ControlRouteSpec{}
 	for _, op := range ops {
 		if op.Request != nil {
 			col.collectMessage(op.Request.ProtoReflect().Descriptor())
@@ -572,14 +184,14 @@ func generate() []byte {
 	}
 
 	var buf bytes.Buffer
-	buf.WriteString("# Generated by `make gen` from proto/yanshi/v1/ and api/controljson. Do not edit manually.\n")
+	buf.WriteString("# Generated by `make gen` from proto/yanshi/v1/. Do not edit manually.\n")
 	buf.WriteString("openapi: 3.1.0\n")
 	buf.WriteString("info:\n")
 	buf.WriteString("  title: Yanshi Control Plane API\n")
 	buf.WriteString("  version: 1.0.0\n")
 	buf.WriteString("  description: >-\n")
 	buf.WriteString("    Canonical HTTP/JSON and SSE control-plane contract generated directly from\n")
-	buf.WriteString("    proto/yanshi/v1/*.proto and api/controljson.\n")
+	buf.WriteString("    proto/yanshi/v1/*.proto using canonical ProtoJSON.\n")
 	buf.WriteString("  license:\n")
 	buf.WriteString("    name: Apache-2.0\n")
 	buf.WriteString("security:\n")
@@ -589,7 +201,7 @@ func generate() []byte {
 	for _, p := range slices.Sorted(maps.Keys(byPath)) {
 		fmt.Fprintf(&buf, "  %s:\n", p)
 		pathOps := byPath[p]
-		slices.SortFunc(pathOps, func(a, b opSpec) int {
+		slices.SortFunc(pathOps, func(a, b v1.ControlRouteSpec) int {
 			return strings.Compare(a.Method, b.Method)
 		})
 		for _, op := range pathOps {
@@ -597,7 +209,7 @@ func generate() []byte {
 			fmt.Fprintf(&buf, "      operationId: %s\n", op.OperationID)
 			fmt.Fprintf(&buf, "      tags:\n        - %s\n", op.Tag)
 			fmt.Fprintf(&buf, "      summary: %s\n", yamlStr(op.Summary))
-			if op.SecurityOff {
+			if op.Auth == v1.ControlAuthPublic {
 				buf.WriteString("      security: []\n")
 			}
 			if len(op.Params) > 0 {
@@ -620,7 +232,7 @@ func generate() []byte {
 					mime = "application/json"
 				}
 				buf.WriteString("      requestBody:\n")
-				optional := op.Request != nil && controljson.OptionalBody(op.Request.ProtoReflect().Descriptor())
+				optional := op.Request != nil && isOptionalBody(op.Request.ProtoReflect().Descriptor())
 				fmt.Fprintf(&buf, "        required: %t\n", !optional)
 				buf.WriteString("        content:\n")
 				fmt.Fprintf(&buf, "          %s:\n", mime)
@@ -682,7 +294,7 @@ func generate() []byte {
 					}
 				}
 			}
-			if !op.SecurityOff {
+			if op.Auth != v1.ControlAuthPublic {
 				buf.WriteString("        default:\n")
 				buf.WriteString("          description: Error response\n")
 				buf.WriteString("          content:\n")

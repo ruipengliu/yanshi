@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func (s *Service) SubmitProposalJSON(ctx context.Context, sid string, raw []byte, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
@@ -115,10 +115,10 @@ func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, know
 		plan: plan,
 	}
 	var outcome proposalOutcome
-	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(tx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		decision, current, err := s.decideProposal(tx, stores, st, commit, span)
+	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(tx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
+		plan, current, err := s.decideProposal(tx, view, st, commit, span)
 		outcome = current
-		return decision, err
+		return plan, err
 	})
 	result := outcome.response
 	if err == nil {
@@ -131,6 +131,9 @@ func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, know
 		}
 	}
 	if err != nil {
+		if errors.Is(err, storage.ErrProposalDigestConflict) {
+			err = ErrProposalConflict
+		}
 		return s.proposalConflict(ctx, updatedSt, result, err)
 	}
 	if len(committedEvents) == 0 {
@@ -164,27 +167,27 @@ type proposalOutcome struct {
 	createdEffects []effect.Effect
 }
 
-func (s *Service) decideProposal(ctx context.Context, stores ExecutionStores, st *session.State, c *proposalPlan, span *tracing.Span) (session.Decision, proposalOutcome, error) {
+func (s *Service) decideProposal(ctx context.Context, view storage.SessionView, st *session.State, c *proposalPlan, span *tracing.Span) (txPlan, proposalOutcome, error) {
 	curExec := st.Executions.Get(c.proposal.GetExecId())
 	atExpectedRev := curExec != nil && curExec.Active && curExec.ExecEpoch == c.proposal.GetExecEpoch() && curExec.StateRev == c.proposal.GetExpectedStateRev()
 	if !atExpectedRev {
-		prior, err := lookupProposal(ctx, stores.Proposals, st.SessionID, c.receiptID, c.digest)
+		prior, err := lookupProposalInView(ctx, view, c.receiptID, c.digest)
 		if err != nil || prior != nil {
-			return session.Decision{}, proposalOutcome{response: prior}, err
+			return txPlan{}, proposalOutcome{response: prior}, err
 		}
 	}
 	exec, err := s.proposalExecution(st, c.proposal)
 	if err != nil {
-		return session.Decision{}, proposalOutcome{}, err
+		return txPlan{}, proposalOutcome{}, err
 	}
 	setExecutionTrace(span, exec)
-	if conflict, err := checkCommitBarrier(ctx, stores.Store.History(), st, exec, c.proposal); err != nil {
-		return session.Decision{}, proposalOutcome{response: conflict}, err
+	if conflict, err := checkCommitBarrierInTx(ctx, s.Store, view, st, exec, c.proposal); err != nil {
+		return txPlan{}, proposalOutcome{response: conflict}, err
 	}
 	if c.plan.seq != 0 && st.Seq != c.plan.seq {
-		return session.Decision{}, proposalOutcome{}, ErrConflict
+		return txPlan{}, proposalOutcome{}, ErrConflict
 	}
-	return s.acceptProposal(ctx, stores, st, exec, c)
+	return s.acceptProposal(ctx, st, exec, c)
 }
 
 func traceProposalEffects(span *tracing.Span, result *v1.SubmitProposalResponse) {
@@ -228,24 +231,49 @@ func lookupProposal(ctx context.Context, receipts effect.ProposalReceipts, sid, 
 	return result, nil
 }
 
-func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st *session.State, exec *session.Execution, c *proposalPlan) (session.Decision, proposalOutcome, error) {
+func lookupProposalInView(ctx context.Context, view storage.SessionView, id, digest string) (*v1.SubmitProposalResponse, error) {
+	row, err := view.GetProposalReceipt(ctx, id)
+	if errors.Is(err, effect.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if row.ProposalDigest != digest {
+		return nil, ErrProposalConflict
+	}
+	result := new(v1.SubmitProposalResponse)
+	if err := protojson.Unmarshal(row.ResultJSON, result); err != nil {
+		return nil, fmt.Errorf("decode proposal receipt: %w", err)
+	}
+	return result, nil
+}
+
+func (s *Service) acceptProposal(ctx context.Context, st *session.State, exec *session.Execution, c *proposalPlan) (txPlan, proposalOutcome, error) {
 	var out proposalOutcome
 	p := c.proposal
 	if ref := p.GetNewExactSnapshotArtifactRef(); ref != "" {
 		if err := s.checkSnapshotArtifact(ctx, st.SessionID, ref); err != nil {
-			return session.Decision{}, out, err
+			return txPlan{}, out, err
 		}
 	}
 	rows, mapping := c.plan.rows, c.plan.mapping
 	// 授权依赖的工件可能在预检后被封读，使用会话事务重新核对。
 	for _, ref := range c.plan.artifacts {
 		if err := s.checkExecutionArtifact(ctx, st.SessionID, ref); err != nil {
-			return session.Decision{}, out, err
+			return txPlan{}, out, err
 		}
 	}
+	now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+	createdRows := make([]effect.Effect, len(rows))
 	effectIDs := make([]string, 0, len(rows))
-	for _, row := range rows {
-		effectIDs = append(effectIDs, row.EffectID)
+	for i, row := range rows {
+		initialized, err := effect.InitializeEffect(row, now)
+		if err != nil {
+			return txPlan{}, out, err
+		}
+		createdRows[i] = initialized
+		effectIDs = append(effectIDs, initialized.EffectID)
 	}
 	accepted := &v1.ProposalAccepted{
 		ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: p.GetProposalId(), StateRev: exec.StateRev + 1,
@@ -253,47 +281,42 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 		BizStateVersion: p.GetBizStateVersion(), EffectIds: effectIDs, ProposalSha256: c.digest,
 	}
 	if err := transition.ApplyProposalControl(accepted, p.GetControl(), mapping, st.EffectStates); err != nil {
-		return session.Decision{}, out, err
+		return txPlan{}, out, err
 	}
-	reply := &v1.SubmitProposalResponse{
-		Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED, AcceptedSeq: st.Seq + 1,
-		StateRev: exec.StateRev + 1, FactsThrough: st.Seq, EffectIdsByIntent: mapping,
-	}
-	raw, err := protojson.Marshal(reply)
-	if err != nil {
-		return session.Decision{}, out, err
-	}
-	if reply.AcceptedSeq > math.MaxInt64 {
-		return session.Decision{}, out, effect.ErrInvalid
-	}
-	receipt := effect.ProposalReceipt{
-		SessionID: st.SessionID, ProposalID: c.receiptID, ProposalDigest: c.digest, AcceptedSeq: int64(reply.AcceptedSeq), ResultJSON: raw,
-	}
-	var approvalEvents []*v1.Event
-	createdRows, err := effect.CommitProposal(ctx, stores.Effects, stores.Proposals, receipt, rows)
-	if errors.Is(err, effect.ErrProposalDigestConflict) {
-		return session.Decision{}, out, ErrProposalConflict
-	}
-	if err != nil {
-		return session.Decision{}, out, err
-	}
+	approvals := make([]transition.ProposalApprovalSpec, 0, len(createdRows))
 	for i, created := range createdRows {
 		if created.DispatchStage == effect.AwaitingApproval && created.SafetyProjectionProto != "" {
-			var summary string
 			deadline := created.CreatedAt.Add(time.Hour)
 			if created.ReconcileUntil.Before(deadline) {
 				deadline = created.ReconcileUntil
 			}
-			fields := c.plan.approvalParams[i]
-			summary, err = approvalSummary(created, deadline, fields)
+			summary, err := approvalSummary(created, deadline, c.plan.approvalParams[i])
 			if err != nil {
-				return session.Decision{}, out, err
+				return txPlan{}, out, err
 			}
-			approvalEvents = append(approvalEvents, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
-				ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, EffectId: created.EffectID, Summary: summary, Deadline: timestamppb.New(deadline),
-			}}})
+			approvals = append(approvals, transition.ProposalApprovalSpec{
+				EffectID: created.EffectID,
+				Summary:  summary,
+				Deadline: deadline,
+			})
 		}
 	}
+	decision, reply := transition.PlanProposalAcceptance(st, exec, accepted, c.plan.disclosures, approvals)
+	reply.EffectIdsByIntent = mapping
+	raw, err := protojson.Marshal(reply)
+	if err != nil {
+		return txPlan{}, out, err
+	}
+	if reply.AcceptedSeq > math.MaxInt64 {
+		return txPlan{}, out, effect.ErrInvalid
+	}
+	receipt := effect.ProposalReceipt{
+		SessionID: st.SessionID, ProposalID: c.receiptID, ProposalDigest: c.digest,
+		AcceptedSeq: int64(reply.AcceptedSeq), ResultJSON: raw, CreatedAt: now,
+	}
 	out.response, out.createdEffects = reply, createdRows
-	return transition.ProposalDecision(st, exec, accepted, c.plan.disclosures, approvalEvents), out, nil
+	return txPlan{
+		Decision: decision,
+		Proposal: &storage.ProposalCommit{Receipt: receipt, Effects: createdRows},
+	}, out, nil
 }

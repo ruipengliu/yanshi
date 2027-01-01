@@ -24,11 +24,11 @@ func snapshot(ctx context.Context, tx pgx.Tx) (outbox.StreamState, uint64, error
 		return state, 0, err
 	}
 	state.Key = []byte(key)
-	state.Floor.XID, err = strconv.ParseUint(floor, 10, 64)
+	state.Floor.Watermark, err = strconv.ParseUint(floor, 10, 64)
 	if err != nil {
 		return state, 0, err
 	}
-	state.Target.XID, err = strconv.ParseUint(target, 10, 64)
+	state.Target.Watermark, err = strconv.ParseUint(target, 10, 64)
 	if err != nil {
 		return state, 0, err
 	}
@@ -56,10 +56,10 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 	if err != nil {
 		return outbox.Page{}, err
 	}
-	if start.ID > math.MaxInt64 {
+	if start.Ordinal > math.MaxInt64 {
 		return outbox.Page{}, outbox.ErrCursor
 	}
-	watermark := outbox.Position{XID: xmin}
+	watermark := outbox.Position{Watermark: xmin}
 	if watermark.Before(start) {
 		return outbox.Page{}, outbox.ErrCursor
 	}
@@ -72,7 +72,7 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 		coalesce(reason,''), coalesce(deletion_request_id,''), coalesce(proposal_id,''), coalesce(effect_id,'') FROM outbox
 		WHERE business_line=$1 AND xid < $2::xid8 AND (xid,id) > ($3::xid8,$4::bigint)
 		AND kind = ANY($5::text[]) ORDER BY outbox.xid,outbox.id LIMIT $6`,
-		r.BusinessLine, xid(xmin), xid(start.XID), int64(start.ID), kinds, r.Limit)
+		r.BusinessLine, xid(xmin), xid(start.Watermark), int64(start.Ordinal), kinds, r.Limit)
 	if err != nil {
 		return outbox.Page{}, err
 	}
@@ -93,7 +93,7 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 			if err != nil {
 				return outbox.Page{}, err
 			}
-			next = outbox.Position{XID: xnum, ID: id}
+			next = outbox.Position{Watermark: xnum, Ordinal: id}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -103,7 +103,7 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 		return outbox.Page{}, err
 	}
 	page.Next = state.Encode(r, next)
-	metrics.OutboxConsumerLag.WithLabelValues("0", r.BusinessLine).Set(float64(xmin - next.XID))
+	metrics.OutboxConsumerLag.WithLabelValues("0", r.BusinessLine).Set(float64(xmin - next.Watermark))
 	return page, nil
 }
 
@@ -127,7 +127,7 @@ func (s Store) Head(ctx context.Context, req outbox.Request) (string, error) {
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
-	return state.Encode(r, outbox.Position{XID: xmin}), nil
+	return state.Encode(r, outbox.Position{Watermark: xmin}), nil
 }
 
 func (s Store) Subscribe(bl string) (<-chan struct{}, func()) {

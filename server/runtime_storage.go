@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi"
@@ -38,29 +37,7 @@ func storesFromBackend(backend spistorage.Backend, clk clock.Clock, prod spi.Pro
 	if err := core.ValidateForRoles(prod, roles); err != nil {
 		return wiring.Stores{}, fmt.Errorf("server: storage backend: %w", err)
 	}
-	ledger, coord := core.Ledger(), core.Coordination()
-	projection, history, delivery := core.Projection(), core.History(), core.Delivery()
-	return wiring.Stores{
-		EventBus:         backend.EventBus(),
-		IsUnavailable:    backend.IsUnavailable,
-		SessionTx:        ledger.SessionTx,
-		Log:              ledger.Log,
-		Waking:           ledger.Waking,
-		Queue:            coord.Queue,
-		Deletions:        ledger.Deletions,
-		Outbox:           delivery.Outbox,
-		Effects:          effect.NewLedger(ledger.Effects, clk, ledger.Deletions),
-		ProposalReceipts: effect.NewProposals(ledger.Proposals, clk, ledger.Deletions),
-		Index:            projection.Index,
-		ArtifactMeta:     history.ArtifactMeta,
-		Dir:              delivery.Nodes,
-		Inbox:            delivery.Inbox,
-		Snapshots:        projection.Snapshots,
-		InputAcceptances: projection.InputIndex,
-		Interactions:     projection.Interactions,
-		JanitorQueue:     coord.JanitorQueue,
-		Archives:         history.Archives,
-	}, nil
+	return wiring.FromCoreStores(core, clk, backend.EventBus(), backend.IsUnavailable), nil
 }
 
 func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, clk clock.Clock, logger *slog.Logger) (*storageRuntime, func(), error) {

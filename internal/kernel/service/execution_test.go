@@ -33,6 +33,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type executionWake struct {
@@ -68,11 +69,14 @@ func executionService(t *testing.T) (*service.Service, string, *executionWake) {
 		ExecutionDependencies: service.ExecutionDependencies{
 			Effects: ledger, ProposalReceipts: receipts,
 			// 复用内存事务的单会话限制与账本回滚。完整装配另验证日志及队列原子性。
-			ExecutionTransaction: func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
-				return tx.Run(ctx, scope.SessionID, func(ctx context.Context) error {
-					return f(ctx, service.ExecutionStores{Store: store, Proposals: receipts, Effects: ledger})
-				})
-			},
+			SessionTx: effect.NewMemSessionTx(tx, effect.MemSessionTxConfig{
+				Log:          store.Log,
+				Waking:       store.Waking,
+				Effects:      ledger.Backend(),
+				Proposals:    receipts.Backend(),
+				Deletions:    deletions,
+				Interactions: log.InteractionIndex(),
+			}),
 		},
 	}
 	st := &session.State{SessionID: sid}
@@ -318,6 +322,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	originalLog := s.Store.Log
+	originalTx := s.SessionTx
 	reads := 0
 	s.Store.Log = conversationLog{Log: originalLog, after: p.ConsumedSeq, rewrite: func(page []*v1.Event) []*v1.Event {
 		reads++
@@ -329,6 +334,9 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 		}
 		return page
 	}}
+	s.SessionTx = originalTx.(interface {
+		WithLogOverride(storage.EventLog, storage.WakingLog) storage.SessionTx
+	}).WithLogOverride(s.Store.Log, nil)
 	if err := s.RecordEffectEvidence(ctx, evidence); err == nil {
 		t.Fatal("missing proposal was accepted")
 	}
@@ -339,6 +347,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 		t.Fatalf("expected two disclosure checks, got %d", reads)
 	}
 	s.Store.Log = originalLog
+	s.SessionTx = originalTx
 	seen := map[string]bool{}
 	for _, record := range recorder.Records() {
 		attrs := map[string]slog.Value{}
@@ -389,7 +398,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 
 func TestExecutionMissingTransactionFailsClosed(t *testing.T) {
 	s, sid, _ := executionService(t)
-	s.ExecutionTransaction = nil
+	s.SessionTx = nil
 	if _, err := s.SubmitProposal(context.Background(), sid, baseProposal(), nil); !errors.Is(err, service.ErrExecutionConfiguration) {
 		t.Fatalf("submit without transaction = %v", err)
 	}
@@ -409,14 +418,17 @@ func TestExecutionProposalRetriesFromNewTransaction(t *testing.T) {
 		t.Fatal("fixture has inconsistent IDs")
 	}
 	provisional.Store.Waking = conflictingExecutionWaking{provisional.Store.Waking}
-	do := s.ExecutionTransaction
+	provisional.SessionTx = provisional.SessionTx.(interface {
+		WithLogOverride(storage.EventLog, storage.WakingLog) storage.SessionTx
+	}).WithLogOverride(nil, provisional.Store.Waking)
+	do := s.SessionTx
 	calls := 0
-	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+	s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 		calls++
 		if calls > 1 {
-			return do(ctx, scope, f)
+			return do.Transact(ctx, scope, f)
 		}
-		err := provisional.ExecutionTransaction(ctx, scope, f)
+		res, err := provisional.SessionTx.Transact(ctx, scope, f)
 		if err == nil {
 			t.Fatal("provisional append did not conflict")
 		}
@@ -429,8 +441,8 @@ func TestExecutionProposalRetriesFromNewTransaction(t *testing.T) {
 		}}); loadErr != nil {
 			t.Fatal(loadErr)
 		}
-		return err
-	}
+		return res, err
+	})
 
 	p := baseProposal()
 	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, service.ErrConflict) || calls != 2 {
@@ -957,23 +969,21 @@ func TestInteractionLifecycleBoundaries(t *testing.T) {
 	}
 }
 
-type legacyLateInteractionEffects struct{ effect.Effects }
-
-func (s legacyLateInteractionEffects) Create(ctx context.Context, row effect.Effect) (effect.Effect, error) {
-	row.AcceptsLateEvidence = true
-	return s.Effects.Create(ctx, row)
-}
-
 func TestInteractionRejectsLateEvidenceForLegacyRow(t *testing.T) {
 	ctx := t.Context()
 	s, sid, _ := executionService(t)
-	tx := s.ExecutionTransaction
-	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
-		return tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
-			stores.Effects = legacyLateInteractionEffects{stores.Effects}
-			return run(ctx, stores)
+	tx := s.SessionTx
+	s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return tx.Transact(ctx, scope, func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			commit, err := run(ctx, view)
+			if err == nil && commit.Proposal != nil {
+				for i := range commit.Proposal.Effects {
+					commit.Proposal.Effects[i].AcceptsLateEvidence = true
+				}
+			}
+			return commit, err
 		})
-	}
+	})
 	in, _ := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
 	requireInteractionError(t, s.OpenInteraction(ctx, sid, in), nil)
 	row, err := s.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: in.EffectID})

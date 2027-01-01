@@ -24,14 +24,14 @@ func (s *Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, erro
 	if err != nil {
 		return outbox.Page{}, err
 	}
-	watermark := outbox.Position{XID: s.nextXID + 1}
-	if watermark.Before(start) {
+	safeWatermark := outbox.Position{Watermark: s.nextWatermark + 1}
+	if safeWatermark.Before(start) {
 		return outbox.Page{}, outbox.ErrCursor
 	}
 	page := outbox.Page{Events: []outbox.Envelope{}}
-	next := watermark
+	next := safeWatermark
 	for _, row := range s.rows {
-		pos := outbox.Position{XID: row.xid, ID: row.id}
+		pos := outbox.Position{Watermark: row.watermark, Ordinal: row.ordinal}
 		if !start.Before(pos) || row.BusinessLine != r.BusinessLine || !slices.Contains(r.Kinds, row.Kind) {
 			continue
 		}
@@ -42,7 +42,7 @@ func (s *Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, erro
 		}
 	}
 	page.Next = s.state.Encode(r, next)
-	metrics.OutboxConsumerLag.WithLabelValues("0", r.BusinessLine).Set(float64(watermark.XID - next.XID))
+	metrics.OutboxConsumerLag.WithLabelValues("0", r.BusinessLine).Set(float64(safeWatermark.Watermark - next.Watermark))
 	return page, nil
 }
 
@@ -59,7 +59,7 @@ func (s *Store) Head(ctx context.Context, req outbox.Request) (string, error) {
 	if _, err := s.state.Start(r); err != nil {
 		return "", err
 	}
-	return s.state.Encode(r, outbox.Position{XID: s.nextXID + 1}), nil
+	return s.state.Encode(r, outbox.Position{Watermark: s.nextWatermark + 1}), nil
 }
 
 func (s *Store) Subscribe(bl string) (<-chan struct{}, func()) {
@@ -89,30 +89,30 @@ func (s *Store) Maintain(ctx context.Context, nowFn func() time.Time, batch int)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	xmin := s.nextXID + 1
+	safeWatermark := s.nextWatermark + 1
 	var now time.Time
 	if nowFn != nil {
 		now = nowFn()
 	} else {
 		now = time.Now()
 	}
-	if len(s.checkpoints) == 0 || s.checkpoints[len(s.checkpoints)-1].xmin != xmin {
-		s.checkpoints = append(s.checkpoints, checkpoint{xmin: xmin, at: now})
+	if len(s.checkpoints) == 0 || s.checkpoints[len(s.checkpoints)-1].safeWatermark != safeWatermark {
+		s.checkpoints = append(s.checkpoints, checkpoint{safeWatermark: safeWatermark, at: now})
 	}
-	if s.state.Target.XID == 0 {
+	if s.state.Target.Watermark == 0 {
 		for _, cp := range s.checkpoints {
-			if !cp.at.After(now.Add(-outbox.Retention)) && cp.xmin > s.state.Floor.XID {
-				s.state.Target = outbox.Position{XID: cp.xmin}
+			if !cp.at.After(now.Add(-outbox.Retention)) && cp.safeWatermark > s.state.Floor.Watermark {
+				s.state.Target = outbox.Position{Watermark: cp.safeWatermark}
 			}
 		}
 	}
-	if s.state.Target.XID == 0 {
+	if s.state.Target.Watermark == 0 {
 		return nil
 	}
 	kept := s.rows[:0]
 	removed, remaining := 0, false
 	for _, row := range s.rows {
-		if row.xid < s.state.Target.XID {
+		if row.watermark < s.state.Target.Watermark {
 			if removed < batch {
 				delete(s.ids, row.EnvelopeID)
 				removed++
@@ -126,7 +126,7 @@ func (s *Store) Maintain(ctx context.Context, nowFn func() time.Time, batch int)
 	if !remaining {
 		s.state.Floor = s.state.Target
 		s.state.Target = outbox.Position{}
-		s.checkpoints = slices.DeleteFunc(s.checkpoints, func(cp checkpoint) bool { return cp.xmin <= s.state.Floor.XID })
+		s.checkpoints = slices.DeleteFunc(s.checkpoints, func(cp checkpoint) bool { return cp.safeWatermark <= s.state.Floor.Watermark })
 	}
 	return nil
 }

@@ -10,7 +10,6 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -122,19 +121,12 @@ func TestExpiredApprovalCompensation(t *testing.T) {
 				t.Fatalf("premature expiry %v", err)
 			}
 			clk.Advance(effect.MaxApprovalTTL)
-			tx := svc.ExecutionTransaction
-			svc.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-				return tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
-					copyStore := *stores.Store
-					copyStore.Waking = crashApprovalWake{}
-					stores.Store = &copyStore
-					return fn(ctx, stores)
-				})
-			}
+			tx := svc.SessionTx
+			svc.SessionTx = overrideSessionTxLog(tx, nil, crashApprovalWake{})
 			if err := svc.CancelExpiredApproval(ctx, key); err == nil {
 				t.Fatal("missing wake failure")
 			}
-			svc.ExecutionTransaction = tx
+			svc.SessionTx = tx
 			row, err := stores.Effects.Get(ctx, key)
 			executionMust(t, err)
 			if row.CancelDisposition != effect.CancelNone || row.ApprovalProofToken == "" {

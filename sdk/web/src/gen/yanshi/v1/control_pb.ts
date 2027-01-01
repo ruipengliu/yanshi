@@ -2,7 +2,7 @@
 // @generated from file yanshi/v1/control.proto (package yanshi.v1, syntax proto3)
 /* eslint-disable */
 
-// Control-plane messages. HTTP JSON field policies are defined in api/controljson.
+// Control-plane messages. HTTP v1 uses canonical ProtoJSON (camelCase, decimal-string uint64/int64, base64 bytes).
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
@@ -16,7 +16,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file yanshi/v1/control.proto.
  */
 export const file_yanshi_v1_control: GenFile = /*@__PURE__*/
-  fileDesc("Chd5YW5zaGkvdjEvY29udHJvbC5wcm90bxIJeWFuc2hpLnYxIjwKDUVycm9yUmVzcG9uc2USDQoFZXJyb3IYASABKAkSDAoEY29kZRgCIAEoCRIOCgZyZWFzb24YAyABKAkizAEKFENyZWF0ZVNlc3Npb25SZXF1ZXN0EhUKDWJ1c2luZXNzX2xpbmUYASABKAkSEAoIZW5kX3VzZXIYAiABKAkSEQoJdGFyZ2V0X2lkGAMgASgJEhYKDnRhcmdldF92ZXJzaW9uGAQgASgJEi0KCWRlbGV0ZV9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFwoPaWRlbXBvdGVuY3lfa2V5GAYgASgJEhgKEGhpZGRlbl9mcm9tX2xpc3QYByABKAgiKwoVQ3JlYXRlU2Vzc2lvblJlc3BvbnNlEhIKCnNlc3Npb25faWQYASABKAkiNwoRU2Vzc2lvblRhcmdldFZpZXcSEQoJdGFyZ2V0X2lkGAEgASgJEg8KB3ZlcnNpb24YAiABKAkibQoLV2FpdGluZ1ZpZXcSDAoEa2luZBgBIAEoCRIRCgllZmZlY3RfaWQYAiABKAkSDwoHc3VtbWFyeRgDIAEoCRIsCghkZWFkbGluZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAi1wEKDUV4ZWN1dGlvblZpZXcSDwoHZXhlY19pZBgBIAEoCRIOCgZzdGF0dXMYAiABKAkSEQoJc3RhdGVfcmV2GAMgASgEEhIKCmV4ZWNfZXBvY2gYBCABKAQSDgoGYWN0aXZlGAUgASgIEisKB3dhaXRpbmcYBiABKAsyFi55YW5zaGkudjEuV2FpdGluZ1ZpZXdCAhgBEisKC3dhaXRpbmdfYWxsGAcgAygLMhYueWFuc2hpLnYxLldhaXRpbmdWaWV3EhQKDGZhaWx1cmVfY29kZRgIIAEoCSLAAQoXRXhlY3V0aW9uU3RhdHVzUmVzcG9uc2USDwoHZXhlY19pZBgBIAEoCRIOCgZzdGF0dXMYAiABKAkSEQoJc3RhdGVfcmV2GAMgASgEEhIKCmV4ZWNfZXBvY2gYBCABKAQSFwoPcmVhZHlfdG9fcmVzdW1lGAUgASgIEi4KCnBhcmtfdW50aWwYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhQKDGZhaWx1cmVfY29kZRgHIAEoCSJECgpQYXJlbnRWaWV3EhIKCnNlc3Npb25faWQYASABKAkSDwoHZXhlY19pZBgCIAEoCRIRCgllZmZlY3RfaWQYAyABKAki8QEKEkdldFNlc3Npb25SZXNwb25zZRISCgpzZXNzaW9uX2lkGAEgASgJEgsKA3NlcRgCIAEoBBIVCg1idXNpbmVzc19saW5lGAMgASgJEhAKCGVuZF91c2VyGAQgASgJEiwKBnRhcmdldBgFIAEoCzIcLnlhbnNoaS52MS5TZXNzaW9uVGFyZ2V0VmlldxIsCgpleGVjdXRpb25zGAYgAygLMhgueWFuc2hpLnYxLkV4ZWN1dGlvblZpZXcSDgoGY2xvc2VkGAcgASgIEiUKBnBhcmVudBgIIAEoCzIVLnlhbnNoaS52MS5QYXJlbnRWaWV3ItsBCg5TZXNzaW9uU3VtbWFyeRISCgpzZXNzaW9uX2lkGAEgASgJEhAKCGVuZF91c2VyGAIgASgJEhEKCXRhcmdldF9pZBgDIAEoCRIuCgpjcmVhdGVkX2F0GAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIxCg1sYXN0X2lucHV0X2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBItCgljbG9zZWRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIlgKFExpc3RTZXNzaW9uc1Jlc3BvbnNlEisKCHNlc3Npb25zGAEgAygLMhkueWFuc2hpLnYxLlNlc3Npb25TdW1tYXJ5EhMKC25leHRfY3Vyc29yGAIgASgJIiUKE0Nsb3NlU2Vzc2lvblJlcXVlc3QSDgoGcmVhc29uGAEgASgJIoYBChJTdWJtaXRJbnB1dFJlcXVlc3QSDAoEdGV4dBgBIAEoCRIoCgdjb250ZW50GAIgAygLMhcueWFuc2hpLnYxLkNvbnRlbnRCbG9jaxIQCghpbnB1dF9pZBgDIAEoCRIMCgRyZWRvGAQgASgIEhgKEGV4cGVjdGVkX2V4ZWNfaWQYBSABKAkiSgoTU3VibWl0SW5wdXRSZXNwb25zZRIPCgdleGVjX2lkGAEgASgJEg8KB3N0ZWVyZWQYAiABKAgSEQoJZHVwbGljYXRlGAMgASgIIpMBChFJbnB1dENhbGxFdmlkZW5jZRIdChV3cml0ZXNfd2l0aG91dF9yZXN1bHQYASABKA0SGQoRd3JpdGVzX3dpdGhfZXJyb3IYAiABKA0SHwoTd3JpdGVzX2JhY2tncm91bmRlZBgDIAEoDUICGAESIwobcmVzdW1lc193aXRoX3BlbmRpbmdfd3JpdGVzGAQgASgNIm4KF0lucHV0QWNjZXB0YW5jZUV2aWRlbmNlEiYKHmF0dGVtcHRzX3dpdGhvdXRfcHJpb3Jfc3VzcGVuZBgBIAEoDRIrCgVjYWxscxgCIAEoCzIcLnlhbnNoaS52MS5JbnB1dENhbGxFdmlkZW5jZSKvAgoTSW5wdXRTdGF0dXNSZXNwb25zZRINCgVmb3VuZBgBIAEoCBIRCglhc19vZl9zZXEYAiABKAQSEAoIaW5wdXRfaWQYAyABKAkSDwoHZXhlY19pZBgEIAEoCRIQCghldmVudF9pZBgFIAEoCRIUCgxhY2NlcHRlZF9zZXEYBiABKAQSFwoPYWNjZXB0YW5jZV9raW5kGAcgASgJEhMKC2V4ZWNfc3RhdHVzGAggASgJEhIKCmV4ZWNfZXBvY2gYCSABKAQSKwoFY2FsbHMYCiABKAsyHC55YW5zaGkudjEuSW5wdXRDYWxsRXZpZGVuY2USPAoQc2luY2VfYWNjZXB0YW5jZRgLIAEoCzIiLnlhbnNoaS52MS5JbnB1dEFjY2VwdGFuY2VFdmlkZW5jZSJ7ChJMaXN0RXZlbnRzUmVzcG9uc2USIAoGZXZlbnRzGAEgAygLMhAueWFuc2hpLnYxLkV2ZW50EhIKCm5leHRfYWZ0ZXIYAiABKAQSFQoNYXVkaXRfdGhyb3VnaBgDIAEoBBIYChBzdXBlcnNlZGVkX2V4ZWNzGAQgAygJIjQKFURlY2lkZUFwcHJvdmFsUmVxdWVzdBIPCgdhcHByb3ZlGAEgASgIEgoKAmJ5GAIgASgJIpcBChlSZXNwb25kSW50ZXJhY3Rpb25SZXF1ZXN0Eg8KB3ZlcnNpb24YASABKAQSEwoLcmVzcG9uc2VfaWQYAiABKAkSEAoIcmVzcG9uc2UYAyABKAwSFAoMcmVzcG9uc2VfcmVmGAQgASgJEhcKD3Jlc3BvbnNlX3NoYTI1NhgFIAEoCRITCgtkYXRhX2xhYmVscxgGIAMoCSJ4ChpSZXNwb25kSW50ZXJhY3Rpb25SZXNwb25zZRIWCg5pbnRlcmFjdGlvbl9pZBgBIAEoCRITCgtyZXNwb25zZV9pZBgCIAEoCRIXCg9yZXNwb25zZV9zaGEyNTYYAyABKAkSFAoMcmVzcG9uc2VfcmVmGAQgASgJImcKFUNyZWF0ZVNjaGVkdWxlUmVxdWVzdBITCgtzY2hlZHVsZV9pZBgBIAEoCRINCgVpbnB1dBgCIAEoCRIqCgZkdWVfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIpgBCgxTY2hlZHVsZVZpZXcSEwoLc2NoZWR1bGVfaWQYASABKAkSDQoFaW5wdXQYAiABKAkSKgoGZHVlX2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIsCghuZXh0X2R1ZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASCgoCYnkYBSABKAkiQwoVTGlzdFNjaGVkdWxlc1Jlc3BvbnNlEioKCXNjaGVkdWxlcxgBIAMoCzIXLnlhbnNoaS52MS5TY2hlZHVsZVZpZXcicAoITm9kZVZpZXcSDwoHbm9kZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRraW5kGAMgASgJEhAKCGhvc3RfYXBwGAQgASgJEg4KBm9ubGluZRgFIAEoCBIUCgxjYXBhYmlsaXRpZXMYBiADKAkiNwoRTGlzdE5vZGVzUmVzcG9uc2USIgoFbm9kZXMYASADKAsyEy55YW5zaGkudjEuTm9kZVZpZXcifgoKVGFyZ2V0VmlldxIVCg1idXNpbmVzc19saW5lGAEgASgJEgoKAmlkGAIgASgJEg8KB3ZlcnNpb24YAyABKAkSDwoHZGVmYXVsdBgEIAEoCBIUCgxjYXBhYmlsaXRpZXMYBSADKAkSFQoNbWF4X3JldmlzaW9ucxgGIAEoBCI9ChNMaXN0VGFyZ2V0c1Jlc3BvbnNlEiYKB3RhcmdldHMYASADKAsyFS55YW5zaGkudjEuVGFyZ2V0VmlldyKuAQoQQXJ0aWZhY3RNZXRhVmlldxIKCgJpZBgBIAEoCRILCgN1cmkYAiABKAkSEgoKc2Vzc2lvbl9pZBgDIAEoCRIMCgRuYW1lGAQgASgJEhEKCW1pbWVfdHlwZRgFIAEoCRIMCgRzaXplGAYgASgDEg4KBnNoYTI1NhgHIAEoCRIuCgpjcmVhdGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJHChVMaXN0QXJ0aWZhY3RzUmVzcG9uc2USLgoJYXJ0aWZhY3RzGAEgAygLMhsueWFuc2hpLnYxLkFydGlmYWN0TWV0YVZpZXciKwoVRGVsZXRlRW5kVXNlclJlc3BvbnNlEhIKCnJlcXVlc3RfaWQYASABKAkijQEKF1Nlc3Npb25EZWxldGlvblJlc3BvbnNlEg4KBnJlYXNvbhgBIAEoCRIwCgxyZXF1ZXN0ZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjAKDGNvbXBsZXRlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAikAEKF0RlbGV0aW9uUmVxdWVzdFJlc3BvbnNlEhIKCnJlcXVlc3RfaWQYASABKAkSLgoKY3JlYXRlZF9hdBgCIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIc2Vzc2lvbnMYAyABKA0SEQoJY29tcGxldGVkGAQgASgNEgwKBGRvbmUYBSABKAhCNVozZ2l0aHViLmNvbS9ydWlwZW5nbGl1L3lhbnNoaS9hcGkveWFuc2hpL3YxO3lhbnNoaXYxYgZwcm90bzM", [file_google_protobuf_timestamp, file_yanshi_v1_event]);
+  fileDesc("Chd5YW5zaGkvdjEvY29udHJvbC5wcm90bxIJeWFuc2hpLnYxIjwKDUVycm9yUmVzcG9uc2USDQoFZXJyb3IYASABKAkSDAoEY29kZRgCIAEoCRIOCgZyZWFzb24YAyABKAki5QEKFENyZWF0ZVNlc3Npb25SZXF1ZXN0EhUKDWJ1c2luZXNzX2xpbmUYASABKAkSEAoIZW5kX3VzZXIYAiABKAkSEQoJdGFyZ2V0X2lkGAMgASgJEhYKDnRhcmdldF92ZXJzaW9uGAQgASgJEi0KCWRlbGV0ZV9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASHAoPaWRlbXBvdGVuY3lfa2V5GAYgASgJSACIAQESGAoQaGlkZGVuX2Zyb21fbGlzdBgHIAEoCEISChBfaWRlbXBvdGVuY3lfa2V5IisKFUNyZWF0ZVNlc3Npb25SZXNwb25zZRISCgpzZXNzaW9uX2lkGAEgASgJIjcKEVNlc3Npb25UYXJnZXRWaWV3EhEKCXRhcmdldF9pZBgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJIm0KC1dhaXRpbmdWaWV3EgwKBGtpbmQYASABKAkSEQoJZWZmZWN0X2lkGAIgASgJEg8KB3N1bW1hcnkYAyABKAkSLAoIZGVhZGxpbmUYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIrkBCg1FeGVjdXRpb25WaWV3Eg8KB2V4ZWNfaWQYASABKAkSDgoGc3RhdHVzGAIgASgJEhEKCXN0YXRlX3JldhgDIAEoBBISCgpleGVjX2Vwb2NoGAQgASgEEg4KBmFjdGl2ZRgFIAEoCBIrCgt3YWl0aW5nX2FsbBgHIAMoCzIWLnlhbnNoaS52MS5XYWl0aW5nVmlldxIUCgxmYWlsdXJlX2NvZGUYCCABKAlKBAgGEAdSB3dhaXRpbmciwAEKF0V4ZWN1dGlvblN0YXR1c1Jlc3BvbnNlEg8KB2V4ZWNfaWQYASABKAkSDgoGc3RhdHVzGAIgASgJEhEKCXN0YXRlX3JldhgDIAEoBBISCgpleGVjX2Vwb2NoGAQgASgEEhcKD3JlYWR5X3RvX3Jlc3VtZRgFIAEoCBIuCgpwYXJrX3VudGlsGAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIUCgxmYWlsdXJlX2NvZGUYByABKAkiRAoKUGFyZW50VmlldxISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2V4ZWNfaWQYAiABKAkSEQoJZWZmZWN0X2lkGAMgASgJIvEBChJHZXRTZXNzaW9uUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCRILCgNzZXEYAiABKAQSFQoNYnVzaW5lc3NfbGluZRgDIAEoCRIQCghlbmRfdXNlchgEIAEoCRIsCgZ0YXJnZXQYBSABKAsyHC55YW5zaGkudjEuU2Vzc2lvblRhcmdldFZpZXcSLAoKZXhlY3V0aW9ucxgGIAMoCzIYLnlhbnNoaS52MS5FeGVjdXRpb25WaWV3Eg4KBmNsb3NlZBgHIAEoCBIlCgZwYXJlbnQYCCABKAsyFS55YW5zaGkudjEuUGFyZW50VmlldyLbAQoOU2Vzc2lvblN1bW1hcnkSEgoKc2Vzc2lvbl9pZBgBIAEoCRIQCghlbmRfdXNlchgCIAEoCRIRCgl0YXJnZXRfaWQYAyABKAkSLgoKY3JlYXRlZF9hdBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMQoNbGFzdF9pbnB1dF9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASLQoJY2xvc2VkX2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJYChRMaXN0U2Vzc2lvbnNSZXNwb25zZRIrCghzZXNzaW9ucxgBIAMoCzIZLnlhbnNoaS52MS5TZXNzaW9uU3VtbWFyeRITCgtuZXh0X2N1cnNvchgCIAEoCSIlChNDbG9zZVNlc3Npb25SZXF1ZXN0Eg4KBnJlYXNvbhgBIAEoCSKGAQoSU3VibWl0SW5wdXRSZXF1ZXN0EgwKBHRleHQYASABKAkSKAoHY29udGVudBgCIAMoCzIXLnlhbnNoaS52MS5Db250ZW50QmxvY2sSEAoIaW5wdXRfaWQYAyABKAkSDAoEcmVkbxgEIAEoCBIYChBleHBlY3RlZF9leGVjX2lkGAUgASgJIkoKE1N1Ym1pdElucHV0UmVzcG9uc2USDwoHZXhlY19pZBgBIAEoCRIPCgdzdGVlcmVkGAIgASgIEhEKCWR1cGxpY2F0ZRgDIAEoCCLsAQoRSW5wdXRDYWxsRXZpZGVuY2USIgoVd3JpdGVzX3dpdGhvdXRfcmVzdWx0GAEgASgNSACIAQESHgoRd3JpdGVzX3dpdGhfZXJyb3IYAiABKA1IAYgBARIoChtyZXN1bWVzX3dpdGhfcGVuZGluZ193cml0ZXMYBCABKA1IAogBAUIYChZfd3JpdGVzX3dpdGhvdXRfcmVzdWx0QhQKEl93cml0ZXNfd2l0aF9lcnJvckIeChxfcmVzdW1lc193aXRoX3BlbmRpbmdfd3JpdGVzSgQIAxAEUhN3cml0ZXNfYmFja2dyb3VuZGVkIpYBChdJbnB1dEFjY2VwdGFuY2VFdmlkZW5jZRIrCh5hdHRlbXB0c193aXRob3V0X3ByaW9yX3N1c3BlbmQYASABKA1IAIgBARIrCgVjYWxscxgCIAEoCzIcLnlhbnNoaS52MS5JbnB1dENhbGxFdmlkZW5jZUIhCh9fYXR0ZW1wdHNfd2l0aG91dF9wcmlvcl9zdXNwZW5kIt4DChNJbnB1dFN0YXR1c1Jlc3BvbnNlEhIKBWZvdW5kGAEgASgISACIAQESFgoJYXNfb2Zfc2VxGAIgASgESAGIAQESFQoIaW5wdXRfaWQYAyABKAlIAogBARIUCgdleGVjX2lkGAQgASgJSAOIAQESFQoIZXZlbnRfaWQYBSABKAlIBIgBARIZCgxhY2NlcHRlZF9zZXEYBiABKARIBYgBARIcCg9hY2NlcHRhbmNlX2tpbmQYByABKAlIBogBARIYCgtleGVjX3N0YXR1cxgIIAEoCUgHiAEBEhcKCmV4ZWNfZXBvY2gYCSABKARICIgBARIrCgVjYWxscxgKIAEoCzIcLnlhbnNoaS52MS5JbnB1dENhbGxFdmlkZW5jZRI8ChBzaW5jZV9hY2NlcHRhbmNlGAsgASgLMiIueWFuc2hpLnYxLklucHV0QWNjZXB0YW5jZUV2aWRlbmNlQggKBl9mb3VuZEIMCgpfYXNfb2Zfc2VxQgsKCV9pbnB1dF9pZEIKCghfZXhlY19pZEILCglfZXZlbnRfaWRCDwoNX2FjY2VwdGVkX3NlcUISChBfYWNjZXB0YW5jZV9raW5kQg4KDF9leGVjX3N0YXR1c0INCgtfZXhlY19lcG9jaCJ7ChJMaXN0RXZlbnRzUmVzcG9uc2USIAoGZXZlbnRzGAEgAygLMhAueWFuc2hpLnYxLkV2ZW50EhIKCm5leHRfYWZ0ZXIYAiABKAQSFQoNYXVkaXRfdGhyb3VnaBgDIAEoBBIYChBzdXBlcnNlZGVkX2V4ZWNzGAQgAygJIkUKFURlY2lkZUFwcHJvdmFsUmVxdWVzdBIUCgdhcHByb3ZlGAEgASgISACIAQESCgoCYnkYAiABKAlCCgoIX2FwcHJvdmUilwEKGVJlc3BvbmRJbnRlcmFjdGlvblJlcXVlc3QSDwoHdmVyc2lvbhgBIAEoBBITCgtyZXNwb25zZV9pZBgCIAEoCRIQCghyZXNwb25zZRgDIAEoDBIUCgxyZXNwb25zZV9yZWYYBCABKAkSFwoPcmVzcG9uc2Vfc2hhMjU2GAUgASgJEhMKC2RhdGFfbGFiZWxzGAYgAygJIngKGlJlc3BvbmRJbnRlcmFjdGlvblJlc3BvbnNlEhYKDmludGVyYWN0aW9uX2lkGAEgASgJEhMKC3Jlc3BvbnNlX2lkGAIgASgJEhcKD3Jlc3BvbnNlX3NoYTI1NhgDIAEoCRIUCgxyZXNwb25zZV9yZWYYBCABKAkiZwoVQ3JlYXRlU2NoZWR1bGVSZXF1ZXN0EhMKC3NjaGVkdWxlX2lkGAEgASgJEg0KBWlucHV0GAIgASgJEioKBmR1ZV9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAimAEKDFNjaGVkdWxlVmlldxITCgtzY2hlZHVsZV9pZBgBIAEoCRINCgVpbnB1dBgCIAEoCRIqCgZkdWVfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCG5leHRfZHVlGAQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIKCgJieRgFIAEoCSJDChVMaXN0U2NoZWR1bGVzUmVzcG9uc2USKgoJc2NoZWR1bGVzGAEgAygLMhcueWFuc2hpLnYxLlNjaGVkdWxlVmlldyJwCghOb2RlVmlldxIPCgdub2RlX2lkGAEgASgJEg0KBWxhYmVsGAIgASgJEgwKBGtpbmQYAyABKAkSEAoIaG9zdF9hcHAYBCABKAkSDgoGb25saW5lGAUgASgIEhQKDGNhcGFiaWxpdGllcxgGIAMoCSI3ChFMaXN0Tm9kZXNSZXNwb25zZRIiCgVub2RlcxgBIAMoCzITLnlhbnNoaS52MS5Ob2RlVmlldyJ+CgpUYXJnZXRWaWV3EhUKDWJ1c2luZXNzX2xpbmUYASABKAkSCgoCaWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoCRIPCgdkZWZhdWx0GAQgASgIEhQKDGNhcGFiaWxpdGllcxgFIAMoCRIVCg1tYXhfcmV2aXNpb25zGAYgASgEIj0KE0xpc3RUYXJnZXRzUmVzcG9uc2USJgoHdGFyZ2V0cxgBIAMoCzIVLnlhbnNoaS52MS5UYXJnZXRWaWV3IrwBChBBcnRpZmFjdE1ldGFWaWV3EgoKAmlkGAEgASgJEgsKA3VyaRgCIAEoCRISCgpzZXNzaW9uX2lkGAMgASgJEgwKBG5hbWUYBCABKAkSEQoJbWltZV90eXBlGAUgASgJEhEKBHNpemUYBiABKANIAIgBARIOCgZzaGEyNTYYByABKAkSLgoKY3JlYXRlZF9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXBCBwoFX3NpemUiRwoVTGlzdEFydGlmYWN0c1Jlc3BvbnNlEi4KCWFydGlmYWN0cxgBIAMoCzIbLnlhbnNoaS52MS5BcnRpZmFjdE1ldGFWaWV3IisKFURlbGV0ZUVuZFVzZXJSZXNwb25zZRISCgpyZXF1ZXN0X2lkGAEgASgJIo0BChdTZXNzaW9uRGVsZXRpb25SZXNwb25zZRIOCgZyZWFzb24YASABKAkSMAoMcmVxdWVzdGVkX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIwCgxjb21wbGV0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIsMBChdEZWxldGlvblJlcXVlc3RSZXNwb25zZRISCgpyZXF1ZXN0X2lkGAEgASgJEi4KCmNyZWF0ZWRfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhUKCHNlc3Npb25zGAMgASgNSACIAQESFgoJY29tcGxldGVkGAQgASgNSAGIAQESEQoEZG9uZRgFIAEoCEgCiAEBQgsKCV9zZXNzaW9uc0IMCgpfY29tcGxldGVkQgcKBV9kb25lQjVaM2dpdGh1Yi5jb20vcnVpcGVuZ2xpdS95YW5zaGkvYXBpL3lhbnNoaS92MTt5YW5zaGl2MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_yanshi_v1_event]);
 
 /**
  * Classify errors by code and optional reason. The error text may change.
@@ -79,9 +79,9 @@ export type CreateSessionRequest = Message<"yanshi.v1.CreateSessionRequest"> & {
   deleteAt?: Timestamp | undefined;
 
   /**
-   * @generated from field: string idempotency_key = 6;
+   * @generated from field: optional string idempotency_key = 6;
    */
-  idempotencyKey: string;
+  idempotencyKey?: string | undefined;
 
   /**
    * @generated from field: bool hidden_from_list = 7;
@@ -197,15 +197,6 @@ export type ExecutionView = Message<"yanshi.v1.ExecutionView"> & {
    * @generated from field: bool active = 5;
    */
   active: boolean;
-
-  /**
-   * Compatibility projection of the first pending approval by effect_id.
-   * Use waiting_all for the complete set of pending approvals.
-   *
-   * @generated from field: yanshi.v1.WaitingView waiting = 6 [deprecated = true];
-   * @deprecated
-   */
-  waiting?: WaitingView | undefined;
 
   /**
    * @generated from field: repeated yanshi.v1.WaitingView waiting_all = 7;
@@ -511,27 +502,19 @@ export const SubmitInputResponseSchema: GenMessage<SubmitInputResponse> = /*@__P
  */
 export type InputCallEvidence = Message<"yanshi.v1.InputCallEvidence"> & {
   /**
-   * @generated from field: uint32 writes_without_result = 1;
+   * @generated from field: optional uint32 writes_without_result = 1;
    */
-  writesWithoutResult: number;
+  writesWithoutResult?: number | undefined;
 
   /**
-   * @generated from field: uint32 writes_with_error = 2;
+   * @generated from field: optional uint32 writes_with_error = 2;
    */
-  writesWithError: number;
+  writesWithError?: number | undefined;
 
   /**
-   * Retained for compatibility. A zero value cannot rule out a background transfer.
-   *
-   * @generated from field: uint32 writes_backgrounded = 3 [deprecated = true];
-   * @deprecated
+   * @generated from field: optional uint32 resumes_with_pending_writes = 4;
    */
-  writesBackgrounded: number;
-
-  /**
-   * @generated from field: uint32 resumes_with_pending_writes = 4;
-   */
-  resumesWithPendingWrites: number;
+  resumesWithPendingWrites?: number | undefined;
 };
 
 /**
@@ -546,9 +529,9 @@ export const InputCallEvidenceSchema: GenMessage<InputCallEvidence> = /*@__PURE_
  */
 export type InputAcceptanceEvidence = Message<"yanshi.v1.InputAcceptanceEvidence"> & {
   /**
-   * @generated from field: uint32 attempts_without_prior_suspend = 1;
+   * @generated from field: optional uint32 attempts_without_prior_suspend = 1;
    */
-  attemptsWithoutPriorSuspend: number;
+  attemptsWithoutPriorSuspend?: number | undefined;
 
   /**
    * @generated from field: yanshi.v1.InputCallEvidence calls = 2;
@@ -568,49 +551,49 @@ export const InputAcceptanceEvidenceSchema: GenMessage<InputAcceptanceEvidence> 
  */
 export type InputStatusResponse = Message<"yanshi.v1.InputStatusResponse"> & {
   /**
-   * @generated from field: bool found = 1;
+   * @generated from field: optional bool found = 1;
    */
-  found: boolean;
+  found?: boolean | undefined;
 
   /**
-   * @generated from field: uint64 as_of_seq = 2;
+   * @generated from field: optional uint64 as_of_seq = 2;
    */
-  asOfSeq: bigint;
+  asOfSeq?: bigint | undefined;
 
   /**
-   * @generated from field: string input_id = 3;
+   * @generated from field: optional string input_id = 3;
    */
-  inputId: string;
+  inputId?: string | undefined;
 
   /**
-   * @generated from field: string exec_id = 4;
+   * @generated from field: optional string exec_id = 4;
    */
-  execId: string;
+  execId?: string | undefined;
 
   /**
-   * @generated from field: string event_id = 5;
+   * @generated from field: optional string event_id = 5;
    */
-  eventId: string;
+  eventId?: string | undefined;
 
   /**
-   * @generated from field: uint64 accepted_seq = 6;
+   * @generated from field: optional uint64 accepted_seq = 6;
    */
-  acceptedSeq: bigint;
+  acceptedSeq?: bigint | undefined;
 
   /**
-   * @generated from field: string acceptance_kind = 7;
+   * @generated from field: optional string acceptance_kind = 7;
    */
-  acceptanceKind: string;
+  acceptanceKind?: string | undefined;
 
   /**
-   * @generated from field: string exec_status = 8;
+   * @generated from field: optional string exec_status = 8;
    */
-  execStatus: string;
+  execStatus?: string | undefined;
 
   /**
-   * @generated from field: uint64 exec_epoch = 9;
+   * @generated from field: optional uint64 exec_epoch = 9;
    */
-  execEpoch: bigint;
+  execEpoch?: bigint | undefined;
 
   /**
    * @generated from field: yanshi.v1.InputCallEvidence calls = 10;
@@ -675,9 +658,9 @@ export const ListEventsResponseSchema: GenMessage<ListEventsResponse> = /*@__PUR
  */
 export type DecideApprovalRequest = Message<"yanshi.v1.DecideApprovalRequest"> & {
   /**
-   * @generated from field: bool approve = 1;
+   * @generated from field: optional bool approve = 1;
    */
-  approve: boolean;
+  approve?: boolean | undefined;
 
   /**
    * @generated from field: string by = 2;
@@ -1008,9 +991,9 @@ export type ArtifactMetaView = Message<"yanshi.v1.ArtifactMetaView"> & {
   mimeType: string;
 
   /**
-   * @generated from field: int64 size = 6;
+   * @generated from field: optional int64 size = 6;
    */
-  size: bigint;
+  size?: bigint | undefined;
 
   /**
    * @generated from field: string sha256 = 7;
@@ -1112,19 +1095,19 @@ export type DeletionRequestResponse = Message<"yanshi.v1.DeletionRequestResponse
   createdAt?: Timestamp | undefined;
 
   /**
-   * @generated from field: uint32 sessions = 3;
+   * @generated from field: optional uint32 sessions = 3;
    */
-  sessions: number;
+  sessions?: number | undefined;
 
   /**
-   * @generated from field: uint32 completed = 4;
+   * @generated from field: optional uint32 completed = 4;
    */
-  completed: number;
+  completed?: number | undefined;
 
   /**
-   * @generated from field: bool done = 5;
+   * @generated from field: optional bool done = 5;
    */
-  done: boolean;
+  done?: boolean | undefined;
 };
 
 /**

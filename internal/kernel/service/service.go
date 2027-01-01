@@ -20,6 +20,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var (
@@ -39,11 +41,11 @@ type TargetSelector interface {
 	AllowsTarget(businessLine, targetID string) bool
 }
 
-// ExecutionDependencies 绑定同一会话事务的写入入口与事务外读取视图。
+// ExecutionDependencies 绑定声明式单会话事务入口与事务外读取视图。
 type ExecutionDependencies struct {
-	ExecutionTransaction ExecutionTransaction
-	ProposalReceipts     effect.ProposalReceipts
-	Effects              effect.Effects
+	SessionTx        storage.SessionTx
+	ProposalReceipts effect.ProposalReceipts
+	Effects          effect.Effects
 }
 
 // AuthorityDependencies 由装配层一次性绑定策略、受信目录与审批凭据。
@@ -59,7 +61,7 @@ type AuthorityDependencies struct {
 
 // AdmissionOptions 将等待时间准入与入队事务检查的数量上限分开，零值关闭对应限制。
 type AdmissionOptions struct {
-	Admission        Admission
+	Admission        spipolicy.AdmissionController
 	MaxReadyPerClass int
 	MaxActivePerUser int
 }

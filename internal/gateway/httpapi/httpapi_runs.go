@@ -1,12 +1,9 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
-
-	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -14,67 +11,38 @@ import (
 )
 
 func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Text           json.RawMessage `json:"text"`
-		Redo           bool            `json:"redo"`
-		ExpectedExecID string          `json:"expected_exec_id"`
-		// Content 是 ContentBlock 的 JSON 数组；与 Text 同时给出时 Text 在前。
-		Content json.RawMessage `json:"content"`
-		// InputID 是客户端生成的输入 ID：超时等结果未知时以同一 ID 重试是安全的。
-		InputID string `json:"input_id"`
-	}
+	var req v1.SubmitInputRequest
 	if err := decode(r, &req); err != nil {
 		s.fail(w, err)
 		return
 	}
 	var res *service.SubmitResult
 	var err error
-	if req.Redo {
+	if req.GetRedo() {
 		if s.ClientAccess != nil && !s.ClientAccess.AllowsRoute(principal(r), auth.RouteSessionsRedo) {
 			s.fail(w, fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsRedo))
 			return
 		}
-		if len(req.Text) > 0 || len(req.Content) > 0 {
+		if req.GetText() != "" || len(req.GetContent()) > 0 {
 			s.fail(w, fmt.Errorf("%w: redo and input content are mutually exclusive", service.ErrInvalid))
 			return
 		}
-		res, err = s.Service.Redo(owned(r), r.PathValue("id"), req.InputID, req.ExpectedExecID)
+		res, err = s.Service.Redo(owned(r), r.PathValue("id"), req.GetInputId(), req.GetExpectedExecId())
 	} else {
 		if s.ClientAccess != nil && !s.ClientAccess.AllowsRoute(principal(r), auth.RouteSessionsInput) {
 			s.fail(w, fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsInput))
 			return
 		}
-		if req.ExpectedExecID != "" {
+		if req.GetExpectedExecId() != "" {
 			s.fail(w, fmt.Errorf("%w: expected_exec_id requires redo", service.ErrInvalid))
 			return
 		}
-		var text string
-		var content []json.RawMessage
-		if len(req.Text) > 0 {
-			if err := json.Unmarshal(req.Text, &text); err != nil {
-				s.fail(w, fmt.Errorf("%w: text must be a string", service.ErrInvalid))
-				return
-			}
-		}
-		if len(req.Content) > 0 {
-			if err := json.Unmarshal(req.Content, &content); err != nil {
-				s.fail(w, fmt.Errorf("%w: content must be an array", service.ErrInvalid))
-				return
-			}
-		}
 		var input []*v1.ContentBlock
-		if text != "" {
+		if text := req.GetText(); text != "" {
 			input = []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: text}}}}
 		}
-		for _, raw := range content {
-			b := &v1.ContentBlock{}
-			if err := protojson.Unmarshal(raw, b); err != nil {
-				s.fail(w, fmt.Errorf("%w: content: %w", service.ErrInvalid, err))
-				return
-			}
-			input = append(input, b)
-		}
-		res, err = s.Service.SubmitWithID(owned(r), r.PathValue("id"), req.InputID, input)
+		input = append(input, req.GetContent()...)
+		res, err = s.Service.SubmitWithID(owned(r), r.PathValue("id"), req.GetInputId(), input)
 	}
 	if err != nil {
 		s.fail(w, err)
@@ -104,10 +72,7 @@ func (s *Server) cancelEffect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Approve *bool  `json:"approve"`
-		By      string `json:"by"`
-	}
+	var req v1.DecideApprovalRequest
 	if err := decode(r, &req); err != nil {
 		s.fail(w, err)
 		return
@@ -116,11 +81,12 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, fmt.Errorf("%w: approve is required", service.ErrInvalid))
 		return
 	}
+	by := req.GetBy()
 	// 审批记录的决定者取自令牌，而不是请求中自报的值。
-	if p := principal(r); !p.Unrestricted || req.By == "" || strings.HasPrefix(req.By, "end_user:") {
-		req.By = actor(p)
+	if p := principal(r); !p.Unrestricted || by == "" || strings.HasPrefix(by, "end_user:") {
+		by = actor(p)
 	}
-	if err := s.Service.Decide(owned(r), r.PathValue("id"), r.PathValue("effect_id"), *req.Approve, req.By); err != nil {
+	if err := s.Service.Decide(owned(r), r.PathValue("id"), r.PathValue("effect_id"), *req.Approve, by); err != nil {
 		s.fail(w, err)
 		return
 	}

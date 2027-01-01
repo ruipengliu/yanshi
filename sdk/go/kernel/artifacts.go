@@ -72,10 +72,10 @@ func (c *Client) UploadArtifact(ctx context.Context, sessionID, name, mimeType s
 	var m struct {
 		ID        string  `json:"id"`
 		URI       string  `json:"uri"`
-		SessionID string  `json:"session_id"`
+		SessionID string  `json:"sessionId"`
 		Name      string  `json:"name"`
-		MimeType  string  `json:"mime_type"`
-		Size      *uint64 `json:"size"`
+		MimeType  string  `json:"mimeType"`
+		Size      *uint64 `json:"size,string"`
 		SHA256    string  `json:"sha256"`
 	}
 	if err := readJSON(resp.Body, &m); err != nil {

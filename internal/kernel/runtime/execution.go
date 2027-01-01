@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -15,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -99,7 +99,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		return w.commitDecision(ctx, exec, pending.proposal, loop.MaxBarrierRetries())
 	}
 
-	debouncing := w.barrierExecID == exec.ExecID && w.barrierStateRev == exec.StateRev && w.barrierRetries > 0 && loop.Debounce() > 0
+	debouncing := w.barrier.ShouldDebounce(exec.ExecID, exec.StateRev, loop.Debounce())
 	streamingLoop, canStream := loop.(ExecutionStreamingLoop)
 	_, discardLive := w.cfg.Live.(live.Discard)
 	var draft, end live.Delta
@@ -286,11 +286,9 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 	if resp != nil && resp.GetStatus() == v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT &&
 		resp.GetRejectionCode() == "unconsumed_facts" {
 		w.pending = nil
-		if w.barrierExecID != exec.ExecID || w.barrierStateRev != exec.StateRev {
-			w.barrierExecID, w.barrierStateRev, w.barrierRetries = exec.ExecID, exec.StateRev, 0
-		}
-		w.barrierRetries++
-		if w.barrierRetries <= retries {
+		var retry bool
+		w.barrier, retry = w.barrier.RecordConflict(exec.ExecID, exec.StateRev, retries)
+		if retry {
 			return w.cfg.Store.Sync(ctx, w.st)
 		}
 		return w.exhaustBarrier(ctx, exec)
@@ -303,28 +301,25 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 		return w.failExecution(ctx, exec, "proposal_rejected")
 	}
 	w.modelErrors = 0
-	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
+	w.barrier = transition.BarrierTracker{}
 	if err := w.afterExecutionWrite(ctx, committed.Events()); err != nil {
 		return err
 	}
 	if updated := w.st.Executions.Get(exec.ExecID); updated != nil {
-		if updated.Status == session.ExecutionWaiting && hasDispatchWork(w.st, updated, w.now()) {
+		switch transition.ClassifyPostCommit(w.st, exec.ExecID, hasDispatchWork(w.st, updated, w.now())) {
+		case transition.PostCommitDispatchWaiting:
 			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
 			if handled || err != nil {
 				return err
 			}
-		}
-		if updated.Status == session.ExecutionDone {
-			if len(updated.PendingEffectIDs(w.st)) > 0 {
-				handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
-				if handled || err != nil {
-					return err
-				}
-				return w.parkExecution(ctx, updated, w.now().Add(w.cfg.ApprovalTimeout))
+		case transition.PostCommitDispatchOrParkDone:
+			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
+			if handled || err != nil {
+				return err
 			}
-			if len(updated.UnhandledFailedEffects(w.st)) > 0 {
-				return w.failPostDoneExecution(ctx, updated.ExecID)
-			}
+			return w.parkExecution(ctx, updated, w.now().Add(w.cfg.ApprovalTimeout))
+		case transition.PostCommitFailUnhandledEffects:
+			return w.failPostDoneExecution(ctx, updated.ExecID)
 		}
 	}
 	return nil
@@ -368,50 +363,20 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 		if err != nil {
 			return session.Decision{}, err
 		}
-		var pendingBlocks []*v1.ContentBlock
-		for _, e := range eventsAfter {
-			if e.GetSeq() > st.Seq {
-				break
-			}
-			if in := e.GetInputAccepted(); in != nil && in.GetSteered() && in.GetExecId() == exec.ExecID {
-				pendingBlocks = append(pendingBlocks, in.GetInput()...)
-			}
-		}
-		env := w.executionEnvelope(cur.ExecID, cur.ExecEpoch, cur.BizVersion)
-		events := []*v1.Event{
-			{
-				Envelope: env,
-				Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
-					ExecId:      cur.ExecID,
-					ExecEpoch:   cur.ExecEpoch,
-					ProposalId:  "sys:barrier_exhausted:" + cur.ExecID + ":" + strconv.FormatUint(cur.StateRev, 10),
-					StateRev:    cur.StateRev + 1,
-					ConsumedSeq: cur.ConsumedSeq,
-					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-					FailureCode: "barrier_exhausted",
-				}},
-			},
-			{
-				Envelope: env,
-				Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-					ExecId: cur.ExecID, ExecEpoch: cur.ExecEpoch, Reason: "barrier_exhausted",
-				}},
-			},
-		}
-		if len(pendingBlocks) > 0 {
-			events = append(events, &v1.Event{
-				Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
-					ExecId: nextExecID, Input: pendingBlocks,
-				}},
-			})
-		}
-		if w.leaseExpired() {
+		events, ok := transition.PlanBarrierExhaustion(transition.BarrierExhaustionInput{
+			State:            st,
+			Exec:             cur,
+			ExpectedStateRev: exec.StateRev,
+			TrailingEvents:   eventsAfter,
+			NextExecID:       nextExecID,
+		})
+		if !ok || w.leaseExpired() {
 			return session.Decision{}, nil
 		}
 		committed = true
 		return session.Decision{Events: events}, nil
 	})
-	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
+	w.barrier = transition.BarrierTracker{}
 	if errors.Is(err, session.ErrGone) {
 		return w.releaseAfterGone(ctx)
 	}
@@ -490,11 +455,5 @@ func sanitizeV2Error(err error) error {
 }
 
 func (w *Worker) parkExecution(ctx context.Context, exec *session.Execution, until time.Time) error {
-	for _, id := range exec.PendingEffectIDs(w.st) {
-		tr := w.st.EffectStates.Get(id)
-		if a := tr.Approval; a != nil && tr.Decision == nil && a.Deadline.AsTime().Before(until) {
-			until = a.Deadline.AsTime()
-		}
-	}
-	return w.park(ctx, until)
+	return w.park(ctx, transition.EarliestPendingApprovalDeadline(w.st, exec, until))
 }

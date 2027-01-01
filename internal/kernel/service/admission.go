@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 // ErrOverloaded 表示交互工作积压过高，新 Run 暂不接受（HTTP 503，带 Retry-After）。
@@ -23,12 +24,6 @@ type OverloadedError struct{ RetryAt time.Time }
 
 func (e *OverloadedError) Error() string { return ErrOverloaded.Error() }
 func (e *OverloadedError) Unwrap() error { return ErrOverloaded }
-
-// Admission 决定是否接受新 Run。只拦新 Run：插话、带同一输入 ID 的重试、中断、
-// 审批与回答都属于进行中的工作，照常接受，积压时它们的容量由此留出。
-type Admission interface {
-	Admit(ctx context.Context, businessLine string) error
-}
 
 // queueAdmission 仅使用会话里已经确认的归属。各网关沿用同一会话密钥，
 // 通过独立用途前缀隔离幂等会话 ID。队列不保存用户原文，也不按路由槽位猜测用户身份。
@@ -93,10 +88,11 @@ func (a *QueueAdmission) refresh(ctx context.Context, previous map[string]bool) 
 	return next
 }
 
-func (a *QueueAdmission) Admit(ctx context.Context, businessLine string) error {
+func (a *QueueAdmission) Admit(ctx context.Context, req spipolicy.AdmissionRequest) error {
 	if a == nil || a.MaxWait <= 0 {
 		return nil
 	}
+	businessLine := req.Tenant.BusinessLine
 	refresh := a.Refresh
 	if refresh <= 0 {
 		refresh = 2 * time.Second
@@ -116,6 +112,8 @@ func (a *QueueAdmission) Admit(ctx context.Context, businessLine string) error {
 	}
 	return nil
 }
+
+var _ spipolicy.AdmissionController = (*QueueAdmission)(nil)
 
 func overloaded(businessLine string, now time.Time, retry time.Duration) error {
 	metrics.AdmissionRejections.WithLabelValues(businessLine).Inc()

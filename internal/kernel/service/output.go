@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func executionAborted(s session.ExecutionStatus) bool {
@@ -188,117 +190,136 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 }
 
 // commitReviewedOutputWithState 返回非空 advanced 时没有写入。调用者必须在事务外按新投影重新核对披露权限。
+// 关键 RTT 路径：直接使用调用方持有的 row 走 EffectMutation.FastCAS，避免额外 GetEffect 往返。
 func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *session.State, row effect.Effect, command effect.ApprovalInput, checkedAt uint64) (*session.State, *session.State, []*v1.Event, error) {
 	sid, effectID := row.SessionID, row.EffectID
 	var advanced *session.State
-	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(ctx context.Context, _ storage.SessionView, st *session.State) (txPlan, error) {
 		advanced = nil
 		curExec := st.Executions.Get(row.ExecID)
 		if st.Seq < checkedAt || !executionSourceRunOpen(st, curExec) {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		track, ok := st.EffectStates.Lookup(effectID)
 		if !ok || track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		if st.Seq > checkedAt {
 			advanced = st
-			return session.Decision{}, nil
+			return txPlan{}, nil
 		}
 		if row.ProposalID == "" || row.DispatchStage != effect.Ready {
-			return session.Decision{}, ErrInvalid
+			return txPlan{}, ErrInvalid
 		}
 		command.ApprovalTarget = approvalTarget(st, row, row.ApprovalApprover, row.ApprovalRevocationEpoch)
-		verified, err := s.authorizeEffectDispatch(ctx, stores.Effects, row, command, ApprovalProofFromEffect(row))
+		verified, _, err := s.authorizeEffectDispatchPlan(ctx, row, command, ApprovalProofFromEffect(row))
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
 		receiptID := "output:" + effectID
-		sent, err := stores.Effects.CompleteOutput(ctx, row, verified, receiptID)
-		if errors.Is(err, effect.ErrConflict) {
-			return session.Decision{}, ErrConflict
-		}
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		sent, rcpt, err := effect.ApplyCompleteOutput(row, verified, receiptID, now)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-
-		env := transition.ExecutionEnvelope(st, curExec)
 		factID, err := executionID("fact", sid, effectID, receiptID)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-		event, err := dispatchEvent(env, sent)
+		dec, err := transition.PlanReviewedOutput(st, curExec, sent, factID, receiptID, []byte(row.ParamsJSON), command.Projection)
 		if err != nil {
-			return session.Decision{}, err
+			if errors.Is(err, transition.ErrInvalid) {
+				return txPlan{}, effect.ErrInvalid
+			}
+			return txPlan{}, err
 		}
-		events := []*v1.Event{event,
-			{
-				Envelope: env,
-				Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-					EffectId: effectID, FactId: factID, ReceiverReceiptId: receiptID,
-					DispatchEpoch: event.GetEffectDispatched().GetDispatchEpoch(), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-					CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
-				}},
-			},
-			{
-				Envelope: env,
-				Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-					ExecId: row.ExecID, ProposalId: row.ProposalID, EffectId: effectID,
-					ParamsJson: []byte(row.ParamsJSON), SafetyProjection: command.Projection,
-				}},
-			},
-		}
-		return session.Decision{Events: events}, nil
+		return txPlan{
+			Decision: dec,
+			Effects: []storage.EffectMutation{{
+				EffectID: effectID,
+				FastCAS: &storage.EffectFastCAS{
+					Expected:  row,
+					Updated:   sent,
+					ReceiptID: receiptID,
+					Receipt:   rcpt,
+					Now:       now,
+				},
+			}},
+		}, nil
 	})
+	if errors.Is(err, effect.ErrConflict) {
+		err = ErrConflict
+	}
 	return advanced, updatedSt, committedEvents, err
 }
 
 func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, proposalID, reason string, labels []string) error {
-	key := effect.Key{SessionID: sid, EffectID: effectID}
-	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	return s.updateExecution(ctx, sid, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
 		exec := st.Executions.Get(execID)
 		if !executionSourceRunOpen(st, exec) {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		track, ok := st.EffectStates.Lookup(effectID)
 		if !ok || track.Dispatched || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
-		row, err := stores.Effects.RequestCancel(ctx, key)
+		cur, err := view.GetEffect(ctx, effectID)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		row := cur
+		effect.ApplyRequestCancel(&row, now)
 		if row.CancelDisposition != effect.CancelledBeforeDispatch || row.OutcomeKnowledge != effect.FailedConfirmed {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		if row.ExecID != execID || row.ProposalID != proposalID || row.AdapterID != effect.OutputAdapterID {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
+		cancelMut := func(id string) storage.EffectMutation {
+			return storage.EffectMutation{
+				EffectID: id,
+				Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+					at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+					before := *e
+					effect.ApplyRequestCancel(e, at)
+					if e.CancelDisposition != effect.CancelledBeforeDispatch {
+						return ErrConflict
+					}
+					if *e != before {
+						e.UpdatedAt = at
+					}
+					return nil
+				},
+			}
+		}
+		muts := []storage.EffectMutation{cancelMut(effectID)}
 		cancelled := []string{effectID}
 		// 混合正文和工具的提案若在交付时被拒绝，不能留下仍可派发的兄弟调用。
 		for _, id := range exec.PendingEffectIDs(st) {
 			if id == effectID || st.EffectStates.Get(id).Dispatched {
 				continue
 			}
-			siblingKey := effect.Key{SessionID: sid, EffectID: id}
-			sibling, err := stores.Effects.Get(ctx, siblingKey)
+			sibling, err := view.GetEffect(ctx, id)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 			if sibling.ProposalID != proposalID || sibling.AdapterID != effect.CapabilityAdapterID {
 				continue
 			}
-			stopped, err := stores.Effects.RequestCancel(ctx, siblingKey)
-			if err != nil {
-				return session.Decision{}, err
-			}
+			stopped := sibling
+			effect.ApplyRequestCancel(&stopped, now)
 			if stopped.CancelDisposition != effect.CancelledBeforeDispatch {
-				return session.Decision{}, ErrConflict
+				return txPlan{}, ErrConflict
 			}
+			muts = append(muts, cancelMut(id))
 			cancelled = append(cancelled, id)
 		}
-		return transition.PlanBlockedOutput(st, exec, effectID, proposalID, reason, labels, cancelled), nil
+		return txPlan{
+			Decision: transition.PlanBlockedOutput(st, exec, effectID, proposalID, reason, labels, cancelled),
+			Effects:  muts,
+		}, nil
 	})
 }

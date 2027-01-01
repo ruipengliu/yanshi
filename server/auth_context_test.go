@@ -32,10 +32,12 @@ func TestSPIAuthenticatorReceivesCanceledRequest(t *testing.T) {
 	for _, path := range []string{"http", "node"} {
 		t.Run(path, func(t *testing.T) {
 			recorder := &recordingAuthenticator{}
-			v, n, _, _, err := adaptSPIAuth(spiauth.Result{Authenticator: recorder}, spi.ProductionMode(false))
+			v, ca, _, err := auth.FromSPI(spiauth.Result{Authenticator: recorder}, spi.ProductionMode(false))
 			if err != nil {
 				t.Fatal(err)
 			}
+			_ = ca
+			n := node.AuthenticatorFromSPI(nil, v)
 			authz := newDynamicAuthz(v, n, nil, true, false, nil)
 			switch path {
 			case "http":
@@ -153,13 +155,15 @@ func TestSPIAuthRejectsIncompleteOrContradictoryIdentity(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			v, na, _, _, err := adaptSPIAuth(spiauth.Result{
+			res := spiauth.Result{
 				Authenticator:     staticSPIAuth{p: tc.in},
 				NodeAuthenticator: staticSPIAuth{p: tc.in},
-			}, tc.prod)
+			}
+			v, _, _, err := auth.FromSPI(res, tc.prod)
 			if err != nil {
 				t.Fatal(err)
 			}
+			na := node.AuthenticatorFromSPI(res.NodeAuthenticator, v)
 			if _, err := v.Verify(t.Context(), "tok"); !errors.Is(err, auth.ErrUnauthenticated) {
 				t.Fatalf("Verify(%s) err = %v, want ErrUnauthenticated", tc.name, err)
 			}
@@ -178,14 +182,16 @@ func TestSPIAuthPreservesVerifiedClaimsAcrossHTTPAndNode(t *testing.T) {
 		ClientID: "cli-abc",
 		Scopes:   []string{"sessions:read", "sessions:write"},
 	}
-	v, na, ca, _, err := adaptSPIAuth(spiauth.Result{
+	res := spiauth.Result{
 		Authenticator:     staticSPIAuth{p: userSPI},
 		NodeAuthenticator: staticSPIAuth{p: userSPI},
 		Directory:         dir,
-	}, spi.ProductionMode(true))
+	}
+	v, ca, _, err := auth.FromSPI(res, spi.ProductionMode(true))
 	if err != nil {
 		t.Fatal(err)
 	}
+	na := node.AuthenticatorFromSPI(res.NodeAuthenticator, v)
 
 	kp, err := v.Verify(t.Context(), "tok")
 	if err != nil {
@@ -222,10 +228,11 @@ func TestSPIAuthPreservesVerifiedClaimsAcrossHTTPAndNode(t *testing.T) {
 		Subject:   "svc-worker",
 		IsService: true,
 	}
-	sv, sna, _, _, err := adaptSPIAuth(spiauth.Result{Authenticator: staticSPIAuth{p: svcSPI}}, spi.ProductionMode(true))
+	sv, _, _, err := auth.FromSPI(spiauth.Result{Authenticator: staticSPIAuth{p: svcSPI}}, spi.ProductionMode(true))
 	if err != nil {
 		t.Fatal(err)
 	}
+	sna := node.AuthenticatorFromSPI(nil, sv)
 	sp, err := sv.Verify(t.Context(), "svc-tok")
 	if err != nil {
 		t.Fatalf("Verify service: %v", err)

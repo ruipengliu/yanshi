@@ -1023,6 +1023,16 @@ func (b fakeEffectBackend) Get(ctx context.Context, key storage.Key) (storage.Ef
 	return row, nil
 }
 
+func (b fakeEffectBackend) GetReceipt(ctx context.Context, key storage.Key, receiptID string) (storage.EffectReceipt, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return storage.EffectReceipt{}, false, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r, ok := b.effectReceipts[key][receiptID]
+	return r, ok, nil
+}
+
 func (b fakeEffectBackend) Update(ctx context.Context, key storage.Key, fn func(*storage.Effect, storage.PutEffectReceipt) error) (storage.Effect, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.Effect{}, err

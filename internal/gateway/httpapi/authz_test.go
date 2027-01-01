@@ -236,31 +236,31 @@ func TestKeyedCreateHTTP(t *testing.T) {
 			return ""
 		}
 		var out map[string]string
-		if err := json.Unmarshal([]byte(raw), &out); err != nil || out["session_id"] == "" || len(out) != 1 {
+		if err := json.Unmarshal([]byte(raw), &out); err != nil || out["sessionId"] == "" || len(out) != 1 {
 			t.Fatalf("create body = %s, %v", raw, err)
 		}
-		return out["session_id"]
+		return out["sessionId"]
 	}
-	const request = `{"target_id":"echo","idempotency_key":"intent"}`
+	const request = `{"targetId":"echo","idempotencyKey":"intent"}`
 	id := create(user, request, http.StatusCreated)
 	if got := create(user, request, http.StatusOK); got != id {
 		t.Fatalf("user replay = %q; want %q", got, id)
 	}
-	if got := create(svc, `{"target_id":"echo","end_user":"u1","idempotency_key":"intent"}`, http.StatusOK); got != id {
+	if got := create(svc, `{"targetId":"echo","endUser":"u1","idempotencyKey":"intent"}`, http.StatusOK); got != id {
 		t.Fatalf("service replay = %q; want %q", got, id)
 	}
-	otherUserID := create(svc, `{"target_id":"echo","end_user":"u2","idempotency_key":"intent"}`, http.StatusCreated)
+	otherUserID := create(svc, `{"targetId":"echo","endUser":"u2","idempotencyKey":"intent"}`, http.StatusCreated)
 	otherLineID := create(otherLine, request, http.StatusCreated)
 	if otherUserID == id || otherLineID == id || otherUserID == otherLineID {
 		t.Fatal("idempotency key crossed an identity boundary")
 	}
-	create(user, `{"target_id":"echo","end_user":"u2","idempotency_key":"intent"}`, http.StatusForbidden)
-	create(svc, `{"target_id":"echo","business_line":"other","end_user":"u1","idempotency_key":"intent"}`, http.StatusForbidden)
+	create(user, `{"targetId":"echo","endUser":"u2","idempotencyKey":"intent"}`, http.StatusForbidden)
+	create(svc, `{"targetId":"echo","businessLine":"other","endUser":"u1","idempotencyKey":"intent"}`, http.StatusForbidden)
 	create(svc, request, http.StatusBadRequest)
-	create(user, `{"target_id":"echo","target_version":"2","idempotency_key":"intent"}`, http.StatusConflict)
-	create(user, `{"target_id":"echo","idempotency_key":"invalid key"}`, http.StatusBadRequest)
-	create(user, `{"target_id":"echo","idempotency_key":""}`, http.StatusBadRequest)
-	create(user, `{"target_id":"echo","idempotency_key":null}`, http.StatusBadRequest)
+	create(user, `{"targetId":"echo","targetVersion":"2","idempotencyKey":"intent"}`, http.StatusConflict)
+	create(user, `{"targetId":"echo","idempotencyKey":"invalid key"}`, http.StatusBadRequest)
+	create(user, `{"targetId":"echo","idempotencyKey":""}`, http.StatusBadRequest)
+	create(user, `{"targetId":"echo","idempotencyKey":null}`, http.StatusCreated)
 	if code, body := e.do(t, http.MethodDelete, "/v1/sessions/"+id, user, nil); code != http.StatusAccepted {
 		t.Fatalf("delete = %d %s", code, body)
 	}
@@ -268,9 +268,9 @@ func TestKeyedCreateHTTP(t *testing.T) {
 	if code, body := e.do(t, http.MethodDelete, "/v1/end_users/u2", svc, nil); code != http.StatusAccepted {
 		t.Fatalf("delete EndUser = %d %s", code, body)
 	}
-	create(svc, `{"target_id":"echo","end_user":"u2","idempotency_key":"intent"}`, http.StatusNotFound)
-	first := create(user, `{"target_id":"echo"}`, http.StatusCreated)
-	if second := create(user, `{"target_id":"echo"}`, http.StatusCreated); first == second {
+	create(svc, `{"targetId":"echo","endUser":"u2","idempotencyKey":"intent"}`, http.StatusNotFound)
+	first := create(user, `{"targetId":"echo"}`, http.StatusCreated)
+	if second := create(user, `{"targetId":"echo"}`, http.StatusCreated); first == second {
 		t.Fatal("unkeyed creates returned the same Session")
 	}
 }
@@ -290,7 +290,7 @@ func (e *authzEnv) cases() map[string]routeCase {
 		"GET /v1/outbox/partitions/{handle}/events":                      {http.MethodGet, base + "/events", nil, http.StatusOK},
 		"GET /v1/outbox/partitions/{handle}/recovery":                    {http.MethodGet, base + "/recovery?end_user=u1", nil, http.StatusBadRequest},
 		"GET /v1/targets":                                                {http.MethodGet, "/v1/targets", nil, http.StatusOK},
-		"POST /v1/sessions":                                              {http.MethodPost, "/v1/sessions", map[string]string{"target_id": "echo", "end_user": "u1"}, http.StatusCreated},
+		"POST /v1/sessions":                                              {http.MethodPost, "/v1/sessions", map[string]string{"targetId": "echo", "endUser": "u1"}, http.StatusCreated},
 		"GET /v1/sessions":                                               {http.MethodGet, "/v1/sessions?end_user=u1", nil, http.StatusOK},
 		"GET /v1/sessions/{id}":                                          {http.MethodGet, s, nil, http.StatusOK},
 		"POST /v1/sessions/{id}/inputs":                                  {http.MethodPost, s + "/inputs", map[string]string{"text": "more"}, http.StatusAccepted},
@@ -300,8 +300,8 @@ func (e *authzEnv) cases() map[string]routeCase {
 		"GET /v1/sessions/{id}/stream":                                   {http.MethodGet, s + "/stream", nil, http.StatusOK},
 		"POST /v1/sessions/{id}/approvals/{effect_id}":                   {http.MethodPost, s + "/approvals/missing_eff", map[string]bool{"approve": true}, http.StatusConflict},
 		"POST /v1/sessions/{id}/effects/{effect_id}/cancel":              {http.MethodPost, s + "/effects/missing_eff/cancel", nil, http.StatusNotFound},
-		"POST /v1/sessions/{id}/interactions/{interaction_id}/responses": {http.MethodPost, s + "/interactions/int1/responses", map[string]any{"version": 1, "response_id": "resp-1", "response": map[string]any{"ok": true}}, http.StatusNotFound},
-		"POST /v1/sessions/{id}/schedules":                               {http.MethodPost, s + "/schedules", map[string]string{"input": "提醒", "due_at": dueAt}, http.StatusCreated},
+		"POST /v1/sessions/{id}/interactions/{interaction_id}/responses": {http.MethodPost, s + "/interactions/int1/responses", map[string]any{"version": "1", "responseId": "resp-1", "response": "eyJvayI6dHJ1ZX0="}, http.StatusNotFound},
+		"POST /v1/sessions/{id}/schedules":                               {http.MethodPost, s + "/schedules", map[string]string{"input": "提醒", "dueAt": dueAt}, http.StatusCreated},
 		"GET /v1/sessions/{id}/schedules":                                {http.MethodGet, s + "/schedules", nil, http.StatusOK},
 		"DELETE /v1/sessions/{id}/schedules/{schedule_id}":               {http.MethodDelete, s + "/schedules/schedule-delete", nil, http.StatusNoContent},
 		"GET /v1/nodes":                                                  {http.MethodGet, "/v1/nodes?end_user=u1", nil, http.StatusOK},
@@ -420,19 +420,19 @@ func TestAuthorizationMatrix(t *testing.T) {
 
 func TestCreateTakesIdentityFromToken(t *testing.T) {
 	e := newAuthzEnv(t)
-	code, body := e.do(t, "POST", "/v1/sessions", e.token(t, "demo/u2", time.Hour), map[string]string{"target_id": "echo"})
+	code, body := e.do(t, "POST", "/v1/sessions", e.token(t, "demo/u2", time.Hour), map[string]string{"targetId": "echo"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
 	var res struct {
-		SessionID string `json:"session_id"`
+		SessionID string `json:"sessionId"`
 	}
 	_ = json.Unmarshal([]byte(body), &res)
 	st, _ := e.api.Service.Load(context.Background(), res.SessionID)
 	if st.Created.GetBusinessLine() != "demo" || st.Created.GetEndUser() != "u2" {
 		t.Fatalf("created for %v", st.Created)
 	}
-	if code, _ := e.do(t, "POST", "/v1/sessions", e.token(t, "demo/", time.Hour), map[string]string{"target_id": "echo"}); code != http.StatusBadRequest {
+	if code, _ := e.do(t, "POST", "/v1/sessions", e.token(t, "demo/", time.Hour), map[string]string{"targetId": "echo"}); code != http.StatusBadRequest {
 		t.Fatalf("service token without end_user: %d, want 400", code)
 	}
 	if code, _ := e.do(t, "GET", "/v1/sessions/"+e.sid, "not-a-token", nil); code != http.StatusUnauthorized {
@@ -499,7 +499,7 @@ func TestClientDirectSecurityHardeningRedo(t *testing.T) {
 	e.srv = httptest.NewServer(e.api.Handler())
 	userTok := e.token(t, "demo/u1", time.Hour)
 	svcTok := e.token(t, "demo/", time.Hour)
-	if code, body := e.do(t, http.MethodPost, "/v1/sessions", userTok, map[string]any{"target_id": "echo"}); code != http.StatusForbidden {
+	if code, body := e.do(t, http.MethodPost, "/v1/sessions", userTok, map[string]any{"targetId": "echo"}); code != http.StatusForbidden {
 		t.Fatalf("user create blocked = %d %s", code, body)
 	}
 	if code, body := e.do(t, http.MethodPost, "/v1/sessions/"+e.sid+"/executions/"+e.execID+"/interrupt", svcTok, nil); code != http.StatusNoContent {
@@ -508,7 +508,7 @@ func TestClientDirectSecurityHardeningRedo(t *testing.T) {
 	if code, body := e.do(t, http.MethodPost, "/v1/sessions/"+e.sid+"/inputs", userTok, map[string]any{"text": "ok"}); code != http.StatusAccepted {
 		t.Fatalf("normal input = %d %s", code, body)
 	}
-	if code, body := e.do(t, http.MethodPost, "/v1/sessions/"+e.sid+"/inputs", userTok, map[string]any{"redo": true, "expected_exec_id": e.execID}); code != http.StatusForbidden {
+	if code, body := e.do(t, http.MethodPost, "/v1/sessions/"+e.sid+"/inputs", userTok, map[string]any{"redo": true, "expectedExecId": e.execID}); code != http.StatusForbidden {
 		t.Fatalf("redo without sessions.redo = %d %s", code, body)
 	}
 }
@@ -566,15 +566,15 @@ func TestHiddenFromListSessions(t *testing.T) {
 			userTok, _ := k.Sign("yanshi", "u1", time.Hour, time.Now())
 			svcTok, _ := k.Sign("yanshi", "", time.Hour, time.Now())
 
-			if code, body := doReq(http.MethodPost, "/v1/sessions", userTok, map[string]any{"target_id": "echo", "hidden_from_list": true}); code != http.StatusForbidden {
+			if code, body := doReq(http.MethodPost, "/v1/sessions", userTok, map[string]any{"targetId": "echo", "hiddenFromList": true}); code != http.StatusForbidden {
 				t.Fatalf("user hidden create = %d %s", code, body)
 			}
 			var vis, hid struct {
-				SessionID string `json:"session_id"`
+				SessionID string `json:"sessionId"`
 			}
-			_, vb := doReq(http.MethodPost, "/v1/sessions", svcTok, map[string]any{"end_user": "u1", "target_id": "echo"})
+			_, vb := doReq(http.MethodPost, "/v1/sessions", svcTok, map[string]any{"endUser": "u1", "targetId": "echo"})
 			_ = json.Unmarshal([]byte(vb), &vis)
-			_, hb := doReq(http.MethodPost, "/v1/sessions", svcTok, map[string]any{"end_user": "u1", "target_id": "echo", "hidden_from_list": true})
+			_, hb := doReq(http.MethodPost, "/v1/sessions", svcTok, map[string]any{"endUser": "u1", "targetId": "echo", "hiddenFromList": true})
 			_ = json.Unmarshal([]byte(hb), &hid)
 			for _, tc := range []struct{ who, tok, path string }{
 				{"user default", userTok, "/v1/sessions"},
@@ -609,7 +609,7 @@ func TestAdmissionHTTP(t *testing.T) {
 	}
 	submit := func(sid, principal string, want int) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+sid+"/inputs", strings.NewReader(`{"text":"hi","input_id":"retry"}`))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/sessions/"+sid+"/inputs", strings.NewReader(`{"text":"hi","inputId":"retry"}`))
 		req.Header.Set("Authorization", "Bearer "+e.token(t, principal, time.Hour))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
@@ -644,7 +644,7 @@ func TestKeyedCreateMasksBarrierFailure(t *testing.T) {
 	svc := env.api.Service
 	original := svc.Deletions
 	svc.Deletions = unavailableCreateBarrier{original}
-	const request = `{"target_id":"echo","idempotency_key":"new-key"}`
+	const request = `{"targetId":"echo","idempotencyKey":"new-key"}`
 	code, body := env.do(t, http.MethodPost, "/v1/sessions", token, request)
 	if code != http.StatusNotFound || strings.Contains(body, "private-") {
 		t.Errorf("compensation returned status=%d, private cause leaked=%t", code, strings.Contains(body, "private-"))

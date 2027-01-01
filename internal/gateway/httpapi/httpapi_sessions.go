@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,56 +32,46 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (*session.State
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		BusinessLine   string          `json:"business_line"`
-		EndUser        string          `json:"end_user"`
-		TargetID       string          `json:"target_id"`
-		TargetVersion  string          `json:"target_version"`
-		DeleteAt       json.RawMessage `json:"delete_at"`
-		IdempotencyKey json.RawMessage `json:"idempotency_key"`
-		HiddenFromList bool            `json:"hidden_from_list"`
-	}
+	var req v1.CreateSessionRequest
 	if err := decode(r, &req); err != nil {
 		s.fail(w, err)
 		return
 	}
-	if req.HiddenFromList {
+	if req.GetHiddenFromList() {
 		if p := principal(r); !p.Service() && !p.Unrestricted {
 			s.fail(w, fmt.Errorf("%w: hidden_from_list requires a service token", errForbidden))
 			return
 		}
 	}
 	var deleteAt time.Time
-	if len(req.DeleteAt) > 0 {
+	if req.GetDeleteAt() != nil {
 		if p := principal(r); !p.Service() && !p.Unrestricted {
 			s.fail(w, fmt.Errorf("%w: delete_at requires a service token", errForbidden))
 			return
 		}
-		if err := json.Unmarshal(req.DeleteAt, &deleteAt); err != nil || deleteAt.IsZero() {
+		deleteAt = req.GetDeleteAt().AsTime()
+		if err := req.GetDeleteAt().CheckValid(); err != nil || deleteAt.IsZero() {
 			s.fail(w, fmt.Errorf("%w: delete_at must be an RFC3339 timestamp", service.ErrInvalid))
 			return
 		}
 	}
-	bl, eu, err := claim(principal(r), req.BusinessLine, req.EndUser)
+	bl, eu, err := claim(principal(r), req.GetBusinessLine(), req.GetEndUser())
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	var key string
-	if len(req.IdempotencyKey) > 0 {
-		if err := json.Unmarshal(req.IdempotencyKey, &key); err != nil || key == "" {
-			s.fail(w, fmt.Errorf("%w: invalid idempotency_key", service.ErrInvalid))
-			return
-		}
+	if req.IdempotencyKey != nil && *req.IdempotencyKey == "" {
+		s.fail(w, fmt.Errorf("%w: invalid idempotency_key", service.ErrInvalid))
+		return
 	}
 	id, replay, err := s.Service.CreateWithReplay(r.Context(), service.CreateRequest{
 		BusinessLine:   bl,
 		EndUser:        eu,
-		TargetID:       req.TargetID,
-		TargetVersion:  req.TargetVersion,
+		TargetID:       req.GetTargetId(),
+		TargetVersion:  req.GetTargetVersion(),
 		DeleteAt:       deleteAt,
-		HiddenFromList: req.HiddenFromList,
-		IdempotencyKey: key,
+		HiddenFromList: req.GetHiddenFromList(),
+		IdempotencyKey: req.GetIdempotencyKey(),
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -130,7 +119,6 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 		}
 		if pending := pendingByExec[ex.ExecID]; len(pending) > 0 {
 			slices.SortFunc(pending, func(a, b *v1.WaitingView) int { return strings.Compare(a.GetEffectId(), b.GetEffectId()) })
-			ev.Waiting = pending[0] //nolint:staticcheck // SA1019: wire compatibility with v1 clients reading singular waiting
 			ev.WaitingAll = pending
 		}
 		executions = append(executions, ev)

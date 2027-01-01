@@ -71,17 +71,6 @@ func IntegratedSnapshots(log eventlog.Log, snaps Snapshots) bool {
 	if snaps == nil {
 		return true
 	}
-	for {
-		u, wrapped := log.(storage.LogUnwrapper)
-		if !wrapped || u == nil {
-			break
-		}
-		next := u.UnwrapLog()
-		if next == nil || next == log {
-			break
-		}
-		log = next
-	}
 	intg, ok := snaps.(storage.SnapshotLogIntegrator)
 	return ok && intg.IntegratedWithLog(log)
 }
@@ -417,6 +406,189 @@ func (s *Store) checkCommit(ctx context.Context, scope lifecycle.Scope) error {
 		return ErrGone
 	}
 	return err
+}
+
+// PreparedCommit 是将 Decision 校验、编号并派生 Outbox 信封与唤醒意图后的纯提交计划。
+type PreparedCommit struct {
+	Scope     lifecycle.Scope
+	Events    []*v1.Event
+	Outbox    []outbox.Envelope
+	Wake      *workqueue.Wake
+	NextState *State
+}
+
+// PrepareCommit 对非空 Decision 分配事件 ID、校验状态转移并构造声明式提交计划（零存储 I/O）。
+func (s *Store) PrepareCommit(st *State, d Decision) (PreparedCommit, error) {
+	if len(d.Events) == 0 {
+		return PreparedCommit{}, nil
+	}
+	if d.Wake && s.Waking == nil {
+		return PreparedCommit{}, ErrNoWaking
+	}
+	if e := d.PreserveEventID; e != nil {
+		if !slices.Contains(d.Events, e) || !strings.HasPrefix(e.GetId(), "evt_v1_") {
+			return PreparedCommit{}, invalidError{errors.New("preallocated event ID must belong to the batch and use evt_v1_ prefix")}
+		}
+	}
+	events := d.Events
+	now := timestamppb.New(s.Clock.Now())
+	for i, e := range events {
+		if e != d.PreserveEventID {
+			e.Id = s.IDs()
+		}
+		e.SessionId, e.Seq, e.Time = st.SessionID, st.Seq+uint64(i)+1, now
+	}
+	next, envelopes, err := st.prepareCommit(events...)
+	if err != nil {
+		return PreparedCommit{}, invalidError{err}
+	}
+	for _, e := range events {
+		next.recordTailEvent(e)
+	}
+	scope, err := s.commitScope(next)
+	if err != nil {
+		return PreparedCommit{}, err
+	}
+	var wake *workqueue.Wake
+	if d.Wake {
+		w := workqueue.Wake{Class: next.WorkClass(), Admission: d.Admission}
+		wake = &w
+	}
+	return PreparedCommit{
+		Scope:     scope,
+		Events:    events,
+		Outbox:    envelopes,
+		Wake:      wake,
+		NextState: next,
+	}, nil
+}
+
+// LoadOrSyncInTx 在声明式事务的只读 SessionView 内按锚点增量同步或完整加载投影。
+// 当 Store.Snapshots 被替换为外部非集成实例时，显式回退至 s.Snapshots.Get + view.ReadEvents，避免误读底层快照。
+func (s *Store) LoadOrSyncInTx(ctx context.Context, scope lifecycle.Scope, view storage.SessionView, known *State) (*State, uint64, error) {
+	integrated := s.Snapshots == nil || IntegratedSnapshots(s.Log, s.Snapshots)
+	if integrated && known != nil && known.SessionID == scope.SessionID && known.Created != nil && known.Seq > 0 {
+		delta, err := view.SyncProjection(ctx, known.Seq)
+		if err != nil {
+			return nil, 0, err
+		}
+		if delta.Deleted {
+			return nil, 0, ErrGone
+		}
+		if delta.AnchorOK {
+			st := known.Clone()
+			if err := replay(st, delta.Events); err != nil {
+				return nil, 0, err
+			}
+			if len(delta.Events) > 0 {
+				metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(delta.Events)))
+			}
+			return st, delta.SnapshotSeq, nil
+		}
+	}
+	var p eventlog.Projection
+	var err error
+	if integrated {
+		p, err = view.LoadProjection(ctx, s.Snapshots != nil, true)
+	} else {
+		p, err = readProjectionWithExternalSnapshots(ctx, view, s.Snapshots, scope.SessionID)
+	}
+	if errors.Is(err, eventlog.ErrInvalidPage) && s.Archives != nil {
+		manifest, found, lookupErr := s.Archives.GetManifest(ctx, scope.SessionID)
+		if lookupErr != nil {
+			return nil, 0, lookupErr
+		}
+		if found && manifest.SessionID == scope.SessionID && manifest.ArchivedThroughSeq > 1 {
+			p = eventlog.Projection{}
+			p.Events, err = s.readArchivedPage(ctx, manifest, 0, 0)
+		}
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	if p.Deleted {
+		return nil, 0, ErrGone
+	}
+	var st *State
+	if p.Snapshot != nil && usableSnapshot(p.Snapshot, scope.SessionID) {
+		if decoded, decErr := FromSnapshot(p.Snapshot); decErr == nil {
+			st = decoded
+		}
+	}
+	if st == nil {
+		if p.Snapshot != nil {
+			p, err = view.LoadProjection(ctx, false, true)
+			if err != nil {
+				return nil, 0, err
+			}
+			if p.Deleted {
+				return nil, 0, ErrGone
+			}
+		}
+		st = &State{SessionID: scope.SessionID}
+	}
+	baseSeq := st.Seq
+	if err := replay(st, p.Events); err != nil {
+		return nil, 0, err
+	}
+	metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(p.Events)))
+	if scope.EndUser != "" && (p.Live != scope || !s.CoversDeletions(s.Deletions)) {
+		if gone, err := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser); err != nil {
+			return nil, 0, err
+		} else if gone {
+			return nil, 0, ErrGone
+		}
+	}
+	return st, baseSeq, nil
+}
+
+func readProjectionWithExternalSnapshots(ctx context.Context, view storage.SessionView, snaps Snapshots, sid string) (eventlog.Projection, error) {
+	if snaps != nil {
+		snap, err := snaps.Get(ctx, sid)
+		if err != nil && !errors.Is(err, ErrSnapshotCorrupt) {
+			return eventlog.Projection{}, err
+		}
+		if err == nil && usableSnapshot(snap, sid) {
+			rows, err := view.ReadEvents(ctx, snap.GetSeq()-1, 0)
+			if err != nil && !errors.Is(err, eventlog.ErrInvalidPage) {
+				return eventlog.Projection{}, err
+			}
+			if eventlog.Contiguous(rows, sid, snap.GetSeq()-1) && len(rows) > 0 {
+				return eventlog.Projection{Snapshot: snap, Events: rows[1:]}, nil
+			}
+		}
+	}
+	rows, err := view.ReadEvents(ctx, 0, 0)
+	if err != nil {
+		return eventlog.Projection{}, err
+	}
+	if !eventlog.Contiguous(rows, sid, 0) {
+		return eventlog.Projection{}, eventlog.ErrInvalidPage
+	}
+	return eventlog.Projection{Events: rows}, nil
+}
+
+// ReadHistoryPageInTx 在只读 SessionView 内透明读取历史事件页（含封存冷归档前缀）。
+func (s *Store) ReadHistoryPageInTx(ctx context.Context, sid string, view storage.SessionView, after uint64, limit int) ([]*v1.Event, error) {
+	rows, err := view.ReadEvents(ctx, after, limit)
+	if err == nil {
+		if (limit > 0 && len(rows) > limit) || !eventlog.Contiguous(rows, sid, after) {
+			err = eventlog.ErrInvalidPage
+		} else {
+			return rows, nil
+		}
+	}
+	if !errors.Is(err, eventlog.ErrInvalidPage) || s.Archives == nil {
+		return nil, err
+	}
+	manifest, found, lookupErr := s.Archives.GetManifest(ctx, sid)
+	if lookupErr != nil {
+		return nil, lookupErr
+	}
+	if !found || manifest.SessionID != sid || manifest.ArchivedThroughSeq <= after {
+		return nil, err
+	}
+	return s.readArchivedPage(ctx, manifest, after, limit)
 }
 
 // CommitDecision 只尝试一次。调用方在有其他写入的事务中遇到冲突时必须回滚整个事务。

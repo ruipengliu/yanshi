@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var errInteractionReplyLost = errors.New("transaction committed but reply was lost")
@@ -339,15 +341,15 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	}
 	response := newResponse("answer-a", "user/phone")
 	other := newResponse("answer-b", "user/tablet")
-	tx := s.ExecutionTransaction
+	tx := s.SessionTx
 	var drop atomic.Bool
-	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
-		err := tx(ctx, scope, run)
+	s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		res, err := tx.Transact(ctx, scope, run)
 		if err == nil && drop.CompareAndSwap(false, true) {
-			return errInteractionReplyLost
+			return res, errInteractionReplyLost
 		}
-		return err
-	}
+		return res, err
+	})
 	barrier := make(chan struct{})
 	type outcome struct {
 		response service.InteractionResponse
@@ -368,7 +370,7 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	if !errors.Is(a.err, errInteractionReplyLost) || !errors.Is(b.err, service.ErrConflict) {
 		t.Fatalf("device outcomes: %v, %v", a.err, b.err)
 	}
-	s.ExecutionTransaction = tx
+	s.SessionTx = tx
 	clk.Advance(time.Minute)
 	executionMust(t, s.RespondInteraction(ctx, sid, a.response))
 	mismatch := a.response
@@ -425,7 +427,8 @@ func checkNULBackfillAndUnknownQuestion(t *testing.T, stores wiring.Stores, sid 
 	executionMust(t, stores.Interactions.DeleteSession(ctx, sid))
 	api := (&httpapi.Server{Service: core.Service}).Handler()
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost,
-		"/v1/sessions/"+sid+"/interactions/missing%00question/responses", strings.NewReader(`{"version":1,"response_id":"r1","response":{"text":"确认"}}`))
+		"/v1/sessions/"+sid+"/interactions/missing%00question/responses",
+		strings.NewReader(fmt.Sprintf(`{"version":"1","responseId":"r1","response":%q}`, base64.StdEncoding.EncodeToString([]byte(`{"text":"确认"}`)))))
 	response := httptest.NewRecorder()
 	api.ServeHTTP(response, request)
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"not_found"`) {
@@ -545,46 +548,76 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 	redoSeq := opened.Seq
 	input := service.InteractionResponse{EffectID: id, Version: version, ResponseID: "answer-legacy",
 		Responder: "user/phone", ResponseSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("已确认")))}
-	tx := s.ExecutionTransaction
+	tx := s.SessionTx
 	wakes := 0
-	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
-		return tx(ctx, scope, func(ctx context.Context, st service.ExecutionStores) error {
-			st.Store.Waking = countedInteractionWake{WakingLog: st.Store.Waking, calls: &wakes}
-			return run(ctx, st)
-		})
-	}
-	executionMust(t, s.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(ctx context.Context, st service.ExecutionStores) error {
-		projection, err := st.Store.Load(ctx, sid)
+	s.SessionTx = overrideSessionTxLog(tx, nil, countedInteractionWake{WakingLog: stores.Waking, calls: &wakes})
+	txStore := s.Store.TransactionView()
+	_, txErr := s.SessionTx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		projection, _, err := txStore.LoadOrSyncInTx(txCtx, lifecycle.Scope{SessionID: sid}, view, nil)
 		if err != nil {
-			return err
+			return storage.SessionCommit{}, err
 		}
-		key := effect.Key{SessionID: sid, EffectID: id}
-		row, err := st.Effects.Get(ctx, key)
+		row, err := view.GetEffect(txCtx, id)
 		if err != nil {
-			return err
+			return storage.SessionCommit{}, err
 		}
-		_, inserted, err := st.Effects.RecordEvidence(ctx, effect.Evidence{
-			Key: key, ReceiverReceiptID: input.ResponseID, AdapterID: row.AdapterID, Recipient: row.Recipient,
+		ev := effect.Evidence{
+			Key: effect.Key{SessionID: sid, EffectID: id}, ReceiverReceiptID: input.ResponseID, AdapterID: row.AdapterID, Recipient: row.Recipient,
 			ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch, Outcome: effect.Succeeded,
-		})
+		}
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		var existingPtr *storage.EffectReceipt
+		if existing, found, err := view.GetEffectReceipt(txCtx, id, input.ResponseID); err != nil {
+			return storage.SessionCommit{}, err
+		} else if found {
+			existingPtr = &existing
+		}
+		_, _, inserted, err := effect.PreviewEvidence(row, existingPtr, ev, now)
 		if err != nil {
-			return err
+			return storage.SessionCommit{}, err
 		}
 		if !inserted {
-			return errors.New("legacy response did not create a receipt")
+			return storage.SessionCommit{}, errors.New("legacy response did not create a receipt")
 		}
-		return st.Store.CommitAndWake(ctx, projection,
-			&v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-				InteractionId: id, Version: input.Version, ResponseId: input.ResponseID,
-				Responder: input.Responder, ResponseSha256: input.ResponseSHA256,
-			}}},
-			&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-				EffectId: id, FactId: input.ResponseID, ReceiverReceiptId: input.ResponseID, DispatchEpoch: uint64(row.DispatchEpoch),
-				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
-			}}},
-		)
-	}))
+		prepared, err := txStore.PrepareCommit(projection, session.Decision{
+			Wake: true,
+			Events: []*v1.Event{
+				{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
+					InteractionId: id, Version: input.Version, ResponseId: input.ResponseID,
+					Responder: input.Responder, ResponseSha256: input.ResponseSHA256,
+				}}},
+				{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+					EffectId: id, FactId: input.ResponseID, ReceiverReceiptId: input.ResponseID, DispatchEpoch: uint64(row.DispatchEpoch),
+					OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+					CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
+				}}},
+			},
+		})
+		if err != nil {
+			return storage.SessionCommit{}, err
+		}
+		return storage.SessionCommit{
+			Scope:       projection.LifecycleScope(),
+			ExpectedSeq: projection.Seq,
+			Events:      prepared.Events,
+			Outbox:      prepared.Outbox,
+			Wake:        prepared.Wake,
+			Effects: []storage.EffectMutation{{
+				EffectID: id,
+				Apply: func(e *storage.Effect, put storage.PutEffectReceipt) error {
+					ok, err := effect.ApplyRecordEvidence(e, ev, put, now)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return errors.New("legacy response did not create a receipt")
+					}
+					return nil
+				},
+			}},
+		}, nil
+	})
+	executionMust(t, txErr)
 	before, err := s.Load(ctx, sid)
 	executionMust(t, err)
 	if before.Seq != redoSeq+2 || wakes != 1 {

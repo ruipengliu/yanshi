@@ -10,6 +10,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type disclosureBinding struct {
@@ -105,6 +106,35 @@ func effectDisclosure(ctx context.Context, store *session.Store, st *session.Sta
 		return nil, err
 	}
 	return decodeDisclosure(st, id, data)
+}
+
+func effectDisclosureInTx(ctx context.Context, store *session.Store, view storage.SessionView, st *session.State, id string) (*disclosureBinding, error) {
+	data, err := st.EffectDisclosure(ctx, viewLogAdapter{store: store, view: view}, id)
+	if err != nil {
+		return nil, err
+	}
+	return decodeDisclosure(st, id, data)
+}
+
+type viewLogAdapter struct {
+	store *session.Store
+	view  storage.SessionView
+}
+
+func (a viewLogAdapter) Append(context.Context, storage.Scope, uint64, []storage.OutboxEnvelope, ...*v1.Event) (uint64, error) {
+	return 0, storage.ErrInvalid
+}
+
+func (a viewLogAdapter) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
+	return a.store.ReadHistoryPageInTx(ctx, sid, a.view, after, limit)
+}
+
+func (a viewLogAdapter) Wait(context.Context, string, uint64) (uint64, error) {
+	return 0, storage.ErrInvalid
+}
+
+func (a viewLogAdapter) Delete(context.Context, string) error {
+	return storage.ErrInvalid
 }
 
 // 缺失、版本未知或不能按原归属重建的证据不能用于审批、派发或重试。

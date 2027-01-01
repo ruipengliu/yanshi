@@ -433,7 +433,6 @@ MESSAGES = {
         "stateRev": ("uint64", ""),
         "execEpoch": ("uint64", ""),
         "active": ("bool", ""),
-        "waiting": ("WaitingView", ""),
         "waitingAll": ("[]WaitingView", ""),
         "failureCode": ("string", ""),
     },
@@ -502,7 +501,6 @@ MESSAGES = {
     "InputCallEvidence": {
         "writesWithoutResult": ("uint32", ""),
         "writesWithError": ("uint32", ""),
-        "writesBackgrounded": ("uint32", ""),
         "resumesWithPendingWrites": ("uint32", ""),
     },
     "InputStatusResponse": {
@@ -1670,16 +1668,4 @@ ENUMS = {
     "ReconcileMode": {"RECONCILE_MODE_UNSPECIFIED": 0, "RECONCILE_MODE_NONE": 1, "RECONCILE_MODE_POLL_BY_EFFECT_ID": 2},
     "Risk": {"RISK_UNSPECIFIED": 0, "RISK_LOW": 1, "RISK_HIGH": 2},
     "SubmitProposalStatus": {"SUBMIT_PROPOSAL_STATUS_UNSPECIFIED": 0, "SUBMIT_PROPOSAL_STATUS_ACCEPTED": 1, "SUBMIT_PROPOSAL_STATUS_CONFLICT": 2, "SUBMIT_PROPOSAL_STATUS_REJECTED": 3},
-}
-
-CONTROL_NUMBERS = {
-    ("GetSessionResponse", "seq"): "seq",
-    ("ListEventsResponse", "next_after"): "nextAfter",
-    ("ListEventsResponse", "audit_through"): "auditThrough",
-    ("TargetView", "max_revisions"): "maxRevisions",
-}
-
-INPUT_STATUS_REQUIRED = {
-    False: {"found", "as_of_seq"},
-    True: {"found", "as_of_seq", "input_id", "exec_id", "event_id", "accepted_seq", "acceptance_kind", "exec_status", "exec_epoch", "calls"},
 }

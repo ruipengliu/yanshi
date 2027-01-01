@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type outputReview func() bool
@@ -99,8 +100,8 @@ func TestOutputAuthorizationRace(t *testing.T) {
 				}),
 			}
 			// 在事务开始前精确插入并发写，避免用睡眠碰运气。
-			run := s.ExecutionTransaction
-			s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+			run := s.SessionTx
+			s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 				transactions++
 				switch tc.name {
 				case "ledger changed before commit":
@@ -115,8 +116,8 @@ func TestOutputAuthorizationRace(t *testing.T) {
 						denied = tc.name == "withdrawn after new input"
 					}
 				}
-				return run(ctx, scope, fn)
-			}
+				return run.Transact(ctx, scope, fn)
+			})
 			err = s.DeliverOutputEffect(ctx, sid, key.EffectID)
 			if !errors.Is(err, tc.want) || reviews < 1 || transactions != tc.transactions {
 				t.Fatalf("err=%v reviews=%d transactions=%d", err, reviews, transactions)

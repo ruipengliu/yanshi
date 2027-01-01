@@ -8,21 +8,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/ruipengliu/yanshi/api/controljson"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -34,6 +34,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
 )
 
 type Server struct {
@@ -66,7 +67,7 @@ type Server struct {
 	// DisableSchedules 为 true 时禁用内置定时唤醒接口，返回 501。
 	DisableSchedules bool
 	// RateLimiter 非 nil 时对已鉴权的业务请求施加每用户/每业务线令牌桶与并发流上限。
-	RateLimiter Limiter
+	RateLimiter spiratelimit.Limiter
 	// IsUnavailable 非 nil 时识别第三方存储后端的瞬时不可用错误，映射为 HTTP 503。
 	IsUnavailable func(error) bool
 	Logger        *slog.Logger
@@ -198,48 +199,14 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// ClassifyClientRoute 返回路由模式对应的端侧能力组归类。
+// ClassifyClientRoute 从 api/yanshi/v1.ControlRoutes 单一事实源查询路由对应的端侧能力组归类。
 // serviceOnly 为 true 表示该路由仅面向业务线服务或内部协议；known 为 false 表示未登记的未知路由（默认拒绝）。
 func ClassifyClientRoute(pattern string) (group string, serviceOnly bool, known bool) {
-	switch pattern {
-	case "POST /v1/sessions":
-		return auth.RouteSessionsCreate, false, true
-	case "GET /v1/sessions", "GET /v1/sessions/{id}", "GET /v1/sessions/{id}/events", "GET /v1/sessions/{id}/inputs":
-		return auth.RouteSessionsRead, false, true
-	case "POST /v1/sessions/{id}/inputs":
-		return auth.RouteSessionsInput, false, true
-	case "GET /v1/sessions/{id}/stream":
-		return auth.RouteSessionsStream, false, true
-	case "POST /v1/sessions/{id}/executions/{exec_id}/interrupt":
-		return auth.RouteSessionsInterrupt, false, true
-	case "POST /v1/sessions/{id}/close":
-		return auth.RouteSessionsClose, false, true
-	case "DELETE /v1/sessions/{id}":
-		return auth.RouteSessionsDelete, false, true
-	case "POST /v1/sessions/{id}/approvals/{effect_id}":
-		return auth.RouteSessionsApprovals, false, true
-	case "POST /v1/sessions/{id}/interactions/{interaction_id}/responses":
-		return auth.RouteSessionsAnswers, false, true
-	case "POST /v1/sessions/{id}/effects/{effect_id}/cancel":
-		return auth.RouteSessionsBackground, false, true
-	case "POST /v1/sessions/{id}/schedules", "GET /v1/sessions/{id}/schedules", "DELETE /v1/sessions/{id}/schedules/{schedule_id}":
-		return auth.RouteSchedules, false, true
-	case "POST /v1/sessions/{id}/artifacts", "GET /v1/sessions/{id}/artifacts", "GET /v1/artifacts/{id}", "GET /v1/artifacts/{id}/meta":
-		return auth.RouteArtifacts, false, true
-	case "GET /v1/nodes":
-		return auth.RouteNodes, false, true
-	case executionCheckRoute, "GET /v1/outbox/partitions", "GET /v1/outbox/partitions/{handle}/events", "GET /v1/outbox/partitions/{handle}/recovery",
-		"GET /v1/targets",
-		"DELETE /v1/end_users/{id}",
-		"GET /v1/sessions/{id}/deletion", "GET /v1/deletions/{id}",
-		"POST /v1/executions/negotiate",
-		"GET /v1/sessions/{id}/executions/{exec_id}",
-		"POST /v1/sessions/{id}/executions/{exec_id}/decide",
-		"POST /v1/sessions/{id}/executions/{exec_id}/proposals":
-		return "", true, true
-	default:
+	r, ok := v1.LookupControlRoute(pattern)
+	if !ok || r.Auth != v1.ControlAuthBusinessJWT {
 		return "", false, false
 	}
+	return r.ClientRouteGroup, r.ServiceOnly, true
 }
 
 func (s *Server) enforceClientAccess(pattern string, next http.HandlerFunc) http.HandlerFunc {
@@ -356,11 +323,30 @@ func claim(p auth.Principal, businessLine, endUser string) (string, string, erro
 	return p.BusinessLine, endUser, nil
 }
 
+func clampUint32(n int) uint32 {
+	if n <= 0 {
+		return 0
+	}
+	if uint64(n) > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(n)
+}
+
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if pm, ok := v.(proto.Message); ok {
-		raw, err := marshalControlJSON(pm)
+		if !pm.ProtoReflect().IsValid() {
+			slog.Error("control response encoding failed", "err_code", "control_json_encode")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"error":"request failed","code":"internal"}`+"\n")
+			return
+		}
+		if isr, ok := pm.(*v1.InputStatusResponse); ok && !isr.GetFound() {
+			pm = &v1.InputStatusResponse{Found: proto.Bool(false), AsOfSeq: proto.Uint64(isr.GetAsOfSeq())}
+		}
+		raw, err := pj.Marshal(pm)
 		if err != nil {
 			// 在提交响应头前失败。错误可能包含用户内容，禁止记录原文或递归编码。
 			slog.Error("control response encoding failed", "err_code", "control_json_encode")
@@ -368,8 +354,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 			_, _ = io.WriteString(w, `{"error":"request failed","code":"internal"}`+"\n")
 			return
 		}
+		raw = append(raw, '\n')
 		w.WriteHeader(code)
-		_, _ = w.Write(raw) //nolint:gosec // G705: application/json serialized by marshalControlJSON
+		_, _ = w.Write(raw) //nolint:gosec // G705: application/json serialized by protojson
 		return
 	}
 	w.WriteHeader(code)
@@ -388,44 +375,80 @@ func decode(r *http.Request, v any) error {
 	return decodeObject(body, v)
 }
 
-// 控制面请求只接受单个对象。内嵌的原始 JSON 由各字段的协议单独校验。
+// decodeObject 严格按标准 ProtoJSON 解码控制面请求：只接受单个对象，拒绝未知字段、
+// 重复键、snake_case 别名、非法 UTF-8 和尾随内容。
 func decodeObject(body []byte, v any) error {
-	opts := []jsonv2.Options{jsonv2.RejectUnknownMembers(true)}
+	trimmed := bytes.Trim(body, " \t\n\r")
 	if pm, ok := v.(proto.Message); ok {
-		desc := pm.ProtoReflect().Descriptor()
-		// 关闭会话的旧客户端既可能不发请求体，也可能将空值编码为 null。
-		if controljson.OptionalBody(desc) && (len(body) == 0 || bytes.Equal(bytes.Trim(body, " \t\n\r"), []byte("null"))) {
+		if _, isClose := pm.(*v1.CloseSessionRequest); isClose && (len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))) {
 			return nil
 		}
-		opts = append(opts, jsonv2.WithUnmarshalers(controlUnmarshalers(desc)))
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return service.ErrInvalid
+		}
+		var raw map[string]json.RawMessage
+		if jsonv2.Unmarshal(trimmed, &raw) != nil {
+			return service.ErrInvalid
+		}
+		if !validateCanonicalProtoJSONObject(pm.ProtoReflect().Descriptor(), raw) {
+			return service.ErrInvalid
+		}
+		if (protojson.UnmarshalOptions{}).Unmarshal(trimmed, pm) != nil {
+			return service.ErrInvalid
+		}
+		return nil
 	}
-	body = bytes.TrimLeft(body, " \t\n\r")
-	// json/v2 默认拒绝重复键、大小写别名、非法 UTF-8 和第二个 JSON 值。
-	if len(body) == 0 || body[0] != '{' || jsonv2.Unmarshal(body, v, opts...) != nil {
+	if len(trimmed) == 0 || trimmed[0] != '{' || jsonv2.Unmarshal(trimmed, v, jsonv2.RejectUnknownMembers(true)) != nil {
 		return service.ErrInvalid
 	}
 	return nil
 }
 
-// 对直接解码为控制面 proto 的请求，保留内联正文的原始字节，避免改变摘要。
-func controlUnmarshalers(desc protoreflect.MessageDescriptor) *jsonv2.Unmarshalers {
-	return jsonv2.JoinUnmarshalers(
-		jsonv2.UnmarshalFunc(func(raw []byte, n *uint64) error {
-			return (*controljson.Uint64)(n).UnmarshalJSON(raw)
-		}),
-		jsonv2.UnmarshalFromFunc(func(dec *jsontext.Decoder, dst *[]byte) error {
-			f := desc.Fields().ByName(protoreflect.Name(dec.StackPointer().LastToken()))
-			if f == nil || !controljson.Field(f).RawJSON {
-				return errors.ErrUnsupported
+// validateCanonicalProtoJSONObject 拒绝未知字段、snake_case 别名冲突和嵌套非对象。
+func validateCanonicalProtoJSONObject(desc protoreflect.MessageDescriptor, obj map[string]json.RawMessage) bool {
+	if obj == nil {
+		return false
+	}
+	fields := desc.Fields()
+	byJSON := make(map[string]protoreflect.FieldDescriptor, fields.Len())
+	for i := range fields.Len() {
+		f := fields.Get(i)
+		byJSON[f.JSONName()] = f
+	}
+	for key, val := range obj {
+		f, ok := byJSON[key]
+		if !ok {
+			return false
+		}
+		if f.Kind() != protoreflect.MessageKind || f.Message().ParentFile().Package() == "google.protobuf" {
+			continue
+		}
+		v := bytes.Trim(val, " \t\n\r")
+		if bytes.Equal(v, []byte("null")) {
+			continue
+		}
+		if f.IsList() {
+			var items []json.RawMessage
+			if jsonv2.Unmarshal(v, &items) != nil {
+				return false
 			}
-			raw, err := dec.ReadValue()
-			if err != nil {
-				return err
+			for _, item := range items {
+				var nested map[string]json.RawMessage
+				if jsonv2.Unmarshal(item, &nested) != nil || !validateCanonicalProtoJSONObject(f.Message(), nested) {
+					return false
+				}
 			}
-			*dst = bytes.Clone(raw)
-			return nil
-		}),
-	)
+			continue
+		}
+		if f.IsMap() {
+			continue
+		}
+		var nested map[string]json.RawMessage
+		if jsonv2.Unmarshal(v, &nested) != nil || !validateCanonicalProtoJSONObject(f.Message(), nested) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseUint(s string) (uint64, error) {

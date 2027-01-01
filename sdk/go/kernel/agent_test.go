@@ -17,11 +17,11 @@ func TestSimpleAgentAsk(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sessions":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]string{"session_id": "s-simple"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"sessionId": "s-simple"})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sessions/s-simple/inputs":
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
-			_ = json.NewEncoder(w).Encode(map[string]any{"exec_id": "e-1", "steered": false})
+			_ = json.NewEncoder(w).Encode(map[string]any{"execId": "e-1", "steered": false})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions/s-simple/stream":
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
@@ -33,7 +33,7 @@ func TestSimpleAgentAsk(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	agent := NewSimpleAgent(&Client{BaseURL: srv.URL, Token: "tok"}, "assistant")
+	agent := NewAgentClient(&Client{BaseURL: srv.URL, Token: "tok"}, "assistant")
 	sid, reply, err := agent.Ask(context.Background(), "acme", "alice", "hello")
 	if err != nil {
 		t.Fatalf("Ask: %v", err)
@@ -59,9 +59,9 @@ func (d *draftText) SendDelta(text, _ string) error {
 }
 
 func TestSimpleDecider(t *testing.T) {
-	legacy := NewSimpleAgent(&Client{}, "bot")
-	if legacy.TargetID != "bot" {
-		t.Fatal("session client alias")
+	client := NewAgentClient(&Client{}, "bot")
+	if client.TargetID != "bot" {
+		t.Fatal("agent client target mismatch")
 	}
 	handler := SimpleDecider(func(_ context.Context, text string, draft DraftWriter) (string, error) {
 		return "echo:" + text, draft.SendDelta("working", "")

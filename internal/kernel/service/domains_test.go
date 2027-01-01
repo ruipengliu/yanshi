@@ -38,7 +38,7 @@ func TestServiceCoreDependenciesAndCapabilities(t *testing.T) {
 	if err := k.Service.ValidateRuntimeDependencies(); err != nil {
 		t.Fatal(err)
 	}
-	k.Service.ExecutionTransaction = nil
+	k.Service.SessionTx = nil
 	if k.Service.Capabilities().Effects || !errors.Is(k.Service.ValidateRuntimeDependencies(), service.ErrExecutionConfiguration) {
 		t.Fatal("missing transaction still permits effect writes")
 	}

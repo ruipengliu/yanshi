@@ -25,7 +25,7 @@ func (s *Service) ValidateCoreDependencies() error {
 }
 
 func (s *Service) canWriteEffects() bool {
-	return s != nil && s.Store != nil && s.Store.Log != nil && s.Store.Clock != nil && s.Effects != nil && s.ExecutionTransaction != nil
+	return s != nil && s.Store != nil && s.Store.Log != nil && s.Store.Clock != nil && s.Effects != nil && s.SessionTx != nil
 }
 
 // ValidateRuntimeDependencies 在运行时发布前检查写入、授权与删除屏障。只读投影不要求完整装配。

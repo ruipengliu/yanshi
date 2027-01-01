@@ -84,7 +84,7 @@ func doTestJSON(t *testing.T, method, url, body string) (*http.Response, string)
 func createTestSession(t *testing.T, baseURL string) string {
 	t.Helper()
 	resp, body := doTestJSON(t, http.MethodPost, baseURL+"/v1/sessions",
-		`{"business_line":"dev","end_user":"u1","target_id":"assistant","target_version":"1"}`)
+		`{"businessLine":"dev","endUser":"u1","targetId":"assistant","targetVersion":"1"}`)
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/sessions: status=%d body=%s", resp.StatusCode, body)
 	}
@@ -136,7 +136,7 @@ runtime:
 	defer stop()
 	sid := createTestSession(t, base)
 	for _, tc := range []struct{ method, path, body string }{
-		{http.MethodPost, "/v1/sessions/" + sid + "/schedules", `{"input":"ping","due_at":"2030-01-01T00:00:00Z"}`},
+		{http.MethodPost, "/v1/sessions/" + sid + "/schedules", `{"input":"ping","dueAt":"2030-01-01T00:00:00Z"}`},
 		{http.MethodGet, "/v1/sessions/" + sid + "/schedules", ""},
 		{http.MethodDelete, "/v1/sessions/" + sid + "/schedules/sched-1", ""},
 	} {
@@ -168,7 +168,7 @@ strategies:
 `)
 	defer stop()
 	sid := createTestSession(t, base)
-	if resp, body := doTestJSON(t, http.MethodPost, base+"/v1/sessions/"+sid+"/inputs", `{"text":"hello","input_id":"in-1"}`); resp.StatusCode != http.StatusForbidden {
+	if resp, body := doTestJSON(t, http.MethodPost, base+"/v1/sessions/"+sid+"/inputs", `{"text":"hello","inputId":"in-1"}`); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 when external policy denies input, got %d body=%s", resp.StatusCode, body)
 	}
 }

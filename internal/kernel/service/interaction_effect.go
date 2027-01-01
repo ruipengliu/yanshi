@@ -23,6 +23,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type InteractionOpenRequest struct {
@@ -185,63 +186,92 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 	}
 	span := s.Tracer.Start(tracing.InteractionOpen, tracing.Session(sid), tracing.EffectID(req.EffectID))
 	defer func() { span.End(tracing.OutcomeFromError(err)) }()
-	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
+	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, view storage.SessionView, st *session.State, indexed interaction.Row) (txPlan, error) {
 		track, ok := st.EffectStates.Lookup(key.EffectID)
 		if st.Closed != nil || indexed.OpenedSeq != 0 || track.Dispatched || st.Seq != checkedAt {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		if !ok {
-			return session.Decision{}, ErrNotFound
+			return txPlan{}, ErrNotFound
 		}
 		if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
-		row, err := interactionEffect(ctx, stores, st, key)
+		row, err := interactionEffectInTx(ctx, s.Store, view, st, key)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
 		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
 		if exec != nil && !executionSourceRunOpen(st, exec) {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		reconcileAt := row.ReconcileUntil
 		if deadline != nil {
-			if !req.Deadline.After(stores.Store.Clock.Now()) || req.Deadline.After(row.ReconcileUntil) {
-				return session.Decision{}, ErrInvalid
+			if !req.Deadline.After(s.Store.Clock.Now()) || req.Deadline.After(row.ReconcileUntil) {
+				return txPlan{}, ErrInvalid
 			}
 			reconcileAt = req.Deadline
 		}
 		if req.PayloadRef != "" {
 			if err := s.checkExecutionArtifact(ctx, sid, req.PayloadRef); err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 		}
-		var verified effect.VerifiedApproval
+		var (
+			verified    effect.VerifiedApproval
+			needApprove *effect.VerifiedApproval
+		)
 		if row.ApprovalProofID != "" {
 			cmd, cmdErr := ApprovalInputFromEffect(st, row)
 			if cmdErr != nil {
-				return session.Decision{}, cmdErr
+				return txPlan{}, cmdErr
 			}
-			verified, err = s.authorizeEffectDispatch(ctx, stores.Effects, row, cmd, ApprovalProofFromEffect(row))
+			verified, needApprove, err = s.authorizeEffectDispatchPlan(ctx, row, cmd, ApprovalProofFromEffect(row))
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 		}
-		row, err = stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{Proof: verified, ReconcileAt: reconcileAt})
-		if err != nil {
-			return session.Decision{}, err
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		preview := row
+		if needApprove != nil {
+			if err := effect.ApplyApprove(&preview, *needApprove, now); err != nil {
+				return txPlan{}, err
+			}
 		}
-		event, err := dispatchEvent(transition.ExecutionEnvelope(st, exec), row)
-		if err != nil {
-			return session.Decision{}, err
+		if err := effect.ApplyDispatchStarted(&preview, effect.Dispatch{Proof: verified, ReconcileAt: reconcileAt}, now); err != nil {
+			return txPlan{}, err
 		}
-		return session.Decision{Events: []*v1.Event{event,
-			{Envelope: transition.ExecutionEnvelope(st, exec), Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-				InteractionId: key.EffectID, ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
-				ResponderScope: slices.Clone(req.ResponderScope), Deadline: deadline, PayloadRef: req.PayloadRef,
-			}}},
-		}}, nil
+		dec, err := transition.PlanInteractionOpen(st, exec, preview, &v1.InteractionOpened{
+			InteractionId: key.EffectID, ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
+			ResponderScope: slices.Clone(req.ResponderScope), Deadline: deadline, PayloadRef: req.PayloadRef,
+		})
+		if err != nil {
+			if errors.Is(err, transition.ErrInvalid) {
+				return txPlan{}, effect.ErrInvalid
+			}
+			return txPlan{}, err
+		}
+		mut := storage.EffectMutation{
+			EffectID: key.EffectID,
+			Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+				at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+				before := *e
+				if needApprove != nil {
+					if err := effect.ApplyApprove(e, *needApprove, at); err != nil {
+						return err
+					}
+				}
+				if err := effect.ApplyDispatchStarted(e, effect.Dispatch{Proof: verified, ReconcileAt: reconcileAt}, at); err != nil {
+					return err
+				}
+				if *e != before {
+					e.UpdatedAt = at
+				}
+				return nil
+			},
+		}
+		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
 	})
 }
 
@@ -267,18 +297,18 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 	key := effect.Key{SessionID: sid, EffectID: resp.EffectID}
 	span := s.Tracer.Start(tracing.InteractionRespond, tracing.Session(sid), tracing.EffectID(resp.EffectID))
 	defer func() { span.End(tracing.OutcomeFromError(err)) }()
-	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
+	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, view storage.SessionView, st *session.State, indexed interaction.Row) (txPlan, error) {
 		if st.Closed != nil && indexed.RespondedSeq == 0 {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
-		row, err := interactionEffect(ctx, stores, st, key)
+		row, err := interactionEffectInTx(ctx, s.Store, view, st, key)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
 		user := st.Created.GetEndUser()
 		userDevice := user != "" && (resp.Responder == user || strings.HasPrefix(resp.Responder, user+"/"))
 		if !userDevice && resp.Responder != row.Recipient {
-			return session.Decision{}, policy.ErrDenied
+			return txPlan{}, policy.ErrDenied
 		}
 		provenance := resp.Provenance
 		if provenance == v1.Provenance_PROVENANCE_UNSPECIFIED {
@@ -288,82 +318,103 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			}
 		}
 		if !userDevice && !policy.ExternalProvenance(provenance) {
-			return session.Decision{}, policy.ErrDenied
+			return txPlan{}, policy.ErrDenied
 		}
 		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
 		response := &v1.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
 			ResponseId: resp.ResponseID, Responder: resp.Responder, ResponseSha256: resp.ResponseSHA256, ResponseRef: resp.ResponseRef}
 		if indexed.OpenedSeq == 0 || indexed.ExecID != row.ExecID {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		if !responderAllowed(indexed.ResponderScope, user, resp.Responder) {
-			return session.Decision{}, policy.ErrDenied
+			return txPlan{}, policy.ErrDenied
 		}
 		if indexed.RespondedSeq != 0 {
 			if indexed.ResponseDigest != resp.ResponseSHA256 || indexed.ResponseID != resp.ResponseID {
-				return session.Decision{}, ErrConflict
+				return txPlan{}, ErrConflict
 			}
-			prior, err := readInteractionEvent(ctx, stores.Store, sid, indexed.RespondedSeq)
+			events, err := s.Store.ReadHistoryPageInTx(ctx, sid, view, indexed.RespondedSeq-1, 1)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
+			if len(events) != 1 || events[0].GetSessionId() != sid || events[0].GetSeq() != indexed.RespondedSeq {
+				return txPlan{}, interaction.ErrNotReady
+			}
+			prior := events[0]
 			if !proto.Equal(prior.GetInteractionResponded(), response) ||
 				!interactionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
-				return session.Decision{}, ErrConflict
+				return txPlan{}, ErrConflict
 			}
-			return session.Decision{}, nil
+			return txPlan{}, nil
 		}
 		track, ok := st.EffectStates.Lookup(key.EffectID)
 		if !ok || !track.Dispatched ||
 			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE ||
 			track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 			indexed.InvalidatedSeq != 0 || !interactionSourceOpen(st, indexed.ExecID) || indexed.Version != resp.Version {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		if resp.ResponseRef != "" {
 			meta, err := s.executionArtifact(ctx, sid, resp.ResponseRef)
 			if err != nil {
-				return session.Decision{}, err
+				return txPlan{}, err
 			}
 			if meta.SHA256 != resp.ResponseSHA256 {
-				return session.Decision{}, ErrInvalid
+				return txPlan{}, ErrInvalid
 			}
 		}
 		deadline := indexed.Deadline
 		if deadline.IsZero() {
 			deadline = row.ReconcileUntil
 		}
-		if !stores.Store.Clock.Now().Before(deadline) {
-			return session.Decision{}, ErrConflict
+		if !s.Store.Clock.Now().Before(deadline) {
+			return txPlan{}, ErrConflict
 		}
-		row, inserted, err := stores.Effects.RecordEvidence(ctx, effect.Evidence{
+		ev := effect.Evidence{
 			Key: key, ReceiverReceiptID: resp.ResponseID, AdapterID: row.AdapterID, Recipient: row.Recipient,
 			ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch, Outcome: effect.Succeeded, EvidenceRef: resp.ResponseRef, EvidenceSHA256: resp.ResponseSHA256,
-		})
+		}
+		var existingPtr *storage.EffectReceipt
+		if existing, found, err := view.GetEffectReceipt(ctx, key.EffectID, resp.ResponseID); err != nil {
+			return txPlan{}, err
+		} else if found {
+			existingPtr = &existing
+		}
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		preview, _, inserted, err := effect.PreviewEvidence(row, existingPtr, ev, now)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-		if !inserted || row.OutcomeKnowledge != effect.Succeeded || row.CancelDisposition != effect.CancelNone {
-			return session.Decision{}, ErrConflict
+		if !inserted || preview.OutcomeKnowledge != effect.Succeeded || preview.CancelDisposition != effect.CancelNone {
+			return txPlan{}, ErrConflict
 		}
-		var envelope *v1.EventEnvelope
-		if len(labels) > 0 || provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
-			envelope = transition.ExecutionEnvelope(st, exec)
-			declared := session.TaintEnvelope(st, policy.TaintContext{Labels: labels})
-			envelope.Provenance, envelope.DataLabels, envelope.Mandatory = provenance, declared.DataLabels, declared.Mandatory
+		dec, err := transition.PlanInteractionRespond(st, exec, preview, response, provenance, labels)
+		if err != nil {
+			if errors.Is(err, transition.ErrInvalid) {
+				return txPlan{}, effect.ErrInvalid
+			}
+			return txPlan{}, err
 		}
-		if row.DispatchEpoch < 0 {
-			return session.Decision{}, effect.ErrInvalid
+		mut := storage.EffectMutation{
+			EffectID: key.EffectID,
+			Apply: func(e *storage.Effect, put storage.PutEffectReceipt) error {
+				at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+				before := *e
+				ok, err := effect.ApplyRecordEvidence(e, ev, put, at)
+				if err != nil {
+					return err
+				}
+				if !ok || e.OutcomeKnowledge != effect.Succeeded || e.CancelDisposition != effect.CancelNone {
+					return ErrConflict
+				}
+				if *e != before {
+					e.UpdatedAt = at
+				}
+				return nil
+			},
 		}
-		return session.Decision{Wake: true, Events: []*v1.Event{
-			{Envelope: envelope, Payload: &v1.Event_InteractionResponded{InteractionResponded: response}},
-			{Envelope: transition.ExecutionEnvelope(st, exec), Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-				EffectId: key.EffectID, FactId: resp.ResponseID, ReceiverReceiptId: resp.ResponseID,
-				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE, EvidenceRef: resp.ResponseRef, EvidenceSha256: resp.ResponseSHA256,
-			}}},
-		}}, nil
+		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
 	})
 }
 
@@ -392,15 +443,15 @@ func interactionResponseTaintMatches(prior *v1.EventEnvelope, provenance v1.Prov
 	return err == nil && priorProvenance == provenance && slices.Equal(priorLabels, labels)
 }
 
-func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.State, key effect.Key) (effect.Effect, error) {
-	row, err := stores.Effects.Get(ctx, key)
+func interactionEffectInTx(ctx context.Context, store *session.Store, view storage.SessionView, st *session.State, key effect.Key) (effect.Effect, error) {
+	row, err := view.GetEffect(ctx, key.EffectID)
 	if err != nil {
 		return effect.Effect{}, err
 	}
 	if row.Key != key || st.Executions.Get(row.ExecID) == nil {
 		return effect.Effect{}, ErrExecutionConfiguration
 	}
-	binding, err := effectDisclosure(ctx, stores.Store, st, key.EffectID)
+	binding, err := effectDisclosureInTx(ctx, store, view, st, key.EffectID)
 	if err != nil {
 		return effect.Effect{}, err
 	}

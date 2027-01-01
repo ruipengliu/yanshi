@@ -35,7 +35,7 @@ func TestInspectAuditPagination(t *testing.T) {
 					if mode == "stuck" {
 						next = 2
 					}
-					fmt.Fprintf(w, `{"events":[{"sessionId":%q,"seq":"1","proposalAccepted":{"execId":"x","proposalId":"private","effectIds":["effect"]}}],"audit_through":4,"next_after":%d}`, sid, next)
+					fmt.Fprintf(w, `{"events":[{"sessionId":%q,"seq":"1","proposalAccepted":{"execId":"x","proposalId":"private","effectIds":["effect"]}}],"auditThrough":"4","nextAfter":"%d"}`, sid, next)
 					return
 				}
 				if q.Get("after") != "1" || q.Get("audit_through") != "4" {
@@ -48,7 +48,7 @@ func TestInspectAuditPagination(t *testing.T) {
 				if mode == "watermark" {
 					through = 5
 				}
-				fmt.Fprintf(w, `{"events":[{"sessionId":%q,"seq":"%d","effectDispatched":{"effectId":"effect","deliveryNo":"2"}},{"sessionId":%q,"seq":"3","effectCancelRequested":{"effectId":"effect","reason":"private"}},{"sessionId":%q,"seq":"4","effectEvidenceRecorded":{"effectId":"effect","outcomeKnowledge":"OUTCOME_KNOWLEDGE_UNKNOWN"}}],"audit_through":%d}`, sid, seq, sid, sid, through)
+				fmt.Fprintf(w, `{"events":[{"sessionId":%q,"seq":"%d","effectDispatched":{"effectId":"effect","deliveryNo":"2"}},{"sessionId":%q,"seq":"3","effectCancelRequested":{"effectId":"effect","reason":"private"}},{"sessionId":%q,"seq":"4","effectEvidenceRecorded":{"effectId":"effect","outcomeKnowledge":"OUTCOME_KNOWLEDGE_UNKNOWN"}}],"auditThrough":"%d"}`, sid, seq, sid, sid, through)
 			}))
 			defer srv.Close()
 			events, err := fetchSessionEvents(t.Context(), srv.URL, "sid", "", "", "service", time.Second*5)

@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: yanshi/v1/control.proto
 
-// Control-plane messages. HTTP JSON field policies are defined in api/controljson.
+// Control-plane messages. HTTP v1 uses canonical ProtoJSON (camelCase, decimal-string uint64/int64, base64 bytes).
 
 package yanshiv1
 
@@ -93,7 +93,7 @@ type CreateSessionRequest struct {
 	TargetId       string                 `protobuf:"bytes,3,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
 	TargetVersion  string                 `protobuf:"bytes,4,opt,name=target_version,json=targetVersion,proto3" json:"target_version,omitempty"`
 	DeleteAt       *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=delete_at,json=deleteAt,proto3" json:"delete_at,omitempty"`
-	IdempotencyKey string                 `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	IdempotencyKey *string                `protobuf:"bytes,6,opt,name=idempotency_key,json=idempotencyKey,proto3,oneof" json:"idempotency_key,omitempty"`
 	HiddenFromList bool                   `protobuf:"varint,7,opt,name=hidden_from_list,json=hiddenFromList,proto3" json:"hidden_from_list,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -165,8 +165,8 @@ func (x *CreateSessionRequest) GetDeleteAt() *timestamppb.Timestamp {
 }
 
 func (x *CreateSessionRequest) GetIdempotencyKey() string {
-	if x != nil {
-		return x.IdempotencyKey
+	if x != nil && x.IdempotencyKey != nil {
+		return *x.IdempotencyKey
 	}
 	return ""
 }
@@ -344,19 +344,14 @@ func (x *WaitingView) GetDeadline() *timestamppb.Timestamp {
 }
 
 type ExecutionView struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	ExecId    string                 `protobuf:"bytes,1,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
-	Status    string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	StateRev  uint64                 `protobuf:"varint,3,opt,name=state_rev,json=stateRev,proto3" json:"state_rev,omitempty"`
-	ExecEpoch uint64                 `protobuf:"varint,4,opt,name=exec_epoch,json=execEpoch,proto3" json:"exec_epoch,omitempty"`
-	Active    bool                   `protobuf:"varint,5,opt,name=active,proto3" json:"active,omitempty"`
-	// Compatibility projection of the first pending approval by effect_id.
-	// Use waiting_all for the complete set of pending approvals.
-	//
-	// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
-	Waiting       *WaitingView   `protobuf:"bytes,6,opt,name=waiting,proto3" json:"waiting,omitempty"`
-	WaitingAll    []*WaitingView `protobuf:"bytes,7,rep,name=waiting_all,json=waitingAll,proto3" json:"waiting_all,omitempty"`
-	FailureCode   string         `protobuf:"bytes,8,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ExecId        string                 `protobuf:"bytes,1,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
+	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	StateRev      uint64                 `protobuf:"varint,3,opt,name=state_rev,json=stateRev,proto3" json:"state_rev,omitempty"`
+	ExecEpoch     uint64                 `protobuf:"varint,4,opt,name=exec_epoch,json=execEpoch,proto3" json:"exec_epoch,omitempty"`
+	Active        bool                   `protobuf:"varint,5,opt,name=active,proto3" json:"active,omitempty"`
+	WaitingAll    []*WaitingView         `protobuf:"bytes,7,rep,name=waiting_all,json=waitingAll,proto3" json:"waiting_all,omitempty"`
+	FailureCode   string                 `protobuf:"bytes,8,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -424,14 +419,6 @@ func (x *ExecutionView) GetActive() bool {
 		return x.Active
 	}
 	return false
-}
-
-// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
-func (x *ExecutionView) GetWaiting() *WaitingView {
-	if x != nil {
-		return x.Waiting
-	}
-	return nil
 }
 
 func (x *ExecutionView) GetWaitingAll() []*WaitingView {
@@ -1022,14 +1009,10 @@ func (x *SubmitInputResponse) GetDuplicate() bool {
 
 // GET /v1/sessions/{id}/inputs?input_id=...
 type InputCallEvidence struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	WritesWithoutResult uint32                 `protobuf:"varint,1,opt,name=writes_without_result,json=writesWithoutResult,proto3" json:"writes_without_result,omitempty"`
-	WritesWithError     uint32                 `protobuf:"varint,2,opt,name=writes_with_error,json=writesWithError,proto3" json:"writes_with_error,omitempty"`
-	// Retained for compatibility. A zero value cannot rule out a background transfer.
-	//
-	// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
-	WritesBackgrounded       uint32 `protobuf:"varint,3,opt,name=writes_backgrounded,json=writesBackgrounded,proto3" json:"writes_backgrounded,omitempty"`
-	ResumesWithPendingWrites uint32 `protobuf:"varint,4,opt,name=resumes_with_pending_writes,json=resumesWithPendingWrites,proto3" json:"resumes_with_pending_writes,omitempty"`
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	WritesWithoutResult      *uint32                `protobuf:"varint,1,opt,name=writes_without_result,json=writesWithoutResult,proto3,oneof" json:"writes_without_result,omitempty"`
+	WritesWithError          *uint32                `protobuf:"varint,2,opt,name=writes_with_error,json=writesWithError,proto3,oneof" json:"writes_with_error,omitempty"`
+	ResumesWithPendingWrites *uint32                `protobuf:"varint,4,opt,name=resumes_with_pending_writes,json=resumesWithPendingWrites,proto3,oneof" json:"resumes_with_pending_writes,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -1065,37 +1048,29 @@ func (*InputCallEvidence) Descriptor() ([]byte, []int) {
 }
 
 func (x *InputCallEvidence) GetWritesWithoutResult() uint32 {
-	if x != nil {
-		return x.WritesWithoutResult
+	if x != nil && x.WritesWithoutResult != nil {
+		return *x.WritesWithoutResult
 	}
 	return 0
 }
 
 func (x *InputCallEvidence) GetWritesWithError() uint32 {
-	if x != nil {
-		return x.WritesWithError
-	}
-	return 0
-}
-
-// Deprecated: Marked as deprecated in yanshi/v1/control.proto.
-func (x *InputCallEvidence) GetWritesBackgrounded() uint32 {
-	if x != nil {
-		return x.WritesBackgrounded
+	if x != nil && x.WritesWithError != nil {
+		return *x.WritesWithError
 	}
 	return 0
 }
 
 func (x *InputCallEvidence) GetResumesWithPendingWrites() uint32 {
-	if x != nil {
-		return x.ResumesWithPendingWrites
+	if x != nil && x.ResumesWithPendingWrites != nil {
+		return *x.ResumesWithPendingWrites
 	}
 	return 0
 }
 
 type InputAcceptanceEvidence struct {
 	state                       protoimpl.MessageState `protogen:"open.v1"`
-	AttemptsWithoutPriorSuspend uint32                 `protobuf:"varint,1,opt,name=attempts_without_prior_suspend,json=attemptsWithoutPriorSuspend,proto3" json:"attempts_without_prior_suspend,omitempty"`
+	AttemptsWithoutPriorSuspend *uint32                `protobuf:"varint,1,opt,name=attempts_without_prior_suspend,json=attemptsWithoutPriorSuspend,proto3,oneof" json:"attempts_without_prior_suspend,omitempty"`
 	Calls                       *InputCallEvidence     `protobuf:"bytes,2,opt,name=calls,proto3" json:"calls,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
@@ -1132,8 +1107,8 @@ func (*InputAcceptanceEvidence) Descriptor() ([]byte, []int) {
 }
 
 func (x *InputAcceptanceEvidence) GetAttemptsWithoutPriorSuspend() uint32 {
-	if x != nil {
-		return x.AttemptsWithoutPriorSuspend
+	if x != nil && x.AttemptsWithoutPriorSuspend != nil {
+		return *x.AttemptsWithoutPriorSuspend
 	}
 	return 0
 }
@@ -1147,15 +1122,15 @@ func (x *InputAcceptanceEvidence) GetCalls() *InputCallEvidence {
 
 type InputStatusResponse struct {
 	state           protoimpl.MessageState   `protogen:"open.v1"`
-	Found           bool                     `protobuf:"varint,1,opt,name=found,proto3" json:"found,omitempty"`
-	AsOfSeq         uint64                   `protobuf:"varint,2,opt,name=as_of_seq,json=asOfSeq,proto3" json:"as_of_seq,omitempty"`
-	InputId         string                   `protobuf:"bytes,3,opt,name=input_id,json=inputId,proto3" json:"input_id,omitempty"`
-	ExecId          string                   `protobuf:"bytes,4,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
-	EventId         string                   `protobuf:"bytes,5,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
-	AcceptedSeq     uint64                   `protobuf:"varint,6,opt,name=accepted_seq,json=acceptedSeq,proto3" json:"accepted_seq,omitempty"`
-	AcceptanceKind  string                   `protobuf:"bytes,7,opt,name=acceptance_kind,json=acceptanceKind,proto3" json:"acceptance_kind,omitempty"`
-	ExecStatus      string                   `protobuf:"bytes,8,opt,name=exec_status,json=execStatus,proto3" json:"exec_status,omitempty"`
-	ExecEpoch       uint64                   `protobuf:"varint,9,opt,name=exec_epoch,json=execEpoch,proto3" json:"exec_epoch,omitempty"`
+	Found           *bool                    `protobuf:"varint,1,opt,name=found,proto3,oneof" json:"found,omitempty"`
+	AsOfSeq         *uint64                  `protobuf:"varint,2,opt,name=as_of_seq,json=asOfSeq,proto3,oneof" json:"as_of_seq,omitempty"`
+	InputId         *string                  `protobuf:"bytes,3,opt,name=input_id,json=inputId,proto3,oneof" json:"input_id,omitempty"`
+	ExecId          *string                  `protobuf:"bytes,4,opt,name=exec_id,json=execId,proto3,oneof" json:"exec_id,omitempty"`
+	EventId         *string                  `protobuf:"bytes,5,opt,name=event_id,json=eventId,proto3,oneof" json:"event_id,omitempty"`
+	AcceptedSeq     *uint64                  `protobuf:"varint,6,opt,name=accepted_seq,json=acceptedSeq,proto3,oneof" json:"accepted_seq,omitempty"`
+	AcceptanceKind  *string                  `protobuf:"bytes,7,opt,name=acceptance_kind,json=acceptanceKind,proto3,oneof" json:"acceptance_kind,omitempty"`
+	ExecStatus      *string                  `protobuf:"bytes,8,opt,name=exec_status,json=execStatus,proto3,oneof" json:"exec_status,omitempty"`
+	ExecEpoch       *uint64                  `protobuf:"varint,9,opt,name=exec_epoch,json=execEpoch,proto3,oneof" json:"exec_epoch,omitempty"`
 	Calls           *InputCallEvidence       `protobuf:"bytes,10,opt,name=calls,proto3" json:"calls,omitempty"`
 	SinceAcceptance *InputAcceptanceEvidence `protobuf:"bytes,11,opt,name=since_acceptance,json=sinceAcceptance,proto3" json:"since_acceptance,omitempty"`
 	unknownFields   protoimpl.UnknownFields
@@ -1193,64 +1168,64 @@ func (*InputStatusResponse) Descriptor() ([]byte, []int) {
 }
 
 func (x *InputStatusResponse) GetFound() bool {
-	if x != nil {
-		return x.Found
+	if x != nil && x.Found != nil {
+		return *x.Found
 	}
 	return false
 }
 
 func (x *InputStatusResponse) GetAsOfSeq() uint64 {
-	if x != nil {
-		return x.AsOfSeq
+	if x != nil && x.AsOfSeq != nil {
+		return *x.AsOfSeq
 	}
 	return 0
 }
 
 func (x *InputStatusResponse) GetInputId() string {
-	if x != nil {
-		return x.InputId
+	if x != nil && x.InputId != nil {
+		return *x.InputId
 	}
 	return ""
 }
 
 func (x *InputStatusResponse) GetExecId() string {
-	if x != nil {
-		return x.ExecId
+	if x != nil && x.ExecId != nil {
+		return *x.ExecId
 	}
 	return ""
 }
 
 func (x *InputStatusResponse) GetEventId() string {
-	if x != nil {
-		return x.EventId
+	if x != nil && x.EventId != nil {
+		return *x.EventId
 	}
 	return ""
 }
 
 func (x *InputStatusResponse) GetAcceptedSeq() uint64 {
-	if x != nil {
-		return x.AcceptedSeq
+	if x != nil && x.AcceptedSeq != nil {
+		return *x.AcceptedSeq
 	}
 	return 0
 }
 
 func (x *InputStatusResponse) GetAcceptanceKind() string {
-	if x != nil {
-		return x.AcceptanceKind
+	if x != nil && x.AcceptanceKind != nil {
+		return *x.AcceptanceKind
 	}
 	return ""
 }
 
 func (x *InputStatusResponse) GetExecStatus() string {
-	if x != nil {
-		return x.ExecStatus
+	if x != nil && x.ExecStatus != nil {
+		return *x.ExecStatus
 	}
 	return ""
 }
 
 func (x *InputStatusResponse) GetExecEpoch() uint64 {
-	if x != nil {
-		return x.ExecEpoch
+	if x != nil && x.ExecEpoch != nil {
+		return *x.ExecEpoch
 	}
 	return 0
 }
@@ -1343,7 +1318,7 @@ func (x *ListEventsResponse) GetSupersededExecs() []string {
 // POST /v1/sessions/{id}/approvals/{effect_id}
 type DecideApprovalRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Approve       bool                   `protobuf:"varint,1,opt,name=approve,proto3" json:"approve,omitempty"`
+	Approve       *bool                  `protobuf:"varint,1,opt,name=approve,proto3,oneof" json:"approve,omitempty"`
 	By            string                 `protobuf:"bytes,2,opt,name=by,proto3" json:"by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1380,8 +1355,8 @@ func (*DecideApprovalRequest) Descriptor() ([]byte, []int) {
 }
 
 func (x *DecideApprovalRequest) GetApprove() bool {
-	if x != nil {
-		return x.Approve
+	if x != nil && x.Approve != nil {
+		return *x.Approve
 	}
 	return false
 }
@@ -1995,7 +1970,7 @@ type ArtifactMetaView struct {
 	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	Name          string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
 	MimeType      string                 `protobuf:"bytes,5,opt,name=mime_type,json=mimeType,proto3" json:"mime_type,omitempty"`
-	Size          int64                  `protobuf:"varint,6,opt,name=size,proto3" json:"size,omitempty"`
+	Size          *int64                 `protobuf:"varint,6,opt,name=size,proto3,oneof" json:"size,omitempty"`
 	Sha256        string                 `protobuf:"bytes,7,opt,name=sha256,proto3" json:"sha256,omitempty"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,8,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2068,8 +2043,8 @@ func (x *ArtifactMetaView) GetMimeType() string {
 }
 
 func (x *ArtifactMetaView) GetSize() int64 {
-	if x != nil {
-		return x.Size
+	if x != nil && x.Size != nil {
+		return *x.Size
 	}
 	return 0
 }
@@ -2243,9 +2218,9 @@ type DeletionRequestResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
 	CreatedAt     *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
-	Sessions      uint32                 `protobuf:"varint,3,opt,name=sessions,proto3" json:"sessions,omitempty"`
-	Completed     uint32                 `protobuf:"varint,4,opt,name=completed,proto3" json:"completed,omitempty"`
-	Done          bool                   `protobuf:"varint,5,opt,name=done,proto3" json:"done,omitempty"`
+	Sessions      *uint32                `protobuf:"varint,3,opt,name=sessions,proto3,oneof" json:"sessions,omitempty"`
+	Completed     *uint32                `protobuf:"varint,4,opt,name=completed,proto3,oneof" json:"completed,omitempty"`
+	Done          *bool                  `protobuf:"varint,5,opt,name=done,proto3,oneof" json:"done,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2295,22 +2270,22 @@ func (x *DeletionRequestResponse) GetCreatedAt() *timestamppb.Timestamp {
 }
 
 func (x *DeletionRequestResponse) GetSessions() uint32 {
-	if x != nil {
-		return x.Sessions
+	if x != nil && x.Sessions != nil {
+		return *x.Sessions
 	}
 	return 0
 }
 
 func (x *DeletionRequestResponse) GetCompleted() uint32 {
-	if x != nil {
-		return x.Completed
+	if x != nil && x.Completed != nil {
+		return *x.Completed
 	}
 	return 0
 }
 
 func (x *DeletionRequestResponse) GetDone() bool {
-	if x != nil {
-		return x.Done
+	if x != nil && x.Done != nil {
+		return *x.Done
 	}
 	return false
 }
@@ -2323,15 +2298,16 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\rErrorResponse\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xa6\x02\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xbf\x02\n" +
 	"\x14CreateSessionRequest\x12#\n" +
 	"\rbusiness_line\x18\x01 \x01(\tR\fbusinessLine\x12\x19\n" +
 	"\bend_user\x18\x02 \x01(\tR\aendUser\x12\x1b\n" +
 	"\ttarget_id\x18\x03 \x01(\tR\btargetId\x12%\n" +
 	"\x0etarget_version\x18\x04 \x01(\tR\rtargetVersion\x127\n" +
-	"\tdelete_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeleteAt\x12'\n" +
-	"\x0fidempotency_key\x18\x06 \x01(\tR\x0eidempotencyKey\x12(\n" +
-	"\x10hidden_from_list\x18\a \x01(\bR\x0ehiddenFromList\"6\n" +
+	"\tdelete_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeleteAt\x12,\n" +
+	"\x0fidempotency_key\x18\x06 \x01(\tH\x00R\x0eidempotencyKey\x88\x01\x01\x12(\n" +
+	"\x10hidden_from_list\x18\a \x01(\bR\x0ehiddenFromListB\x12\n" +
+	"\x10_idempotency_key\"6\n" +
 	"\x15CreateSessionResponse\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\"J\n" +
@@ -2342,18 +2318,17 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x1b\n" +
 	"\teffect_id\x18\x02 \x01(\tR\beffectId\x12\x18\n" +
 	"\asummary\x18\x03 \x01(\tR\asummary\x126\n" +
-	"\bdeadline\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"\xa6\x02\n" +
+	"\bdeadline\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"\xff\x01\n" +
 	"\rExecutionView\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1b\n" +
 	"\tstate_rev\x18\x03 \x01(\x04R\bstateRev\x12\x1d\n" +
 	"\n" +
 	"exec_epoch\x18\x04 \x01(\x04R\texecEpoch\x12\x16\n" +
-	"\x06active\x18\x05 \x01(\bR\x06active\x124\n" +
-	"\awaiting\x18\x06 \x01(\v2\x16.yanshi.v1.WaitingViewB\x02\x18\x01R\awaiting\x127\n" +
+	"\x06active\x18\x05 \x01(\bR\x06active\x127\n" +
 	"\vwaiting_all\x18\a \x03(\v2\x16.yanshi.v1.WaitingViewR\n" +
 	"waitingAll\x12!\n" +
-	"\ffailure_code\x18\b \x01(\tR\vfailureCode\"\x8c\x02\n" +
+	"\ffailure_code\x18\b \x01(\tR\vfailureCodeJ\x04\b\x06\x10\aR\awaiting\"\x8c\x02\n" +
 	"\x17ExecutionStatusResponse\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12\x1b\n" +
@@ -2406,39 +2381,55 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\x13SubmitInputResponse\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x18\n" +
 	"\asteered\x18\x02 \x01(\bR\asteered\x12\x1c\n" +
-	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"\xe7\x01\n" +
-	"\x11InputCallEvidence\x122\n" +
-	"\x15writes_without_result\x18\x01 \x01(\rR\x13writesWithoutResult\x12*\n" +
-	"\x11writes_with_error\x18\x02 \x01(\rR\x0fwritesWithError\x123\n" +
-	"\x13writes_backgrounded\x18\x03 \x01(\rB\x02\x18\x01R\x12writesBackgrounded\x12=\n" +
-	"\x1bresumes_with_pending_writes\x18\x04 \x01(\rR\x18resumesWithPendingWrites\"\x92\x01\n" +
-	"\x17InputAcceptanceEvidence\x12C\n" +
-	"\x1eattempts_without_prior_suspend\x18\x01 \x01(\rR\x1battemptsWithoutPriorSuspend\x122\n" +
-	"\x05calls\x18\x02 \x01(\v2\x1c.yanshi.v1.InputCallEvidenceR\x05calls\"\xa5\x03\n" +
-	"\x13InputStatusResponse\x12\x14\n" +
-	"\x05found\x18\x01 \x01(\bR\x05found\x12\x1a\n" +
-	"\tas_of_seq\x18\x02 \x01(\x04R\aasOfSeq\x12\x19\n" +
-	"\binput_id\x18\x03 \x01(\tR\ainputId\x12\x17\n" +
-	"\aexec_id\x18\x04 \x01(\tR\x06execId\x12\x19\n" +
-	"\bevent_id\x18\x05 \x01(\tR\aeventId\x12!\n" +
-	"\faccepted_seq\x18\x06 \x01(\x04R\vacceptedSeq\x12'\n" +
-	"\x0facceptance_kind\x18\a \x01(\tR\x0eacceptanceKind\x12\x1f\n" +
-	"\vexec_status\x18\b \x01(\tR\n" +
-	"execStatus\x12\x1d\n" +
+	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"\xac\x02\n" +
+	"\x11InputCallEvidence\x127\n" +
+	"\x15writes_without_result\x18\x01 \x01(\rH\x00R\x13writesWithoutResult\x88\x01\x01\x12/\n" +
+	"\x11writes_with_error\x18\x02 \x01(\rH\x01R\x0fwritesWithError\x88\x01\x01\x12B\n" +
+	"\x1bresumes_with_pending_writes\x18\x04 \x01(\rH\x02R\x18resumesWithPendingWrites\x88\x01\x01B\x18\n" +
+	"\x16_writes_without_resultB\x14\n" +
+	"\x12_writes_with_errorB\x1e\n" +
+	"\x1c_resumes_with_pending_writesJ\x04\b\x03\x10\x04R\x13writes_backgrounded\"\xba\x01\n" +
+	"\x17InputAcceptanceEvidence\x12H\n" +
+	"\x1eattempts_without_prior_suspend\x18\x01 \x01(\rH\x00R\x1battemptsWithoutPriorSuspend\x88\x01\x01\x122\n" +
+	"\x05calls\x18\x02 \x01(\v2\x1c.yanshi.v1.InputCallEvidenceR\x05callsB!\n" +
+	"\x1f_attempts_without_prior_suspend\"\xd4\x04\n" +
+	"\x13InputStatusResponse\x12\x19\n" +
+	"\x05found\x18\x01 \x01(\bH\x00R\x05found\x88\x01\x01\x12\x1f\n" +
+	"\tas_of_seq\x18\x02 \x01(\x04H\x01R\aasOfSeq\x88\x01\x01\x12\x1e\n" +
+	"\binput_id\x18\x03 \x01(\tH\x02R\ainputId\x88\x01\x01\x12\x1c\n" +
+	"\aexec_id\x18\x04 \x01(\tH\x03R\x06execId\x88\x01\x01\x12\x1e\n" +
+	"\bevent_id\x18\x05 \x01(\tH\x04R\aeventId\x88\x01\x01\x12&\n" +
+	"\faccepted_seq\x18\x06 \x01(\x04H\x05R\vacceptedSeq\x88\x01\x01\x12,\n" +
+	"\x0facceptance_kind\x18\a \x01(\tH\x06R\x0eacceptanceKind\x88\x01\x01\x12$\n" +
+	"\vexec_status\x18\b \x01(\tH\aR\n" +
+	"execStatus\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"exec_epoch\x18\t \x01(\x04R\texecEpoch\x122\n" +
+	"exec_epoch\x18\t \x01(\x04H\bR\texecEpoch\x88\x01\x01\x122\n" +
 	"\x05calls\x18\n" +
 	" \x01(\v2\x1c.yanshi.v1.InputCallEvidenceR\x05calls\x12M\n" +
-	"\x10since_acceptance\x18\v \x01(\v2\".yanshi.v1.InputAcceptanceEvidenceR\x0fsinceAcceptance\"\xad\x01\n" +
+	"\x10since_acceptance\x18\v \x01(\v2\".yanshi.v1.InputAcceptanceEvidenceR\x0fsinceAcceptanceB\b\n" +
+	"\x06_foundB\f\n" +
+	"\n" +
+	"_as_of_seqB\v\n" +
+	"\t_input_idB\n" +
+	"\n" +
+	"\b_exec_idB\v\n" +
+	"\t_event_idB\x0f\n" +
+	"\r_accepted_seqB\x12\n" +
+	"\x10_acceptance_kindB\x0e\n" +
+	"\f_exec_statusB\r\n" +
+	"\v_exec_epoch\"\xad\x01\n" +
 	"\x12ListEventsResponse\x12(\n" +
 	"\x06events\x18\x01 \x03(\v2\x10.yanshi.v1.EventR\x06events\x12\x1d\n" +
 	"\n" +
 	"next_after\x18\x02 \x01(\x04R\tnextAfter\x12#\n" +
 	"\raudit_through\x18\x03 \x01(\x04R\fauditThrough\x12)\n" +
-	"\x10superseded_execs\x18\x04 \x03(\tR\x0fsupersededExecs\"A\n" +
-	"\x15DecideApprovalRequest\x12\x18\n" +
-	"\aapprove\x18\x01 \x01(\bR\aapprove\x12\x0e\n" +
-	"\x02by\x18\x02 \x01(\tR\x02by\"\xdf\x01\n" +
+	"\x10superseded_execs\x18\x04 \x03(\tR\x0fsupersededExecs\"R\n" +
+	"\x15DecideApprovalRequest\x12\x1d\n" +
+	"\aapprove\x18\x01 \x01(\bH\x00R\aapprove\x88\x01\x01\x12\x0e\n" +
+	"\x02by\x18\x02 \x01(\tR\x02byB\n" +
+	"\n" +
+	"\b_approve\"\xdf\x01\n" +
 	"\x19RespondInteractionRequest\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x04R\aversion\x12\x1f\n" +
 	"\vresponse_id\x18\x02 \x01(\tR\n" +
@@ -2486,18 +2477,19 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\x12#\n" +
 	"\rmax_revisions\x18\x06 \x01(\x04R\fmaxRevisions\"F\n" +
 	"\x13ListTargetsResponse\x12/\n" +
-	"\atargets\x18\x01 \x03(\v2\x15.yanshi.v1.TargetViewR\atargets\"\xeb\x01\n" +
+	"\atargets\x18\x01 \x03(\v2\x15.yanshi.v1.TargetViewR\atargets\"\xf9\x01\n" +
 	"\x10ArtifactMetaView\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x10\n" +
 	"\x03uri\x18\x02 \x01(\tR\x03uri\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\x12\x12\n" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x1b\n" +
-	"\tmime_type\x18\x05 \x01(\tR\bmimeType\x12\x12\n" +
-	"\x04size\x18\x06 \x01(\x03R\x04size\x12\x16\n" +
+	"\tmime_type\x18\x05 \x01(\tR\bmimeType\x12\x17\n" +
+	"\x04size\x18\x06 \x01(\x03H\x00R\x04size\x88\x01\x01\x12\x16\n" +
 	"\x06sha256\x18\a \x01(\tR\x06sha256\x129\n" +
 	"\n" +
-	"created_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\"R\n" +
+	"created_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAtB\a\n" +
+	"\x05_size\"R\n" +
 	"\x15ListArtifactsResponse\x129\n" +
 	"\tartifacts\x18\x01 \x03(\v2\x1b.yanshi.v1.ArtifactMetaViewR\tartifacts\"6\n" +
 	"\x15DeleteEndUserResponse\x12\x1d\n" +
@@ -2506,15 +2498,19 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\x17SessionDeletionResponse\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12=\n" +
 	"\frequested_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12=\n" +
-	"\fcompleted_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\"\xc1\x01\n" +
+	"\fcompleted_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vcompletedAt\"\xf4\x01\n" +
 	"\x17DeletionRequestResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x129\n" +
 	"\n" +
-	"created_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x1a\n" +
-	"\bsessions\x18\x03 \x01(\rR\bsessions\x12\x1c\n" +
-	"\tcompleted\x18\x04 \x01(\rR\tcompleted\x12\x12\n" +
-	"\x04done\x18\x05 \x01(\bR\x04doneB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
+	"created_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tcreatedAt\x12\x1f\n" +
+	"\bsessions\x18\x03 \x01(\rH\x00R\bsessions\x88\x01\x01\x12!\n" +
+	"\tcompleted\x18\x04 \x01(\rH\x01R\tcompleted\x88\x01\x01\x12\x17\n" +
+	"\x04done\x18\x05 \x01(\bH\x02R\x04done\x88\x01\x01B\v\n" +
+	"\t_sessionsB\f\n" +
+	"\n" +
+	"_completedB\a\n" +
+	"\x05_doneB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_control_proto_rawDescOnce sync.Once
@@ -2570,37 +2566,36 @@ var file_yanshi_v1_control_proto_goTypes = []any{
 var file_yanshi_v1_control_proto_depIdxs = []int32{
 	33, // 0: yanshi.v1.CreateSessionRequest.delete_at:type_name -> google.protobuf.Timestamp
 	33, // 1: yanshi.v1.WaitingView.deadline:type_name -> google.protobuf.Timestamp
-	4,  // 2: yanshi.v1.ExecutionView.waiting:type_name -> yanshi.v1.WaitingView
-	4,  // 3: yanshi.v1.ExecutionView.waiting_all:type_name -> yanshi.v1.WaitingView
-	33, // 4: yanshi.v1.ExecutionStatusResponse.park_until:type_name -> google.protobuf.Timestamp
-	3,  // 5: yanshi.v1.GetSessionResponse.target:type_name -> yanshi.v1.SessionTargetView
-	5,  // 6: yanshi.v1.GetSessionResponse.executions:type_name -> yanshi.v1.ExecutionView
-	7,  // 7: yanshi.v1.GetSessionResponse.parent:type_name -> yanshi.v1.ParentView
-	33, // 8: yanshi.v1.SessionSummary.created_at:type_name -> google.protobuf.Timestamp
-	33, // 9: yanshi.v1.SessionSummary.last_input_at:type_name -> google.protobuf.Timestamp
-	33, // 10: yanshi.v1.SessionSummary.closed_at:type_name -> google.protobuf.Timestamp
-	9,  // 11: yanshi.v1.ListSessionsResponse.sessions:type_name -> yanshi.v1.SessionSummary
-	34, // 12: yanshi.v1.SubmitInputRequest.content:type_name -> yanshi.v1.ContentBlock
-	14, // 13: yanshi.v1.InputAcceptanceEvidence.calls:type_name -> yanshi.v1.InputCallEvidence
-	14, // 14: yanshi.v1.InputStatusResponse.calls:type_name -> yanshi.v1.InputCallEvidence
-	15, // 15: yanshi.v1.InputStatusResponse.since_acceptance:type_name -> yanshi.v1.InputAcceptanceEvidence
-	35, // 16: yanshi.v1.ListEventsResponse.events:type_name -> yanshi.v1.Event
-	33, // 17: yanshi.v1.CreateScheduleRequest.due_at:type_name -> google.protobuf.Timestamp
-	33, // 18: yanshi.v1.ScheduleView.due_at:type_name -> google.protobuf.Timestamp
-	33, // 19: yanshi.v1.ScheduleView.next_due:type_name -> google.protobuf.Timestamp
-	22, // 20: yanshi.v1.ListSchedulesResponse.schedules:type_name -> yanshi.v1.ScheduleView
-	24, // 21: yanshi.v1.ListNodesResponse.nodes:type_name -> yanshi.v1.NodeView
-	26, // 22: yanshi.v1.ListTargetsResponse.targets:type_name -> yanshi.v1.TargetView
-	33, // 23: yanshi.v1.ArtifactMetaView.created_at:type_name -> google.protobuf.Timestamp
-	28, // 24: yanshi.v1.ListArtifactsResponse.artifacts:type_name -> yanshi.v1.ArtifactMetaView
-	33, // 25: yanshi.v1.SessionDeletionResponse.requested_at:type_name -> google.protobuf.Timestamp
-	33, // 26: yanshi.v1.SessionDeletionResponse.completed_at:type_name -> google.protobuf.Timestamp
-	33, // 27: yanshi.v1.DeletionRequestResponse.created_at:type_name -> google.protobuf.Timestamp
-	28, // [28:28] is the sub-list for method output_type
-	28, // [28:28] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	4,  // 2: yanshi.v1.ExecutionView.waiting_all:type_name -> yanshi.v1.WaitingView
+	33, // 3: yanshi.v1.ExecutionStatusResponse.park_until:type_name -> google.protobuf.Timestamp
+	3,  // 4: yanshi.v1.GetSessionResponse.target:type_name -> yanshi.v1.SessionTargetView
+	5,  // 5: yanshi.v1.GetSessionResponse.executions:type_name -> yanshi.v1.ExecutionView
+	7,  // 6: yanshi.v1.GetSessionResponse.parent:type_name -> yanshi.v1.ParentView
+	33, // 7: yanshi.v1.SessionSummary.created_at:type_name -> google.protobuf.Timestamp
+	33, // 8: yanshi.v1.SessionSummary.last_input_at:type_name -> google.protobuf.Timestamp
+	33, // 9: yanshi.v1.SessionSummary.closed_at:type_name -> google.protobuf.Timestamp
+	9,  // 10: yanshi.v1.ListSessionsResponse.sessions:type_name -> yanshi.v1.SessionSummary
+	34, // 11: yanshi.v1.SubmitInputRequest.content:type_name -> yanshi.v1.ContentBlock
+	14, // 12: yanshi.v1.InputAcceptanceEvidence.calls:type_name -> yanshi.v1.InputCallEvidence
+	14, // 13: yanshi.v1.InputStatusResponse.calls:type_name -> yanshi.v1.InputCallEvidence
+	15, // 14: yanshi.v1.InputStatusResponse.since_acceptance:type_name -> yanshi.v1.InputAcceptanceEvidence
+	35, // 15: yanshi.v1.ListEventsResponse.events:type_name -> yanshi.v1.Event
+	33, // 16: yanshi.v1.CreateScheduleRequest.due_at:type_name -> google.protobuf.Timestamp
+	33, // 17: yanshi.v1.ScheduleView.due_at:type_name -> google.protobuf.Timestamp
+	33, // 18: yanshi.v1.ScheduleView.next_due:type_name -> google.protobuf.Timestamp
+	22, // 19: yanshi.v1.ListSchedulesResponse.schedules:type_name -> yanshi.v1.ScheduleView
+	24, // 20: yanshi.v1.ListNodesResponse.nodes:type_name -> yanshi.v1.NodeView
+	26, // 21: yanshi.v1.ListTargetsResponse.targets:type_name -> yanshi.v1.TargetView
+	33, // 22: yanshi.v1.ArtifactMetaView.created_at:type_name -> google.protobuf.Timestamp
+	28, // 23: yanshi.v1.ListArtifactsResponse.artifacts:type_name -> yanshi.v1.ArtifactMetaView
+	33, // 24: yanshi.v1.SessionDeletionResponse.requested_at:type_name -> google.protobuf.Timestamp
+	33, // 25: yanshi.v1.SessionDeletionResponse.completed_at:type_name -> google.protobuf.Timestamp
+	33, // 26: yanshi.v1.DeletionRequestResponse.created_at:type_name -> google.protobuf.Timestamp
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_control_proto_init() }
@@ -2609,6 +2604,13 @@ func file_yanshi_v1_control_proto_init() {
 		return
 	}
 	file_yanshi_v1_event_proto_init()
+	file_yanshi_v1_control_proto_msgTypes[1].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[14].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[15].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[16].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[18].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[28].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[32].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

@@ -21,7 +21,7 @@ var (
 	ErrInvalid                      = storage.ErrInvalid
 	ErrNotFound                     = storage.ErrNotFound
 	ErrConflict               error = spi.NewError("effect_conflict", "effect: conflicting identity", storage.ErrConflict)
-	ErrProposalDigestConflict       = fmt.Errorf("%w: proposal digest mismatch", ErrConflict)
+	ErrProposalDigestConflict error = errors.Join(storage.ErrProposalDigestConflict, ErrConflict)
 	ErrTransition                   = tracing.NewError("effect_transition", "effect: invalid transition")
 	ErrClaimLost                    = tracing.NewError("effect_claim_lost", "effect: reconciliation claim lost")
 	ErrDeleted                      = storage.ErrGone

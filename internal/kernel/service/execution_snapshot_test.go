@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type executionSnapshotLog struct {
@@ -52,18 +53,29 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 	log := &executionSnapshotLog{Log: memlog.New()}
 	snaps := &executionSnapshots{Snapshots: session.NewMemSnapshots(), t: t}
 	store := &session.Store{Log: log, IDs: ids.Sequential("e"), Clock: clock.Real{}, Snapshots: snaps, SnapshotEvery: 8}
-	effects, proposals := effect.NewMem(store.Clock, nil)
+	effects, proposals, memTx := effect.NewMemWithTx(store.Clock, nil)
+	baseTx := effect.NewMemSessionTx(memTx, effect.MemSessionTxConfig{
+		Log:       store.Log,
+		Waking:    store.Waking,
+		Effects:   effects.Backend(),
+		Proposals: proposals.Backend(),
+	})
 	var commitErr error
 	s := Service{Store: store, ExecutionDependencies: ExecutionDependencies{
-		Effects: effects,
-		ExecutionTransaction: func(ctx context.Context, _ lifecycle.Scope, fn func(context.Context, ExecutionStores) error) error {
+		Effects:          effects,
+		ProposalReceipts: proposals,
+		SessionTx: storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 			snaps.inTx = true
 			defer func() { snaps.inTx = false }()
-			if err := fn(ctx, ExecutionStores{Store: store, Effects: effects, Proposals: proposals}); err != nil {
-				return err
+			res, err := baseTx.Transact(ctx, scope, fn)
+			if err != nil {
+				return storage.SessionCommitResult{}, err
 			}
-			return commitErr
-		},
+			if commitErr != nil {
+				return storage.SessionCommitResult{}, commitErr
+			}
+			return res, nil
+		}),
 	}}
 
 	input := func() *v1.Event {
@@ -79,8 +91,8 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 	if err := store.Commit(ctx, &session.State{SessionID: sid}, events...); err != nil {
 		t.Fatal(err)
 	}
-	noOp := func(context.Context, ExecutionStores, *session.State) (session.Decision, error) {
-		return session.Decision{}, nil
+	noOp := func(context.Context, storage.SessionView, *session.State) (txPlan, error) {
+		return txPlan{}, nil
 	}
 	// 已过阈值。即使回调成功，事务未成功也不能写回。
 	commitErr = errors.New("rollback")
@@ -106,11 +118,11 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		log.after, log.read = nil, 0
-		err = s.updateExecution(ctx, sid, func(_ context.Context, _ ExecutionStores, st *session.State) (session.Decision, error) {
+		err = s.updateExecution(ctx, sid, func(_ context.Context, _ storage.SessionView, st *session.State) (txPlan, error) {
 			if !proto.Equal(st.Snapshot(), want.Snapshot()) {
 				t.Fatalf("state at %d differs from full replay", want.Seq)
 			}
-			return session.Decision{Events: []*v1.Event{input()}}, nil
+			return txPlan{Decision: session.Decision{Events: []*v1.Event{input()}}}, nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -126,9 +138,9 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 	if err := log.Delete(ctx, sid); err != nil {
 		t.Fatal(err)
 	}
-	err := s.updateExecution(ctx, sid, func(context.Context, ExecutionStores, *session.State) (session.Decision, error) {
+	err := s.updateExecution(ctx, sid, func(context.Context, storage.SessionView, *session.State) (txPlan, error) {
 		t.Fatal("deleted session reached decide")
-		return session.Decision{}, nil
+		return txPlan{}, nil
 	})
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("deleted session = %v", err)

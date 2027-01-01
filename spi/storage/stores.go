@@ -4,15 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/spi"
 )
 
-// CoreStores retains the flat provider API. Its five group methods return
-// copies of the same store handles, without opening new connections or
-// creating independent transaction boundaries. See ValidateForRoles.
+// CoreStores is the single flat store contract exposed by built-in and
+// third-party storage backends.
 type CoreStores struct {
 	// Required for all server roles.
 	Log          EventLog
@@ -22,7 +23,7 @@ type CoreStores struct {
 	Outbox       OutboxStore
 	Effects      EffectBackend
 	Proposals    ProposalStore
-	SessionTx    SessionTxManager
+	SessionTx    SessionTx
 	Index        SessionIndex
 	ArtifactMeta ArtifactMetaStore
 
@@ -34,6 +35,42 @@ type CoreStores struct {
 	Snapshots    SnapshotStore         // optional projection cache; EventLog replay is used when nil
 	JanitorQueue WorkQueue             // optional; required when RoleJanitor runs in production
 	Archives     ArchiveStore          // optional; enables sealed cold log compaction & hydration
+}
+
+// ValidateForRoles checks store availability, not transaction semantics.
+// Production requires input and interaction indexes, plus a reclamation queue
+// for the janitor role. Device delivery requires both Nodes and Inbox.
+// Omit optional stores with a nil interface, never a typed nil.
+func (c CoreStores) ValidateForRoles(prod spi.ProductionMode, roles map[spi.Role]bool) error {
+	for _, req := range []struct {
+		name     string
+		store    any
+		required bool
+	}{
+		{"Log", c.Log, true}, {"Waking", c.Waking, true}, {"SessionTx", c.SessionTx, true},
+		{"Effects", c.Effects, true}, {"Proposals", c.Proposals, true}, {"Deletions", c.Deletions, true},
+		{"Queue", c.Queue, true}, {"JanitorQueue", c.JanitorQueue, bool(prod) && roles[spi.RoleJanitor]},
+		{"Index", c.Index, true}, {"InputIndex", c.InputIndex, bool(prod)}, {"Interactions", c.Interactions, bool(prod)}, {"Snapshots", c.Snapshots, false},
+		{"Archives", c.Archives, false}, {"ArtifactMeta", c.ArtifactMeta, true},
+		{"Outbox", c.Outbox, true}, {"Nodes", c.Nodes, c.Inbox != nil}, {"Inbox", c.Inbox, c.Nodes != nil},
+	} {
+		if (req.required || req.store != nil) && missing(req.store) {
+			return fmt.Errorf("%w: missing CoreStores.%s", ErrInvalid, req.name)
+		}
+	}
+	return nil
+}
+
+func missing(store any) bool {
+	v := reflect.ValueOf(store)
+	switch v.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // DeletionGuard is optionally implemented by an EventLog or metadata store that
@@ -176,32 +213,86 @@ type WorkQueue interface {
 	Depths(ctx context.Context) ([]WorkDepth, error)
 }
 
-// TxStores exposes the stores bound to an active single-session atomic transaction.
-//
-// Portable SessionTxManager subset:
-//   - Scoped to a single session (scope.SessionID; paired BusinessLine/EndUser when set).
-//   - Callbacks run synchronously without nested transactions; all TxStores handles and the
-//     transaction context become invalid as soon as RunSessionTx returns.
-//   - At most one Log.Append or Waking.AppendAndEnqueue may be issued at callback end;
-//     Effects and Proposals provide read-your-own-writes inside the callback, while staged
-//     Log backends only expose appended events after commit succeeds.
-//   - Deletions is read-only inside a transaction and Log.Delete is forbidden; non-atomic
-//     mutations must fail before modifying state.
-//   - Returning an error or panicking atomically rolls back all in-transaction mutations
-//     (Effects, Proposals, Interactions, staged Log/Outbox/WorkQueue).
-type TxStores struct {
-	Log           EventLog
-	Waking        WakingLog
-	Effects       EffectBackend
-	Proposals     ProposalStore
-	Deletions     TombstoneReader
-	Interactions  InteractionIndexStore
-	DeletionGuard DeletionGuard
+// SessionView exposes compile-time read-only state bound to the active
+// transaction's Scope. Methods omit sessionID/Scope parameters so cross-session
+// reads and in-transaction mutations or deletions are unrepresentable.
+type SessionView interface {
+	Scope() Scope
+	LoadProjection(ctx context.Context, includeSnapshot, skipIfDeleted bool) (LogProjection, error)
+	SyncProjection(ctx context.Context, afterSeq uint64) (LogProjectionDelta, error)
+	ReadEvents(ctx context.Context, after uint64, limit int) ([]*v1.Event, error)
+	GetEffect(ctx context.Context, effectID string) (Effect, error)
+	GetEffectReceipt(ctx context.Context, effectID, receiptID string) (EffectReceipt, bool, error)
+	GetProposalReceipt(ctx context.Context, proposalID string) (ProposalReceipt, error)
+	LookupInteraction(ctx context.Context, interactionID string, throughSeq uint64) (InteractionRecord, error)
+	Blocked(ctx context.Context) (bool, error)
+	// CoversDeletions reports whether LoadProjection and SyncProjection on this
+	// view atomically verify tombstones from r within the same transaction boundary.
+	CoversDeletions(r TombstoneReader) bool
 }
 
-// SessionTxManager serializes concurrent execution commits for the same session,
-// checks session and end-user deletion tombstones before commit, and guarantees
-// atomic rollback on error or panic.
-type SessionTxManager interface {
-	RunSessionTx(ctx context.Context, scope Scope, fn func(ctx context.Context, tx TxStores) error) error
+// ProposalCommit atomically writes an idempotent proposal receipt alongside its
+// planned effect rows inside a SessionCommit.
+type ProposalCommit struct {
+	Receipt ProposalReceipt
+	Effects []Effect
+}
+
+// EffectFastCAS describes a single-RTT compare-and-swap completion for an output
+// effect verified outside the lock (skipping an extra row read in Postgres).
+type EffectFastCAS struct {
+	Expected  Effect
+	Updated   Effect
+	ReceiptID string
+	Receipt   EffectReceipt
+	Now       time.Time
+}
+
+// EffectMutation applies either a FastCAS transition or a locked row-level
+// mutation function to a single effect within a SessionCommit.
+type EffectMutation struct {
+	EffectID string
+	FastCAS  *EffectFastCAS
+	Apply    func(row *Effect, put PutEffectReceipt) error
+}
+
+// SessionCommit is a declarative single-session atomic commit plan returned by
+// SessionTx.Transact callbacks. All mutations succeed together or roll back.
+type SessionCommit struct {
+	// Scope optionally refines the transaction's owner scope (BusinessLine and
+	// EndUser) once the session's creation event has been loaded inside Transact.
+	// When non-zero, SessionID must match the transaction's SessionID.
+	Scope       Scope
+	ExpectedSeq uint64
+	Events      []*v1.Event
+	Outbox      []OutboxEnvelope
+	Wake        *Wake
+	Proposal    *ProposalCommit
+	Effects     []EffectMutation
+}
+
+// Empty reports whether the commit plan performs no durable mutations.
+func (c SessionCommit) Empty() bool {
+	return len(c.Events) == 0 && len(c.Outbox) == 0 && c.Wake == nil && c.Proposal == nil && len(c.Effects) == 0
+}
+
+// SessionCommitResult reports the committed log head sequence and whether the
+// backend serialized and verified deletion tombstones within the same boundary.
+type SessionCommitResult struct {
+	HeadSeq          uint64
+	TombstoneGuarded bool
+}
+
+// SessionTx executes a read-only planning callback against a SessionView and
+// atomically commits the returned declarative SessionCommit for one session.
+type SessionTx interface {
+	Transact(ctx context.Context, scope Scope, fn func(ctx context.Context, view SessionView) (SessionCommit, error)) (SessionCommitResult, error)
+}
+
+// SessionTxFunc adapts a function into a SessionTx.
+type SessionTxFunc func(ctx context.Context, scope Scope, fn func(ctx context.Context, view SessionView) (SessionCommit, error)) (SessionCommitResult, error)
+
+// Transact invokes f.
+func (f SessionTxFunc) Transact(ctx context.Context, scope Scope, fn func(ctx context.Context, view SessionView) (SessionCommit, error)) (SessionCommitResult, error) {
+	return f(ctx, scope, fn)
 }

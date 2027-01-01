@@ -1,6 +1,7 @@
 package channel_test
 
 import (
+	"context"
 	"testing"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -9,7 +10,7 @@ import (
 func TestHandlerAllowRequestHook(t *testing.T) {
 	h, sid := setup(t)
 	allowed := false
-	h.AllowRequest = func(bl, eu string) bool {
+	h.AllowRequest = func(_ context.Context, bl, eu string) bool {
 		if bl != "bl" || eu != "u" {
 			t.Errorf("unexpected identity: %q/%q", bl, eu)
 		}

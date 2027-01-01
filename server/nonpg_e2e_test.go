@@ -160,7 +160,7 @@ decider:
 	fakeDB.ForceUnhealthy.Store(false)
 
 	// Create a real session through the v1 gateway HTTP API and verify it persists in custom-db.
-	reqBody := `{"business_line":"dev","end_user":"u-nonpg","target_id":"assistant","target_version":"1"}`
+	reqBody := `{"businessLine":"dev","endUser":"u-nonpg","targetId":"assistant","targetVersion":"1"}`
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/v1/sessions", strings.NewReader(reqBody))
 	if err != nil {
 		cancelServe()
@@ -202,7 +202,7 @@ decider:
 		<-serveDone
 		t.Fatal(err)
 	}
-	events, err := core.Ledger().Log.Read(t.Context(), sid, 0, 1)
+	events, err := core.Log.Read(t.Context(), sid, 0, 1)
 	if err != nil || sid == "" || len(events) != 1 || events[0].GetSessionCreated() == nil {
 		cancelServe()
 		<-serveDone

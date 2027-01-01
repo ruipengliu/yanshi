@@ -45,7 +45,7 @@ For a running gateway, set `YANSHI_TOKEN` to a service token and run `go run ./c
 
 Run `make test-public-example` to try the [transfer proposal and receipt check](examples/02-controlled-approval-go/transfer.go) in a separate Go module using the local public SDK. Replace `crash` with `expired` above to see the kernel record `UNKNOWN` when recovery comes too late.
 
-Use the kernel-assigned `effect_id` with Go `kernel.SuccessfulInlineResult(req, id)`, Python `ctx.successful_inline_result(id)` or TypeScript `ctx.successfulInlineResult(id)`. Each matches the latest evidence in this decision to a complete inline result by reference and digest fields. Check the business meaning of the body. If absent, verify the original action before considering another submission.
+Use the kernel-assigned `effect_id` with Go `kernel.SuccessfulInlineResult(req, id)` / `kernel.MatchEffectOutcome`, Python `ctx.successful_inline_result(id)` / `match_effect_outcome`, or TypeScript `ctx.successfulInlineResult(id)` / `matchEffectOutcome`. Each matches the latest evidence in this decision to a complete inline result by reference and digest fields. Check the business meaning of the body. If absent, verify the original action before considering another submission. Typed capabilities (`kernel.DefineCapability` / `define_capability` / `defineCapability`) automatically bind canonical JCS params and `SafetyProjection`.
 
 ## How to read the tree
 
@@ -71,9 +71,9 @@ A session client submits input and observes results. A Decider serves negotiatio
 | [Python 3.12+](sdk/python/README.md) | `KernelClient` | `SimpleAgent`, `Workflow`, ASGI `DeciderApp` | `cd sdk/python && uv run pytest tests` |
 | [TypeScript / Node 22+](sdk/web/README.md) | `Client` | `SimpleAgent`, `Workflow`, Fetch `DeciderApp` | `make web` |
 
-Go's deprecated `SimpleAgent` remains an alias for `AgentClient`. See the [Go release notes](sdk/go/README.md#publishing-the-two-modules) for module tags and the checkout's local API replacement.
+See the [Go release notes](sdk/go/README.md#publishing-the-two-modules) for module tags and the checkout's local API replacement.
 
-Save one opaque input key before sending. After a timeout, look up that key in the same session. A hit proves acceptance only. A miss is bounded by `as_of_seq`. For a retry, reuse the original key and unchanged content. Match protocol codes and optional reasons. WebSocket errors carry only a code.
+Save one opaque input key before sending. After a timeout, look up that key in the same session. A hit proves acceptance only. A miss is bounded by `asOfSeq`. For a retry, reuse the original key and unchanged content. Match protocol codes and optional reasons. WebSocket errors carry only a code.
 
 | SDK | Generate key | Submit with key | Query | Match rejection |
 | --- | --- | --- | --- | --- |

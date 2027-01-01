@@ -11,7 +11,7 @@
 //   - EventLog monotonic seq & optimistic concurrency conflict rejection
 //   - WakingLog atomic append+enqueue and admission bounds
 //   - WorkQueue priority ordering, lease mutual exclusion, expiry takeover, park/release/remove
-//   - RunSessionTx serialization and rollback of effects, log, outbox and wakeups
+//   - SessionTx.Transact serialization and rollback of effects, log, outbox and wakeups
 //   - Effects & ProposalReceipts persistence and cleanup
 //   - Deletion tombstones blocking dirty writes (EventLogTombstone.tla)
 //   - Outbox visibility, watermark cursor pagination, and epoch rotation (OutboxWatermark.tla)
@@ -239,46 +239,48 @@ func testWakingLog(t *testing.T, factory Factory) {
 func testSessionTxWakeRollback(t *testing.T, factory Factory) {
 	h, core := openHarness(t, factory)
 	ctx := t.Context()
-	ledger, coord, delivery := core.Ledger(), core.Coordination(), core.Delivery()
 	sid := h.sessionID("wake_rollback")
 	scope := storage.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u"}
 	wake := storage.Wake{Class: storage.WorkClass{BusinessLine: "bl", Priority: storage.PriorityInteractive}}
 	env := storage.OutboxEnvelope{EnvelopeID: outboxID(sid, 1, "execution_completed"), SessionID: sid, Seq: 1, Kind: "execution_completed", BusinessLine: "bl", EndUser: "u"}
 	abort := errors.New("abort session transaction")
 	run := func(result error) error {
-		return ledger.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
-			if err := tx.Validate(core.Interactions != nil); err != nil {
-				return err
+		_, err := core.SessionTx.Transact(ctx, scope, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+			if result != nil {
+				return storage.SessionCommit{}, result
 			}
-			if _, err := tx.Waking.AppendAndEnqueue(txCtx, scope, 0, wake, []storage.OutboxEnvelope{env}, sessionCreatedEvent("bl", "u")); err != nil {
-				return err
-			}
-			return result
+			return storage.SessionCommit{
+				ExpectedSeq: 0,
+				Events:      []*v1.Event{sessionCreatedEvent("bl", "u")},
+				Outbox:      []storage.OutboxEnvelope{env},
+				Wake:        &wake,
+			}, nil
 		})
+		return err
 	}
 	if err := run(abort); !errors.Is(err, abort) {
 		t.Fatalf("abort = %v", err)
 	}
 	check := func(want int) {
 		t.Helper()
-		events, err := ledger.Log.Read(ctx, sid, 0, 0)
+		events, err := core.Log.Read(ctx, sid, 0, 0)
 		if err != nil || len(events) != want {
 			t.Fatalf("log count = %d, want %d, err = %v", len(events), want, err)
 		}
-		rows, err := delivery.Outbox.List(ctx, "bl")
+		rows, err := core.Outbox.List(ctx, "bl")
 		if err != nil || len(rows) != want {
 			t.Fatalf("outbox count = %d, want %d, err = %v", len(rows), want, err)
 		}
 	}
 	check(0)
-	if _, err := coord.Queue.Claim(ctx, "worker", time.Minute, storage.WorkPool{}); !errors.Is(err, storage.ErrEmpty) {
+	if _, err := core.Queue.Claim(ctx, "worker", time.Minute, storage.WorkPool{}); !errors.Is(err, storage.ErrEmpty) {
 		t.Fatalf("wake survived rollback: %v", err)
 	}
 	if err := run(nil); err != nil {
 		t.Fatalf("retry = %v", err)
 	}
 	check(1)
-	if lease, err := coord.Queue.Claim(ctx, "worker", time.Minute, storage.WorkPool{}); err != nil || lease == nil || lease.SessionID != sid {
+	if lease, err := core.Queue.Claim(ctx, "worker", time.Minute, storage.WorkPool{}); err != nil || lease == nil || lease.SessionID != sid {
 		t.Fatalf("missing committed wake: %v", err)
 	}
 }
@@ -406,22 +408,22 @@ func testSessionTx(t *testing.T, factory Factory) {
 		t.Fatalf("Effects.Insert: %v", err)
 	}
 
-	// 1. Atomic rollback: update effect then fail append with stale seq=0.
-	err := core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
-		if err := tx.Validate(core.Interactions != nil); err != nil {
-			return err
-		}
-		if _, err := tx.Effects.Update(txCtx, key, func(e *storage.Effect, _ storage.PutEffectReceipt) error {
-			e.DispatchStage = storage.EffectDispatchStarted
-			e.DeliveryNo = 1
-			e.DispatchEpoch = 1
-			e.DispatchedAt = now
-			return nil
-		}); err != nil {
-			return err
-		}
-		_, err := tx.Log.Append(txCtx, scope, 0, nil, outputEvent(effID))
-		return err
+	// 1. Atomic rollback: effect mutation + append with stale seq=0.
+	_, err := core.SessionTx.Transact(ctx, scope, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: 0,
+			Events:      []*v1.Event{outputEvent(effID)},
+			Effects: []storage.EffectMutation{{
+				EffectID: effID,
+				Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+					e.DispatchStage = storage.EffectDispatchStarted
+					e.DeliveryNo = 1
+					e.DispatchEpoch = 1
+					e.DispatchedAt = now
+					return nil
+				},
+			}},
+		}, nil
 	})
 	if !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("stale tx err = %v, want ErrConflict", err)
@@ -435,21 +437,21 @@ func testSessionTx(t *testing.T, factory Factory) {
 	}
 
 	// 2. Atomic commit succeeds on matching seq=1.
-	err = core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
-		if err := tx.Validate(core.Interactions != nil); err != nil {
-			return err
-		}
-		if _, err := tx.Effects.Update(txCtx, key, func(e *storage.Effect, _ storage.PutEffectReceipt) error {
-			e.DispatchStage = storage.EffectDispatchStarted
-			e.DeliveryNo = 1
-			e.DispatchEpoch = 1
-			e.DispatchedAt = now
-			return nil
-		}); err != nil {
-			return err
-		}
-		_, err := tx.Log.Append(txCtx, scope, 1, nil, outputEvent(effID))
-		return err
+	_, err = core.SessionTx.Transact(ctx, scope, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: 1,
+			Events:      []*v1.Event{outputEvent(effID)},
+			Effects: []storage.EffectMutation{{
+				EffectID: effID,
+				Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+					e.DispatchStage = storage.EffectDispatchStarted
+					e.DeliveryNo = 1
+					e.DispatchEpoch = 1
+					e.DispatchedAt = now
+					return nil
+				},
+			}},
+		}, nil
 	})
 	if err != nil {
 		t.Fatalf("valid tx commit: %v", err)
@@ -459,142 +461,83 @@ func testSessionTx(t *testing.T, factory Factory) {
 		t.Fatalf("post-commit events = (%d, %v)", len(events), err)
 	}
 
-	// 3. Per-session mutual exclusion: concurrent RunSessionTx must not overlap.
+	// 3. Per-session mutual exclusion: concurrent Transact must not overlap.
 	var active, maxActive atomic.Int32
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			_ = core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, _ storage.TxStores) error {
+			_, _ = core.SessionTx.Transact(ctx, scope, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
 				cur := active.Add(1)
 				for old := maxActive.Load(); cur > old && !maxActive.CompareAndSwap(old, cur); old = maxActive.Load() {
 				}
 				time.Sleep(5 * time.Millisecond)
 				active.Add(-1)
-				return nil
+				return storage.SessionCommit{}, nil
 			})
 		})
 	}
 	wg.Wait()
 	if maxActive.Load() > 1 {
-		t.Fatalf("concurrent RunSessionTx overlapped on same session: maxActive=%d", maxActive.Load())
+		t.Fatalf("concurrent Transact overlapped on same session: maxActive=%d", maxActive.Load())
 	}
 
-	// 4. Interaction index rollback on explicit error, log conflict, and panic (Repro C).
-	if core.Interactions != nil {
-		sidInter := h.sessionID("tx-inter")
-		scopeInter := storage.Scope{SessionID: sidInter, BusinessLine: "bl", EndUser: "u1"}
-		evCreated := sessionCreatedEvent("bl", "u1")
-
-		// 4a. Explicit error rollback leaves interaction watermark at 0 and log empty.
-		wantErr := errors.New("explicit rollback")
-		err = core.SessionTx.RunSessionTx(ctx, scopeInter, func(txCtx context.Context, tx storage.TxStores) error {
-			if err := tx.Interactions.IndexAppend(txCtx, sidInter, 0, []*v1.Event{evCreated}); err != nil {
-				return err
-			}
-			if _, err := tx.Log.Append(txCtx, scopeInter, 0, nil, evCreated); err != nil {
-				return err
-			}
-			return wantErr
+	// 4. Error and panic inside callback commit zero mutations.
+	sidInter := h.sessionID("tx-inter")
+	scopeInter := storage.Scope{SessionID: sidInter, BusinessLine: "bl", EndUser: "u1"}
+	evCreated := sessionCreatedEvent("bl", "u1")
+	wantErr := errors.New("explicit rollback")
+	_, err = core.SessionTx.Transact(ctx, scopeInter, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{ExpectedSeq: 0, Events: []*v1.Event{evCreated}}, wantErr
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("explicit rollback err = %v, want %v", err, wantErr)
+	}
+	if evts, err := core.Log.Read(ctx, sidInter, 0, 0); err != nil || len(evts) != 0 {
+		t.Fatalf("events after error rollback = (%d, %v), want (0, nil)", len(evts), err)
+	}
+	keyPanic := storage.Key{SessionID: sidInter, EffectID: h.childID("eff", sidInter, "p1")}
+	panicEffect := baseEffect
+	panicEffect.Key = keyPanic
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = core.SessionTx.Transact(ctx, scopeInter, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+			panic("simulated callback panic")
 		})
-		if !errors.Is(err, wantErr) {
-			t.Fatalf("explicit rollback err = %v, want %v", err, wantErr)
-		}
-		wm, err := core.Interactions.Watermark(ctx, sidInter)
-		if err != nil || wm != 0 {
-			t.Fatalf("interaction watermark after error rollback = (%d, %v), want (0, nil)", wm, err)
-		}
-		evts, err := core.Log.Read(ctx, sidInter, 0, 0)
-		if err != nil || len(evts) != 0 {
-			t.Fatalf("events after error rollback = (%d, %v), want (0, nil)", len(evts), err)
-		}
-
-		// 4b. Panic inside callback rolls back effects, proposals, interactions, and staged log.
-		keyPanic := storage.Key{SessionID: sidInter, EffectID: h.childID("eff", sidInter, "p1")}
-		panicEffect := baseEffect
-		panicEffect.Key = keyPanic
-		func() {
-			defer func() { _ = recover() }()
-			_ = core.SessionTx.RunSessionTx(ctx, scopeInter, func(txCtx context.Context, tx storage.TxStores) error {
-				if err := tx.Effects.Insert(txCtx, panicEffect); err != nil {
-					return err
-				}
-				if err := tx.Interactions.IndexAppend(txCtx, sidInter, 0, []*v1.Event{evCreated}); err != nil {
-					return err
-				}
-				if _, err := tx.Log.Append(txCtx, scopeInter, 0, nil, evCreated); err != nil {
-					return err
-				}
-				panic("simulated callback panic")
-			})
-		}()
-		if wm, err := core.Interactions.Watermark(ctx, sidInter); err != nil || wm != 0 {
-			t.Fatalf("interaction watermark after panic = (%d, %v), want (0, nil)", wm, err)
-		}
-		if _, err := core.Effects.Get(ctx, keyPanic); !errors.Is(err, storage.ErrNotFound) {
-			t.Fatalf("effect after panic err = %v, want ErrNotFound", err)
-		}
-		if evts, err := core.Log.Read(ctx, sidInter, 0, 0); err != nil || len(evts) != 0 {
-			t.Fatalf("events after panic = (%d, %v), want (0, nil)", len(evts), err)
-		}
+	}()
+	if _, err := core.Effects.Get(ctx, keyPanic); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("effect after panic err = %v, want ErrNotFound", err)
 	}
 
-	// 5. Cross-session confinement, read-only deletions, nested tx, and expired-handle rejection.
-	otherSid := h.sessionID("tx-other")
-	var leakedTx storage.TxStores
+	// 5. Read-only view confinement, nested tx rejection, and expired-handle rejection.
+	var leakedView storage.SessionView
 	var leakedCtx context.Context
-	err = core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, tx storage.TxStores) error {
-		leakedTx = tx
+	_, err = core.SessionTx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		leakedView = view
 		leakedCtx = txCtx
-		if _, err := tx.Log.Read(txCtx, otherSid, 0, 0); err == nil {
-			t.Fatal("cross-session tx.Log.Read must fail")
+		if view.Scope() != scope {
+			t.Fatalf("view.Scope() = %+v, want %+v", view.Scope(), scope)
 		}
-		if err := tx.Log.Delete(txCtx, sid); err == nil {
-			t.Fatal("tx.Log.Delete inside transaction must fail")
+		if _, err := core.SessionTx.Transact(txCtx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+			return storage.SessionCommit{}, nil
+		}); err == nil {
+			t.Fatal("nested Transact must fail")
 		}
-		if _, err := tx.Effects.Get(txCtx, storage.Key{SessionID: otherSid, EffectID: "e1"}); err == nil {
-			t.Fatal("cross-session tx.Effects.Get must fail")
-		}
-		if _, err := tx.Proposals.GetProposalReceipt(txCtx, otherSid, "p1"); err == nil {
-			t.Fatal("cross-session tx.Proposals.GetProposalReceipt must fail")
-		}
-		if _, writable := any(tx.Deletions).(storage.DeletionStore); writable {
-			t.Fatal("tx.Deletions inside transaction must not expose writable DeletionStore")
-		}
-		if _, err := tx.Deletions.Get(txCtx, otherSid); err == nil {
-			t.Fatal("cross-session tx.Deletions.Get must fail")
-		}
-		if core.Interactions != nil {
-			if _, err := tx.Interactions.Watermark(txCtx, otherSid); err == nil {
-				t.Fatal("cross-session tx.Interactions.Watermark must fail")
-			}
-		}
-		if err := core.SessionTx.RunSessionTx(txCtx, scope, func(context.Context, storage.TxStores) error { return nil }); err == nil {
-			t.Fatal("nested RunSessionTx must fail")
-		}
-		return nil
+		return storage.SessionCommit{}, nil
 	})
 	if err != nil {
 		t.Fatalf("confinement tx err = %v", err)
 	}
-	// Expired handles/context after RunSessionTx returns must fail closed.
-	if _, err := leakedTx.Log.Read(leakedCtx, sid, 0, 0); err == nil {
-		t.Fatal("expired tx.Log.Read must fail")
+	if _, err := leakedView.ReadEvents(leakedCtx, 0, 0); err == nil {
+		t.Fatal("expired view.ReadEvents must fail")
 	}
-	if _, err := leakedTx.Effects.Get(leakedCtx, key); err == nil {
-		t.Fatal("expired tx.Effects.Get must fail")
+	if _, err := leakedView.GetEffect(leakedCtx, effID); err == nil {
+		t.Fatal("expired view.GetEffect must fail")
 	}
-	if _, err := leakedTx.Deletions.Get(leakedCtx, sid); err == nil {
-		t.Fatal("expired tx.Deletions.Get must fail")
-	}
-	if core.Interactions != nil {
-		if _, err := leakedTx.Interactions.Watermark(leakedCtx, sid); err == nil {
-			t.Fatal("expired tx.Interactions.Watermark must fail")
-		}
+	if _, err := leakedView.Blocked(leakedCtx); err == nil {
+		t.Fatal("expired view.Blocked must fail")
 	}
 
 	// 6. Concurrent rollback on sidA must not disturb committed mutations on sidB.
-	// Uses concurrent goroutines without a blocking handshake inside tx so global-lock
-	// memory implementations do not deadlock while per-session backends exercise true overlap.
 	sidA := h.sessionID("tx-iso-a")
 	sidB := h.sessionID("tx-iso-b")
 	scopeA := storage.Scope{SessionID: sidA, BusinessLine: "bl", EndUser: "u1"}
@@ -605,18 +548,27 @@ func testSessionTx(t *testing.T, factory Factory) {
 	var errB error
 	var wgIso sync.WaitGroup
 	wgIso.Go(func() {
-		_ = core.SessionTx.RunSessionTx(ctx, scopeA, func(txCtx context.Context, tx storage.TxStores) error {
-			effA := baseEffect
-			effA.Key = storage.Key{SessionID: sidA, EffectID: h.childID("eff", sidA, "a1")}
-			_ = tx.Effects.Insert(txCtx, effA)
+		_, _ = core.SessionTx.Transact(ctx, scopeA, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
 			time.Sleep(15 * time.Millisecond)
-			return errors.New("abort sidA")
+			return storage.SessionCommit{}, errors.New("abort sidA")
 		})
 	})
 	wgIso.Go(func() {
 		time.Sleep(5 * time.Millisecond)
-		errB = core.SessionTx.RunSessionTx(ctx, scopeB, func(txCtx context.Context, tx storage.TxStores) error {
-			return tx.Effects.Insert(txCtx, effB)
+		_, errB = core.SessionTx.Transact(ctx, scopeB, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+			return storage.SessionCommit{
+				Proposal: &storage.ProposalCommit{
+					Receipt: storage.ProposalReceipt{
+						SessionID:      sidB,
+						ProposalID:     h.childID("prop", sidB, "b1"),
+						ProposalDigest: strings.Repeat("c", 64),
+						AcceptedSeq:    1,
+						ResultJSON:     []byte("{}"),
+						CreatedAt:      now,
+					},
+					Effects: []storage.Effect{effB},
+				},
+			}, nil
 		})
 	})
 	wgIso.Wait()
@@ -787,10 +739,10 @@ func testDeletionTombstones(t *testing.T, factory Factory) {
 	}, nil, outputEvent("dirty")); !errors.Is(err, storage.ErrGone) {
 		t.Fatalf("AppendAndEnqueue after tombstone = %v, want ErrGone", err)
 	}
-	if err := core.SessionTx.RunSessionTx(ctx, scope, func(txCtx context.Context, _ storage.TxStores) error {
-		return nil
+	if _, err := core.SessionTx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{}, nil
 	}); !errors.Is(err, storage.ErrGone) {
-		t.Fatalf("RunSessionTx after tombstone = %v, want ErrGone", err)
+		t.Fatalf("Transact after tombstone = %v, want ErrGone", err)
 	}
 
 	// Physical Delete after tombstone clears log.

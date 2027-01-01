@@ -15,6 +15,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 type fakeStats struct{ depths []workqueue.Depth }
@@ -36,11 +38,11 @@ func TestQueueAdmissionHysteresis(t *testing.T) {
 		t.Helper()
 		stats.depths = interactiveWait("bl", wait)
 		clk.Advance(3 * time.Second) // 超过 Refresh，重新统计
-		err := a.Admit(ctx, "bl")
+		err := a.Admit(ctx, spipolicy.AdmissionRequest{Tenant: spi.TenantContext{BusinessLine: "bl"}})
 		if rejected := errors.Is(err, service.ErrOverloaded); rejected != want {
 			t.Fatalf("wait %s: rejected = %v, want %v", wait, rejected, want)
 		}
-		if err := a.Admit(ctx, "other"); err != nil {
+		if err := a.Admit(ctx, spipolicy.AdmissionRequest{Tenant: spi.TenantContext{BusinessLine: "other"}}); err != nil {
 			t.Fatalf("other business line rejected: %v", err)
 		}
 	}
@@ -195,7 +197,7 @@ func TestQueueAdmissionNonBlockingAndCancelledCtx(t *testing.T) {
 	var wg sync.WaitGroup
 	firstErr := make(chan error, 1)
 	wg.Go(func() {
-		firstErr <- a.Admit(reqCtx, "bl")
+		firstErr <- a.Admit(reqCtx, spipolicy.AdmissionRequest{Tenant: spi.TenantContext{BusinessLine: "bl"}})
 	})
 	<-stats.started
 	cancel()
@@ -203,7 +205,7 @@ func TestQueueAdmissionNonBlockingAndCancelledCtx(t *testing.T) {
 	// 刷新进行中时，并发调用方应立即返回而不阻塞在 Depths 上。
 	concurrentDone := make(chan error, 1)
 	wg.Go(func() {
-		concurrentDone <- a.Admit(t.Context(), "bl")
+		concurrentDone <- a.Admit(t.Context(), spipolicy.AdmissionRequest{Tenant: spi.TenantContext{BusinessLine: "bl"}})
 	})
 	select {
 	case err := <-concurrentDone:
@@ -244,7 +246,7 @@ func TestQueueAdmissionFailedRefresh(t *testing.T) {
 	a := &service.QueueAdmission{Stats: stats, MaxWait: time.Second, Clock: clk}
 	check := func(line string, want error) {
 		t.Helper()
-		if err := a.Admit(t.Context(), line); !errors.Is(err, want) {
+		if err := a.Admit(t.Context(), spipolicy.AdmissionRequest{Tenant: spi.TenantContext{BusinessLine: line}}); !errors.Is(err, want) {
 			t.Fatalf("line %s: %v, want %v", line, err, want)
 		}
 	}

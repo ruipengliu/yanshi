@@ -25,6 +25,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type controlledFixture struct {
@@ -395,11 +396,11 @@ func TestControlledDispatchEpoch(t *testing.T) {
 			if stage == "before_precheck" {
 				revoke()
 			} else {
-				tx := s.ExecutionTransaction
-				s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, service.ExecutionStores) error) error {
+				tx := s.SessionTx
+				s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 					revoke()
-					return tx(ctx, scope, apply)
-				}
+					return tx.Transact(ctx, scope, apply)
+				})
 			}
 			err = s.DispatchEffect(ctx, key.SessionID, key.EffectID, a, proof)
 			if !errors.Is(err, auth.ErrInvalidKernelToken) || sent {

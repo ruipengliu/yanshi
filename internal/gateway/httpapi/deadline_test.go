@@ -14,11 +14,11 @@ func TestDeadlineAuthorizationAndValidation(t *testing.T) {
 		who, value string
 		want       int
 	}{
-		{"demo/u1", `"` + future + `"`, 403}, {"demo/u1", `null`, 403},
+		{"demo/u1", `"` + future + `"`, 403}, {"demo/u1", `null`, 201},
 		{"demo/", `"` + future + `"`, 201}, {"demo/", `"2020-01-01T00:00:00Z"`, 400},
-		{"demo/", `"bad"`, 400}, {"demo/", `null`, 400}, {"demo/", `"0001-01-01T00:00:00Z"`, 400},
+		{"demo/", `"bad"`, 400}, {"demo/", `null`, 201}, {"demo/", `"0001-01-01T00:00:00Z"`, 400},
 	} {
-		code, body := e.do(t, "POST", "/v1/sessions", e.token(t, tc.who, time.Hour), `{"target_id":"echo","end_user":"u1","delete_at":`+tc.value+`}`)
+		code, body := e.do(t, "POST", "/v1/sessions", e.token(t, tc.who, time.Hour), `{"targetId":"echo","endUser":"u1","deleteAt":`+tc.value+`}`)
 		if code != tc.want {
 			t.Fatalf("%s %s: %d %s", tc.who, tc.value, code, body)
 		}
@@ -64,7 +64,7 @@ func TestErasureProgress(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &progress); err != nil {
 			t.Fatal(err)
 		}
-		if code != 200 || progress["reason"] != "erasure" || progress["requested_at"] == nil || (progress["completed_at"] != nil) != completed {
+		if code != 200 || progress["reason"] != "erasure" || progress["requestedAt"] == nil || (progress["completedAt"] != nil) != completed {
 			t.Fatalf("progress: %d %s", code, body)
 		}
 	}

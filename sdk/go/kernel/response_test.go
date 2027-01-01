@@ -12,7 +12,7 @@ import (
 )
 
 func TestSessionResponseRequiresCompleteEvidence(t *testing.T) {
-	const ok = `{"session_id":"confirmed"}`
+	const ok = `{"sessionId":"confirmed"}`
 	const marker = "sensitive-synthetic-value"
 	for _, tc := range []struct {
 		name   string
@@ -98,10 +98,10 @@ func TestGatewayAcknowledgements(t *testing.T) {
 		body   string
 		valid  bool
 	}{
-		{"erase", erase, 202, `{"request_id":"r"}`, true},
+		{"erase", erase, 202, `{"requestId":"r"}`, true},
 		{"erase_no_id", erase, 202, "null", false},
-		{"erase_unexpected_status", erase, 200, `{"request_id":"r"}`, false},
-		{"targets_missing", targets, 200, "{}", false},
+		{"erase_unexpected_status", erase, 200, `{"requestId":"r"}`, false},
+		{"targets_protojson_empty", targets, 200, "{}", true},
 		{"targets_empty", targets, 200, `{"targets":[]}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,7 +122,7 @@ func TestGatewayAcknowledgements(t *testing.T) {
 }
 
 func TestDeletionProgressRequiresConsistentReceipt(t *testing.T) {
-	const ok = `{"request_id":"r","created_at":"2026-01-01T00:00:00Z","sessions":2,"completed":1,"done":false}`
+	const ok = `{"requestId":"r","createdAt":"2026-01-01T00:00:00Z","sessions":2,"completed":1,"done":false}`
 	for _, tc := range []struct {
 		name, body  string
 		valid, done bool

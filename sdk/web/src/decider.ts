@@ -153,17 +153,12 @@ export interface EffectIntentJSON {
   dataLabels?: string[];
 }
 
-export interface WaitOrDoneJSON {
-  kind:
-    | "EXECUTION_CONTROL_KIND_CONTINUE"
-    | "EXECUTION_CONTROL_KIND_WAIT_EFFECTS"
-    | "EXECUTION_CONTROL_KIND_WAIT_TIMER"
-    | "EXECUTION_CONTROL_KIND_DONE"
-    | "EXECUTION_CONTROL_KIND_FAIL";
-  effectIds?: string[];
-  resumeAt?: string;
-  failureCode?: string;
-}
+export type WaitOrDoneJSON =
+  | { kind: "EXECUTION_CONTROL_KIND_CONTINUE" }
+  | { kind: "EXECUTION_CONTROL_KIND_WAIT_EFFECTS"; effectIds?: string[] }
+  | { kind: "EXECUTION_CONTROL_KIND_WAIT_TIMER"; resumeAt: string }
+  | { kind: "EXECUTION_CONTROL_KIND_DONE" }
+  | { kind: "EXECUTION_CONTROL_KIND_FAIL"; failureCode?: string };
 
 export interface ProposalJSON {
   proposalId: string;
@@ -245,6 +240,84 @@ export async function capabilityIntent(
     resource,
     paramsJson: bytesToBase64(textEncoder.encode(canonical)),
     safetyProjection,
+  };
+}
+
+/** Derived recipient, resource, safety projection fields, and optional labels for a typed capability. */
+export interface CapabilityBinding {
+  recipient: string;
+  resource: string;
+  texts?: string[];
+  artifactRefs?: string[];
+  externalUrls?: string[];
+  dataLabels?: string[];
+}
+
+/** Typed capability definition that automatically binds RFC 8785 JCS params and SafetyProjection. */
+export interface TypedCapabilitySpec<P extends Record<string, unknown>> {
+  readonly capabilityId: string;
+  readonly defaultVersion: string;
+  intent(
+    intentId: string,
+    params: P,
+    opts?: { ctx?: Pick<DecideContext, "capabilityVersion">; version?: string },
+  ): Promise<EffectIntentJSON>;
+}
+
+/**
+ * Defines a typed capability whose SafetyProjection, JCS payload digest, and
+ * version resolution are derived automatically from params on every intent.
+ */
+export function defineCapability<P extends Record<string, unknown>>(
+  capabilityId: string,
+  defaultVersion: string,
+  bind: (params: P) => CapabilityBinding,
+): TypedCapabilitySpec<P> {
+  return {
+    capabilityId,
+    defaultVersion,
+    async intent(
+      intentId: string,
+      params: P,
+      opts?: { ctx?: Pick<DecideContext, "capabilityVersion">; version?: string },
+    ): Promise<EffectIntentJSON> {
+      if (!intentId || !capabilityId) {
+        throw new Error("defineCapability requires intentId and capabilityId");
+      }
+      if (!isPlainObject(params)) {
+        throw new Error(`capability ${capabilityId} params must be a JSON object`);
+      }
+      let version = opts?.version ?? defaultVersion;
+      if (opts?.ctx) {
+        const advertised = opts.ctx.capabilityVersion(capabilityId);
+        if (advertised) {
+          if (version && advertised !== version) {
+            throw new Error(`capability ${capabilityId} version mismatch: advertised ${advertised} != ${version}`);
+          }
+          version = advertised;
+        }
+      }
+      if (!version) {
+        throw new Error(`capability ${capabilityId} requires a resolved version`);
+      }
+      const binding = bind(params);
+      if (!binding.recipient) {
+        throw new Error(`capability ${capabilityId} binding requires recipient`);
+      }
+      const intent = await capabilityIntent(intentId, capabilityId, version, binding.recipient, binding.resource, params, {
+        recipient: binding.recipient,
+        texts: binding.texts,
+        artifactRefs: binding.artifactRefs,
+        externalUrls: binding.externalUrls,
+      });
+      if (binding.artifactRefs && binding.artifactRefs.length > 0) {
+        intent.artifactRefs = [...binding.artifactRefs];
+      }
+      if (binding.dataLabels && binding.dataLabels.length > 0) {
+        intent.dataLabels = [...binding.dataLabels];
+      }
+      return intent;
+    },
   };
 }
 
@@ -368,6 +441,58 @@ export interface EffectOutcome {
   readonly unknown: boolean;
   readonly conflictedReview: boolean;
   readonly completeInlineBody?: Record<string, unknown>;
+}
+
+/** Discriminated algebraic sum type representing every settled or in-flight effect knowledge state. */
+export type EffectOutcomeState =
+  | { state: "pending"; outcome: EffectOutcome }
+  | { state: "succeeded"; outcome: EffectOutcome; completeInlineBody?: Record<string, unknown> }
+  | { state: "failed_confirmed"; outcome: EffectOutcome }
+  | { state: "unknown"; outcome: EffectOutcome }
+  | { state: "conflicted_review"; outcome: EffectOutcome };
+
+/** Exhaustive handlers for every recognized OutcomeKnowledge state. */
+export interface EffectOutcomeHandlers<T> {
+  pending: (outcome: EffectOutcome) => T;
+  succeeded: (outcome: EffectOutcome, completeInlineBody?: Record<string, unknown>) => T;
+  failedConfirmed: (outcome: EffectOutcome) => T;
+  unknown: (outcome: EffectOutcome) => T;
+  conflictedReview: (outcome: EffectOutcome) => T;
+}
+
+/** Classifies an EffectOutcome into its discriminated algebraic state; fails closed on unknown variants. */
+export function classifyEffectOutcome(outcome: EffectOutcome): EffectOutcomeState {
+  switch (outcome.outcomeKnowledge) {
+    case "OUTCOME_KNOWLEDGE_PENDING":
+      return { state: "pending", outcome };
+    case "OUTCOME_KNOWLEDGE_SUCCEEDED":
+      return { state: "succeeded", outcome, completeInlineBody: outcome.completeInlineBody };
+    case "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED":
+      return { state: "failed_confirmed", outcome };
+    case "OUTCOME_KNOWLEDGE_UNKNOWN":
+      return { state: "unknown", outcome };
+    case "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW":
+      return { state: "conflicted_review", outcome };
+    default:
+      throw new Error(`unrecognized outcome knowledge: ${outcome.outcomeKnowledge}`);
+  }
+}
+
+/** Performs exhaustive fail-closed dispatch over an EffectOutcome. */
+export function matchEffectOutcome<T>(outcome: EffectOutcome, handlers: EffectOutcomeHandlers<T>): T {
+  const classified = classifyEffectOutcome(outcome);
+  switch (classified.state) {
+    case "pending":
+      return handlers.pending(classified.outcome);
+    case "succeeded":
+      return handlers.succeeded(classified.outcome, classified.completeInlineBody);
+    case "failed_confirmed":
+      return handlers.failedConfirmed(classified.outcome);
+    case "unknown":
+      return handlers.unknown(classified.outcome);
+    case "conflicted_review":
+      return handlers.conflictedReview(classified.outcome);
+  }
 }
 
 function normalizeOutcomeKnowledge(raw: unknown): OutcomeKnowledgeName {

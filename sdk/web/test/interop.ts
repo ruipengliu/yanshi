@@ -125,7 +125,13 @@ async function main(): Promise<void> {
   assert.equal((await b.getInputStatus(sid, id)).found, false);
   const first = await a.submitText(sid, "stream 1", { inputId: id });
   const evidence = await b.getInputStatus(sid, id);
-  assert.ok(evidence.found && evidence.acceptedSeq > 0n && evidence.acceptedSeq <= evidence.asOfSeq);
+  assert.ok(
+    evidence.found &&
+      evidence.acceptedSeq !== undefined &&
+      evidence.asOfSeq !== undefined &&
+      evidence.acceptedSeq > 0n &&
+      evidence.acceptedSeq <= evidence.asOfSeq,
+  );
   assert.equal(evidence.execId, first.execId);
   const again = await b.submitInput(sid, [text("stream 1")], id);
   assert.equal(again.duplicate, true);

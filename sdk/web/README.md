@@ -38,4 +38,4 @@ export default { fetch: agent.fetch };
 
 Host the Fetch handler to serve negotiation and decisions. The reply becomes one output proposal with DONE.
 Use `Workflow` (also exported at `@yanshi/client/workflow`) and `StepContext` for multi-step durable state, automatic `exact_snapshot` spillover, `effectId` receipt binding, and explicit `ctx.effectOutcome(...)` handling (`succeeded` / `failedConfirmed` / `unknown`).
-Use `DeciderApp` and `ProposalBuilder` for direct control over custom intents and barriers.
+Use `DeciderApp`, `ProposalBuilder`, `defineCapability`, and `matchEffectOutcome` for direct control over custom intents, typed projections, exhaustive outcome handling, and barriers.

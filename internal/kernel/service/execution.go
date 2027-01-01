@@ -10,13 +10,13 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var (
@@ -24,18 +24,12 @@ var (
 	ErrProposalConflict       = fmt.Errorf("%w: proposal_id has another digest", ErrConflict)
 )
 
-// ExecutionStores 中的日志、队列、Outbox、提案回执、效果账本与交互索引须在同一 Session 事务中生效。
-type ExecutionStores struct {
-	Store        *session.Store
-	Proposals    effect.ProposalReceipts
-	Effects      effect.Effects
-	Interactions interaction.Store
-	// DeletionGuard 只在事务已持有会话锁且提交前会检查同库墓碑时提供。
-	DeletionGuard eventlog.DeletionGuard
+// txPlan 是单会话声明式事务回调返回的纯规划结果，由 transactSession 编译为 storage.SessionCommit 原子提交。
+type txPlan struct {
+	Decision session.Decision
+	Proposal *storage.ProposalCommit
+	Effects  []storage.EffectMutation
 }
-
-// ExecutionTransaction 在单个 Session 分片中执行回调。回调失败须回滚全部写入。
-type ExecutionTransaction func(context.Context, lifecycle.Scope, func(context.Context, ExecutionStores) error) error
 
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -85,12 +79,12 @@ func SessionScope(ctx context.Context, store *session.Store, sid string) (lifecy
 	return head.LifecycleScope(), nil
 }
 
-func (s *Service) updateExecution(ctx context.Context, sid string, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) error {
+func (s *Service) updateExecution(ctx context.Context, sid string, decide func(context.Context, storage.SessionView, *session.State) (txPlan, error)) error {
 	_, _, err := s.updateExecutionWithState(ctx, sid, nil, decide)
 	return err
 }
 
-func (s *Service) updateExecutionWithState(ctx context.Context, sid string, known *session.State, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) (*session.State, []*v1.Event, error) {
+func (s *Service) updateExecutionWithState(ctx context.Context, sid string, known *session.State, decide func(context.Context, storage.SessionView, *session.State) (txPlan, error)) (*session.State, []*v1.Event, error) {
 	if !s.canWriteEffects() {
 		return nil, nil, ErrExecutionConfiguration
 	}
@@ -106,29 +100,29 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 		var st *session.State
 		var baseSeq uint64
 		var committed []*v1.Event
-		var guarded bool
-		err := s.ExecutionTransaction(ctx, scope, func(tx context.Context, stores ExecutionStores) error {
-			if stores.Store == nil || stores.Store.Log == nil || stores.Store.IDs == nil ||
-				stores.Store.Clock == nil || stores.Proposals == nil || stores.Effects == nil {
-				return ErrExecutionConfiguration
+		var nextSt *session.State
+		txStore := s.Store.TransactionView()
+		res, err := s.SessionTx.Transact(ctx, scope, func(tx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			if txStore == nil || txStore.Log == nil || txStore.IDs == nil ||
+				txStore.Clock == nil || s.ProposalReceipts == nil || s.Effects == nil {
+				return storage.SessionCommit{}, ErrExecutionConfiguration
 			}
-			guarded = stores.DeletionGuard != nil && stores.DeletionGuard.CoversDeletions(s.Deletions)
+			guarded := view.CoversDeletions(s.Deletions)
 			local := lifecycle.Scope{SessionID: sid}
 			if guarded {
 				local = scope
 			}
-			stores.Store = stores.Store.TransactionView()
 			var err error
-			st, baseSeq, err = stores.Store.LoadOrSyncReadOnly(tx, local, curKnown)
+			st, baseSeq, err = txStore.LoadOrSyncInTx(tx, local, view, curKnown)
 			if err != nil {
-				return err
+				return storage.SessionCommit{}, err
 			}
 			if !hasSessionAccess(tx, st) || st.Created.GetEndUser() == "" || st.Created.GetBusinessLine() == "" {
-				return ErrNotFound
+				return storage.SessionCommit{}, ErrNotFound
 			}
 			actual := st.LifecycleScope()
 			if scope.EndUser != "" && actual != scope {
-				return ErrNotFound
+				return storage.SessionCommit{}, ErrNotFound
 			}
 			checkOwner := func() error {
 				if gone, err := lifecycle.Blocked(tx, s.Deletions, actual); err != nil {
@@ -140,32 +134,53 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			}
 			if !guarded || local.EndUser == "" {
 				if err := checkOwner(); err != nil {
-					return err
+					return storage.SessionCommit{}, err
 				}
 			}
 			scope = actual
-			d, err := decide(tx, stores, st)
+			plan, err := decide(tx, view, st)
 			if err != nil {
-				return err
+				return storage.SessionCommit{}, err
 			}
-			if len(d.Events) == 0 {
-				return checkOwner()
+			if len(plan.Decision.Events) == 0 && plan.Proposal == nil && len(plan.Effects) == 0 {
+				if !guarded {
+					if err := checkOwner(); err != nil {
+						return storage.SessionCommit{}, err
+					}
+				}
+				return storage.SessionCommit{Scope: actual}, nil
 			}
-			if err := stores.Store.CommitDecision(tx, st, d); err != nil {
-				return err
+			commit := storage.SessionCommit{
+				Scope:       actual,
+				ExpectedSeq: st.Seq,
+				Proposal:    plan.Proposal,
+				Effects:     plan.Effects,
 			}
-			committed = d.Events
-			return nil
+			if len(plan.Decision.Events) > 0 {
+				prepared, err := txStore.PrepareCommit(st, plan.Decision)
+				if err != nil {
+					return storage.SessionCommit{}, err
+				}
+				commit.Events = prepared.Events
+				commit.Outbox = prepared.Outbox
+				commit.Wake = prepared.Wake
+				nextSt = prepared.NextState
+				committed = prepared.Events
+			}
+			return commit, nil
 		})
 		if errors.Is(err, eventlog.ErrConflict) {
 			metrics.CommitConflicts.WithLabelValues().Inc()
 			curKnown = nil
 			continue
 		}
+		if err == nil && nextSt != nil {
+			st = nextSt
+		}
 		if err == nil && st != nil {
 			_ = s.Store.SnapshotIfDue(ctx, st, baseSeq)
 		}
-		if err == nil && guarded {
+		if err == nil && res.TombstoneGuarded && s.Store.CoversDeletions(s.Deletions) {
 			return st, committed, nil
 		}
 		// 即使事务返回丢回包之类的错误，也可能已经成功提交。

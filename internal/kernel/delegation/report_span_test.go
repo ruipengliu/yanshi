@@ -1,7 +1,6 @@
 package delegation
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
@@ -78,11 +76,16 @@ func TestDelegatorWriteSpanOutcome(t *testing.T) {
 			svc := &service.Service{
 				Store:     store,
 				Artifacts: arts,
-				ExecutionDependencies: service.ExecutionDependencies{Effects: ledger, ExecutionTransaction: func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
-					return memTx.Run(ctx, scope.SessionID, func(tx context.Context) error {
-						return fn(tx, service.ExecutionStores{Store: store, Effects: ledger, Proposals: proposals})
-					})
-				}},
+				ExecutionDependencies: service.ExecutionDependencies{
+					Effects:          ledger,
+					ProposalReceipts: proposals,
+					SessionTx: effect.NewMemSessionTx(memTx, effect.MemSessionTxConfig{
+						Log:       store.Log,
+						Waking:    store.Waking,
+						Effects:   ledger.Backend(),
+						Proposals: proposals.Backend(),
+					}),
+				},
 			}
 			d := &Delegator{Service: svc, Tracer: tracer}
 			if err := d.result(ctx, sid, execID, effID, "done", tc.isErr); err != nil {

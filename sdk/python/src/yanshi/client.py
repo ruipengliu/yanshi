@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 import secrets
@@ -13,7 +14,7 @@ import urllib.request
 from typing import Any, AsyncIterator, Callable
 
 from .wire import decode_message, load_json
-from .wire_schema import CONTROL_NUMBERS, INPUT_STATUS_REQUIRED, MESSAGES
+from .wire_schema import MESSAGES
 
 MAX_BODY_BYTES = 8 * 1024 * 1024
 
@@ -63,16 +64,6 @@ def _status_error(exc: urllib.error.HTTPError, limit: int) -> KernelStatusError:
 
 class KernelTransportError(KernelError):
     """Raised when the gateway cannot be reached, redirects, or returns an invalid payload."""
-
-
-def _restore_numbers(doc: dict[str, Any], message: str) -> None:
-    # 仅转换历史上为数字的字段，保留原字典键名和未知扩展字段。
-    try:
-        for (name, key), attr in CONTROL_NUMBERS.items():
-            if name == message and key in doc:
-                doc[key] = decode_message({key: doc[key]}, name)[attr]
-    except (KeyError, ValueError, TypeError):
-        raise KernelTransportError("invalid control integer") from None
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -185,14 +176,17 @@ class KernelClient:
 
     def list_targets(self, business_line: str = "") -> list[dict[str, Any]]:
         doc = self._request_json("GET", _with_query("/v1/targets", {"business_line": business_line}))
-        targets = doc.get("targets") if isinstance(doc, dict) else None
+        if not isinstance(doc, dict):
+            raise KernelTransportError("invalid targets response")
+        targets = doc.get("targets", [])
         if not isinstance(targets, list):
             raise KernelTransportError("invalid targets response")
+        out: list[dict[str, Any]] = []
         for target in targets:
             if not isinstance(target, dict):
                 raise KernelTransportError("invalid target")
-            _restore_numbers(target, "TargetView")
-        return targets
+            out.append(decode_message(target, "TargetView"))
+        return out
 
     async def alist_targets(self, business_line: str = "") -> list[dict[str, Any]]:
         return await asyncio.to_thread(self.list_targets, business_line)
@@ -209,19 +203,19 @@ class KernelClient:
         idempotency_key: str = "",
         hidden_from_list: bool = False,
     ) -> str:
-        payload: dict[str, Any] = {"target_id": target_id}
+        payload: dict[str, Any] = {"targetId": target_id}
         if target_version:
-            payload["target_version"] = target_version
+            payload["targetVersion"] = target_version
         if business_line:
-            payload["business_line"] = business_line
+            payload["businessLine"] = business_line
         if end_user:
-            payload["end_user"] = end_user
+            payload["endUser"] = end_user
         if idempotency_key:
-            payload["idempotency_key"] = idempotency_key
+            payload["idempotencyKey"] = idempotency_key
         if hidden_from_list:
-            payload["hidden_from_list"] = True
+            payload["hiddenFromList"] = True
         doc = self._request_json("POST", "/v1/sessions", body=payload, statuses=(200, 201))
-        sid = doc.get("session_id") if isinstance(doc, dict) else None
+        sid = doc.get("sessionId") if isinstance(doc, dict) else None
         if not isinstance(sid, str) or not sid.strip():
             raise KernelTransportError("invalid create_session response")
         return sid
@@ -231,10 +225,9 @@ class KernelClient:
 
     def get_session(self, session_id: str) -> dict[str, Any]:
         doc = self._request_json("GET", _session_path(session_id))
-        if not isinstance(doc, dict) or not doc.get("session_id"):
+        if not isinstance(doc, dict) or not doc.get("sessionId"):
             raise KernelTransportError("invalid get_session response")
-        _restore_numbers(doc, "GetSessionResponse")
-        return doc
+        return decode_message(doc, "GetSessionResponse")
 
     async def aget_session(self, session_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_session, session_id)
@@ -259,9 +252,14 @@ class KernelClient:
             },
         )
         doc = self._request_json("GET", path)
-        if not isinstance(doc, dict) or not isinstance(doc.get("sessions"), list):
+        if not isinstance(doc, dict):
             raise KernelTransportError("invalid list_sessions response")
-        return doc
+        sessions = doc.get("sessions", [])
+        if not isinstance(sessions, list):
+            raise KernelTransportError("invalid list_sessions response")
+        out = dict(doc)
+        out["sessions"] = sessions
+        return out
 
     async def alist_sessions(self, **kwargs: Any) -> dict[str, Any]:
         return await asyncio.to_thread(self.list_sessions, **kwargs)
@@ -283,7 +281,7 @@ class KernelClient:
     def get_session_deletion(self, session_id: str, *, business_line: str = "") -> dict[str, Any]:
         path = _with_query(f"{_session_path(session_id)}/deletion", {"business_line": business_line})
         doc = self._request_json("GET", path)
-        if not isinstance(doc, dict) or not doc.get("requested_at"):
+        if not isinstance(doc, dict) or not doc.get("requestedAt"):
             raise KernelTransportError("invalid get_session_deletion response")
         return doc
 
@@ -299,11 +297,16 @@ class KernelClient:
         path = _with_query(f"{_session_path(session_id)}/inputs", {"input_id": input_id})
         doc = self._request_json("GET", path)
         try:
+            if not isinstance(doc, dict) or None in doc.values():
+                raise ValueError
             status = decode_message(doc, "InputStatusResponse")
-            required = INPUT_STATUS_REQUIRED[status["found"]]
-            if not required <= doc.keys() or None in doc.values():
+            miss_keys = {"found", "asOfSeq"}
+            if not miss_keys <= doc.keys():
                 raise ValueError
             if status["found"]:
+                hit_required = MESSAGES["InputStatusResponse"].keys() - {"sinceAcceptance"}
+                if not hit_required <= doc.keys():
+                    raise ValueError
                 if (status["inputId"] != input_id or not status["execId"] or not status["eventId"]
                         or not 0 < status["acceptedSeq"] <= status["asOfSeq"]):
                     raise ValueError
@@ -313,7 +316,7 @@ class KernelClient:
                 if since is not None and (since.keys() != MESSAGES["InputAcceptanceEvidence"].keys()
                                           or since["calls"].keys() != MESSAGES["InputCallEvidence"].keys()):
                     raise ValueError
-            elif doc.keys() != required:
+            elif doc.keys() != miss_keys:
                 raise ValueError
         except (KeyError, TypeError, ValueError):
             raise KernelTransportError("invalid input status response") from None
@@ -323,7 +326,7 @@ class KernelClient:
         return await asyncio.to_thread(self.get_input_status, session_id, input_id)
 
     def input_status(self, session_id: str, input_id: str) -> dict[str, Any]:
-        """Look up acceptance through as_of_seq. An in-flight input may arrive later."""
+        """Look up acceptance through asOfSeq. An in-flight input may arrive later."""
         return self.get_input_status(session_id, input_id)
 
     async def ainput_status(self, session_id: str, input_id: str) -> dict[str, Any]:
@@ -342,11 +345,11 @@ class KernelClient:
         if text:
             payload["text"] = text
         if input_id:
-            payload["input_id"] = input_id
+            payload["inputId"] = input_id
         if content:
             payload["content"] = content
         doc = self._request_json("POST", f"{_session_path(session_id)}/inputs", body=payload, statuses=(202,))
-        if not isinstance(doc, dict) or not isinstance(doc.get("exec_id"), str) or not doc["exec_id"].strip():
+        if not isinstance(doc, dict) or not isinstance(doc.get("execId"), str) or not doc["execId"].strip():
             raise KernelTransportError("invalid submit_input response")
         return doc
 
@@ -357,7 +360,7 @@ class KernelClient:
         """Submit once. Supply a saved new_input_id() to query or retry the same text."""
         if input_id == "":
             raise ValueError("input_id must be nonempty")
-        return str(self.submit_input(session_id, text=text, input_id=input_id or new_input_id())["exec_id"])
+        return str(self.submit_input(session_id, text=text, input_id=input_id or new_input_id())["execId"])
 
     async def asubmit_text(self, session_id: str, text: str, *, input_id: str | None = None) -> str:
         """Asynchronously submit text with an optional stable input ID."""
@@ -391,10 +394,14 @@ class KernelClient:
             },
         )
         doc = self._request_json("GET", path)
-        if not isinstance(doc, dict) or not isinstance(doc.get("events"), list):
+        if not isinstance(doc, dict):
             raise KernelTransportError("invalid list_events response")
-        _restore_numbers(doc, "ListEventsResponse")
-        return doc
+        events = doc.get("events", [])
+        if not isinstance(events, list):
+            raise KernelTransportError("invalid list_events response")
+        out = decode_message(doc, "ListEventsResponse")
+        out.setdefault("events", [])
+        return out
 
     async def alist_events(self, session_id: str, **kwargs: Any) -> dict[str, Any]:
         return await asyncio.to_thread(self.list_events, session_id, **kwargs)
@@ -527,18 +534,19 @@ class KernelClient:
     ) -> dict[str, Any]:
         if not interaction_id or not interaction_id.strip():
             raise ValueError("interaction_id is required")
-        payload: dict[str, Any] = {"version": int(version), "response_id": response_id}
+        payload: dict[str, Any] = {"version": str(int(version)), "responseId": response_id}
         if response is not None:
-            payload["response"] = response
+            raw_bytes = response if isinstance(response, (bytes, bytearray)) else json.dumps(response, separators=(",", ":")).encode("utf-8")
+            payload["response"] = base64.b64encode(raw_bytes).decode("ascii")
         if response_ref:
-            payload["response_ref"] = response_ref
+            payload["responseRef"] = response_ref
         if response_sha256:
-            payload["response_sha256"] = response_sha256
+            payload["responseSha256"] = response_sha256
         if data_labels:
-            payload["data_labels"] = list(data_labels)
+            payload["dataLabels"] = list(data_labels)
         path = f"{_session_path(session_id)}/interactions/{urllib.parse.quote(interaction_id, safe='')}/responses"
         doc = self._request_json("POST", path, body=payload)
-        if not isinstance(doc, dict) or not doc.get("interaction_id"):
+        if not isinstance(doc, dict) or not doc.get("interactionId"):
             raise KernelTransportError("invalid respond_interaction response")
         return doc
 
@@ -564,11 +572,11 @@ class KernelClient:
         due_at: str,
         schedule_id: str = "",
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"input": input_text, "due_at": due_at}
+        payload: dict[str, Any] = {"input": input_text, "dueAt": due_at}
         if schedule_id:
-            payload["schedule_id"] = schedule_id
+            payload["scheduleId"] = schedule_id
         doc = self._request_json("POST", f"{_session_path(session_id)}/schedules", body=payload, statuses=(201,))
-        if not isinstance(doc, dict) or not doc.get("schedule_id"):
+        if not isinstance(doc, dict) or not doc.get("scheduleId"):
             raise KernelTransportError("invalid create_schedule response")
         return doc
 
@@ -577,7 +585,9 @@ class KernelClient:
 
     def list_schedules(self, session_id: str) -> list[dict[str, Any]]:
         doc = self._request_json("GET", f"{_session_path(session_id)}/schedules")
-        schedules = doc.get("schedules") if isinstance(doc, dict) else None
+        if not isinstance(doc, dict):
+            raise KernelTransportError("invalid list_schedules response")
+        schedules = doc.get("schedules", [])
         if not isinstance(schedules, list):
             raise KernelTransportError("invalid list_schedules response")
         return schedules
@@ -599,7 +609,7 @@ class KernelClient:
     def delete_end_user(self, business_line: str, end_user: str) -> str:
         path = _with_query(f"/v1/end_users/{urllib.parse.quote(end_user, safe='')}", {"business_line": business_line})
         doc = self._request_json("DELETE", path, statuses=(202,))
-        req_id = doc.get("request_id") if isinstance(doc, dict) else None
+        req_id = doc.get("requestId") if isinstance(doc, dict) else None
         if not isinstance(req_id, str) or not req_id.strip():
             raise KernelTransportError("invalid delete_end_user response")
         return req_id
@@ -613,14 +623,28 @@ class KernelClient:
         if (
             not isinstance(doc, dict)
             or not request_id
-            or doc.get("request_id") != request_id
-            or not doc.get("created_at")
-            or not isinstance(doc.get("sessions"), int)
-            or not isinstance(doc.get("completed"), int)
-            or not isinstance(doc.get("done"), bool)
+            or doc.get("requestId") != request_id
+            or not doc.get("createdAt")
+            or "sessions" not in doc
+            or "completed" not in doc
+            or "done" not in doc
         ):
             raise KernelTransportError("invalid get_deletion response")
-        return doc
+        sessions = doc["sessions"]
+        completed = doc["completed"]
+        done = doc["done"]
+        if (
+            not isinstance(sessions, int)
+            or isinstance(sessions, bool)
+            or not isinstance(completed, int)
+            or isinstance(completed, bool)
+            or not isinstance(done, bool)
+            or completed < 0
+            or completed > sessions
+            or done != (completed == sessions)
+        ):
+            raise KernelTransportError("invalid get_deletion response")
+        return dict(doc)
 
     async def aget_deletion(self, business_line: str, request_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_deletion, business_line, request_id)

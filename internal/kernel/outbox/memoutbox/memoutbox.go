@@ -12,19 +12,19 @@ import (
 
 type row struct {
 	outbox.Envelope
-	id  uint64
-	xid uint64
+	ordinal   uint64
+	watermark uint64
 }
 
 type Store struct {
-	mu          sync.Mutex
-	rows        []row
-	ids         map[string]bool
-	nextID      uint64
-	nextXID     uint64
-	state       outbox.StreamState
-	checkpoints []checkpoint
-	subs        map[string]map[chan struct{}]bool
+	mu            sync.Mutex
+	rows          []row
+	ids           map[string]bool
+	nextOrdinal   uint64
+	nextWatermark uint64
+	state         outbox.StreamState
+	checkpoints   []checkpoint
+	subs          map[string]map[chan struct{}]bool
 }
 
 func New() *Store {
@@ -57,11 +57,11 @@ func (s *Store) Commit(ctx context.Context, envelopes []outbox.Envelope, apply f
 	if err := apply(); err != nil {
 		return err
 	}
-	s.nextXID++
+	s.nextWatermark++
 	for _, e := range envelopes {
 		s.ids[e.EnvelopeID] = true
-		s.nextID++
-		s.rows = append(s.rows, row{Envelope: e, id: s.nextID, xid: s.nextXID})
+		s.nextOrdinal++
+		s.rows = append(s.rows, row{Envelope: e, ordinal: s.nextOrdinal, watermark: s.nextWatermark})
 	}
 	for bl := range envelopeLines(envelopes) {
 		for ch := range s.subs[bl] {
@@ -108,8 +108,8 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) error {
 }
 
 type checkpoint struct {
-	xmin uint64
-	at   time.Time
+	safeWatermark uint64
+	at            time.Time
 }
 
 func envelopeLines(envelopes []outbox.Envelope) map[string]bool {

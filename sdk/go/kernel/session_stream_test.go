@@ -162,11 +162,11 @@ func TestSessionGatewayUsesCurrentCredentials(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /v1/sessions/s/inputs":
 			raw, _ := io.ReadAll(r.Body)
-			if !strings.Contains(string(raw), `"content":[{"text":{"text":"body"}}]`) || !strings.Contains(string(raw), `"input_id":"stable"`) {
+			if !strings.Contains(string(raw), `"content":[{"text":{"text":"body"}}]`) || !strings.Contains(string(raw), `"inputId":"stable"`) {
 				t.Error("missing typed content or stable input id")
 			}
 			w.WriteHeader(202)
-			_, _ = io.WriteString(w, `{"exec_id":"e","steered":true,"duplicate":true}`)
+			_, _ = io.WriteString(w, `{"execId":"e","steered":true,"duplicate":true}`)
 		case "POST /v1/sessions/s/executions/e/interrupt":
 			w.WriteHeader(204)
 		case "POST /v1/sessions/s/approvals/a":

@@ -92,8 +92,7 @@ type EndUserTombstoneReader interface {
 }
 
 // TombstoneReader is the compile-time read-only deletion barrier view exposed
-// inside single-session transactions and read paths so callers cannot mutate
-// tombstones.
+// on read paths so callers cannot mutate tombstones.
 type TombstoneReader interface {
 	EndUserTombstoneReader
 	Get(ctx context.Context, sessionID string) (*SessionTombstone, error)
@@ -128,6 +127,14 @@ type DeletionStore interface {
 // streaming subscribers when a session tombstone is written.
 type DeletionWatcher interface {
 	WaitDeleted(ctx context.Context, sessionID string) error
+}
+
+// TombstoneBlocker is an optional single-RTT extension on TombstoneReader for
+// SQL/remote backends that check session and end-user barriers in one query.
+// In-memory and decorator implementations should omit it so Get/GetEndUser
+// overrides are never bypassed via struct embedding.
+type TombstoneBlocker interface {
+	Blocked(ctx context.Context, scope Scope) (bool, error)
 }
 
 // Deleted reports whether a session deletion tombstone exists.

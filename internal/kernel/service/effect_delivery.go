@@ -1,7 +1,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // EffectDispatchAdapter 是 L0 注册的派发端。接收方在执行前仍须核对命令、凭证和截止时间。
@@ -103,49 +103,80 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 		return nil, err
 	}
 	var sent effect.Effect
-	updatedSt, dispatchEvents, err := s.updateExecutionWithState(ctx, sid, st, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	updatedSt, dispatchEvents, err := s.updateExecutionWithState(ctx, sid, st, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
 		track, ok := st.EffectStates.Lookup(effectID)
 		if st.Closed != nil || track.Dispatched || st.Seq != checkedAt {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		if !ok {
-			return session.Decision{}, ErrNotFound
+			return txPlan{}, ErrNotFound
 		}
-		row, err := stores.Effects.Get(ctx, key)
+		row, err := view.GetEffect(ctx, effectID)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
 		if row.Key != key || row.AdapterID != adapter.ID {
-			return session.Decision{}, ErrInvalid
+			return txPlan{}, ErrInvalid
 		}
 		exec := st.Executions.Get(row.ExecID)
 		if row.ExecID != "" && !executionSourceRunOpen(st, exec) {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
 		setExecutionTrace(span, exec)
 		if err := bindDispatchEpoch(row, &command); err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
 		command.ApprovalTarget = approvalTarget(st, row, command.Approver, command.RevocationEpoch)
-		verified, err := s.authorizeEffectDispatch(ctx, stores.Effects, row, command, proof)
+		verified, needApprove, err := s.authorizeEffectDispatchPlan(ctx, row, command, proof)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-		reconcileAt := stores.Store.Clock.Now().Add(s.effectCallTimeout())
+		reconcileAt := s.Store.Clock.Now().Add(s.effectCallTimeout())
 		if !adapter.InitialReconcileAt.IsZero() {
 			reconcileAt = adapter.InitialReconcileAt
 		}
-		sent, err = stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{
-			Proof: verified, ReconcileAt: reconcileAt,
-		})
-		if err != nil {
-			return session.Decision{}, err
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		preview := row
+		if needApprove != nil {
+			if err := effect.ApplyApprove(&preview, *needApprove, now); err != nil {
+				return txPlan{}, err
+			}
 		}
-		event, err := dispatchEvent(transition.ExecutionEnvelope(st, st.Executions.Get(sent.ExecID)), sent)
-		if err != nil {
-			return session.Decision{}, err
+		if err := effect.ApplyDispatchStarted(&preview, effect.Dispatch{Proof: verified, ReconcileAt: reconcileAt}, now); err != nil {
+			return txPlan{}, err
 		}
-		return session.Decision{Events: []*v1.Event{event}}, nil
+		if preview != row {
+			preview.UpdatedAt = now
+		}
+		sent = preview
+		dec, err := transition.PlanEffectDispatch(st, st.Executions.Get(preview.ExecID), preview)
+		if err != nil {
+			if errors.Is(err, transition.ErrInvalid) {
+				return txPlan{}, effect.ErrInvalid
+			}
+			return txPlan{}, err
+		}
+		mut := storage.EffectMutation{
+			EffectID: effectID,
+			Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+				at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+				before := *e
+				if needApprove != nil {
+					if err := effect.ApplyApprove(e, *needApprove, at); err != nil {
+						return err
+					}
+				}
+				if err := effect.ApplyDispatchStarted(e, effect.Dispatch{Proof: verified, ReconcileAt: reconcileAt}, at); err != nil {
+					return err
+				}
+				if *e != before {
+					e.UpdatedAt = at
+				}
+				sent = *e
+				return nil
+			},
+		}
+		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -196,40 +227,55 @@ func (s *Service) StartEffectRetry(ctx context.Context, key effect.Key, d effect
 		return effect.Effect{}, effect.ErrClaimLost
 	}
 	var sent effect.Effect
-	err := s.updateExecution(ctx, key.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	err := s.updateExecution(ctx, key.SessionID, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
 		if !st.EffectStates.Get(key.EffectID).Dispatched {
-			return session.Decision{}, ErrConflict
+			return txPlan{}, ErrConflict
 		}
-		row, err := stores.Effects.MarkDispatchStarted(ctx, key, d)
+		cur, err := view.GetEffect(ctx, key.EffectID)
 		if err != nil {
-			return session.Decision{}, err
+			return txPlan{}, err
 		}
-		exec := st.Executions.Get(row.ExecID)
-		if !executionSourceRunOpen(st, exec) || row.DeliveryNo < 2 || row.DispatchEpoch <= 0 {
-			return session.Decision{}, ErrConflict
+		now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+		preview := cur
+		if err := effect.ApplyDispatchStarted(&preview, d, now); err != nil {
+			return txPlan{}, err
 		}
-		sent = row
-		event, err := dispatchEvent(transition.ExecutionEnvelope(st, exec), row)
+		if preview != cur {
+			preview.UpdatedAt = now
+		}
+		exec := st.Executions.Get(preview.ExecID)
+		if !executionSourceRunOpen(st, exec) || preview.DeliveryNo < 2 || preview.DispatchEpoch <= 0 {
+			return txPlan{}, ErrConflict
+		}
+		sent = preview
+		dec, err := transition.PlanEffectDispatch(st, exec, preview)
 		if err != nil {
-			return session.Decision{}, err
+			if errors.Is(err, transition.ErrInvalid) {
+				return txPlan{}, effect.ErrInvalid
+			}
+			return txPlan{}, err
 		}
-		return session.Decision{Events: []*v1.Event{event}}, nil
+		mut := storage.EffectMutation{
+			EffectID: key.EffectID,
+			Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+				at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+				before := *e
+				if err := effect.ApplyDispatchStarted(e, d, at); err != nil {
+					return err
+				}
+				if *e != before {
+					e.UpdatedAt = at
+				}
+				sent = *e
+				return nil
+			},
+		}
+		return txPlan{Decision: dec, Effects: []storage.EffectMutation{mut}}, nil
 	})
 	if err != nil {
 		return effect.Effect{}, err
 	}
 	return sent, nil
-}
-
-func dispatchEvent(env *v1.EventEnvelope, row effect.Effect) (*v1.Event, error) {
-	if row.DeliveryNo <= 0 || row.DispatchEpoch <= 0 {
-		return nil, effect.ErrInvalid
-	}
-	return &v1.Event{Envelope: env, Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-		EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
-		DeliveryNo: uint64(row.DeliveryNo), DispatchEpoch: uint64(row.DispatchEpoch), ParamsSha256: row.ParamsSHA256,
-		ProjectionSha256: row.ProjectionSHA256, ApprovalProofId: row.ApprovalProofID, Recipient: row.Recipient,
-	}}}, nil
 }
 
 // CancelEffect 先提交取消事实，只有确认未派发才能释放占用。重复请求继续补做对账。
@@ -282,7 +328,6 @@ func (s *Service) CancelExpiredApproval(ctx context.Context, key effect.Key) err
 }
 
 func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reason, proofID string) error {
-	key := effect.Key{SessionID: sid, EffectID: effectID}
 	var cancelNode struct {
 		endUser, nodeID string
 		needed          bool
@@ -291,7 +336,7 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		endUser string
 		needed  bool
 	}
-	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	err := s.updateExecution(ctx, sid, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
 		cancelNode = struct {
 			endUser, nodeID string
 			needed          bool
@@ -302,30 +347,41 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		}{}
 		track, exists := st.EffectStates.Lookup(effectID)
 		if !exists {
-			return session.Decision{}, ErrNotFound
+			return txPlan{}, ErrNotFound
 		}
 		isReplay := track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE
-		var row effect.Effect
-		var err error
-		if isReplay {
-			row, err = stores.Effects.Get(ctx, key)
-		} else {
+		row, err := view.GetEffect(ctx, effectID)
+		if err != nil {
+			return txPlan{}, err
+		}
+		var muts []storage.EffectMutation
+		if !isReplay {
 			if st.Closed != nil {
-				return session.Decision{}, ErrConflict
+				return txPlan{}, ErrConflict
 			}
 			if proofID != "" {
-				current, err := stores.Effects.Get(ctx, key)
-				if err != nil {
-					return session.Decision{}, err
-				}
-				if current.DispatchStage != effect.Ready || current.ApprovalProofID != proofID || current.DeliveryNo != 0 || track.Dispatched {
-					return session.Decision{}, ErrConflict
+				if row.DispatchStage != effect.Ready || row.ApprovalProofID != proofID || row.DeliveryNo != 0 || track.Dispatched {
+					return txPlan{}, ErrConflict
 				}
 			}
-			row, err = stores.Effects.RequestCancel(ctx, key)
-		}
-		if err != nil {
-			return session.Decision{}, err
+			now := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+			before := row
+			effect.ApplyRequestCancel(&row, now)
+			if row != before {
+				row.UpdatedAt = now
+			}
+			muts = []storage.EffectMutation{{
+				EffectID: effectID,
+				Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+					at := s.Store.Clock.Now().UTC().Truncate(time.Microsecond)
+					prev := *e
+					effect.ApplyRequestCancel(e, at)
+					if *e != prev {
+						e.UpdatedAt = at
+					}
+					return nil
+				},
+			}}
 		}
 		if row.AdapterID == effect.NodeAdapterID &&
 			(row.DispatchStage == effect.DispatchStarted || track.Dispatched) {
@@ -338,26 +394,12 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 			cancelChild.endUser = st.Created.GetEndUser()
 			cancelChild.needed = true
 		}
-		exec := st.Executions.Get(row.ExecID)
 		if isReplay {
-			return session.Decision{}, nil
+			return txPlan{}, nil
 		}
-		env := transition.ExecutionEnvelope(st, exec)
-		events := []*v1.Event{{
-			Envelope: env,
-			Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effectID, Reason: reason}},
-		}}
-		if row.AdapterID == effect.OutputAdapterID && row.CancelDisposition == effect.CancelledBeforeDispatch && exec != nil {
-			if !exec.Status.Terminal() || exec.Status == session.ExecutionInterrupted {
-				events = append(events, &v1.Event{
-					Envelope: env,
-					Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-						ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: row.ProposalID, EffectId: effectID, Reason: cmp.Or(reason, "interrupted"),
-					}},
-				})
-			}
-		}
-		return session.Decision{Events: events, Wake: true}, nil
+		exec := st.Executions.Get(row.ExecID)
+		dec := transition.PlanEffectCancel(st, exec, row, reason, row.AdapterID == effect.OutputAdapterID)
+		return txPlan{Decision: dec, Effects: muts}, nil
 	})
 	if err == nil && cancelNode.needed && s.Nodes != nil {
 		if cancelErr := s.Nodes.Cancel(ctx, cancelNode.endUser, cancelNode.nodeID, NodeEffectCallID(sid, effectID)); cancelErr != nil {
@@ -381,29 +423,29 @@ func (s *Service) effectCallTimeout() time.Duration {
 	return effectCallTimeout
 }
 
-func (s *Service) authorizeEffectDispatch(ctx context.Context, ledger effect.Effects, row effect.Effect,
-	command effect.ApprovalInput, proof effect.ApprovalProof) (effect.VerifiedApproval, error) {
+func (s *Service) authorizeEffectDispatchPlan(ctx context.Context, row effect.Effect,
+	command effect.ApprovalInput, proof effect.ApprovalProof) (effect.VerifiedApproval, *effect.VerifiedApproval, error) {
 	var verified effect.VerifiedApproval
 	if row.DispatchStage == effect.Ready && row.ApprovalProofID == "" {
 		binding, err := s.EffectApproval.Bind(ctx, command)
 		if err == nil && (binding.ParamsSHA256 != row.ParamsSHA256 || binding.ProjectionSHA256 != row.ProjectionSHA256) {
 			err = effect.ErrInvalid
 		}
-		return verified, err
+		return verified, nil, err
 	}
 	if s.KernelKeys == nil {
-		return verified, ErrExecutionConfiguration
+		return verified, nil, ErrExecutionConfiguration
 	}
+	var needApprove *effect.VerifiedApproval
 	if row.DispatchStage == effect.AwaitingApproval || row.DispatchStage == effect.Planned {
 		approved, err := s.EffectApproval.VerifyApproval(ctx, s.KernelKeys, proof.Token, command)
 		if err != nil {
-			return verified, err
+			return verified, nil, err
 		}
-		if _, err := ledger.Approve(ctx, row.Key, approved); err != nil {
-			return verified, err
-		}
+		needApprove = &approved
 	}
-	return s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command)
+	verified, err := s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command)
+	return verified, needApprove, err
 }
 
 // RecheckEffectRetry 绑定这次领取或重投的账本记录，不能用同一键的最新记录替旧投递做授权。

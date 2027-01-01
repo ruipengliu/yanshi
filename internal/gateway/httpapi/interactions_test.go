@@ -173,7 +173,7 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatalf("WS denied: %q", got)
 	}
 	code, _ := postJSON(respPath, userTok, map[string]any{
-		"version": 7, "response_id": "resp-denied", "response": map[string]any{"text": "denied"},
+		"version": "7", "responseId": "resp-denied", "response": []byte(`{"text":"denied"}`),
 	})
 	if code != http.StatusForbidden {
 		t.Fatalf("expected 403 on policy-denied inline interaction response, got %d", code)
@@ -186,7 +186,7 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatalf("policy-denied response leaked artifact: %+v", artsAfterDenied)
 	}
 	pol.allow = true
-	code, _ = postJSON(respPath, userTok, map[string]any{"version": 1, "response_id": "resp-1", "response": json.RawMessage(payload)})
+	code, _ = postJSON(respPath, userTok, map[string]any{"version": "1", "responseId": "resp-1", "response": []byte(payload)})
 	if code != http.StatusConflict || answer(1, payload) != "conflict" || answer(0, payload) != "conflict" {
 		t.Fatal("stale interaction version accepted")
 	}
@@ -194,7 +194,7 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatal("stale response wrote an artifact")
 	}
 	if first == "HTTP" {
-		if status, _ := postJSON(respPath, userTok, map[string]any{"version": 7, "response_id": "resp-1", "response": json.RawMessage(payload)}); status != 200 {
+		if status, _ := postJSON(respPath, userTok, map[string]any{"version": "7", "responseId": "resp-1", "response": []byte(payload)}); status != 200 {
 			t.Fatalf("HTTP acceptance: %d", status)
 		}
 	}
@@ -212,14 +212,14 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatalf("archive: %v", err)
 	}
 	code, body := postJSON(respPath, userTok, map[string]any{
-		"version": 7, "response_id": "resp-1", "response": map[string]any{"approved": true, "note": "confirm"},
+		"version": "7", "responseId": "resp-1", "response": []byte(`{"approved":true,"note":"confirm"}`),
 	})
 	if code != http.StatusOK {
 		t.Fatalf("expected 200 on inline interaction response, got %d (%s)", code, body)
 	}
 	var okBody struct {
-		ResponseRef    string `json:"response_ref"`
-		ResponseSHA256 string `json:"response_sha256"`
+		ResponseRef    string `json:"responseRef"`
+		ResponseSHA256 string `json:"responseSha256"`
 	}
 	if err := json.Unmarshal([]byte(body), &okBody); err != nil || okBody.ResponseRef == "" || okBody.ResponseSHA256 == "" {
 		t.Fatalf("unexpected response body: %s (%v)", body, err)
@@ -238,7 +238,7 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatal("response artifact binding")
 	}
 	code, body2 := postJSON(respPath, userTok, map[string]any{
-		"version": 7, "response_id": "resp-1", "response": map[string]any{"approved": true, "note": "confirm"},
+		"version": "7", "responseId": "resp-1", "response": []byte(`{"approved":true,"note":"confirm"}`),
 	})
 	if code != http.StatusOK || body2 != body {
 		t.Fatalf("expected idempotent replay 200 matching first response, got %d (%s)", code, body2)
@@ -251,7 +251,7 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatalf("expected 1 artifact after replay, got %d", len(artsAfterOK))
 	}
 	code, _ = postJSON(respPath, userTok, map[string]any{
-		"version": 7, "response_id": "resp-1", "response": map[string]any{"approved": false},
+		"version": "7", "responseId": "resp-1", "response": []byte(`{"approved":false}`),
 	})
 	if code != http.StatusConflict {
 		t.Fatalf("expected 409 on conflicting payload, got %d", code)
@@ -277,7 +277,7 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatal("user accessed audit")
 	}
 	status, audit := get(svcTok, "?event_view=audit.v1")
-	if status != 200 || !strings.Contains(audit, "effectDispatched") || !strings.Contains(audit, "effectEvidenceRecorded") || !strings.Contains(audit, "audit_through") {
+	if status != 200 || !strings.Contains(audit, "effectDispatched") || !strings.Contains(audit, "effectEvidenceRecorded") || !strings.Contains(audit, "auditThrough") {
 		t.Fatal("missing audit facts")
 	}
 	for _, secret := range []string{"private-close-text", "p-int-http", "resp-1", okBody.ResponseRef, "responderScope", "recipient"} {
@@ -291,8 +291,8 @@ func checkInteractionResponse(t *testing.T, first string) {
 	// 用小页跨越冷段与关闭事件，分页拼接必须逐条等同完整视图。
 	type auditPage struct {
 		Events  []map[string]any `json:"events"`
-		Through uint64           `json:"audit_through"`
-		Next    uint64           `json:"next_after"`
+		Through uint64           `json:"auditThrough,string"`
+		Next    uint64           `json:"nextAfter,string"`
 	}
 	var whole auditPage
 	if err := json.Unmarshal([]byte(audit), &whole); err != nil || whole.Through <= loaded.Seq || whole.Next != 0 {
@@ -323,9 +323,9 @@ func checkInteractionResponse(t *testing.T, first string) {
 	defer resUser.Body.Close()
 	var listUser struct {
 		Sessions []struct {
-			SessionID string `json:"session_id"`
+			SessionID string `json:"sessionId"`
 		} `json:"sessions"`
-		NextCursor string `json:"next_cursor"`
+		NextCursor string `json:"nextCursor"`
 	}
 	if err := json.NewDecoder(resUser.Body).Decode(&listUser); err != nil {
 		t.Fatal(err)
@@ -345,7 +345,7 @@ func checkInteractionResponse(t *testing.T, first string) {
 	defer resSvc.Body.Close()
 	var listSvc struct {
 		Sessions []struct {
-			SessionID string `json:"session_id"`
+			SessionID string `json:"sessionId"`
 		} `json:"sessions"`
 	}
 	if err := json.NewDecoder(resSvc.Body).Decode(&listSvc); err != nil {

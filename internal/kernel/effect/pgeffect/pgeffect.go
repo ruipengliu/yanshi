@@ -158,6 +158,27 @@ func (b backend) Get(ctx context.Context, key effect.Key) (effect.Effect, error)
 	return scanEffect(r.QueryRow(ctx, `SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2`, key.SessionID, key.EffectID))
 }
 
+func (b backend) GetReceipt(ctx context.Context, key effect.Key, receiptID string) (effect.Receipt, bool, error) {
+	r, err := b.reader(ctx)
+	if err != nil {
+		return effect.Receipt{}, false, err
+	}
+	if !validPGText(key.SessionID, key.EffectID, receiptID) {
+		return effect.Receipt{}, false, nil
+	}
+	var out effect.Receipt
+	err = r.QueryRow(ctx, `SELECT dispatch_epoch, outcome_knowledge, cancel_disposition, evidence_ref, metadata_sha256
+		FROM effect_receipts WHERE session_id=$1 AND effect_id=$2 AND receiver_receipt_id=$3`,
+		key.SessionID, key.EffectID, receiptID).Scan(&out.DispatchEpoch, &out.Outcome, &out.Cancel, &out.EvidenceRef, &out.MetadataSHA256)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return effect.Receipt{}, false, nil
+	}
+	if err != nil {
+		return effect.Receipt{}, false, err
+	}
+	return out, true, nil
+}
+
 func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effect, effect.PutReceipt) error) (effect.Effect, error) {
 	var result effect.Effect
 	err := b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

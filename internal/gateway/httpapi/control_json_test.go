@@ -41,7 +41,7 @@ func TestControlContract(t *testing.T) {
 			}
 			if key == "miss" {
 				// 即便上游误填命中证据，也不允许在未命中响应里泄漏。
-				msg.(*v1.InputStatusResponse).ExecId = "stale"
+				msg.(*v1.InputStatusResponse).ExecId = proto.String("stale")
 			}
 			w := httptest.NewRecorder()
 			writeJSON(w, http.StatusOK, msg)
@@ -100,17 +100,18 @@ func TestStrictControlRequests(t *testing.T) {
 			t.Errorf("unexpected decode result for %q: %v", tc.body, err)
 		}
 	}
-	for _, body := range []string{`null`, `{"version":1}x`, `{"version":"18446744073709551616"}`, `{"version":1.5}`, `{"version":-1}`, `{"version":1,"unknown":1}`} {
+	for _, body := range []string{`null`, `{"version":"1"}x`, `{"version":"18446744073709551616"}`, `{"version":1.5}`, `{"version":-1}`, `{"version":"1","unknown":1}`, `{"response":{"k":1}}`, `{"response_id":"r1"}`} {
 		if err := decodeObject([]byte(body), &v1.RespondInteractionRequest{}); !errors.Is(err, service.ErrInvalid) {
 			t.Errorf("unexpected interaction decode result for %q", body)
 		}
 	}
-	const inline = `{ "answer" : [true, 1] }`
+	const inline = `eyAiYW5zd2VyIiA6IFt0cnVlLCAxXSB9`
+	const wantInline = `{ "answer" : [true, 1] }`
 	for _, version := range []string{`18446744073709551615`, `"18446744073709551615"`} {
-		body := `{"version":` + version + `,"response":` + inline + `}`
+		body := `{"version":` + version + `,"response":"` + inline + `"}`
 		var req v1.RespondInteractionRequest
-		if err := decodeObject([]byte(body), &req); err != nil || req.GetVersion() != math.MaxUint64 || string(req.Response) != inline {
-			t.Fatal("inline JSON or version changed")
+		if err := decodeObject([]byte(body), &req); err != nil || req.GetVersion() != math.MaxUint64 || string(req.Response) != wantInline {
+			t.Fatalf("inline bytes or version changed: err=%v version=%d response=%q", err, req.GetVersion(), req.Response)
 		}
 	}
 }

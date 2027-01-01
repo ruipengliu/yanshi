@@ -210,7 +210,7 @@ func loadGatewaySecrets(ctx context.Context, reg *Registry, cfg *Config, roles m
 	if err != nil {
 		return nil, nil, fmt.Errorf("strategies.secrets outbox_keys: %w", err)
 	}
-	outboxTokens, err := outboxCodecFromSecrets(ring)
+	outboxTokens, err := outbox.NewTokenCodecFromKeyRing(ring)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type preparePolicy func(spipolicy.Request) spipolicy.Decision
@@ -220,12 +221,12 @@ func TestPrepareFailureLeavesProposalUncommitted(t *testing.T) {
 func TestProposalBindsContentOnceOutsideCommit(t *testing.T) {
 	f := newPrepareFixture(t)
 	inTx := false
-	transaction := f.s.ExecutionTransaction
-	f.s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+	transaction := f.s.SessionTx
+	f.s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 		inTx = true
 		defer func() { inTx = false }()
-		return transaction(ctx, scope, fn)
-	}
+		return transaction.Transact(ctx, scope, fn)
+	})
 	var calls int
 	f.s.EffectApproval.CheckContent = func(context.Context, *v1.SafetyProjection) error {
 		calls++

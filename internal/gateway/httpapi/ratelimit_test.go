@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/spi"
 )
 
 func TestRateLimiterTokensAndStreams(t *testing.T) {
@@ -19,28 +20,28 @@ func TestRateLimiterTokensAndStreams(t *testing.T) {
 		MaxUserStreams: 1,
 		Now:            func() time.Time { return now },
 	})
-	rel, ok := rl.Acquire("bl", "u1", false)
+	rel, ok := rl.acquire("bl", "u1", false)
 	if !ok {
 		t.Fatal("first request denied")
 	}
 	rel()
-	if _, ok := rl.Acquire("bl", "u1", false); !ok {
+	if _, ok := rl.acquire("bl", "u1", false); !ok {
 		t.Fatal("second burst request denied")
 	}
-	if _, ok := rl.Acquire("bl", "u1", false); ok {
+	if _, ok := rl.acquire("bl", "u1", false); ok {
 		t.Fatal("third request should be rate limited")
 	}
 	now = now.Add(time.Second)
-	sRel, ok := rl.Acquire("bl", "u1", true)
+	sRel, ok := rl.acquire("bl", "u1", true)
 	if !ok {
 		t.Fatal("refilled stream request denied")
 	}
 	now = now.Add(10 * time.Second)
-	if _, ok := rl.Acquire("bl", "u1", true); ok {
+	if _, ok := rl.acquire("bl", "u1", true); ok {
 		t.Fatal("second concurrent stream should be rejected")
 	}
 	sRel()
-	if rel2, ok := rl.Acquire("bl", "u1", true); !ok {
+	if rel2, ok := rl.acquire("bl", "u1", true); !ok {
 		t.Fatal("stream after release denied")
 	} else {
 		rel2()
@@ -145,19 +146,19 @@ func TestRateLimiterAcquireStreamSharedWithSSE(t *testing.T) {
 		UserBurst:      10,
 		MaxUserStreams: 1,
 	})
-	relWS, ok := rl.AcquireStream("bl", "u1")
-	if !ok {
-		t.Fatal("expected first WS stream slot to succeed")
+	relWS, ok, err := rl.AcquireStream(t.Context(), spi.TenantContext{BusinessLine: "bl", EndUser: "u1"})
+	if err != nil || !ok {
+		t.Fatalf("expected first WS stream slot to succeed: ok=%v err=%v", ok, err)
 	}
-	if _, ok := rl.Acquire("bl", "u1", true); ok {
+	if _, ok := rl.acquire("bl", "u1", true); ok {
 		t.Fatal("SSE stream must be blocked while WS holds the sole user stream slot")
 	}
 	relWS()
-	relSSE, ok := rl.Acquire("bl", "u1", true)
+	relSSE, ok := rl.acquire("bl", "u1", true)
 	if !ok {
 		t.Fatal("SSE stream should succeed after WS releases slot")
 	}
-	if _, ok := rl.AcquireStream("bl", "u1"); ok {
+	if _, ok, _ := rl.AcquireStream(t.Context(), spi.TenantContext{BusinessLine: "bl", EndUser: "u1"}); ok {
 		t.Fatal("WS stream must be blocked while SSE holds the sole user stream slot")
 	}
 	relSSE()

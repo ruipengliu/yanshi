@@ -377,22 +377,18 @@ func (e *env) do(method, path string, body any, out any) int {
 }
 
 type e2eExecutionView struct {
-	ExecID  string `json:"exec_id"`
-	Status  string `json:"status"`
-	Active  bool   `json:"active"`
-	Waiting *struct {
-		Kind     string `json:"kind"`
-		EffectID string `json:"effect_id"`
-		Summary  string `json:"summary"`
-	} `json:"waiting"`
+	ExecID     string `json:"execId"`
+	Status     string `json:"status"`
+	Active     bool   `json:"active"`
 	WaitingAll []struct {
 		Kind     string `json:"kind"`
-		EffectID string `json:"effect_id"`
-	} `json:"waiting_all"`
+		EffectID string `json:"effectId"`
+		Summary  string `json:"summary"`
+	} `json:"waitingAll"`
 }
 
 type sessionView struct {
-	EndUser    string             `json:"end_user"`
+	EndUser    string             `json:"endUser"`
 	Executions []e2eExecutionView `json:"executions"`
 }
 
@@ -426,9 +422,9 @@ func isExecutionDone(ev *v1.Event) bool {
 
 func (e *env) newSession() string {
 	var res struct {
-		SessionID string `json:"session_id"`
+		SessionID string `json:"sessionId"`
 	}
-	e.do(http.MethodPost, "/v1/sessions", map[string]string{"target_id": "dev"}, &res)
+	e.do(http.MethodPost, "/v1/sessions", map[string]string{"targetId": "dev"}, &res)
 	return res.SessionID
 }
 
@@ -484,12 +480,12 @@ func TestHighRiskCallRequiresApproval(t *testing.T) {
 		sid := e.newSession()
 		e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "call macbook__write_file"}, nil)
 		v := e.until(sid, func(v sessionView) bool {
-			return len(v.Executions) > 0 && v.Executions[0].Waiting != nil && v.Executions[0].Waiting.Kind == "approval"
+			return len(v.Executions) > 0 && len(v.Executions[0].WaitingAll) > 0 && v.Executions[0].WaitingAll[0].Kind == "approval"
 		})
 		if e.writes.Load() != 0 && !approve {
 			t.Fatal("write executed before approval")
 		}
-		effID := v.Executions[0].Waiting.EffectID
+		effID := v.Executions[0].WaitingAll[0].EffectID
 		if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/approvals/"+effID, map[string]bool{"approve": approve}, nil); code != http.StatusNoContent {
 			t.Fatalf("decide: %d", code)
 		}

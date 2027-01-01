@@ -17,6 +17,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/spi"
+	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
 )
 
 // Options 配置网关装配时的可选策略与扩展处理器。
@@ -126,7 +128,7 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 }
 
 // SetRateLimiter 将限流器同时接入 HTTP/SSE、WebSocket 客户端请求与并发流槽位（SSE + WebSocket 共享上限）。
-func (r *Runtime) SetRateLimiter(rl httpapi.Limiter) {
+func (r *Runtime) SetRateLimiter(rl spiratelimit.Limiter) {
 	if r == nil {
 		return
 	}
@@ -136,41 +138,28 @@ func (r *Runtime) SetRateLimiter(rl httpapi.Limiter) {
 	if rl == nil {
 		if r.Channels != nil {
 			r.Channels.AllowRequest = nil
-			r.Channels.AllowRequestContext = nil
 		}
 		if r.WS != nil {
 			r.WS.AcquireStream = nil
-			r.WS.AcquireStreamContext = nil
 		}
 		return
 	}
-	cl, hasCtx := rl.(httpapi.ContextLimiter)
-	if r.Channels != nil && r.Channels.AllowRequest == nil && r.Channels.AllowRequestContext == nil {
-		if hasCtx {
-			r.Channels.AllowRequestContext = func(ctx context.Context, businessLine, endUser string) bool {
-				release, ok := cl.AcquireContext(ctx, businessLine, endUser, false)
-				if ok {
-					release()
-				}
-				return ok
-			}
-		} else {
-			r.Channels.AllowRequest = func(businessLine, endUser string) bool {
-				release, ok := rl.Acquire(businessLine, endUser, false)
-				if ok {
-					release()
-				}
-				return ok
-			}
+	if r.Channels != nil && r.Channels.AllowRequest == nil {
+		r.Channels.AllowRequest = func(ctx context.Context, businessLine, endUser string) bool {
+			ok, err := rl.AllowRequest(ctx, spi.TenantContext{BusinessLine: businessLine, EndUser: endUser})
+			return err == nil && ok
 		}
 	}
 	if r.WS != nil {
-		if hasCtx {
-			r.WS.AcquireStreamContext = cl.AcquireStreamContext
-			r.WS.AcquireStream = nil
-		} else {
-			r.WS.AcquireStream = rl.AcquireStream
-			r.WS.AcquireStreamContext = nil
+		r.WS.AcquireStream = func(ctx context.Context, businessLine, endUser string) (func(), bool) {
+			rel, ok, err := rl.AcquireStream(ctx, spi.TenantContext{BusinessLine: businessLine, EndUser: endUser})
+			if err != nil || !ok {
+				return nil, false
+			}
+			if rel == nil {
+				rel = func() {}
+			}
+			return rel, true
 		}
 	}
 }

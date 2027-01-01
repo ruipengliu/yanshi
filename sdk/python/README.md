@@ -15,7 +15,7 @@ exec_id = client.submit_text(session_id, text, input_id=key)
 
 After a timeout call `client.input_status(session_id, key)` (also `get_input_status`) or
 `await client.ainput_status(session_id, key)`. A miss only covers events through the decimal string
-`as_of_seq`. Retry unchanged text with the saved key. Omitting the key generates one per text call.
+`asOfSeq`. Retry unchanged text with the saved key. Omitting the key generates one per text call.
 Use `submit_input` for typed blocks and the full acceptance receipt.
 Use `is_status(error, "conflict", "input_accepted_more_than_once")` for an exact match or omit the reason to match a code.
 
@@ -38,7 +38,7 @@ app = agent.asgi()
 
 The ASGI app serves negotiation and decisions. The reply becomes one output proposal with DONE.
 Use `Workflow` and `StepContext` for multi-step durable state, automatic `exact_snapshot` spillover, `effect_id` receipt binding, and explicit `ctx.effect_outcome(...)` handling (`succeeded` / `failed_confirmed` / `unknown`); see the [durable workflow example](../../examples/05-durable-workflow-py/README.md).
-Use `DeciderApp` and `ProposalBuilder` for direct control over custom intents and barriers.
+Use `DeciderApp`, `ProposalBuilder`, `define_capability`, and `match_effect_outcome` for direct control over custom intents, typed projections, exhaustive outcome handling, and barriers.
 See the [minimal streaming example](../../examples/01-minimal-python-agent/README.md).
 
 Licensed under [Apache-2.0](../../LICENSE).

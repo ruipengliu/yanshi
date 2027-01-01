@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/transition"
+	"github.com/ruipengliu/yanshi/spi"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 )
 
 // checkInputPolicy 在写日志之前调用统一的外部策略 SPI（未配置时放行）。
@@ -28,8 +31,19 @@ func (s *Service) checkInputPolicy(ctx context.Context, businessLine, endUser, s
 // admitRun 是开启新执行之前的准入检查（admission 为 false 时跳过，如委托子执行）。
 func (s *Service) admitRun(ctx context.Context, st *session.State, admission bool) error {
 	if admission && s.Admission != nil {
-		if err := s.Admission.Admit(ctx, st.Created.GetBusinessLine()); err != nil {
-			return err
+		req := spipolicy.AdmissionRequest{
+			Tenant: spi.TenantContext{
+				BusinessLine: st.Created.GetBusinessLine(),
+				EndUser:      st.Created.GetEndUser(),
+			},
+			SessionID: st.SessionID,
+		}
+		if err := s.Admission.Admit(ctx, req); err != nil {
+			var ov *OverloadedError
+			if errors.As(err, &ov) {
+				return err
+			}
+			return ErrOverloaded
 		}
 	}
 	return nil

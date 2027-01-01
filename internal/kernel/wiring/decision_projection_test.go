@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func activeProjection(t *testing.T, stores wiring.Stores) (*wiring.Kernel, *session.State) {
@@ -215,19 +216,17 @@ func TestProposalChecksOwnerInTransaction(t *testing.T) {
 				stores = pgwiring.Postgres(pool, n, clock.Real{})
 			}
 			k, st := activeProjection(t, stores)
+			if backend == "postgres_no_cache" {
+				k.Store.Snapshots = session.NewMemSnapshots()
+			}
 			before := st.Seq
-			start := k.Service.ExecutionTransaction
-			k.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+			start := k.Service.SessionTx
+			k.Service.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 				if _, err := stores.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "u", RequestID: "remove", RequestedAt: time.Now()}); err != nil {
 					t.Fatal(err)
 				}
-				return start(ctx, scope, func(ctx context.Context, s service.ExecutionStores) error {
-					if backend == "postgres_no_cache" {
-						s.Store.Snapshots = session.NewMemSnapshots()
-					}
-					return fn(ctx, s)
-				})
-			}
+				return start.Transact(ctx, scope, fn)
+			})
 			resp, write, err := k.Service.SubmitProposalWithState(ctx, st, projectionProposal(st), nil)
 			if !errors.Is(err, session.ErrGone) || resp != nil || write != nil {
 				t.Errorf("response=%v events=%d err=%v", resp != nil, len(write.Events()), err)
@@ -243,11 +242,11 @@ func TestProposalChecksOwnerInTransaction(t *testing.T) {
 func TestProposalRechecksAccessInsideTransaction(t *testing.T) {
 	k, st := activeProjection(t, wiring.Memory(clock.Real{}))
 	allowed := true
-	start := k.Service.ExecutionTransaction
-	k.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+	start := k.Service.SessionTx
+	k.Service.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 		allowed = false
-		return start(ctx, scope, fn)
-	}
+		return start.Transact(ctx, scope, fn)
+	})
 	ctx := service.WithAccess(t.Context(), func(string, string) bool { return allowed })
 	before := st.Seq
 	resp, write, err := k.Service.SubmitProposalWithState(ctx, st, projectionProposal(st), nil)
