@@ -1,5 +1,5 @@
 # yanshi 纯 L0 内核镜像：docker build -f deploy/Dockerfile -t yanshi:<版本> .
-FROM golang:1.27.1 AS build
+FROM golang:1.27.5 AS build
 ARG VERSION=dev
 ARG COMMIT=unknown
 WORKDIR /src
