@@ -1,12 +1,12 @@
 // Example 03: Device Node in Node.js / TypeScript exposing a local capability.
 import os from "node:os";
-import { NodeAgent, Risk } from "../../sdk/web/dist/src/index.js";
+import { NodeClient, Risk } from "../../sdk/web/dist/src/index.js";
 
 /**
- * Creates a configured NodeAgent exposing a read-only `system_info` capability.
+ * Creates a configured NodeClient exposing a read-only `system_info` capability.
  */
 export function createDeviceNode(opts) {
-  const agent = new NodeAgent({
+  const client = new NodeClient({
     url: opts.url,
     nodeId: opts.nodeId ?? "laptop-ts-1",
     token: opts.token ?? "",
@@ -18,7 +18,7 @@ export function createDeviceNode(opts) {
     webSocket: opts.webSocket,
   });
 
-  agent.register({
+  client.register({
     name: "system_info",
     description: "Returns basic local machine platform metadata",
     idempotent: true,
@@ -27,5 +27,5 @@ export function createDeviceNode(opts) {
     handler: () => JSON.stringify({ platform: os.platform(), arch: os.arch() }),
   });
 
-  return agent;
+  return client;
 }

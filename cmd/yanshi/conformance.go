@@ -11,7 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/testkit/conformance"
 )
 
-func conformanceCmd(args []string) error {
+func conformanceCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("conformance", flag.ContinueOnError)
 	deciderURL := fs.String("decider-url", "", "待测 v1 Decider 根地址（例如 http://127.0.0.1:8090）")
 	timeout := fs.Duration("timeout", 30*time.Second, "单个一致性场景超时时长")
@@ -21,7 +21,7 @@ func conformanceCmd(args []string) error {
 	if *deciderURL == "" {
 		return errors.New("-decider-url is required")
 	}
-	report, err := conformance.Run(context.Background(), conformance.Options{
+	report, err := conformance.Run(ctx, conformance.Options{
 		DeciderURL: *deciderURL,
 		Timeout:    *timeout,
 		Out:        os.Stdout,

@@ -3,7 +3,8 @@ EXTENDS Naturals, Sequences
 
 (*
   形式化模型：多并发写入者下的 EventLog 连续序号追加与 Session/EndUser 双层墓碑防复活协议。
-  对应实现：internal/kernel/eventlog、internal/kernel/lifecycle。
+  对应实现：spi/storage.SessionTx（pgwiring / memstore）、internal/kernel/eventlog/pglog、
+  internal/kernel/effect/pgeffect 与 internal/kernel/lifecycle/pglifecycle。
 
   关键改进：
   - 支持多个并发写入者（Writers）。
@@ -11,9 +12,10 @@ EXTENDS Naturals, Sequences
   - 真实建模：
     1) 无锁前置检查（StartWrite）读取乐观 expectedSeq；
     2) 短期会话咨询锁（sessionLock[s]，仅覆盖单事务而非整个写流程）：
-       - 路径 A（pglog.Append + lifecycle.Recheck）：仅按乐观 seq 追加，事务提交后执行 RecheckTombstone，命中墓碑立即撤回物理行；
-       - 路径 B（pgeffect.lockLiveSession）：咨询锁内复核墓碑后再追加（同样可经 RecheckTombstone 确认）；
-    3) 并发 MarkSessionTombstone、MarkEndUserTombstone 与 JanitorPurge（不检查在途写，仅在清理事务内持 sessionLock[s]）。
+       - 路径 A（pglog.CommitBatch 盲追加路径与提交后双墓碑复核）：按乐观 seq 原子追加并可由后续复核撤回物理行；
+       - 路径 B（SessionTx / pg.BeginLockedSessionTx / pgeffect.lockLiveSession / pglog 归档事务）：
+         会话咨询锁内复核 Session/EndUser 双墓碑后再写入；
+    3) 并发 MarkSessionTombstone、MarkEndUserTombstone（pglifecycle）与 JanitorPurge（不检查在途写，仅在清理事务内持 sessionLock[s]）。
 *)
 
 CONSTANTS
@@ -71,8 +73,8 @@ StartWrite(w, s) ==
     /\ writerExpSeq' = [writerExpSeq EXCEPT ![w] = Len(log[s])]
     /\ UNCHANGED <<log, sesTombstone, euTombstone, purged, sessionLock, resurrectedCommit>>
 
-\* 步骤 2A：乐观序号追加（对应 pglog.Append）：事务仅依赖 (session_id, seq) 唯一约束与 expectedSeq 检查，
-\* 不检查墓碑；若在 StartWrite 与 Append 之间发生墓碑/清理，将在 RecheckTombstone 中撤回。
+\* 步骤 2A：乐观序号追加（对应 pglog.CommitBatch 乐观并发路径）：事务依赖 (session_id, seq) 唯一约束与 expectedSeq 检查；
+\* 若在 StartWrite 与 Append 之间发生墓碑/清理，提交后将在 RecheckTombstone 中撤回物理行。
 OptimisticAppend(w) ==
     /\ writerState[w] = "prechecked"
     /\ LET s == writerSession[w]
@@ -89,7 +91,7 @@ OptimisticAppend(w) ==
                   /\ UNCHANGED log
     /\ UNCHANGED <<sesTombstone, euTombstone, purged, sessionLock, resurrectedCommit>>
 
-\* 步骤 2B：咨询锁内复核墓碑后追加（对应 pgeffect.lockLiveSession）。
+\* 步骤 2B：会话咨询锁内复核 Session/EndUser 双墓碑后写入（对应 SessionTx / pgeffect.lockLiveSession / pglog 归档提交）。
 AdvisoryLockAppend(w) ==
     /\ writerState[w] = "prechecked"
     /\ LET s == writerSession[w]
@@ -111,7 +113,7 @@ AdvisoryLockAppend(w) ==
                        /\ UNCHANGED log
     /\ UNCHANGED <<sesTombstone, euTombstone, purged, sessionLock, resurrectedCommit>>
 
-\* 步骤 3：提交后墓碑复查（对应 lifecycle.Recheck）；命中墓碑立即撤回该 Session 的物理行。
+\* 步骤 3：提交后双墓碑复核（对应 pglifecycle / SessionTx 屏障复查）；命中墓碑立即撤回该 Session 的物理行。
 RecheckTombstone(w) ==
     /\ writerState[w] = "appended_unverified"
     /\ LET s == writerSession[w]

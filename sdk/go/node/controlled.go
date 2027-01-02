@@ -38,7 +38,7 @@ func (e *Executor) SetControlled(cfg ControlledConfig) {
 	e.controlled = cfg
 }
 
-// 绑定命令而非本次投递，重连补传时保留原始回执及投递号。
+// Bind to the command rather than the current delivery so reconnect replay preserves the original receipt and delivery_no.
 func controlledBindingSHA256(d *v1.ControlledDispatch) string {
 	r, c := d.Request, d.Command
 	raw, _ := json.Marshal([]string{
@@ -57,7 +57,7 @@ func controlledSpec(s *v1.CapabilitySpec, d *v1.ControlledDispatch) *v1.AdapterC
 	spec := &v1.AdapterCapabilitySpec{CapabilityId: d.Request.CapabilityId, CapabilityVersion: d.Request.CapabilityVersion,
 		CanonicalizerVersion: d.Command.CanonicalizerVersion, IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE}
 	if s.Idempotent {
-		// 兼容仅声明幂等的旧能力，重试上限取本地默认账本保留期。
+		// For legacy capabilities declaring only idempotency, bound retries by the default local ledger retention.
 		spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		spec.IdempotencyWindowSeconds = uint32(DefaultLedgerRetention / time.Second)
 	}
@@ -158,7 +158,7 @@ func (e *Executor) executeControlled(ctx context.Context, call *v1.DispatchInvok
 		}
 		return nil, ErrControlledRejected
 	}
-	// Get 与认领之间可能已有另一投递启动，恢复判断必须沿用首次启动时间。
+	// Another delivery may have started between Get and claim; recovery must still use the initial start time.
 	if existing != nil && existing.State == StateStarted {
 		initial, first = StateStarted, existing.FirstStartedAt
 		started.FirstStartedAt = first
@@ -224,7 +224,7 @@ func historicalReceipt(rec *Record, d *v1.ControlledDispatch, binding string) (*
 	if rec.SessionID != cmd.SessionId || rec.EffectID != req.EffectId || rec.CommandBindingSHA256 != binding {
 		return nil, ErrControlledRejected
 	}
-	// 补传无需在线许可，但实际载荷仍须匹配原摘要。
+	// Replaying a finished receipt needs no online check, but the payload must still match the original digest.
 	digests, err := adapter.ComputeDigestBinding(adapter.CommandInput{SessionID: cmd.SessionId, EffectID: req.EffectId,
 		CapabilityID: req.CapabilityId, Recipient: cmd.Recipient, ParamsJSON: cmd.GetJson().GetParamsJson(), Projection: cmd.GetJson().GetSafetyProjection()})
 	if err != nil || digests.ParamsSHA256 != req.ParamsSha256 || digests.ProjectionSHA256 != cmd.ProjectionSha256 {

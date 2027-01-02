@@ -228,3 +228,102 @@ func TestServerMux(t *testing.T) {
 		}
 	}
 }
+
+func TestBuiltInEffectsReplyAndWorkflowHandler(t *testing.T) {
+	t.Run("builtin_effect_capabilities_and_cancel_defaults", func(t *testing.T) {
+		wf := (&orchestrator.Workflow{BizVersion: "v1", BizStateVersion: "s1"}).
+			Step("emit", func(s *orchestrator.StepContext) error {
+				if _, err := s.Output("out", orchestrator.EffectTarget{Recipient: "end_user", Resource: "output://end_user/out", Texts: []string{"hi"}}, []byte(`{"text":"hi"}`)); err != nil {
+					return err
+				}
+				if _, err := s.Interaction("ask", orchestrator.EffectTarget{Recipient: "end_user", Resource: "interaction://ask"}, []byte(`{"q":"ok"}`)); err != nil {
+					return err
+				}
+				if _, err := s.Schedule("sched", orchestrator.EffectTarget{Recipient: "schedule", Resource: "schedule://s"}, []byte(`{"at":"later"}`)); err != nil {
+					return err
+				}
+				if _, err := s.SpawnChild("child", orchestrator.EffectTarget{Recipient: "worker", Resource: "worker"}, []byte(`{"task":"x"}`)); err != nil {
+					return err
+				}
+				if _, err := s.Cancel("cancel", "eff_target_1", orchestrator.EffectTarget{}); err != nil {
+					return err
+				}
+				return s.Done()
+			})
+		req := &v1.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "v1"}
+		prop := decide(t, orchestrator.Runner{Workflow: wf}, req)
+		want := []struct {
+			kind      v1.EffectKind
+			capID     string
+			capVer    string
+			recipient string
+			resource  string
+		}{
+			{v1.EffectKind_EFFECT_KIND_OUTPUT, "output", "v1", "end_user", "output://end_user/out"},
+			{v1.EffectKind_EFFECT_KIND_INTERACTION, "interaction", "v1", "end_user", "interaction://ask"},
+			{v1.EffectKind_EFFECT_KIND_SCHEDULE, "schedule", "v1", "schedule", "schedule://s"},
+			{v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, "child_execution", "v1", "worker", "worker"},
+			{v1.EffectKind_EFFECT_KIND_CANCEL, "cancel", "v1", "cancel", "eff_target_1"},
+		}
+		if len(prop.GetIntents()) != len(want) {
+			t.Fatalf("got %d intents, want %d", len(prop.GetIntents()), len(want))
+		}
+		for i, w := range want {
+			got := prop.GetIntents()[i]
+			if got.GetKind() != w.kind || got.GetCapabilityId() != w.capID || got.GetCapabilityVersion() != w.capVer ||
+				got.GetRecipient() != w.recipient || got.GetResource() != w.resource || got.GetSafetyProjection().GetPayloadSha256() == "" {
+				t.Fatalf("intent[%d] = %+v, want %+v", i, got, w)
+			}
+		}
+	})
+
+	t.Run("reply_and_workflow_handler", func(t *testing.T) {
+		wf := (&orchestrator.Workflow{BizVersion: "v1", BizStateVersion: "s1"}).
+			Step("reply", func(s *orchestrator.StepContext) error {
+				if _, err := s.Reply(""); err == nil {
+					return errors.New("empty reply must fail closed")
+				}
+				if _, err := s.Reply("hello " + s.LastUserText()); err != nil {
+					return err
+				}
+				return s.Done()
+			})
+		h := wf.Handler()
+
+		neg := httptest.NewRecorder()
+		h.ServeHTTP(neg, httptest.NewRequest(http.MethodPost, "/negotiate", strings.NewReader(`{"protocolMajor":1,"guaranteeTier":"TIER_STEP_CHECKPOINT"}`)))
+		if neg.Code != http.StatusOK {
+			t.Fatalf("negotiate status=%d body=%s", neg.Code, neg.Body.String())
+		}
+		var negResp v1.NegotiateResponse
+		if err := protojson.Unmarshal(neg.Body.Bytes(), &negResp); err != nil || negResp.GetGuaranteeTier() != orchestrator.TierStepCheckpoint {
+			t.Fatalf("negotiate resp = %+v err=%v", &negResp, err)
+		}
+
+		decBody, _ := protojson.Marshal(&v1.DecideRequest{
+			SessionId: "s1", ExecId: "e1", BizVersion: "v1", ExecEpoch: 1, FactsThrough: 1,
+			NewFacts: []*v1.Event{{SessionId: "s1", Seq: 1, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+				ExecId: "e1",
+				Input:  []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "world"}}}},
+			}}}},
+		})
+		dec := httptest.NewRecorder()
+		h.ServeHTTP(dec, httptest.NewRequest(http.MethodPost, "/decide", bytes.NewReader(decBody)))
+		if dec.Code != http.StatusOK {
+			t.Fatalf("decide status=%d body=%s", dec.Code, dec.Body.String())
+		}
+		prop, err := v1.DecodeProposalJSON(dec.Body.Bytes(), nil)
+		if err != nil {
+			t.Fatalf("DecodeProposalJSON: %v", err)
+		}
+		if len(prop.GetIntents()) != 1 {
+			t.Fatalf("expected 1 reply intent, got %d", len(prop.GetIntents()))
+		}
+		intent := prop.GetIntents()[0]
+		if intent.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT || intent.GetCapabilityId() != "output" ||
+			intent.GetCapabilityVersion() != "v1" || intent.GetRecipient() != "end_user" ||
+			intent.GetResource() != "output://end_user/reply" || !slices.Equal(intent.GetSafetyProjection().GetTexts(), []string{"hello world"}) {
+			t.Fatalf("unexpected reply intent: %+v", intent)
+		}
+	})
+}

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// TestBusyGatewayRetryAfter：网关以 503 拒绝握手时，SDK 读出 Retry-After，重连等待不短于它。
+// TestBusyGatewayRetryAfter verifies that when the gateway rejects the handshake with 503, the SDK honors Retry-After before reconnecting.
 func TestBusyGatewayRetryAfter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "7")

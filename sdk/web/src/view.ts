@@ -3,7 +3,7 @@
 
 import { textOf } from "./client.js";
 import { EffectKind, ExecutionControlKind, OutcomeKnowledge, type Event } from "./gen/yanshi/v1/event_pb.js";
-import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
+import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/control_pb.js";
 
 /** Extracts delivered UTF-8 text from an `effectDispatched` output disclosure payload. */
 export function replyText(e: Event): string | undefined {
@@ -317,8 +317,9 @@ export class PendingTracker {
     return changed;
   }
 
-  // 公开交互流（interactions.v1）因零敏感披露可能剥离 InteractionDisclosure.execId；
-  // 同一 Session 同时至多存在一个活跃 Execution，因此 execId 匹配或为空的挂起项均随终态/替代事件清理。
+  // The public interactions.v1 stream may strip InteractionDisclosure.execId for zero-sensitive disclosure;
+  // since a session has at most one active execution at a time, pending items matching targetExecId or with
+  // an empty execId are cleared on terminal or superseding events.
   #clearPendingForExec(targetExecId: string): boolean {
     if (!targetExecId) return false;
     let removed = false;

@@ -1247,6 +1247,199 @@ func (x *ListEventsResponse) GetSupersededExecs() []string {
 	return nil
 }
 
+// GET /v1/sessions/{id}/stream
+type LiveDelta struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ExecId        string                 `protobuf:"bytes,2,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
+	ExecEpoch     uint64                 `protobuf:"varint,3,opt,name=exec_epoch,json=execEpoch,proto3" json:"exec_epoch,omitempty"`
+	AfterSeq      uint64                 `protobuf:"varint,4,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"`
+	Text          string                 `protobuf:"bytes,5,opt,name=text,proto3" json:"text,omitempty"`
+	Snapshot      bool                   `protobuf:"varint,6,opt,name=snapshot,proto3" json:"snapshot,omitempty"`
+	End           bool                   `protobuf:"varint,7,opt,name=end,proto3" json:"end,omitempty"`
+	Reasoning     string                 `protobuf:"bytes,8,opt,name=reasoning,proto3" json:"reasoning,omitempty"`
+	Generation    uint64                 `protobuf:"varint,9,opt,name=generation,proto3" json:"generation,omitempty"`
+	ChunkSeq      uint64                 `protobuf:"varint,10,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
+	StreamId      string                 `protobuf:"bytes,11,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *LiveDelta) Reset() {
+	*x = LiveDelta{}
+	mi := &file_yanshi_v1_control_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LiveDelta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LiveDelta) ProtoMessage() {}
+
+func (x *LiveDelta) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_control_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LiveDelta.ProtoReflect.Descriptor instead.
+func (*LiveDelta) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *LiveDelta) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *LiveDelta) GetExecId() string {
+	if x != nil {
+		return x.ExecId
+	}
+	return ""
+}
+
+func (x *LiveDelta) GetExecEpoch() uint64 {
+	if x != nil {
+		return x.ExecEpoch
+	}
+	return 0
+}
+
+func (x *LiveDelta) GetAfterSeq() uint64 {
+	if x != nil {
+		return x.AfterSeq
+	}
+	return 0
+}
+
+func (x *LiveDelta) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *LiveDelta) GetSnapshot() bool {
+	if x != nil {
+		return x.Snapshot
+	}
+	return false
+}
+
+func (x *LiveDelta) GetEnd() bool {
+	if x != nil {
+		return x.End
+	}
+	return false
+}
+
+func (x *LiveDelta) GetReasoning() string {
+	if x != nil {
+		return x.Reasoning
+	}
+	return ""
+}
+
+func (x *LiveDelta) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *LiveDelta) GetChunkSeq() uint64 {
+	if x != nil {
+		return x.ChunkSeq
+	}
+	return 0
+}
+
+func (x *LiveDelta) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
+}
+
+type StreamCancelled struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	StreamId      string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	Generation    uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	CancelId      string                 `protobuf:"bytes,3,opt,name=cancel_id,json=cancelId,proto3" json:"cancel_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StreamCancelled) Reset() {
+	*x = StreamCancelled{}
+	mi := &file_yanshi_v1_control_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamCancelled) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamCancelled) ProtoMessage() {}
+
+func (x *StreamCancelled) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_control_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamCancelled.ProtoReflect.Descriptor instead.
+func (*StreamCancelled) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *StreamCancelled) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
+}
+
+func (x *StreamCancelled) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *StreamCancelled) GetCancelId() string {
+	if x != nil {
+		return x.CancelId
+	}
+	return ""
+}
+
+func (x *StreamCancelled) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 // POST /v1/sessions/{id}/approvals/{effect_id}
 type DecideApprovalRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1258,7 +1451,7 @@ type DecideApprovalRequest struct {
 
 func (x *DecideApprovalRequest) Reset() {
 	*x = DecideApprovalRequest{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[17]
+	mi := &file_yanshi_v1_control_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1270,7 +1463,7 @@ func (x *DecideApprovalRequest) String() string {
 func (*DecideApprovalRequest) ProtoMessage() {}
 
 func (x *DecideApprovalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[17]
+	mi := &file_yanshi_v1_control_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1283,7 +1476,7 @@ func (x *DecideApprovalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecideApprovalRequest.ProtoReflect.Descriptor instead.
 func (*DecideApprovalRequest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{17}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DecideApprovalRequest) GetApprove() bool {
@@ -1315,7 +1508,7 @@ type RespondInteractionRequest struct {
 
 func (x *RespondInteractionRequest) Reset() {
 	*x = RespondInteractionRequest{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[18]
+	mi := &file_yanshi_v1_control_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1327,7 +1520,7 @@ func (x *RespondInteractionRequest) String() string {
 func (*RespondInteractionRequest) ProtoMessage() {}
 
 func (x *RespondInteractionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[18]
+	mi := &file_yanshi_v1_control_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1340,7 +1533,7 @@ func (x *RespondInteractionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondInteractionRequest.ProtoReflect.Descriptor instead.
 func (*RespondInteractionRequest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{18}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RespondInteractionRequest) GetVersion() uint64 {
@@ -1397,7 +1590,7 @@ type RespondInteractionResponse struct {
 
 func (x *RespondInteractionResponse) Reset() {
 	*x = RespondInteractionResponse{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[19]
+	mi := &file_yanshi_v1_control_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1409,7 +1602,7 @@ func (x *RespondInteractionResponse) String() string {
 func (*RespondInteractionResponse) ProtoMessage() {}
 
 func (x *RespondInteractionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[19]
+	mi := &file_yanshi_v1_control_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1422,7 +1615,7 @@ func (x *RespondInteractionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RespondInteractionResponse.ProtoReflect.Descriptor instead.
 func (*RespondInteractionResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{19}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *RespondInteractionResponse) GetInteractionId() string {
@@ -1468,7 +1661,7 @@ type NodeView struct {
 
 func (x *NodeView) Reset() {
 	*x = NodeView{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[20]
+	mi := &file_yanshi_v1_control_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1480,7 +1673,7 @@ func (x *NodeView) String() string {
 func (*NodeView) ProtoMessage() {}
 
 func (x *NodeView) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[20]
+	mi := &file_yanshi_v1_control_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1493,7 +1686,7 @@ func (x *NodeView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeView.ProtoReflect.Descriptor instead.
 func (*NodeView) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{20}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *NodeView) GetNodeId() string {
@@ -1547,7 +1740,7 @@ type ListNodesResponse struct {
 
 func (x *ListNodesResponse) Reset() {
 	*x = ListNodesResponse{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[21]
+	mi := &file_yanshi_v1_control_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1559,7 +1752,7 @@ func (x *ListNodesResponse) String() string {
 func (*ListNodesResponse) ProtoMessage() {}
 
 func (x *ListNodesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[21]
+	mi := &file_yanshi_v1_control_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1572,7 +1765,7 @@ func (x *ListNodesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNodesResponse.ProtoReflect.Descriptor instead.
 func (*ListNodesResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{21}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListNodesResponse) GetNodes() []*NodeView {
@@ -1597,7 +1790,7 @@ type TargetView struct {
 
 func (x *TargetView) Reset() {
 	*x = TargetView{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[22]
+	mi := &file_yanshi_v1_control_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1609,7 +1802,7 @@ func (x *TargetView) String() string {
 func (*TargetView) ProtoMessage() {}
 
 func (x *TargetView) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[22]
+	mi := &file_yanshi_v1_control_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1622,7 +1815,7 @@ func (x *TargetView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TargetView.ProtoReflect.Descriptor instead.
 func (*TargetView) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{22}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *TargetView) GetBusinessLine() string {
@@ -1676,7 +1869,7 @@ type ListTargetsResponse struct {
 
 func (x *ListTargetsResponse) Reset() {
 	*x = ListTargetsResponse{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[23]
+	mi := &file_yanshi_v1_control_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1688,7 +1881,7 @@ func (x *ListTargetsResponse) String() string {
 func (*ListTargetsResponse) ProtoMessage() {}
 
 func (x *ListTargetsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[23]
+	mi := &file_yanshi_v1_control_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1701,7 +1894,7 @@ func (x *ListTargetsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTargetsResponse.ProtoReflect.Descriptor instead.
 func (*ListTargetsResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{23}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ListTargetsResponse) GetTargets() []*TargetView {
@@ -1728,7 +1921,7 @@ type ArtifactMetaView struct {
 
 func (x *ArtifactMetaView) Reset() {
 	*x = ArtifactMetaView{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[24]
+	mi := &file_yanshi_v1_control_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1740,7 +1933,7 @@ func (x *ArtifactMetaView) String() string {
 func (*ArtifactMetaView) ProtoMessage() {}
 
 func (x *ArtifactMetaView) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[24]
+	mi := &file_yanshi_v1_control_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1753,7 +1946,7 @@ func (x *ArtifactMetaView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactMetaView.ProtoReflect.Descriptor instead.
 func (*ArtifactMetaView) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{24}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ArtifactMetaView) GetId() string {
@@ -1821,7 +2014,7 @@ type ListArtifactsResponse struct {
 
 func (x *ListArtifactsResponse) Reset() {
 	*x = ListArtifactsResponse{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[25]
+	mi := &file_yanshi_v1_control_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1833,7 +2026,7 @@ func (x *ListArtifactsResponse) String() string {
 func (*ListArtifactsResponse) ProtoMessage() {}
 
 func (x *ListArtifactsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[25]
+	mi := &file_yanshi_v1_control_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1846,7 +2039,7 @@ func (x *ListArtifactsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListArtifactsResponse.ProtoReflect.Descriptor instead.
 func (*ListArtifactsResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{25}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *ListArtifactsResponse) GetArtifacts() []*ArtifactMetaView {
@@ -1866,7 +2059,7 @@ type DeleteEndUserResponse struct {
 
 func (x *DeleteEndUserResponse) Reset() {
 	*x = DeleteEndUserResponse{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[26]
+	mi := &file_yanshi_v1_control_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1878,7 +2071,7 @@ func (x *DeleteEndUserResponse) String() string {
 func (*DeleteEndUserResponse) ProtoMessage() {}
 
 func (x *DeleteEndUserResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[26]
+	mi := &file_yanshi_v1_control_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1891,7 +2084,7 @@ func (x *DeleteEndUserResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteEndUserResponse.ProtoReflect.Descriptor instead.
 func (*DeleteEndUserResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{26}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *DeleteEndUserResponse) GetRequestId() string {
@@ -1913,7 +2106,7 @@ type SessionDeletionResponse struct {
 
 func (x *SessionDeletionResponse) Reset() {
 	*x = SessionDeletionResponse{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[27]
+	mi := &file_yanshi_v1_control_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1925,7 +2118,7 @@ func (x *SessionDeletionResponse) String() string {
 func (*SessionDeletionResponse) ProtoMessage() {}
 
 func (x *SessionDeletionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[27]
+	mi := &file_yanshi_v1_control_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1938,7 +2131,7 @@ func (x *SessionDeletionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionDeletionResponse.ProtoReflect.Descriptor instead.
 func (*SessionDeletionResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{27}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *SessionDeletionResponse) GetReason() string {
@@ -1976,7 +2169,7 @@ type DeletionRequestResponse struct {
 
 func (x *DeletionRequestResponse) Reset() {
 	*x = DeletionRequestResponse{}
-	mi := &file_yanshi_v1_control_proto_msgTypes[28]
+	mi := &file_yanshi_v1_control_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1988,7 +2181,7 @@ func (x *DeletionRequestResponse) String() string {
 func (*DeletionRequestResponse) ProtoMessage() {}
 
 func (x *DeletionRequestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_control_proto_msgTypes[28]
+	mi := &file_yanshi_v1_control_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2001,7 +2194,7 @@ func (x *DeletionRequestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletionRequestResponse.ProtoReflect.Descriptor instead.
 func (*DeletionRequestResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{28}
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *DeletionRequestResponse) GetRequestId() string {
@@ -2037,6 +2230,196 @@ func (x *DeletionRequestResponse) GetDone() bool {
 		return *x.Done
 	}
 	return false
+}
+
+// POST /v1/snapshots
+type UploadSnapshotResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Uri           string                 `protobuf:"bytes,1,opt,name=uri,proto3" json:"uri,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UploadSnapshotResponse) Reset() {
+	*x = UploadSnapshotResponse{}
+	mi := &file_yanshi_v1_control_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UploadSnapshotResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UploadSnapshotResponse) ProtoMessage() {}
+
+func (x *UploadSnapshotResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_control_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UploadSnapshotResponse.ProtoReflect.Descriptor instead.
+func (*UploadSnapshotResponse) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *UploadSnapshotResponse) GetUri() string {
+	if x != nil {
+		return x.Uri
+	}
+	return ""
+}
+
+// GET /.well-known/yanshi-jwks.json
+type JWKKey struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Kty           string                 `protobuf:"bytes,1,opt,name=kty,proto3" json:"kty,omitempty"`
+	Crv           string                 `protobuf:"bytes,2,opt,name=crv,proto3" json:"crv,omitempty"`
+	Alg           string                 `protobuf:"bytes,3,opt,name=alg,proto3" json:"alg,omitempty"`
+	Use           string                 `protobuf:"bytes,4,opt,name=use,proto3" json:"use,omitempty"`
+	Kid           string                 `protobuf:"bytes,5,opt,name=kid,proto3" json:"kid,omitempty"`
+	X             string                 `protobuf:"bytes,6,opt,name=x,proto3" json:"x,omitempty"`
+	YanshiPurpose string                 `protobuf:"bytes,7,opt,name=yanshi_purpose,proto3" json:"yanshi_purpose,omitempty"`
+	YanshiDomain  string                 `protobuf:"bytes,8,opt,name=yanshi_domain,proto3" json:"yanshi_domain,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JWKKey) Reset() {
+	*x = JWKKey{}
+	mi := &file_yanshi_v1_control_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JWKKey) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JWKKey) ProtoMessage() {}
+
+func (x *JWKKey) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_control_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JWKKey.ProtoReflect.Descriptor instead.
+func (*JWKKey) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *JWKKey) GetKty() string {
+	if x != nil {
+		return x.Kty
+	}
+	return ""
+}
+
+func (x *JWKKey) GetCrv() string {
+	if x != nil {
+		return x.Crv
+	}
+	return ""
+}
+
+func (x *JWKKey) GetAlg() string {
+	if x != nil {
+		return x.Alg
+	}
+	return ""
+}
+
+func (x *JWKKey) GetUse() string {
+	if x != nil {
+		return x.Use
+	}
+	return ""
+}
+
+func (x *JWKKey) GetKid() string {
+	if x != nil {
+		return x.Kid
+	}
+	return ""
+}
+
+func (x *JWKKey) GetX() string {
+	if x != nil {
+		return x.X
+	}
+	return ""
+}
+
+func (x *JWKKey) GetYanshiPurpose() string {
+	if x != nil {
+		return x.YanshiPurpose
+	}
+	return ""
+}
+
+func (x *JWKKey) GetYanshiDomain() string {
+	if x != nil {
+		return x.YanshiDomain
+	}
+	return ""
+}
+
+type JWKSResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Keys          []*JWKKey              `protobuf:"bytes,1,rep,name=keys,proto3" json:"keys,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JWKSResponse) Reset() {
+	*x = JWKSResponse{}
+	mi := &file_yanshi_v1_control_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JWKSResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JWKSResponse) ProtoMessage() {}
+
+func (x *JWKSResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_control_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JWKSResponse.ProtoReflect.Descriptor instead.
+func (*JWKSResponse) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_control_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *JWKSResponse) GetKeys() []*JWKKey {
+	if x != nil {
+		return x.Keys
+	}
+	return nil
 }
 
 var File_yanshi_v1_control_proto protoreflect.FileDescriptor
@@ -2170,7 +2553,31 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"next_after\x18\x02 \x01(\x04R\tnextAfter\x12#\n" +
 	"\raudit_through\x18\x03 \x01(\x04R\fauditThrough\x12)\n" +
-	"\x10superseded_execs\x18\x04 \x03(\tR\x0fsupersededExecs\"R\n" +
+	"\x10superseded_execs\x18\x04 \x03(\tR\x0fsupersededExecs\"\xb9\x02\n" +
+	"\tLiveDelta\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
+	"\aexec_id\x18\x02 \x01(\tR\x06execId\x12\x1d\n" +
+	"\n" +
+	"exec_epoch\x18\x03 \x01(\x04R\texecEpoch\x12\x1b\n" +
+	"\tafter_seq\x18\x04 \x01(\x04R\bafterSeq\x12\x12\n" +
+	"\x04text\x18\x05 \x01(\tR\x04text\x12\x1a\n" +
+	"\bsnapshot\x18\x06 \x01(\bR\bsnapshot\x12\x10\n" +
+	"\x03end\x18\a \x01(\bR\x03end\x12\x1c\n" +
+	"\treasoning\x18\b \x01(\tR\treasoning\x12\x1e\n" +
+	"\n" +
+	"generation\x18\t \x01(\x04R\n" +
+	"generation\x12\x1b\n" +
+	"\tchunk_seq\x18\n" +
+	" \x01(\x04R\bchunkSeq\x12\x1b\n" +
+	"\tstream_id\x18\v \x01(\tR\bstreamId\"\x83\x01\n" +
+	"\x0fStreamCancelled\x12\x1b\n" +
+	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\x12\x1b\n" +
+	"\tcancel_id\x18\x03 \x01(\tR\bcancelId\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"R\n" +
 	"\x15DecideApprovalRequest\x12\x1d\n" +
 	"\aapprove\x18\x01 \x01(\bH\x00R\aapprove\x88\x01\x01\x12\x0e\n" +
 	"\x02by\x18\x02 \x01(\tR\x02byB\n" +
@@ -2242,7 +2649,20 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\t_sessionsB\f\n" +
 	"\n" +
 	"_completedB\a\n" +
-	"\x05_doneB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
+	"\x05_done\"*\n" +
+	"\x16UploadSnapshotResponse\x12\x10\n" +
+	"\x03uri\x18\x01 \x01(\tR\x03uri\"\xbe\x01\n" +
+	"\x06JWKKey\x12\x10\n" +
+	"\x03kty\x18\x01 \x01(\tR\x03kty\x12\x10\n" +
+	"\x03crv\x18\x02 \x01(\tR\x03crv\x12\x10\n" +
+	"\x03alg\x18\x03 \x01(\tR\x03alg\x12\x10\n" +
+	"\x03use\x18\x04 \x01(\tR\x03use\x12\x10\n" +
+	"\x03kid\x18\x05 \x01(\tR\x03kid\x12\f\n" +
+	"\x01x\x18\x06 \x01(\tR\x01x\x12&\n" +
+	"\x0eyanshi_purpose\x18\a \x01(\tR\x0eyanshi_purpose\x12$\n" +
+	"\ryanshi_domain\x18\b \x01(\tR\ryanshi_domain\"5\n" +
+	"\fJWKSResponse\x12%\n" +
+	"\x04keys\x18\x01 \x03(\v2\x11.yanshi.v1.JWKKeyR\x04keysB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_control_proto_rawDescOnce sync.Once
@@ -2256,7 +2676,7 @@ func file_yanshi_v1_control_proto_rawDescGZIP() []byte {
 	return file_yanshi_v1_control_proto_rawDescData
 }
 
-var file_yanshi_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_yanshi_v1_control_proto_msgTypes = make([]protoimpl.MessageInfo, 34)
 var file_yanshi_v1_control_proto_goTypes = []any{
 	(*ErrorResponse)(nil),              // 0: yanshi.v1.ErrorResponse
 	(*CreateSessionRequest)(nil),       // 1: yanshi.v1.CreateSessionRequest
@@ -2275,50 +2695,56 @@ var file_yanshi_v1_control_proto_goTypes = []any{
 	(*InputAcceptanceEvidence)(nil),    // 14: yanshi.v1.InputAcceptanceEvidence
 	(*InputStatusResponse)(nil),        // 15: yanshi.v1.InputStatusResponse
 	(*ListEventsResponse)(nil),         // 16: yanshi.v1.ListEventsResponse
-	(*DecideApprovalRequest)(nil),      // 17: yanshi.v1.DecideApprovalRequest
-	(*RespondInteractionRequest)(nil),  // 18: yanshi.v1.RespondInteractionRequest
-	(*RespondInteractionResponse)(nil), // 19: yanshi.v1.RespondInteractionResponse
-	(*NodeView)(nil),                   // 20: yanshi.v1.NodeView
-	(*ListNodesResponse)(nil),          // 21: yanshi.v1.ListNodesResponse
-	(*TargetView)(nil),                 // 22: yanshi.v1.TargetView
-	(*ListTargetsResponse)(nil),        // 23: yanshi.v1.ListTargetsResponse
-	(*ArtifactMetaView)(nil),           // 24: yanshi.v1.ArtifactMetaView
-	(*ListArtifactsResponse)(nil),      // 25: yanshi.v1.ListArtifactsResponse
-	(*DeleteEndUserResponse)(nil),      // 26: yanshi.v1.DeleteEndUserResponse
-	(*SessionDeletionResponse)(nil),    // 27: yanshi.v1.SessionDeletionResponse
-	(*DeletionRequestResponse)(nil),    // 28: yanshi.v1.DeletionRequestResponse
-	(*timestamppb.Timestamp)(nil),      // 29: google.protobuf.Timestamp
-	(*ContentBlock)(nil),               // 30: yanshi.v1.ContentBlock
-	(*Event)(nil),                      // 31: yanshi.v1.Event
+	(*LiveDelta)(nil),                  // 17: yanshi.v1.LiveDelta
+	(*StreamCancelled)(nil),            // 18: yanshi.v1.StreamCancelled
+	(*DecideApprovalRequest)(nil),      // 19: yanshi.v1.DecideApprovalRequest
+	(*RespondInteractionRequest)(nil),  // 20: yanshi.v1.RespondInteractionRequest
+	(*RespondInteractionResponse)(nil), // 21: yanshi.v1.RespondInteractionResponse
+	(*NodeView)(nil),                   // 22: yanshi.v1.NodeView
+	(*ListNodesResponse)(nil),          // 23: yanshi.v1.ListNodesResponse
+	(*TargetView)(nil),                 // 24: yanshi.v1.TargetView
+	(*ListTargetsResponse)(nil),        // 25: yanshi.v1.ListTargetsResponse
+	(*ArtifactMetaView)(nil),           // 26: yanshi.v1.ArtifactMetaView
+	(*ListArtifactsResponse)(nil),      // 27: yanshi.v1.ListArtifactsResponse
+	(*DeleteEndUserResponse)(nil),      // 28: yanshi.v1.DeleteEndUserResponse
+	(*SessionDeletionResponse)(nil),    // 29: yanshi.v1.SessionDeletionResponse
+	(*DeletionRequestResponse)(nil),    // 30: yanshi.v1.DeletionRequestResponse
+	(*UploadSnapshotResponse)(nil),     // 31: yanshi.v1.UploadSnapshotResponse
+	(*JWKKey)(nil),                     // 32: yanshi.v1.JWKKey
+	(*JWKSResponse)(nil),               // 33: yanshi.v1.JWKSResponse
+	(*timestamppb.Timestamp)(nil),      // 34: google.protobuf.Timestamp
+	(*ContentBlock)(nil),               // 35: yanshi.v1.ContentBlock
+	(*Event)(nil),                      // 36: yanshi.v1.Event
 }
 var file_yanshi_v1_control_proto_depIdxs = []int32{
-	29, // 0: yanshi.v1.CreateSessionRequest.delete_at:type_name -> google.protobuf.Timestamp
-	29, // 1: yanshi.v1.WaitingView.deadline:type_name -> google.protobuf.Timestamp
+	34, // 0: yanshi.v1.CreateSessionRequest.delete_at:type_name -> google.protobuf.Timestamp
+	34, // 1: yanshi.v1.WaitingView.deadline:type_name -> google.protobuf.Timestamp
 	4,  // 2: yanshi.v1.ExecutionView.waiting_all:type_name -> yanshi.v1.WaitingView
 	3,  // 3: yanshi.v1.GetSessionResponse.target:type_name -> yanshi.v1.SessionTargetView
 	5,  // 4: yanshi.v1.GetSessionResponse.executions:type_name -> yanshi.v1.ExecutionView
 	6,  // 5: yanshi.v1.GetSessionResponse.parent:type_name -> yanshi.v1.ParentView
-	29, // 6: yanshi.v1.SessionSummary.created_at:type_name -> google.protobuf.Timestamp
-	29, // 7: yanshi.v1.SessionSummary.last_input_at:type_name -> google.protobuf.Timestamp
-	29, // 8: yanshi.v1.SessionSummary.closed_at:type_name -> google.protobuf.Timestamp
+	34, // 6: yanshi.v1.SessionSummary.created_at:type_name -> google.protobuf.Timestamp
+	34, // 7: yanshi.v1.SessionSummary.last_input_at:type_name -> google.protobuf.Timestamp
+	34, // 8: yanshi.v1.SessionSummary.closed_at:type_name -> google.protobuf.Timestamp
 	8,  // 9: yanshi.v1.ListSessionsResponse.sessions:type_name -> yanshi.v1.SessionSummary
-	30, // 10: yanshi.v1.SubmitInputRequest.content:type_name -> yanshi.v1.ContentBlock
+	35, // 10: yanshi.v1.SubmitInputRequest.content:type_name -> yanshi.v1.ContentBlock
 	13, // 11: yanshi.v1.InputAcceptanceEvidence.effects:type_name -> yanshi.v1.InputEffectEvidence
 	14, // 12: yanshi.v1.InputStatusResponse.since_acceptance:type_name -> yanshi.v1.InputAcceptanceEvidence
 	13, // 13: yanshi.v1.InputStatusResponse.effects:type_name -> yanshi.v1.InputEffectEvidence
-	31, // 14: yanshi.v1.ListEventsResponse.events:type_name -> yanshi.v1.Event
-	20, // 15: yanshi.v1.ListNodesResponse.nodes:type_name -> yanshi.v1.NodeView
-	22, // 16: yanshi.v1.ListTargetsResponse.targets:type_name -> yanshi.v1.TargetView
-	29, // 17: yanshi.v1.ArtifactMetaView.created_at:type_name -> google.protobuf.Timestamp
-	24, // 18: yanshi.v1.ListArtifactsResponse.artifacts:type_name -> yanshi.v1.ArtifactMetaView
-	29, // 19: yanshi.v1.SessionDeletionResponse.requested_at:type_name -> google.protobuf.Timestamp
-	29, // 20: yanshi.v1.SessionDeletionResponse.completed_at:type_name -> google.protobuf.Timestamp
-	29, // 21: yanshi.v1.DeletionRequestResponse.created_at:type_name -> google.protobuf.Timestamp
-	22, // [22:22] is the sub-list for method output_type
-	22, // [22:22] is the sub-list for method input_type
-	22, // [22:22] is the sub-list for extension type_name
-	22, // [22:22] is the sub-list for extension extendee
-	0,  // [0:22] is the sub-list for field type_name
+	36, // 14: yanshi.v1.ListEventsResponse.events:type_name -> yanshi.v1.Event
+	22, // 15: yanshi.v1.ListNodesResponse.nodes:type_name -> yanshi.v1.NodeView
+	24, // 16: yanshi.v1.ListTargetsResponse.targets:type_name -> yanshi.v1.TargetView
+	34, // 17: yanshi.v1.ArtifactMetaView.created_at:type_name -> google.protobuf.Timestamp
+	26, // 18: yanshi.v1.ListArtifactsResponse.artifacts:type_name -> yanshi.v1.ArtifactMetaView
+	34, // 19: yanshi.v1.SessionDeletionResponse.requested_at:type_name -> google.protobuf.Timestamp
+	34, // 20: yanshi.v1.SessionDeletionResponse.completed_at:type_name -> google.protobuf.Timestamp
+	34, // 21: yanshi.v1.DeletionRequestResponse.created_at:type_name -> google.protobuf.Timestamp
+	32, // 22: yanshi.v1.JWKSResponse.keys:type_name -> yanshi.v1.JWKKey
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_control_proto_init() }
@@ -2331,16 +2757,16 @@ func file_yanshi_v1_control_proto_init() {
 	file_yanshi_v1_control_proto_msgTypes[13].OneofWrappers = []any{}
 	file_yanshi_v1_control_proto_msgTypes[14].OneofWrappers = []any{}
 	file_yanshi_v1_control_proto_msgTypes[15].OneofWrappers = []any{}
-	file_yanshi_v1_control_proto_msgTypes[17].OneofWrappers = []any{}
-	file_yanshi_v1_control_proto_msgTypes[24].OneofWrappers = []any{}
-	file_yanshi_v1_control_proto_msgTypes[28].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[19].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[26].OneofWrappers = []any{}
+	file_yanshi_v1_control_proto_msgTypes[30].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_control_proto_rawDesc), len(file_yanshi_v1_control_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   29,
+			NumMessages:   34,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

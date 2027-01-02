@@ -2,7 +2,6 @@ package memstore
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"slices"
 	"time"
@@ -499,6 +498,7 @@ func (e *Engine) applyOutboxMaintainLocked(now time.Time, batch int) {
 		if row.watermark < e.outboxState.Target.Watermark {
 			if removed < batch {
 				delete(e.outboxIDs, row.EnvelopeID)
+				e.outboxBytes -= row.sizeBytes
 				removed++
 				continue
 			}
@@ -521,13 +521,9 @@ func (o outboxStore) Stats(ctx context.Context) (storage.OutboxStats, error) {
 		return storage.OutboxStats{}, err
 	}
 	o.e.mu.Lock()
-	defer o.e.mu.Unlock()
-	var size int64
-	for _, row := range o.e.outboxRows {
-		b, _ := json.Marshal(row.OutboxEnvelope)
-		size += int64(len(b))
-	}
-	return storage.OutboxStats{Rows: int64(len(o.e.outboxRows)), Bytes: size}, nil
+	rows, size := int64(len(o.e.outboxRows)), o.e.outboxBytes
+	o.e.mu.Unlock()
+	return storage.OutboxStats{Rows: rows, Bytes: size}, nil
 }
 
 func (o outboxStore) List(ctx context.Context, businessLine string) ([]storage.OutboxEnvelope, error) {
@@ -597,10 +593,8 @@ func (e *Engine) applyOutboxDeleteSessionLocked(sessionID string) {
 			kept = append(kept, r)
 		} else {
 			delete(e.outboxIDs, r.EnvelopeID)
+			e.outboxBytes -= r.sizeBytes
 		}
 	}
 	e.outboxRows = kept
 }
-
-// Keep unused math reference out of warnings.
-var _ = math.MaxInt64

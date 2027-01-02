@@ -473,10 +473,12 @@ class DecideContext:
                 continue
             parts: list[str] = []
             for block in accepted.get("input", []) or []:
-                if isinstance(block, dict) and isinstance(block.get("text"), dict):
-                    t = block["text"].get("text", "")
-                    if t:
-                        parts.append(str(t))
+                if isinstance(block, dict):
+                    text_obj = block.get("text")
+                    if isinstance(text_obj, dict):
+                        t = text_obj.get("text")
+                        if isinstance(t, str) and len(t) > 0:
+                            parts.append(t)
             if parts:
                 return "\n".join(parts)
         return ""

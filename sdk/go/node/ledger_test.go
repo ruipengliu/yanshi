@@ -52,7 +52,7 @@ func TestFileLedgerStructuredCallID(t *testing.T) {
 	}
 }
 
-// TestFileLedgerReadsV1Records：早期版本写下的记录（无 Session 与时间）仍可读取，并按文件修改时间清理。
+// TestFileLedgerReadsV1Records verifies that legacy v1 records (without session or timestamp) remain readable and are purged by file mtime.
 func TestFileLedgerReadsV1Records(t *testing.T) {
 	dir := t.TempDir()
 	res, _ := proto.Marshal(&v1.InvokeResult{CallId: "old", IsError: true})

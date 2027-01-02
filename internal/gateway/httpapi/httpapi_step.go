@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -69,7 +70,7 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, map[string]string{"uri": uri})
+	writeJSON(w, http.StatusCreated, &v1.UploadSnapshotResponse{Uri: uri})
 }
 
 func (s *Server) getSnapshot(w http.ResponseWriter, r *http.Request) {

@@ -97,7 +97,7 @@ from .outbox import (
     OutboxPartitionError,
     OutboxRecovery,
 )
-from .simple import SimpleAgent, latest_user_text
+from .simple import SimpleAgent
 from .snapshots import SnapshotClient, SnapshotError
 from .tools import (
     ToolSpec,
@@ -202,7 +202,6 @@ __all__ = [
     "decode_message",
     "interaction_intent",
     "jcs_sha256",
-    "latest_user_text",
     "load_json",
     "output_intent",
     "schedule_intent",

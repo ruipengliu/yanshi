@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { Client, RequestError, isStatus, newInputId, structuredContext, text, type SessionHandler } from "../src/client.js";
 import type { Event } from "../src/gen/yanshi/v1/event_pb.js";
-import type { LiveDelta } from "../src/gen/yanshi/v1/node_pb.js";
+import type { LiveDelta } from "../src/gen/yanshi/v1/control_pb.js";
 import { Draft, PendingTracker, replyText, type PendingItem } from "../src/view.js";
 
 function resolveBaseUrl(raw: string): string {

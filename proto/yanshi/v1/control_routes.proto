@@ -439,6 +439,7 @@ option (control_routes) = {
   auth: CONTROL_ROUTE_AUTH_STEP_TOKEN
   request_mime: "application/octet-stream"
   response_code: "201"
+  response_message: "UploadSnapshotResponse"
   response_mime: "application/json"
 };
 option (control_routes) = {
@@ -462,7 +463,14 @@ option (control_routes) = {
   summary: "Fetch kernel public JWKS for verifying controlled dispatch proofs"
   auth: CONTROL_ROUTE_AUTH_PUBLIC
   response_code: "200"
+  response_message: "JWKSResponse"
   response_mime: "application/jwk-set+json"
+  extra_responses: {
+    code: "503"
+    description: "Kernel signing keyset unavailable"
+    response_message: "ErrorResponse"
+    mime: "application/json"
+  }
 };
 option (control_routes) = {
   method: "GET"
@@ -481,4 +489,10 @@ option (control_routes) = {
   summary: "Gateway readiness probe"
   auth: CONTROL_ROUTE_AUTH_PUBLIC
   response_code: "200"
+  extra_responses: {
+    code: "503"
+    description: "Gateway or backing storage not ready"
+    response_message: "ErrorResponse"
+    mime: "application/json"
+  }
 };

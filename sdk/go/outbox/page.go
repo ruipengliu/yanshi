@@ -17,7 +17,7 @@ func exceedsPage(n uint64, limit int) bool {
 	return limit < 0 || n > uint64(limit)
 }
 
-// 验证整页后才能开启业务事务。独立 Source 也要经过这道检查，不能信任它已做过 HTTP 校验。
+// Validate the entire page before starting a business transaction. Custom Sources must also pass this check instead of trusting prior HTTP validation.
 func validatePage(page *v1.ReadOutboxResponse, line string, kinds []string, limit int) error {
 	if exceedsPage(uint64(len(page.GetEvents())), limit) {
 		return errors.New("outbox: oversized envelope page")
@@ -57,7 +57,7 @@ func validEnvelope(e *v1.OutboxEnvelope) bool {
 		return e.ExecId != "" && e.Reason != ""
 	case "execution_completed", "execution_failed", "approval_requested", "session_closed",
 		"interaction_pending", "effect_unknown", "effect_reconciled", "effect_reconciled_after_close":
-		// 网关将普通事件的 call_id 放入 effect_id。
+		// The gateway places an ordinary event's call_id into effect_id.
 		return e.Reason == "" && e.ProposalId == ""
 	default:
 		return false
@@ -94,7 +94,7 @@ func validateFacts(page *v1.RecoverOutboxResponse, sid string, after, pinned uin
 		}
 		return nil
 	}
-	// 页长包含未公开的事件。先验序号再相减，避免接近上界时相加回绕。
+	// Page length includes non-public events. Validate sequence bounds before subtracting to avoid overflow near the upper limit.
 	if snapshot == 0 || through < after || through > snapshot || exceedsPage(through-after, limit) ||
 		(pinned != 0 && pinned != snapshot) || more != (through < snapshot) ||
 		(more && through == after) {

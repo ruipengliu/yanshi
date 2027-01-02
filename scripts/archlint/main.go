@@ -321,6 +321,9 @@ func forbiddenImport(source, target string, isTest bool) string {
 		(inTree(target, "internal/kernel") && hasPGSegment(target))) {
 		return "装配层 server 主包不得直接依赖 PostgreSQL 实现（PG 驱动应隔离在 server/builtins）"
 	}
+	if inTree(source, "server/builtins") && !isTest && inTree(target, "internal/gateway") {
+		return "内置策略实现 server/builtins 不得反向依赖网关层 internal/gateway"
+	}
 	if source == "server" && !isTest && inTree(target,
 		"internal/kernel/artifact/fsblob",
 	) {

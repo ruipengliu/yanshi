@@ -854,7 +854,8 @@ assert.equal(jwksResp.status, 200);
 const jwks = await jwksResp.json();
 const verifier = await sdk.JwksVerifier.fromJwks(jwks);
 const checker = new sdk.HttpExecutionChecker(base + "/v1/internal/effects/check-execution", tok);
-const guard = new sdk.ProofGuard(verifier, checker, () => Date.now(), 2000, new sdk.MemoryReceiptDeduper());
+const deduper = new sdk.MemoryReceiptDeduper();
+const guard = new sdk.ProofGuard(verifier, checker, () => Date.now(), 2000, deduper);
 
 function expect(prefix, requiresPrepare) {
   return {
@@ -914,8 +915,97 @@ for (const sid of ["ses_v1_000_000_missing", "ses_v1_000_000_foreign"]) {
   await assert.rejects(client.facts(part.handle, part.recoveryToken, sid), e => e.constructor === sdk.OutboxError && e.status === 404);
 }
 
-const decJson = await guard.authorizeControlled(cfg.dispatch_json, expect("json", false));
-assert.ok(decJson.executionJti && decJson.approvalJti);
+let dispatchCalls = 0;
+const jsonExp = expect("json", false);
+const adapterApp = new sdk.AdapterApp({
+  descriptors: [{
+    adapterId: cfg.json_adapter_id,
+    receiverId: cfg.json_receiver_id,
+    businessLines: ["bl"],
+    recipient: cfg.json_recipient,
+    resource: "res://json",
+    spec: jsonExp.spec,
+  }],
+  guard,
+  expectation: () => jsonExp,
+  token: "web-adapter-tok",
+  onDispatch: (req, decision) => {
+    dispatchCalls++;
+    assert.ok(decision.executionJti && decision.approvalJti);
+    return {
+      evidence: {
+        receiverReceiptId: "ts-rcpt-" + (req.request?.effectId ?? ""),
+        outcomeKnowledge: sdk.OutcomeKnowledge.SUCCEEDED,
+      },
+    };
+  },
+});
+const adapterAuth = { "x-yanshi-adapter-token": "web-adapter-tok", "Content-Type": "application/json" };
+const protoResp = await adapterApp.fetch(new Request("http://adapter.local/v1/adapter/controlled-dispatch", {
+  method: "POST",
+  headers: { "x-yanshi-adapter-token": "web-adapter-tok", "Content-Type": "application/x-protobuf" },
+  body: new Uint8Array([1, 2, 3]),
+}));
+assert.equal(protoResp.status, 415);
+
+const dupResp = await adapterApp.fetch(new Request("http://adapter.local/v1/adapter/controlled-dispatch", {
+  method: "POST",
+  headers: adapterAuth,
+  body: '{"protocolVersion":1,"protocolVersion":1}',
+}));
+assert.equal(dupResp.status, 400);
+
+const okResp = await adapterApp.fetch(new Request("http://adapter.local/v1/adapter/controlled-dispatch", {
+  method: "POST",
+  headers: adapterAuth,
+  body: JSON.stringify(cfg.dispatch_json),
+}));
+assert.equal(okResp.status, 200);
+assert.equal(dispatchCalls, 1);
+const okBody = await okResp.json();
+assert.equal(okBody.evidence?.outcomeKnowledge, "OUTCOME_KNOWLEDGE_SUCCEEDED");
+
+// Replay against real Go CheckExecution rejects consumed delivery_no with 403;
+// replay reaching the shared MemoryReceiptDeduper rejects duplicate JTI with 409.
+const onlineReplayResp = await adapterApp.fetch(new Request("http://adapter.local/v1/adapter/controlled-dispatch", {
+  method: "POST",
+  headers: adapterAuth,
+  body: JSON.stringify(cfg.dispatch_json),
+}));
+assert.equal(onlineReplayResp.status, 403);
+assert.equal(dispatchCalls, 1);
+
+const dedupeGuard = new sdk.ProofGuard(
+  verifier,
+  {
+    checkExecution: async (req) => ({
+      requestId: req.requestId,
+      authorized: true,
+      revocationEpoch: Number(cfg.dispatch_json.authorization?.revocationEpoch ?? 0),
+      validUntil: new Date(Date.now() + 5000).toISOString(),
+    }),
+  },
+  () => Date.now(),
+  2000,
+  deduper,
+);
+const dedupeApp = new sdk.AdapterApp({
+  descriptors: [jsonExp.spec],
+  guard: dedupeGuard,
+  expectation: () => jsonExp,
+  token: "web-adapter-tok",
+  onDispatch: () => {
+    throw new Error("replayed dispatch must not execute");
+  },
+});
+const replayConflictResp = await dedupeApp.fetch(new Request("http://adapter.local/v1/adapter/controlled-dispatch", {
+  method: "POST",
+  headers: adapterAuth,
+  body: JSON.stringify(cfg.dispatch_json),
+}));
+assert.equal(replayConflictResp.status, 409);
+assert.equal(dispatchCalls, 1);
+
 const decPrep = await guard.authorizeControlled(cfg.dispatch_prep, expect("prep", true));
 assert.ok(decPrep.executionJti && decPrep.approvalJti);
 console.log("web-ok");

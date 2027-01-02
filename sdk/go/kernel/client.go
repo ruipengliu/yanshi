@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,7 +17,10 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -43,10 +46,12 @@ func statusError(resp *http.Response) *StatusError {
 	const limit = 4096
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	var body v1.ErrorResponse
-	if err == nil && len(raw) <= limit && protojson.Unmarshal(raw, &body) == nil && classification.MatchString(body.Code) {
-		out.Code = body.Code
-		if classification.MatchString(body.Reason) {
-			out.Reason = body.Reason
+	if err == nil && len(raw) <= limit {
+		if _, canonErr := jcs.Canonicalize(raw); canonErr == nil && protojson.Unmarshal(raw, &body) == nil && classification.MatchString(body.Code) {
+			out.Code = body.Code
+			if classification.MatchString(body.Reason) {
+				out.Reason = body.Reason
+			}
 		}
 	}
 	return out
@@ -85,41 +90,25 @@ type Client struct {
 	HTTP        *http.Client
 }
 
-// CreateSessionRequest binds an optional idempotency key to a session creation.
+// CreateSessionRequest configures POST /v1/sessions.
 type CreateSessionRequest struct {
-	IdempotencyKey string `json:"idempotencyKey,omitempty"`
-	BusinessLine   string `json:"businessLine,omitempty"`
-	EndUser        string `json:"endUser,omitempty"`
-	TargetID       string `json:"targetId"`
-	TargetVersion  string `json:"targetVersion,omitempty"`
+	IdempotencyKey string
+	BusinessLine   string
+	EndUser        string
+	TargetID       string
+	TargetVersion  string
+	DeleteAt       time.Time
+	HiddenFromList bool
 }
 
-type SessionResponse struct {
-	SessionID string `json:"sessionId"`
-}
-
-// SubmitInputRequest supplies text followed by typed content. Reuse InputID
-// with the same content when retrying a submission after an ambiguous result.
+// SubmitInputRequest supplies text, typed content, or redo controls for POST /v1/sessions/{id}/inputs.
+// Reuse InputID with identical content when retrying a submission after an ambiguous result.
 type SubmitInputRequest struct {
-	Text    string
-	InputID string
-	Content []*v1.ContentBlock
-}
-
-// SubmitInputResponse acknowledges an input, not the completion of its execution.
-type SubmitInputResponse struct {
-	ExecID    string `json:"execId"`
-	Steered   bool   `json:"steered"`
-	Duplicate bool   `json:"duplicate"`
-}
-
-type TargetSummary struct {
-	BusinessLine string   `json:"businessLine"`
-	ID           string   `json:"id"`
-	Version      string   `json:"version"`
-	Default      bool     `json:"default,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	MaxRevisions uint64   `json:"maxRevisions,string,omitempty"`
+	Text           string
+	InputID        string
+	Content        []*v1.ContentBlock
+	Redo           bool
+	ExpectedExecID string
 }
 
 func (c *Client) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -161,12 +150,12 @@ func (c *Client) send(req *http.Request, statuses ...int) (*http.Response, error
 	return resp, nil
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, in, out any, statuses ...int) error {
+func (c *Client) doProtoJSON(ctx context.Context, method, path string, in, out proto.Message, statuses ...int) error {
 	var body io.Reader
 	if in != nil {
-		b, err := json.Marshal(in)
+		b, err := protojson.Marshal(in)
 		if err != nil {
-			return err
+			return ErrInvalidRequest
 		}
 		body = bytes.NewReader(b)
 	}
@@ -182,10 +171,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any, s
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return readJSON(resp.Body, out)
+	return readProtoJSON(resp.Body, out)
 }
 
-func readJSON(body io.Reader, out any) error {
+func readProtoJSON(body io.Reader, out proto.Message) error {
 	raw, err := io.ReadAll(io.LimitReader(body, MaxBodyBytes+1))
 	if err != nil {
 		return &TransportError{cause: err}
@@ -199,35 +188,74 @@ func readJSON(body io.Reader, out any) error {
 		}
 		return nil
 	}
-	if json.Unmarshal(raw, out) != nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ErrInvalidResponse
+	}
+	if _, err := jcs.Canonicalize(trimmed); err != nil {
+		return ErrInvalidResponse
+	}
+	if err := protojson.Unmarshal(trimmed, out); err != nil {
+		proto.Reset(out)
 		return ErrInvalidResponse
 	}
 	return nil
 }
 
-func (c *Client) ListTargets(ctx context.Context, businessLine string) ([]TargetSummary, error) {
+// ListTargets lists available execution targets from GET /v1/targets.
+func (c *Client) ListTargets(ctx context.Context, businessLine string) ([]*v1.TargetView, error) {
 	path := withScope("/v1/targets", businessLine, "")
-	var resp struct {
-		Targets []TargetSummary `json:"targets"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
+	var resp v1.ListTargetsResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
 		return nil, err
 	}
 	if resp.Targets == nil {
-		return []TargetSummary{}, nil
+		return []*v1.TargetView{}, nil
 	}
 	return resp.Targets, nil
 }
 
+// ListNodes lists registered device nodes from GET /v1/nodes.
+func (c *Client) ListNodes(ctx context.Context, businessLine, endUser string) ([]*v1.NodeView, error) {
+	path := withScope("/v1/nodes", businessLine, endUser)
+	var resp v1.ListNodesResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, path, nil, &resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if resp.Nodes == nil {
+		return []*v1.NodeView{}, nil
+	}
+	return resp.Nodes, nil
+}
+
+// CreateSession creates a session via POST /v1/sessions and returns its session ID.
 func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (string, error) {
-	var resp SessionResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/sessions", req, &resp, http.StatusCreated, http.StatusOK); err != nil {
+	wire := &v1.CreateSessionRequest{
+		BusinessLine:   req.BusinessLine,
+		EndUser:        req.EndUser,
+		TargetId:       req.TargetID,
+		TargetVersion:  req.TargetVersion,
+		HiddenFromList: req.HiddenFromList,
+	}
+	if req.IdempotencyKey != "" {
+		key := req.IdempotencyKey
+		wire.IdempotencyKey = &key
+	}
+	if !req.DeleteAt.IsZero() {
+		ts := timestamppb.New(req.DeleteAt.UTC())
+		if ts.CheckValid() != nil {
+			return "", ErrInvalidRequest
+		}
+		wire.DeleteAt = ts
+	}
+	var resp v1.CreateSessionResponse
+	if err := c.doProtoJSON(ctx, http.MethodPost, "/v1/sessions", wire, &resp, http.StatusCreated, http.StatusOK); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(resp.SessionID) == "" {
+	if strings.TrimSpace(resp.GetSessionId()) == "" {
 		return "", ErrInvalidResponse
 	}
-	return resp.SessionID, nil
+	return resp.GetSessionId(), nil
 }
 
 func sessionPath(sessionID string) string {
@@ -242,63 +270,65 @@ func NewInputID() string {
 	return "in_" + hex.EncodeToString(key[:])
 }
 
-// InputStatus looks up acceptance evidence through the returned watermark.
-// A miss cannot rule out a later acceptance of an in-flight request.
-func (c *Client) InputStatus(ctx context.Context, sessionID, inputID string) (*v1.InputStatusResponse, error) {
-	return c.GetInputStatus(ctx, sessionID, inputID)
-}
-
-// SubmitTextWithID submits text once with an explicit key, such as NewInputID().
-// After an ambiguous failure, query InputStatus before retrying with the same key.
-func (c *Client) SubmitTextWithID(ctx context.Context, sessionID, text, inputID string) (SubmitInputResponse, error) {
-	if inputID == "" || strings.TrimSpace(sessionID) == "" {
-		return SubmitInputResponse{}, ErrInvalidRequest
+// SubmitInput sends a single input or redo request and verifies the gateway's acceptance receipt.
+func (c *Client) SubmitInput(ctx context.Context, sessionID string, in SubmitInputRequest) (*v1.SubmitInputResponse, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, ErrInvalidRequest
 	}
-	return c.SubmitInput(ctx, sessionID, SubmitInputRequest{Text: text, InputID: inputID})
-}
-
-// SubmitText sends one unkeyed text input. Use SubmitInput to bind retries.
-func (c *Client) SubmitText(ctx context.Context, sessionID, text string) (string, error) {
-	resp, err := c.SubmitInput(ctx, sessionID, SubmitInputRequest{Text: text})
-	return resp.ExecID, err
-}
-
-// SubmitInput sends a single input and verifies the gateway's acceptance receipt.
-func (c *Client) SubmitInput(ctx context.Context, sessionID string, in SubmitInputRequest) (SubmitInputResponse, error) {
-	var req struct {
-		Text    string            `json:"text,omitempty"`
-		InputID string            `json:"inputId,omitempty"`
-		Content []json.RawMessage `json:"content,omitempty"`
-	}
-	req.Text, req.InputID = in.Text, in.InputID
 	for _, block := range in.Content {
 		if block.GetKind() == nil {
-			return SubmitInputResponse{}, ErrInvalidRequest
+			return nil, ErrInvalidRequest
 		}
-		raw, err := protojson.Marshal(block)
-		if err != nil {
-			return SubmitInputResponse{}, ErrInvalidRequest
-		}
-		req.Content = append(req.Content, raw)
 	}
-	var resp SubmitInputResponse
-	if err := c.doJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/inputs", req, &resp, http.StatusAccepted); err != nil {
-		return SubmitInputResponse{}, err
+	wire := &v1.SubmitInputRequest{
+		Text:           in.Text,
+		Content:        in.Content,
+		InputId:        in.InputID,
+		Redo:           in.Redo,
+		ExpectedExecId: in.ExpectedExecID,
 	}
-	if strings.TrimSpace(resp.ExecID) == "" {
-		return SubmitInputResponse{}, ErrInvalidResponse
+	var resp v1.SubmitInputResponse
+	if err := c.doProtoJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/inputs", wire, &resp, http.StatusAccepted); err != nil {
+		return nil, err
 	}
-	return resp, nil
+	if strings.TrimSpace(resp.GetExecId()) == "" {
+		return nil, ErrInvalidResponse
+	}
+	return &resp, nil
+}
+
+// Redo requests a redo of the last execution via POST /v1/sessions/{id}/inputs.
+func (c *Client) Redo(ctx context.Context, sessionID, expectedExecID, inputID string) (*v1.SubmitInputResponse, error) {
+	return c.SubmitInput(ctx, sessionID, SubmitInputRequest{
+		Redo:           true,
+		ExpectedExecID: expectedExecID,
+		InputID:        inputID,
+	})
 }
 
 // InterruptExecution requests interruption and waits for the HTTP acknowledgement.
 func (c *Client) InterruptExecution(ctx context.Context, sessionID, execID string) error {
-	return c.doJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/executions/"+url.PathEscape(execID)+"/interrupt", nil, nil, http.StatusNoContent)
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(execID) == "" {
+		return ErrInvalidRequest
+	}
+	return c.doProtoJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/executions/"+url.PathEscape(execID)+"/interrupt", nil, nil, http.StatusNoContent)
 }
 
 // DecideApproval records the caller's decision on one pending effect.
-func (c *Client) DecideApproval(ctx context.Context, sessionID, effectID string, approve bool) error {
-	return c.doJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/approvals/"+url.PathEscape(effectID), map[string]bool{"approve": approve}, nil, http.StatusNoContent)
+// An optional approver identity may be passed as by (at most one value).
+func (c *Client) DecideApproval(ctx context.Context, sessionID, effectID string, approve bool, by ...string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(effectID) == "" || len(by) > 1 {
+		return ErrInvalidRequest
+	}
+	var approver string
+	if len(by) == 1 {
+		approver = by[0]
+	}
+	wire := &v1.DecideApprovalRequest{
+		Approve: &approve,
+		By:      approver,
+	}
+	return c.doProtoJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/approvals/"+url.PathEscape(effectID), wire, nil, http.StatusNoContent)
 }
 
 func withScope(path, businessLine, endUser string) string {
@@ -318,51 +348,51 @@ func withScope(path, businessLine, endUser string) string {
 // DeleteEndUser requests erasure and returns a request ID. Acceptance does not
 // imply that all sessions have been erased. Use GetDeletion to check progress.
 func (c *Client) DeleteEndUser(ctx context.Context, businessLine, endUser string) (string, error) {
-	path := withScope("/v1/end_users/"+url.PathEscape(endUser), businessLine, "")
-	var resp struct {
-		ID string `json:"requestId"`
+	if strings.TrimSpace(endUser) == "" {
+		return "", ErrInvalidRequest
 	}
-	if err := c.doJSON(ctx, http.MethodDelete, path, nil, &resp, http.StatusAccepted); err != nil {
+	path := withScope("/v1/end_users/"+url.PathEscape(endUser), businessLine, "")
+	var resp v1.DeleteEndUserResponse
+	if err := c.doProtoJSON(ctx, http.MethodDelete, path, nil, &resp, http.StatusAccepted); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(resp.ID) == "" {
+	if strings.TrimSpace(resp.GetRequestId()) == "" {
 		return "", ErrInvalidResponse
 	}
-	return resp.ID, nil
+	return resp.GetRequestId(), nil
 }
 
 // DeletionProgress reports the gateway's recorded per-session cleanup counts.
 type DeletionProgress struct {
-	RequestID string    `json:"requestId"`
-	CreatedAt time.Time `json:"createdAt"`
-	Sessions  int       `json:"sessions"`
-	Completed int       `json:"completed"`
-	Done      bool      `json:"done"`
+	RequestID string
+	CreatedAt time.Time
+	Sessions  int
+	Completed int
+	Done      bool
 }
 
 // GetDeletion checks the request ID and verifies the reported completion counts.
 func (c *Client) GetDeletion(ctx context.Context, businessLine, requestID string) (DeletionProgress, error) {
-	path := withScope("/v1/deletions/"+url.PathEscape(requestID), businessLine, "")
-	var reply struct {
-		RequestID string    `json:"requestId"`
-		CreatedAt time.Time `json:"createdAt"`
-		Sessions  *int      `json:"sessions"`
-		Completed *int      `json:"completed"`
-		Done      *bool     `json:"done"`
+	if strings.TrimSpace(requestID) == "" {
+		return DeletionProgress{}, ErrInvalidRequest
 	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &reply, http.StatusOK); err != nil {
+	path := withScope("/v1/deletions/"+url.PathEscape(requestID), businessLine, "")
+	var reply v1.DeletionRequestResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, path, nil, &reply, http.StatusOK); err != nil {
 		return DeletionProgress{}, err
 	}
-	if requestID == "" || reply.RequestID != requestID || reply.CreatedAt.IsZero() ||
+	createdAt := reply.GetCreatedAt()
+	if reply.GetRequestId() != requestID || createdAt == nil || !createdAt.IsValid() || createdAt.AsTime().IsZero() ||
 		reply.Sessions == nil || reply.Completed == nil || reply.Done == nil ||
-		*reply.Completed < 0 || *reply.Completed > *reply.Sessions || *reply.Done != (*reply.Completed == *reply.Sessions) {
+		*reply.Sessions > math.MaxInt32 || *reply.Completed > *reply.Sessions ||
+		*reply.Done != (*reply.Completed == *reply.Sessions) {
 		return DeletionProgress{}, ErrInvalidResponse
 	}
 	return DeletionProgress{
-		RequestID: reply.RequestID,
-		CreatedAt: reply.CreatedAt,
-		Sessions:  *reply.Sessions,
-		Completed: *reply.Completed,
+		RequestID: reply.GetRequestId(),
+		CreatedAt: createdAt.AsTime(),
+		Sessions:  int(*reply.Sessions),
+		Completed: int(*reply.Completed),
 		Done:      *reply.Done,
 	}, nil
 }

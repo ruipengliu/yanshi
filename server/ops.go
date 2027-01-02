@@ -40,6 +40,18 @@ func (a *App) Migrate(ctx context.Context, args []string) error {
 	return a.MigrateConfig(runCtx, cfg)
 }
 
+func startSecretsLifecycle(ctx context.Context, store any) (func(), error) {
+	if starter, ok := store.(spi.Starter); ok {
+		if err := starter.Start(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if closer, ok := store.(spi.Closer); ok {
+		return func() { _ = closer.Close(context.WithoutCancel(ctx)) }, nil
+	}
+	return func() {}, nil
+}
+
 // MigrateConfig applies migrations for a resolved YAML v1 Config via the registered StorageProvider.
 func (a *App) MigrateConfig(ctx context.Context, cfg *Config) error {
 	if cfg == nil {
@@ -54,6 +66,11 @@ func (a *App) MigrateConfig(ctx context.Context, cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	closeSecrets, err := startSecretsLifecycle(ctx, secretsStore)
+	if err != nil {
+		return err
+	}
+	defer closeSecrets()
 	return provider.Migrate(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
 		Secrets:    secretsStore,
 		Production: spi.ProductionMode(cfg.IsProduction()),
@@ -119,6 +136,11 @@ func (a *App) RotateOutboxEpoch(ctx context.Context, cfg *Config, confirmed bool
 	if err != nil {
 		return err
 	}
+	closeSecrets, err := startSecretsLifecycle(ctx, secretsStore)
+	if err != nil {
+		return err
+	}
+	defer closeSecrets()
 	return provider.RotateOutboxEpoch(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
 		Secrets:    secretsStore,
 		Production: spi.ProductionMode(cfg.IsProduction()),

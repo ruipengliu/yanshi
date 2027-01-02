@@ -2,7 +2,7 @@
 
 import { base64ToBytes, sha256Hex } from "./_bytes.js";
 import {
-  AdapterAuthError,
+  InvalidBindingError,
   SURROGATE_RE,
   bytesOf,
   textDecoder,
@@ -20,8 +20,12 @@ function validDigest(value: unknown): value is string {
 }
 
 function b64Decode(raw: string): Uint8Array<ArrayBuffer> {
-  if (!raw) throw new AdapterAuthError("missing base64 payload");
-  return base64ToBytes(raw);
+  if (!raw) throw new InvalidBindingError("missing base64 payload");
+  try {
+    return base64ToBytes(raw);
+  } catch {
+    throw new InvalidBindingError("invalid base64 payload");
+  }
 }
 
 export { sha256Hex };
@@ -75,13 +79,13 @@ export async function computeDataLabelsSha256(labels?: string[]): Promise<string
     return sha256Hex(bytesOf("[]"));
   }
   if (!Array.isArray(labels)) {
-    throw new AdapterAuthError("dataLabels must be an array of strings");
+    throw new InvalidBindingError("dataLabels must be an array of strings");
   }
   let prev = "";
   for (let i = 0; i < labels.length; i++) {
     const label = labels[i];
     if (typeof label !== "string" || !label || SURROGATE_RE.test(label) || (i > 0 && compareUtf8(prev, label) >= 0)) {
-      throw new AdapterAuthError("dataLabels must be non-empty unique strings in strictly increasing order");
+      throw new InvalidBindingError("dataLabels must be non-empty unique strings in strictly increasing order");
     }
     prev = label;
   }
@@ -90,26 +94,26 @@ export async function computeDataLabelsSha256(labels?: string[]): Promise<string
 
 async function hashSafetyProjection(recipient: string, payloadSha: string, projection: unknown): Promise<string> {
   if (!projection || typeof projection !== "object" || Array.isArray(projection)) {
-    throw new AdapterAuthError("missing safetyProjection");
+    throw new InvalidBindingError("missing safetyProjection");
   }
   const p = projection as Record<string, unknown>;
   const projRecipient = p.recipient;
   const projPayloadSha = "payloadSha256" in p ? p.payloadSha256 : p.payload_sha256;
   if (!validText(recipient) || projRecipient !== recipient || !validDigest(payloadSha) || projPayloadSha !== payloadSha) {
-    throw new AdapterAuthError("safetyProjection recipient or payloadSha256 mismatch");
+    throw new InvalidBindingError("safetyProjection recipient or payloadSha256 mismatch");
   }
 
   const rawTexts = p.texts ?? [];
   if (!Array.isArray(rawTexts) || !rawTexts.every((t) => typeof t === "string" && !SURROGATE_RE.test(t))) {
-    throw new AdapterAuthError("invalid safetyProjection texts");
+    throw new InvalidBindingError("invalid safetyProjection texts");
   }
   const rawArtifacts = ("artifactRefs" in p ? p.artifactRefs : p.artifact_refs) ?? [];
   if (!Array.isArray(rawArtifacts) || !rawArtifacts.every((a) => typeof a === "string" && !SURROGATE_RE.test(a))) {
-    throw new AdapterAuthError("invalid safetyProjection artifact_refs");
+    throw new InvalidBindingError("invalid safetyProjection artifact_refs");
   }
   const rawUrls = ("externalUrls" in p ? p.externalUrls : p.external_urls) ?? [];
   if (!Array.isArray(rawUrls) || !rawUrls.every((u) => validExternalUrl(u))) {
-    throw new AdapterAuthError("invalid safetyProjection external_urls");
+    throw new InvalidBindingError("invalid safetyProjection external_urls");
   }
 
   const projected: Record<string, unknown> = {};
@@ -131,7 +135,7 @@ export async function computeDigestBinding(
   const capabilityId = binding?.capabilityId;
   const recipient = binding?.recipient ?? (command.recipient as string | undefined);
   if (!validText(sessionId, effectId, capabilityId, recipient)) {
-    throw new AdapterAuthError("sessionId, effectId, capabilityId, and recipient are required");
+    throw new InvalidBindingError("sessionId, effectId, capabilityId, and recipient are required");
   }
 
   let paramsSha256: string;
@@ -141,19 +145,19 @@ export async function computeDigestBinding(
   if (requiresPrepare) {
     const prepared = command.prepared as Record<string, unknown> | undefined;
     if (!prepared || command.json !== undefined) {
-      throw new AdapterAuthError("missing prepared payload or unexpected json payload");
+      throw new InvalidBindingError("missing prepared payload or unexpected json payload");
     }
     const rejectionCode = String(prepared.rejectionCode ?? prepared.rejection_code ?? "");
     const resourceVersion = String(prepared.resourceVersion ?? prepared.resource_version ?? "");
     if (rejectionCode !== "" || !resourceVersion || SURROGATE_RE.test(resourceVersion)) {
-      throw new AdapterAuthError("invalid prepared command metadata");
+      throw new InvalidBindingError("invalid prepared command metadata");
     }
     const immutableBytes = b64Decode(String(prepared.immutableCommand ?? prepared.immutable_command ?? ""));
     const manifestBytes = b64Decode(String(prepared.displayManifestJcs ?? prepared.display_manifest_jcs ?? ""));
     const manifestText = textDecoder.decode(manifestBytes);
     const canonicalManifest = canonicalizeJSON(manifestText);
     if (!bytesEqual(bytesOf(canonicalManifest), manifestBytes)) {
-      throw new AdapterAuthError("displayManifestJcs is not canonically encoded");
+      throw new InvalidBindingError("displayManifestJcs is not canonically encoded");
     }
     payloadSha = await sha256Hex(immutableBytes);
     const manifestSha = await sha256Hex(manifestBytes);
@@ -161,10 +165,10 @@ export async function computeDigestBinding(
     projection = prepared.safetyProjection ?? prepared.safety_projection;
   } else {
     if (command.prepared !== undefined && command.prepared !== null) {
-      throw new AdapterAuthError("unexpected prepared payload when requiresPrepare is false");
+      throw new InvalidBindingError("unexpected prepared payload when requiresPrepare is false");
     }
     const jsonCmd = command.json as Record<string, unknown> | undefined;
-    if (!jsonCmd) throw new AdapterAuthError("missing json command payload");
+    if (!jsonCmd) throw new InvalidBindingError("missing json command payload");
     const paramsText = textDecoder.decode(b64Decode(String(jsonCmd.paramsJson ?? jsonCmd.params_json ?? "")));
     paramsSha256 = await sha256Hex(bytesOf(canonicalizeJSON(paramsText)));
     payloadSha = paramsSha256;

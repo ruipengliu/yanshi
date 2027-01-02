@@ -63,7 +63,7 @@ func NewClient(baseURL, businessLine string, kinds []string, bearer func(context
 	if len(kinds) == 0 {
 		kinds = []string{"execution_completed", "execution_failed", "approval_requested", "session_closed", "session_deleted"}
 	} else {
-		// 网关允许重复参数和逗号分隔。请求与响应校验共用同一份过滤条件。
+		// The gateway accepts repeated parameters and comma-separated values; share the same filter for request and response validation.
 		kinds = strings.Split(strings.Join(kinds, ","), ",")
 	}
 	slices.Sort(kinds)
@@ -170,11 +170,14 @@ func (c *Client) get(ctx context.Context, handle, operation string, q url.Values
 			}
 			return errors.New("outbox: credential provider failed")
 		}
+		if strings.TrimSpace(token) == "" {
+			return errors.New("outbox: empty bearer token")
+		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// 底层错误可能包含带凭据的请求地址。
+		// Underlying errors may contain request URLs with embedded credentials.
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -206,7 +209,7 @@ func responseError(resp *http.Response, pointRead bool) error {
 	if err != nil || len(raw) > 4096 {
 		return generic
 	}
-	// 只接受完整、无重复字段的错误。自由文本和通用 404 不能驱动删除或换代。
+	// Accept only complete errors without duplicate fields; free-form text and generic 404s must not drive deletions or epoch rotation.
 	var body map[string]any
 	if _, err := jcs.Canonicalize(raw); err != nil || json.Unmarshal(raw, &body) != nil {
 		return generic

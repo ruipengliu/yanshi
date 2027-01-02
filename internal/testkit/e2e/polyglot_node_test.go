@@ -75,7 +75,7 @@ func (b *syncBuf) String() string {
 	return b.buf.String()
 }
 
-// TestPolyglotDeviceNodes 验证 TypeScript NodeAgent 与 Python NodeClient 均可经真实网关 /v1/connect
+// TestPolyglotDeviceNodes 验证 TypeScript NodeClient 与 Python NodeClient 均可经真实网关 /v1/connect
 // 完成二进制 proto3 握手、能力注册、在线节点发现与真实 InvokeResult 往返。
 func TestPolyglotDeviceNodes(t *testing.T) {
 	if os.Getenv("YANSHI_TEST_NODE") == "" {
@@ -119,10 +119,10 @@ func TestPolyglotDeviceNodes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	// 1. 启动 TypeScript NodeAgent
+	// 1. 启动 TypeScript NodeClient
 	tsScript := `
-import { NodeAgent, Risk } from ` + strconvQuote(webIndex) + `;
-const agent = new NodeAgent({
+import { NodeClient, Risk } from ` + strconvQuote(webIndex) + `;
+const agent = new NodeClient({
   url: process.env.YANSHI_URL,
   nodeId: "ts-e2e-node",
   token: process.env.YANSHI_TOKEN,

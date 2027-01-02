@@ -6,7 +6,14 @@ import json
 
 from starlette.testclient import TestClient
 
+import yanshi
+import yanshi.simple as yanshi_simple
 from yanshi import DraftStream, SimpleAgent
+
+
+def test_latest_user_text_removed() -> None:
+    assert not hasattr(yanshi, "latest_user_text")
+    assert not hasattr(yanshi_simple, "latest_user_text")
 
 
 def test_simple_agent_streams_draft_and_commits_output() -> None:
@@ -45,5 +52,5 @@ def test_simple_agent_streams_draft_and_commits_output() -> None:
     proposal = lines[-1]["proposal"]
     assert proposal["intents"][0]["kind"] == "EFFECT_KIND_OUTPUT"
     assert proposal["intents"][0]["recipient"] == "end_user"
-    assert proposal["intents"][0]["safetyProjection"]["texts"] == ["reply:hello"]
+    assert proposal["intents"][0]["safetyProjection"]["texts"] == ["reply:he\nllo"]
     assert proposal["control"]["kind"] == "EXECUTION_CONTROL_KIND_DONE"

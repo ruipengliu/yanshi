@@ -179,7 +179,7 @@ func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v1.Contro
 	if window == 0 {
 		window = DefaultMaxCheckWindow
 	}
-	// 执行许可已受命令和原审批截止时间约束，在线复核只能缩短窗口。
+	// Execution permission is already bounded by the command and original approval deadlines; online verification can only shorten the window.
 	until := exec.ExpiresAt
 	for _, limit := range []time.Time{resp.ValidUntil.AsTime(), checkedAt.Add(window)} {
 		if limit.Before(until) {
@@ -191,8 +191,8 @@ func (g ProofGuard) AuthorizeControlled(ctx context.Context, dispatch *v1.Contro
 	}
 	decision := ControlledDecision{ExecutionJTI: exec.JTI, ApprovalJTI: b.ApprovalJTI, RevocationEpoch: b.RevocationEpoch, ValidUntil: until}
 	if g.Deduper != nil {
-		// 先认领单次投递的 exec.JTI 再认领 approval.JTI；若后者冲突，
-		// 在线 CheckExecution 已消费本次 delivery_no，残留 exec.JTI 不会阻止合法新投递。
+		// Claim the single-delivery exec.JTI before approval.JTI; if approval.JTI conflicts,
+		// online CheckExecution already consumed this delivery_no, so a leftover exec.JTI will not block a legitimate new delivery.
 		replay, err := g.Deduper.Claim(ctx, b.EffectID, exec.JTI, v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE)
 		if err != nil {
 			return ControlledDecision{}, err

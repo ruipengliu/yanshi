@@ -27,17 +27,17 @@ func TestSDKResumesUnconfirmedInput(t *testing.T) {
 	}
 	input := kernel.SubmitInputRequest{Text: "hello", InputID: "sdk-input"}
 	result, err := c.SubmitInput(ctx, sid, input)
-	if err != nil || result.ExecID == "" || result.Duplicate {
+	if err != nil || result.GetExecId() == "" || result.GetDuplicate() {
 		t.Fatalf("first input: %v", err)
 	}
-	if repeated, err := c.SubmitInput(ctx, sid, input); err != nil || repeated.ExecID != result.ExecID || !repeated.Duplicate {
+	if repeated, err := c.SubmitInput(ctx, sid, input); err != nil || repeated.GetExecId() != result.GetExecId() || !repeated.GetDuplicate() {
 		t.Fatalf("input replay mismatch: %v", err)
 	}
 	interrupted := errors.New("stop after observing input")
 	var seq uint64
 	consume := kernel.StreamHandler{Event: func(e *v1.Event) error {
 		if in := e.GetInputAccepted(); in != nil {
-			if in.GetInputId() != input.InputID || in.GetExecId() != result.ExecID {
+			if in.GetInputId() != input.InputID || in.GetExecId() != result.GetExecId() {
 				t.Fatal("received input from a different request")
 			}
 			if seq != 0 && seq != e.GetSeq() {

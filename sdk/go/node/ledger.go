@@ -59,7 +59,7 @@ func (l *MemLedger) Get(id string) (*Record, error) {
 	return copyRecord(l.m[id]), nil
 }
 
-// 内存和文件账本共享同一套投递推进条件。不能用后到的时间延长首次执行窗口。
+// In-memory and file ledgers share the same delivery advancement rules; later arrivals must not extend the initial execution window.
 func nextClaim(old, rec *Record) (next, existing *Record, err error) {
 	if rec == nil || rec.State != StateStarted || rec.EffectID == "" || rec.CommandBindingSHA256 == "" || rec.FirstStartedAt.IsZero() {
 		return nil, nil, ErrControlledRejected
@@ -160,7 +160,7 @@ var (
 )
 
 func (l FileLedger) path(id string) (string, error) {
-	// 结构化编号的文件名前缀不能再作为另一条普通调用的编号使用。
+	// Filename prefixes reserved for structured IDs cannot be reused as ordinary invocation IDs.
 	if safeID.MatchString(id) {
 		if len(id) == 66 && id[:2] == "h_" {
 			if _, err := hex.DecodeString(id[2:]); err == nil {
@@ -176,11 +176,11 @@ func (l FileLedger) path(id string) (string, error) {
 	return "", errors.New("invalid call id")
 }
 
-// Y3：状态、代次与序号（各 8 字节大端）、两个时间的二进制编码、五个字符串，
-// 变长字段各带 varint 长度前缀。仅 StateDone 追加 InvokeResult。
-// 文件格式 v2：魔数 "Y2"、State（1 字节）、UpdatedAt（Unix 纳秒，8 字节大端）、
-// SessionID 长度（2 字节大端）与内容，其余为 InvokeResult 的 protobuf 编码。
-// v1（早期版本写下的文件）：首字节为 State，其余为 InvokeResult；读取时兼容，更新时间取文件修改时间。
+// Y3: state, epoch, and delivery_no (8-byte big-endian each), two binary-encoded timestamps, and five
+// varint-length-prefixed strings; InvokeResult is appended only for StateDone.
+// File format v2: magic "Y2", State (1 byte), UpdatedAt (Unix nanos, 8-byte big-endian),
+// SessionID length (2-byte big-endian) and bytes, followed by protobuf-encoded InvokeResult.
+// v1 (legacy files): first byte is State, remainder is InvokeResult; read for backward compatibility using file mtime as UpdatedAt.
 const fileMagic = "Y3"
 
 func decodeRecord(id string, b []byte, modTime time.Time) (*Record, error) {
@@ -255,7 +255,7 @@ func (l FileLedger) Get(id string) (*Record, error) {
 	return r, err
 }
 
-// 内容与旧格式的时间戳必须来自同一个已打开的文件。
+// Both content and legacy mtime must come from the same open file descriptor.
 func readRecord(path string) (*Record, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -273,7 +273,7 @@ func readRecord(path string) (*Record, error) {
 	return decodeRecord(filepath.Base(path), b, info.ModTime())
 }
 
-// 清理和替换共用元数据锁。无法读出的记录不能当成从未执行过。
+// Purge and replacement share the metadata lock; unreadable records must not be treated as never executed.
 func (l FileLedger) clean(remove func(*Record) bool, skipRunning bool) error {
 	return l.transaction(func() error {
 		entries, err := os.ReadDir(l.Dir)
@@ -288,7 +288,7 @@ func (l FileLedger) clean(remove func(*Record) bool, skipRunning bool) error {
 				continue
 			}
 			p := filepath.Join(l.Dir, name)
-			// 崩溃可能留下未重命名的临时结果。持锁时不会有写入者使用它。
+			// A crash may leave an unrenamed temporary file behind; no writer can use it while the lock is held.
 			if !strings.HasPrefix(name, ".tmp-") {
 				if !safeID.MatchString(name) {
 					continue

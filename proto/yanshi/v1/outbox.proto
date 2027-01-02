@@ -38,6 +38,7 @@ message ReadOutboxRequest {
   string handle = 3;
   string token = 4;
   uint32 limit = 5;
+  uint32 wait_ms = 6;
 }
 
 message OutboxEnvelope {

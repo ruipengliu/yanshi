@@ -15,7 +15,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// 只有显式接受 NDJSON 的客户端才接收草稿。通配符、无效权重和相似的媒体类型不启用流。
+// Only clients that explicitly accept NDJSON receive drafts; wildcards, invalid q-values, and similar media types do not enable streaming.
 func acceptsDrafts(headers []string) bool {
 	for _, header := range headers {
 		for entry := range strings.SplitSeq(header, ",") {
@@ -35,8 +35,9 @@ func acceptsDrafts(headers []string) bool {
 	return false
 }
 
-// 所有增量和唯一终帧共用响应额度。首次失败不可逆，回调即使忽略
-// SendDelta 的错误也不能再发布成功。互斥锁同时保护写入边界和回调退出。
+// All deltas and the single final frame share the response byte budget. The first failure is irreversible;
+// even if the callback ignores a SendDelta error, it cannot publish success afterward. The mutex protects
+// both write boundaries and callback exit.
 type draftWriter struct {
 	mu        sync.Mutex
 	ctx       context.Context

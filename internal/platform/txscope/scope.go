@@ -5,6 +5,8 @@ package txscope
 import (
 	"context"
 	"errors"
+
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type key struct{}
@@ -16,9 +18,9 @@ func Bind(ctx context.Context, sessionID string) context.Context {
 	return context.WithValue(ctx, key{}, sessionID)
 }
 
-// RequireOutside 禁止持有事务时启动独立写入或调用外部策略。
+// RequireOutside 禁止持有事务或单会话事务作用域时启动独立写入或调用外部策略。
 func RequireOutside(ctx context.Context) error {
-	if ctx.Value(key{}) != nil {
+	if ctx != nil && (ctx.Value(key{}) != nil || storage.InSessionTx(ctx)) {
 		return ErrInTransaction
 	}
 	return nil

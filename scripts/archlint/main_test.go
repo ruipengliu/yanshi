@@ -51,6 +51,7 @@ func TestForbiddenImports(t *testing.T) {
 		{"server/app/bad.go", []string{"cmd/yanshi"}, "装配层 server 不得导入 cmd"},
 		{"server/app/bad_testkit.go", []string{"internal/testkit/sim"}, "装配层 server 不得导入 testkit"},
 		{"server/bad_pg.go", []string{"internal/platform/pg", "internal/kernel/wiring/pgwiring", "internal/kernel/outbox/pgoutbox"}, "装配层 server 主包不得直接依赖 PostgreSQL 实现（PG 驱动应隔离在 server/builtins）"},
+		{"server/builtins/bad_gateway.go", []string{"internal/gateway/httpapi"}, "内置策略实现 server/builtins 不得反向依赖网关层 internal/gateway"},
 		{"internal/kernel/wiring/bad_pg.go", []string{"internal/platform/pg", "internal/kernel/eventlog/pglog"}, "内核装配包 wiring 不得直接依赖 PostgreSQL 实现（PG 装配应隔离在 wiring/pgwiring）"},
 		{"internal/kernel/service/rev.go", []string{"server/app"}, "L1 (kernel) 不得反向导入上层"},
 	}

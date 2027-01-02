@@ -203,7 +203,7 @@ type sseItem struct {
 	id        string
 	event     *v1.Event
 	delta     string
-	live      live.Delta
+	live      *v1.LiveDelta
 	cancelled *v1.StreamCancelled
 }
 
@@ -245,10 +245,11 @@ func readSSE(t *testing.T, url string, header http.Header, stop func(sseItem) bo
 					t.Fatal(err)
 				}
 			case "delta":
-				if err := json.Unmarshal(data, &cur.live); err != nil {
+				cur.live = &v1.LiveDelta{}
+				if err := protojson.Unmarshal(data, cur.live); err != nil {
 					t.Fatal(err)
 				}
-				cur.delta = cur.live.Text
+				cur.delta = cur.live.GetText()
 			}
 		case line == "":
 			if cur.kind != "" {
@@ -303,11 +304,11 @@ func TestInterruptCancelsInFlightDeciderCall(t *testing.T) {
 	}
 	post(t, srv.URL+"/v1/sessions/"+sid+"/inputs", map[string]string{"text": "hi"}, &sub)
 
-	var first live.Delta
+	var first *v1.LiveDelta
 	readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", nil, func(i sseItem) bool {
-		if i.delta == "thinking" && first.Generation == 0 {
+		if i.delta == "thinking" && first.GetGeneration() == 0 {
 			first = i.live
-			if i.id != "" || first.Generation == 0 || first.ChunkSeq == 0 || first.StreamID != sub.ExecID {
+			if i.id != "" || first.GetGeneration() == 0 || first.GetChunkSeq() == 0 || first.GetStreamId() != sub.ExecID {
 				t.Fatalf("SSE 增量 = %+v，id = %q", first, i.id)
 			}
 			if code := post(t, srv.URL+"/v1/sessions/"+sid+"/executions/"+sub.ExecID+"/interrupt", struct{}{}, nil); code != http.StatusNoContent {
@@ -315,8 +316,9 @@ func TestInterruptCancelsInFlightDeciderCall(t *testing.T) {
 			}
 		}
 		if got := i.cancelled; got != nil {
-			if i.id != "" || got.GetStreamId() != first.StreamID || got.GetGeneration() != first.Generation ||
-				got.GetCancelId() != first.Cancel("interrupted").CancelID || got.GetReason() != "interrupted" {
+			wantCancelID := live.Delta{StreamID: first.GetStreamId(), Generation: first.GetGeneration()}.Cancel("interrupted").CancelID
+			if i.id != "" || got.GetStreamId() != first.GetStreamId() || got.GetGeneration() != first.GetGeneration() ||
+				got.GetCancelId() != wantCancelID || got.GetReason() != "interrupted" {
 				t.Fatalf("SSE 取消 = %v，id = %q", got, i.id)
 			}
 			return true

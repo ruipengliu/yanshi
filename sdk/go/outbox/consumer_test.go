@@ -83,7 +83,7 @@ func (s *consumerTestStore) Session(context.Context, string) (SessionCheckpoint,
 func (s *consumerTestStore) Update(_ context.Context, _ PartitionKey, _ uint64, apply func(Tx) error) error {
 	var tx consumerTestTx
 	for range s.attempts {
-		// 每次尝试从同一个已提交状态开始，只有最后一次尝试提交。
+		// Every attempt starts from the same committed state; only the final attempt commits.
 		tx = consumerTestTx{session: s.known}
 		if err := apply(&tx); err != nil {
 			return err

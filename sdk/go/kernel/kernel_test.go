@@ -176,6 +176,14 @@ func TestDeciderHandlerFailClosed(t *testing.T) {
 		t.Fatalf("mismatched proposal status=%v err=%v, want 500", resp, err)
 	}
 	_ = resp.Body.Close()
+
+	// Duplicate JSON key in DecideRequest -> 400 Bad Request
+	dupReq := `{"sessionId":"s1","sessionId":"s2","execId":"e1","bizVersion":"1","execEpoch":"1"}`
+	resp, err = http.Post(srv.URL+"/decide", kernel.ContentTypeJSON, strings.NewReader(dupReq))
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("duplicate key decide status=%v err=%v, want 400", resp, err)
+	}
+	_ = resp.Body.Close()
 }
 
 func TestStandaloneAndMountedDecidersEnforceDeclaredKinds(t *testing.T) {

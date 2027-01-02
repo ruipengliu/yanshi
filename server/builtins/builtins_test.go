@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -53,12 +54,61 @@ func TestFileEnvSecretStoreUnifiedResolution(t *testing.T) {
 		t.Fatalf("secret ref = (%q, %v), want (tok-from-dir, nil)", gotDir, err)
 	}
 	gotBare, err := store.Resolve(t.Context(), "api_token")
-	if err != nil || string(gotBare) != "tok-from-dir\n" {
-		t.Fatalf("bare name = (%q, %v)", string(gotBare), err)
+	if err != nil || string(gotBare) != "tok-from-dir" {
+		t.Fatalf("bare name = (%q, %v), want (tok-from-dir, nil)", string(gotBare), err)
 	}
 	gotSess, err := store.SessionKeySecret(t.Context())
 	if err != nil || string(gotSess) != secret32 {
 		t.Fatalf("SessionKeySecret = (%q, %v)", string(gotSess), err)
+	}
+}
+
+func TestFileEnvSessionKeySecretTrimsTrailingNewline(t *testing.T) {
+	dir := t.TempDir()
+	const secret32 = "01234567890123456789012345678901"
+	fileWithLF := filepath.Join(dir, "session_key_lf")
+	if err := os.WriteFile(fileWithLF, []byte(secret32+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session_key"), []byte(secret32+"\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("YANSHI_SESSION_KEY_SECRET", secret32)
+
+	envStore, err := fileEnvSecretsFactory(t.Context(), spi.EmptyRawConfig(), spisecrets.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromEnv, err := envStore.SessionKeySecret(t.Context())
+	if err != nil {
+		t.Fatalf("env SessionKeySecret: %v", err)
+	}
+
+	fileStore, err := fileEnvSecretsFactory(t.Context(), server.RawYAMLFromValue(FileEnvSecretsConfig{
+		SessionKey: "file:" + fileWithLF,
+	}).AsRawConfig(), spisecrets.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromFile, err := fileStore.SessionKeySecret(t.Context())
+	if err != nil {
+		t.Fatalf("file SessionKeySecret: %v", err)
+	}
+
+	dirStore, err := fileEnvSecretsFactory(t.Context(), server.RawYAMLFromValue(FileEnvSecretsConfig{
+		Dir:        dir,
+		SessionKey: "secret:session_key",
+	}).AsRawConfig(), spisecrets.BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromDir, err := dirStore.SessionKeySecret(t.Context())
+	if err != nil {
+		t.Fatalf("dir SessionKeySecret: %v", err)
+	}
+
+	if !bytes.Equal(fromEnv, fromFile) || !bytes.Equal(fromEnv, fromDir) {
+		t.Fatalf("SessionKeySecret mismatch: env=%q file=%q dir=%q", fromEnv, fromFile, fromDir)
 	}
 }
 

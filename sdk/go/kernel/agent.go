@@ -1,9 +1,11 @@
 package kernel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -69,7 +71,7 @@ func (a *AgentClient) AskInSession(ctx context.Context, sessionID, text string) 
 	if err != nil {
 		return "", err
 	}
-	return a.WaitReply(ctx, sessionID, sub.ExecID, 0, nil)
+	return a.WaitReply(ctx, sessionID, sub.GetExecId(), 0, nil)
 }
 
 var errReplyComplete = errors.New("reply complete")
@@ -90,7 +92,8 @@ func extractOutputText(out *v1.OutputDisclosure) string {
 }
 
 // WaitReply streams session events starting after cursor until execID emits an
-// EffectDispatched(OutputDisclosure), output EffectCancelRequested, or terminal ExecutionSuspended event.
+// EffectDispatched(OutputDisclosure), output EffectCancelRequested, terminal ProposalAccepted
+// (DONE without effects or FAIL), ExecutionInterrupted, SessionClosed, or terminal ExecutionSuspended event.
 // Optional onDelta receives ephemeral live draft chunks while streaming.
 func (a *AgentClient) WaitReply(ctx context.Context, sessionID, execID string, after uint64, onDelta func(string)) (string, error) {
 	if a == nil || a.Client == nil || sessionID == "" {
@@ -113,6 +116,24 @@ func (a *AgentClient) WaitReply(ctx context.Context, sessionID, execID string, a
 			}
 			if blk := ev.GetEffectCancelRequested(); blk != nil && blk.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT && (execID == "" || blk.GetExecId() == execID) {
 				return errors.New("output blocked by policy")
+			}
+			if pa := ev.GetProposalAccepted(); pa != nil && (execID == "" || pa.GetExecId() == execID) {
+				switch pa.GetControlKind() {
+				case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
+					// The kernel records ProposalAccepted before dispatching output effects asynchronously;
+					// completion without output occurs only when the proposal has no pending effects.
+					if len(pa.GetEffectIds()) == 0 {
+						return errReplyComplete
+					}
+				case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+					return fmt.Errorf("execution failed: %s", cmp.Or(pa.GetFailureCode(), "unspecified"))
+				}
+			}
+			if intr := ev.GetExecutionInterrupted(); intr != nil && (execID == "" || intr.GetExecId() == execID) {
+				return errors.New("execution interrupted")
+			}
+			if ev.GetSessionClosed() != nil {
+				return errors.New("session closed")
 			}
 			if susp := ev.GetExecutionSuspended(); susp != nil && (execID == "" || susp.GetExecId() == execID) {
 				if susp.GetReason() != "" && susp.GetReason() != "waiting_effects" {

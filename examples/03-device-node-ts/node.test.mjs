@@ -6,7 +6,7 @@ import {
   GatewayMessageSchema,
   NodeMessageSchema,
   WelcomeSchema,
-} from "../../sdk/web/dist/src/index.js";
+} from "../../sdk/web/dist/src/gen/yanshi/v1/node_pb.js";
 import { createDeviceNode } from "./node.mjs";
 
 class LoopbackWS extends EventTarget {

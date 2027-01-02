@@ -2,71 +2,13 @@ package kernel
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
-
-	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
-
-// WaitingView describes a pending approval blocking an execution.
-type WaitingView struct {
-	Kind     string    `json:"kind"`
-	EffectID string    `json:"effectId,omitempty"`
-	Summary  string    `json:"summary,omitempty"`
-	Deadline time.Time `json:"deadline"`
-}
-
-// ExecutionView describes one execution inside a session detail response.
-type ExecutionView struct {
-	ExecID      string         `json:"execId"`
-	Status      string         `json:"status"`
-	StateRev    uint64         `json:"stateRev,string"`
-	ExecEpoch   uint64         `json:"execEpoch,string"`
-	Active      bool           `json:"active"`
-	WaitingAll  []*WaitingView `json:"waitingAll,omitempty"`
-	FailureCode string         `json:"failureCode,omitempty"`
-}
-
-// SessionTargetRef identifies the target locked onto a session.
-type SessionTargetRef struct {
-	TargetID string `json:"targetId"`
-	Version  string `json:"version"`
-}
-
-// ParentRef links a delegated child session back to its parent execution and effect.
-type ParentRef struct {
-	SessionID string `json:"sessionId"`
-	ExecID    string `json:"execId"`
-	EffectID  string `json:"effectId"`
-}
-
-// SessionDetail is returned by GET /v1/sessions/{id}.
-type SessionDetail struct {
-	SessionID    string           `json:"sessionId"`
-	Seq          uint64           `json:"seq,string"`
-	BusinessLine string           `json:"businessLine"`
-	EndUser      string           `json:"endUser"`
-	Target       SessionTargetRef `json:"target"`
-	Executions   []ExecutionView  `json:"executions"`
-	Closed       bool             `json:"closed"`
-	Parent       *ParentRef       `json:"parent,omitempty"`
-}
-
-// SessionSummary is an entry in GET /v1/sessions.
-type SessionSummary struct {
-	SessionID   string     `json:"sessionId"`
-	EndUser     string     `json:"endUser"`
-	TargetID    string     `json:"targetId"`
-	CreatedAt   time.Time  `json:"createdAt"`
-	LastInputAt time.Time  `json:"lastInputAt"`
-	ClosedAt    *time.Time `json:"closedAt,omitempty"`
-}
 
 // ListSessionsOptions configures GET /v1/sessions pagination and scope filters.
 type ListSessionsOptions struct {
@@ -77,61 +19,25 @@ type ListSessionsOptions struct {
 	Order        string
 }
 
-// SessionPage is a paginated response from GET /v1/sessions.
-type SessionPage struct {
-	Sessions   []SessionSummary `json:"sessions"`
-	NextCursor string           `json:"nextCursor,omitempty"`
-}
-
-// SessionDeletion reports tombstone deletion status for a session.
-type SessionDeletion struct {
-	Reason      string     `json:"reason"`
-	RequestedAt time.Time  `json:"requestedAt"`
-	CompletedAt *time.Time `json:"completedAt,omitempty"`
-}
-
-// ListEventsOptions configures GET /v1/sessions/{id}/events pagination.
+// ListEventsOptions configures GET /v1/sessions/{id}/events pagination and view selection.
 type ListEventsOptions struct {
 	After             uint64
 	Limit             int
 	ExcludeSuperseded bool
-}
-
-// EventPage contains decoded public events returned by GET /v1/sessions/{id}/events.
-type EventPage struct {
-	Events          []*v1.Event
-	NextAfter       uint64
-	SupersededExecs []string
-}
-
-// InteractionResponseRequest submits a response to a pending EFFECT_KIND_INTERACTION.
-type InteractionResponseRequest struct {
-	Version        uint64   `json:"version,string"`
-	ResponseID     string   `json:"responseId"`
-	Response       []byte   `json:"response,omitempty"`
-	ResponseRef    string   `json:"responseRef,omitempty"`
-	ResponseSHA256 string   `json:"responseSha256,omitempty"`
-	DataLabels     []string `json:"dataLabels,omitempty"`
-}
-
-// InteractionResponseReceipt acknowledges a recorded interaction response.
-type InteractionResponseReceipt struct {
-	InteractionID  string `json:"interactionId"`
-	ResponseID     string `json:"responseId"`
-	ResponseSHA256 string `json:"responseSha256"`
-	ResponseRef    string `json:"responseRef,omitempty"`
+	EventView         string
+	AuditThrough      uint64
 }
 
 // GetSession fetches session metadata and executions from GET /v1/sessions/{id}.
-func (c *Client) GetSession(ctx context.Context, sessionID string) (*SessionDetail, error) {
+func (c *Client) GetSession(ctx context.Context, sessionID string) (*v1.GetSessionResponse, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
 	}
-	var out SessionDetail
-	if err := c.doJSON(ctx, http.MethodGet, sessionPath(sessionID), nil, &out, http.StatusOK); err != nil {
+	var out v1.GetSessionResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, sessionPath(sessionID), nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	if out.SessionID == "" {
+	if out.GetSessionId() == "" {
 		return nil, ErrInvalidResponse
 	}
 	return &out, nil
@@ -144,18 +50,17 @@ func (c *Client) GetInputStatus(ctx context.Context, sessionID, inputID string) 
 		return nil, ErrInvalidRequest
 	}
 	path := sessionPath(sessionID) + "/inputs?input_id=" + url.QueryEscape(inputID)
-	var raw json.RawMessage
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw, http.StatusOK); err != nil {
+	var out v1.InputStatusResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, path, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	var out v1.InputStatusResponse
-	if protojson.Unmarshal(raw, &out) != nil || !validInputStatus(&out, inputID) {
+	if !validInputStatus(&out, inputID) {
 		return nil, ErrInvalidResponse
 	}
 	return &out, nil
 }
 
-// validInputStatus 直接依赖 proto3 optional 存在性核对证据字段，避免误把缺失值当作零。
+// validInputStatus relies directly on proto3 optional presence to verify evidence fields without confusing missing values with zero.
 func validInputStatus(out *v1.InputStatusResponse, inputID string) bool {
 	if out.Found == nil || out.AsOfSeq == nil {
 		return false
@@ -192,7 +97,7 @@ func validEffectEvidence(e *v1.InputEffectEvidence) bool {
 }
 
 // ListSessions fetches a page of sessions from GET /v1/sessions.
-func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*SessionPage, error) {
+func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*v1.ListSessionsResponse, error) {
 	q := url.Values{}
 	if opts.BusinessLine != "" {
 		q.Set("business_line", opts.BusinessLine)
@@ -213,12 +118,12 @@ func (c *Client) ListSessions(ctx context.Context, opts ListSessionsOptions) (*S
 	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
-	var out SessionPage
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out, http.StatusOK); err != nil {
+	var out v1.ListSessionsResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, path, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
 	if out.Sessions == nil {
-		out.Sessions = []SessionSummary{}
+		out.Sessions = []*v1.SessionSummary{}
 	}
 	return &out, nil
 }
@@ -228,11 +133,14 @@ func (c *Client) CloseSession(ctx context.Context, sessionID, reason string) err
 	if strings.TrimSpace(sessionID) == "" {
 		return ErrInvalidRequest
 	}
-	var body any
+	var body *v1.CloseSessionRequest
 	if reason != "" {
-		body = map[string]string{"reason": reason}
+		body = &v1.CloseSessionRequest{Reason: reason}
 	}
-	return c.doJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/close", body, nil, http.StatusNoContent)
+	if body == nil {
+		return c.doProtoJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/close", nil, nil, http.StatusNoContent)
+	}
+	return c.doProtoJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/close", body, nil, http.StatusNoContent)
 }
 
 // DeleteSession requests asynchronous session deletion via DELETE /v1/sessions/{id}.
@@ -240,27 +148,28 @@ func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return ErrInvalidRequest
 	}
-	return c.doJSON(ctx, http.MethodDelete, sessionPath(sessionID), nil, nil, http.StatusAccepted)
+	return c.doProtoJSON(ctx, http.MethodDelete, sessionPath(sessionID), nil, nil, http.StatusAccepted)
 }
 
 // GetSessionDeletion fetches tombstone deletion status from GET /v1/sessions/{id}/deletion.
-func (c *Client) GetSessionDeletion(ctx context.Context, businessLine, sessionID string) (*SessionDeletion, error) {
+func (c *Client) GetSessionDeletion(ctx context.Context, businessLine, sessionID string) (*v1.SessionDeletionResponse, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
 	}
 	path := withScope(sessionPath(sessionID)+"/deletion", businessLine, "")
-	var out SessionDeletion
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out, http.StatusOK); err != nil {
+	var out v1.SessionDeletionResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, path, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	if out.RequestedAt.IsZero() {
+	reqAt := out.GetRequestedAt()
+	if reqAt == nil || !reqAt.IsValid() || reqAt.AsTime().IsZero() {
 		return nil, ErrInvalidResponse
 	}
 	return &out, nil
 }
 
-// ListEvents reads a page of committed public events from GET /v1/sessions/{id}/events.
-func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEventsOptions) (*EventPage, error) {
+// ListEvents reads a page of committed public events or audit projections from GET /v1/sessions/{id}/events.
+func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEventsOptions) (*v1.ListEventsResponse, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return nil, ErrInvalidRequest
 	}
@@ -274,44 +183,37 @@ func (c *Client) ListEvents(ctx context.Context, sessionID string, opts ListEven
 	if opts.ExcludeSuperseded {
 		q.Set("exclude_superseded", "true")
 	}
+	if opts.EventView != "" {
+		q.Set("event_view", opts.EventView)
+	}
+	if opts.AuditThrough > 0 {
+		q.Set("audit_through", strconv.FormatUint(opts.AuditThrough, 10))
+	}
 	path := sessionPath(sessionID) + "/events"
 	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
-	var raw struct {
-		Events          []json.RawMessage `json:"events"`
-		NextAfter       uint64            `json:"nextAfter,string"`
-		SupersededExecs []string          `json:"supersededExecs"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &raw, http.StatusOK); err != nil {
+	var out v1.ListEventsResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, path, nil, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	events := make([]*v1.Event, 0, len(raw.Events))
-	for _, item := range raw.Events {
-		ev := &v1.Event{}
-		if err := protojson.Unmarshal(item, ev); err != nil {
-			return nil, ErrInvalidResponse
-		}
-		events = append(events, ev)
+	if out.Events == nil {
+		out.Events = []*v1.Event{}
 	}
-	return &EventPage{
-		Events:          events,
-		NextAfter:       raw.NextAfter,
-		SupersededExecs: raw.SupersededExecs,
-	}, nil
+	return &out, nil
 }
 
 // RespondInteraction submits a response via POST /v1/sessions/{id}/interactions/{interaction_id}/responses.
-func (c *Client) RespondInteraction(ctx context.Context, sessionID, interactionID string, req InteractionResponseRequest) (*InteractionResponseReceipt, error) {
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(interactionID) == "" {
+func (c *Client) RespondInteraction(ctx context.Context, sessionID, interactionID string, req *v1.RespondInteractionRequest) (*v1.RespondInteractionResponse, error) {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(interactionID) == "" || req == nil {
 		return nil, ErrInvalidRequest
 	}
 	path := sessionPath(sessionID) + "/interactions/" + url.PathEscape(interactionID) + "/responses"
-	var out InteractionResponseReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, req, &out, http.StatusOK); err != nil {
+	var out v1.RespondInteractionResponse
+	if err := c.doProtoJSON(ctx, http.MethodPost, path, req, &out, http.StatusOK); err != nil {
 		return nil, err
 	}
-	if out.InteractionID == "" || out.ResponseID == "" {
+	if out.GetInteractionId() == "" || out.GetResponseId() == "" {
 		return nil, ErrInvalidResponse
 	}
 	return &out, nil
@@ -323,5 +225,5 @@ func (c *Client) CancelEffect(ctx context.Context, sessionID, effectID string) e
 		return ErrInvalidRequest
 	}
 	path := sessionPath(sessionID) + "/effects/" + url.PathEscape(effectID) + "/cancel"
-	return c.doJSON(ctx, http.MethodPost, path, nil, nil, http.StatusNoContent)
+	return c.doProtoJSON(ctx, http.MethodPost, path, nil, nil, http.StatusNoContent)
 }

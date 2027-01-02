@@ -89,6 +89,13 @@ type outboxRow struct {
 	ordinal   uint64
 	watermark uint64
 	txID      uint64
+	sizeBytes int64
+}
+
+func outboxEnvelopeBytes(env storage.OutboxEnvelope) int64 {
+	return int64(len(env.EnvelopeID) + len(env.BusinessLine) + len(env.EndUser) + len(env.SessionID) +
+		len(env.Kind) + len(env.ExecID) + len(env.TargetID) + len(env.TargetVersion) +
+		len(env.Reason) + len(env.DeletionRequestID) + len(env.ProposalID) + len(env.EffectID) + 96)
 }
 
 type outboxCheckpoint struct {
@@ -371,6 +378,7 @@ type Engine struct {
 	interRows               map[string]map[string]storage.InteractionRecord
 	interRuns               map[string]map[string]string
 	outboxRows              []outboxRow
+	outboxBytes             int64
 	outboxIDs               map[string]bool
 	outboxNextOrdinal       uint64
 	outboxNextWM            uint64
@@ -729,22 +737,13 @@ func (e *Engine) blockedLocked(scope storage.Scope) bool {
 	if _, ok := e.tombstones[scope.SessionID]; ok {
 		return true
 	}
-	if scope.EndUser != "" {
-		if _, ok := e.euTombstones[[2]string{scope.BusinessLine, scope.EndUser}]; ok {
-			return true
-		}
-		return false
+	bl, eu := scope.BusinessLine, scope.EndUser
+	if eu == "" {
+		bl, eu = e.resolveOwnerLocked(scope.SessionID)
 	}
-	if rec := e.sessions[scope.SessionID]; rec != nil {
-		if _, ok := e.euTombstones[[2]string{rec.BusinessLine, rec.EndUser}]; ok {
+	if eu != "" {
+		if _, ok := e.euTombstones[[2]string{bl, eu}]; ok {
 			return true
-		}
-	}
-	if s := e.logs[scope.SessionID]; s != nil && s.baseSeq == 0 && len(s.events) > 0 {
-		if c := s.events[0].GetSessionCreated(); c != nil {
-			if _, ok := e.euTombstones[[2]string{c.GetBusinessLine(), c.GetEndUser()}]; ok {
-				return true
-			}
 		}
 	}
 	return false
@@ -820,12 +819,15 @@ func (e *Engine) appendOutboxLocked(envelopes []storage.OutboxEnvelope, txID uin
 	for _, env := range envelopes {
 		e.outboxIDs[env.EnvelopeID] = true
 		e.outboxNextOrdinal++
+		sz := outboxEnvelopeBytes(env)
 		e.outboxRows = append(e.outboxRows, outboxRow{
 			OutboxEnvelope: env,
 			ordinal:        e.outboxNextOrdinal,
 			watermark:      e.outboxNextWM,
 			txID:           txID,
+			sizeBytes:      sz,
 		})
+		e.outboxBytes += sz
 		lines[env.BusinessLine] = true
 	}
 	return lines
@@ -928,6 +930,3 @@ func errIfClosed(closed bool) error {
 	}
 	return nil
 }
-
-// errCodeUnused keeps spi import referenced when extended.
-var _ = spi.RoleGateway

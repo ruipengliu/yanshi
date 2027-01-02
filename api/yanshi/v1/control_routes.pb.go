@@ -511,7 +511,7 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"\x1fCONTROL_ROUTE_AUTH_BUSINESS_JWT\x10\x01\x12!\n" +
 	"\x1dCONTROL_ROUTE_AUTH_STEP_TOKEN\x10\x02\x12\x1d\n" +
 	"\x19CONTROL_ROUTE_AUTH_PUBLIC\x10\x03:d\n" +
-	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\x97B\x8a\xb5\x18\xfc\x01\n" +
+	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\xd9C\x8a\xb5\x18\xfc\x01\n" +
 	"\x04POST\x12\f/v1/sessions\x1a\rcreateSession\"\bSessions*BCreate a new session (idempotent when idempotency_key is provided)0\x01:\x0fsessions.createR\x14CreateSessionRequestb\x03201j\x15CreateSessionResponse\x82\x01C\n" +
 	"\x03200\x12%Idempotent replay of existing session\x1a\x15CreateSessionResponse\x8a\xb5\x18\x9a\x03\n" +
 	"\x03GET\x12\f/v1/sessions\x1a\flistSessions\"\bSessions*)List sessions for the authenticated scope0\x01:\rsessions.readJJ\n" +
@@ -620,13 +620,15 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"\tafter_seq\x12\x05query\"\ainteger*\x17Session recovery cursorJI\n" +
 	"\fsnapshot_seq\x12\x05query\"\ainteger*)Pinned session recovery snapshot sequenceJ:\n" +
 	"\x05limit\x12\x05query\"\ainteger*!Maximum entries per recovery pageb\x03200j\x15RecoverOutboxResponse\x8a\xb5\x18\xea\x01\n" +
-	"\x04POST\x12$/v1/internal/effects/check-execution\x1a\x18checkControlledExecution\"\x11ExecutionProtocol*WOnline single-shot execution proof verification and consumption for controlled adapters0\x01@\x01R\x15ExecutionCheckRequestb\x03200j\x16ExecutionCheckResponse\x8a\xb5\x18\xb7\x01\n" +
-	"\x04POST\x12\r/v1/snapshots\x1a\x13uploadExactSnapshot\"\x11ExecutionProtocol*EUpload an exact snapshot spillover blob authenticated by a step_token0\x02Z\x18application/octet-streamb\x03201r\x10application/json\x8a\xb5\x18\xd9\x01\n" +
+	"\x04POST\x12$/v1/internal/effects/check-execution\x1a\x18checkControlledExecution\"\x11ExecutionProtocol*WOnline single-shot execution proof verification and consumption for controlled adapters0\x01@\x01R\x15ExecutionCheckRequestb\x03200j\x16ExecutionCheckResponse\x8a\xb5\x18\xcf\x01\n" +
+	"\x04POST\x12\r/v1/snapshots\x1a\x13uploadExactSnapshot\"\x11ExecutionProtocol*EUpload an exact snapshot spillover blob authenticated by a step_token0\x02Z\x18application/octet-streamb\x03201j\x16UploadSnapshotResponser\x10application/json\x8a\xb5\x18\xd9\x01\n" +
 	"\x03GET\x12\x12/v1/snapshots/{id}\x1a\x15downloadExactSnapshot\"\x11ExecutionProtocol*GDownload an exact snapshot spillover blob authenticated by a step_token0\x02J*\n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\x14Snapshot artifact IDb\x03200r\x18application/octet-stream\x8a\xb5\x18\xa7\x01\n" +
-	"\x03GET\x12\x1d/.well-known/yanshi-jwks.json\x1a\rgetKernelJWKS\"\x0eInfrastructure*AFetch kernel public JWKS for verifying controlled dispatch proofs0\x03b\x03200r\x18application/jwk-set+json\x8a\xb5\x18C\n" +
-	"\x03GET\x12\x06/livez\x1a\x05livez\"\x0eInfrastructure*\x16Gateway liveness probe0\x03b\x03200\x8a\xb5\x18F\n" +
-	"\x03GET\x12\a/readyz\x1a\x06readyz\"\x0eInfrastructure*\x17Gateway readiness probe0\x03b\x03200Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
+	"\x02id\x12\x04path\x18\x01\"\x06string*\x14Snapshot artifact IDb\x03200r\x18application/octet-stream\x8a\xb5\x18\x81\x02\n" +
+	"\x03GET\x12\x1d/.well-known/yanshi-jwks.json\x1a\rgetKernelJWKS\"\x0eInfrastructure*AFetch kernel public JWKS for verifying controlled dispatch proofs0\x03b\x03200j\fJWKSResponser\x18application/jwk-set+json\x82\x01I\n" +
+	"\x03503\x12!Kernel signing keyset unavailable\x1a\rErrorResponse\"\x10application/json\x8a\xb5\x18C\n" +
+	"\x03GET\x12\x06/livez\x1a\x05livez\"\x0eInfrastructure*\x16Gateway liveness probe0\x03b\x03200\x8a\xb5\x18\x95\x01\n" +
+	"\x03GET\x12\a/readyz\x1a\x06readyz\"\x0eInfrastructure*\x17Gateway readiness probe0\x03b\x03200\x82\x01L\n" +
+	"\x03503\x12$Gateway or backing storage not ready\x1a\rErrorResponse\"\x10application/jsonZ3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_control_routes_proto_rawDescOnce sync.Once

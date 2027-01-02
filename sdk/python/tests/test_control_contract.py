@@ -59,7 +59,7 @@ def test_control_contract() -> None:
         assert page["nextAfter"] == page["events"][0]["seq"] == SEQ
         assert page["supersededExecs"] == ["e0", "e2"]
         assert client.get_input_status("s1", "missing") == {"found": False, "asOfSeq": str(SEQ)}
-        hit = decode_message(client.input_status("s1", "i1"), "InputStatusResponse")
+        hit = decode_message(client.get_input_status("s1", "i1"), "InputStatusResponse")
         assert hit["found"] and hit["execEpoch"] == 2**64 - 1
         assert hit["asOfSeq"] == SEQ and hit["acceptedSeq"] == SEQ - 1
         assert hit["effects"]["dispatchedPending"] == 1
@@ -74,7 +74,9 @@ def test_control_contract() -> None:
         assert VECTORS["error"]["error"] not in str(err)
         assert is_status(err, "conflict", "input_accepted_more_than_once") and is_status(err, "conflict")
         assert not is_status(err, "conflict", "wrong") and not is_status(err, "")
-        assert asyncio.run(client.ainput_status("s1", "i1")) == VECTORS["hit"]
+        assert asyncio.run(client.aget_input_status("s1", "i1")) == VECTORS["hit"]
+        assert not hasattr(KernelClient, "input_status")
+        assert not hasattr(KernelClient, "ainput_status")
 
 
 def test_keyed_text_and_input_evidence() -> None:
@@ -98,7 +100,7 @@ def test_keyed_text_and_input_evidence() -> None:
         VECTORS["hit"] | {"acceptedSeq": "0"},
     ]:
         with patch.object(client, "_request_json", return_value=doc), pytest.raises(KernelTransportError):
-            client.input_status("s1", "i1")
+            client.get_input_status("s1", "i1")
 
 
 def test_unauthorized_status_classification() -> None:

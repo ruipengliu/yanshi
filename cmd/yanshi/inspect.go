@@ -25,8 +25,6 @@ func inspectCmd(ctx context.Context, args []string) error {
 	filePath := fs.String("file", "", "离线事件流 JSON 文件路径（支持事件数组或 {\"events\":[...]}）")
 	addr := fs.String("addr", "http://127.0.0.1:8080", "在线 Yanshi Gateway 地址（与 -session 配合使用）")
 	sessionID := fs.String("session", "", "要检视的 Session ID（在线模式）")
-	businessLine := fs.String("business-line", "", "兼容参数，审计权限由服务令牌决定")
-	endUser := fs.String("end-user", "", "兼容参数，不授予审计权限")
 	token := fs.String("token", "", "服务端 Bearer 令牌（未设置时读取 YANSHI_TOKEN）")
 	asJSON := fs.Bool("json", false, "以严格零 PII 的 JSON 格式输出因果报告")
 	timeout := fs.Duration("timeout", 15*time.Second, "在线请求超时")
@@ -56,7 +54,7 @@ func inspectCmd(ctx context.Context, args []string) error {
 		if tok == "" {
 			tok = strings.TrimSpace(os.Getenv("YANSHI_TOKEN"))
 		}
-		events, err = fetchSessionEvents(ctx, *addr, *sessionID, *businessLine, *endUser, tok, *timeout)
+		events, err = fetchSessionEvents(ctx, *addr, *sessionID, tok, *timeout)
 		if err != nil {
 			return err
 		}
@@ -78,7 +76,7 @@ func writeInspect(w io.Writer, report cli.SessionReport, asJSON bool) error {
 	return cli.RenderInspect(w, report)
 }
 
-func fetchSessionEvents(ctx context.Context, addr, sessionID, businessLine, endUser, token string, timeout time.Duration) ([]*v1.Event, error) {
+func fetchSessionEvents(ctx context.Context, addr, sessionID, token string, timeout time.Duration) ([]*v1.Event, error) {
 	base, err := url.Parse(strings.TrimRight(addr, "/"))
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, errors.New("invalid -addr URL")
@@ -100,12 +98,6 @@ func fetchSessionEvents(ctx context.Context, addr, sessionID, businessLine, endU
 		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
-		}
-		if businessLine != "" {
-			req.Header.Set("X-Business-Line", businessLine)
-		}
-		if endUser != "" {
-			req.Header.Set("X-End-User", endUser)
 		}
 		body, err := readAuditPage(client, req)
 		if err != nil {

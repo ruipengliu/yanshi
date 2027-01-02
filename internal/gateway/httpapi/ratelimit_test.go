@@ -7,47 +7,13 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/platform/ratelimit"
 	"github.com/ruipengliu/yanshi/spi"
 )
 
-func TestRateLimiterTokensAndStreams(t *testing.T) {
+func TestRateLimitHTTPMiddlewareReturns429(t *testing.T) {
 	now := time.Unix(1000, 0)
-	rl := NewRateLimiter(RateLimitConfig{
-		UserRPS:        1,
-		UserBurst:      2,
-		LineRPS:        10,
-		LineBurst:      10,
-		MaxUserStreams: 1,
-		Now:            func() time.Time { return now },
-	})
-	rel, ok := rl.acquire("bl", "u1", false)
-	if !ok {
-		t.Fatal("first request denied")
-	}
-	rel()
-	if _, ok := rl.acquire("bl", "u1", false); !ok {
-		t.Fatal("second burst request denied")
-	}
-	if _, ok := rl.acquire("bl", "u1", false); ok {
-		t.Fatal("third request should be rate limited")
-	}
-	now = now.Add(time.Second)
-	sRel, ok := rl.acquire("bl", "u1", true)
-	if !ok {
-		t.Fatal("refilled stream request denied")
-	}
-	now = now.Add(10 * time.Second)
-	if _, ok := rl.acquire("bl", "u1", true); ok {
-		t.Fatal("second concurrent stream should be rejected")
-	}
-	sRel()
-	if rel2, ok := rl.acquire("bl", "u1", true); !ok {
-		t.Fatal("stream after release denied")
-	} else {
-		rel2()
-	}
-
-	srv := &Server{RateLimiter: NewRateLimiter(RateLimitConfig{UserRPS: 1, UserBurst: 1, Now: func() time.Time { return now }})}
+	srv := &Server{RateLimiter: ratelimit.New(ratelimit.Config{UserRPS: 1, UserBurst: 1, Now: func() time.Time { return now }})}
 	h := srv.rateLimit("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{BusinessLine: "bl", EndUser: "u1"}))
@@ -58,39 +24,14 @@ func TestRateLimiterTokensAndStreams(t *testing.T) {
 	if w1.Code != http.StatusOK || w2.Code != http.StatusTooManyRequests {
 		t.Fatalf("codes = (%d, %d), want (200, 429)", w1.Code, w2.Code)
 	}
-}
-
-func TestRateLimiterLRUEvictionPreservesActiveAttacker(t *testing.T) {
-	now := time.Unix(2000, 0)
-	b := newLRUBuckets(3)
-	if !b.allow("attacker", 1, 1, now) {
-		t.Fatal("attacker initial request should pass")
-	}
-	if b.allow("attacker", 1, 1, now) {
-		t.Fatal("attacker second request should be throttled")
-	}
-	if !b.allow("idle1", 1, 1, now) || !b.allow("idle2", 1, 1, now) {
-		t.Fatal("idle keys should pass")
-	}
-	// 大量新键涌入期间，持续被限流的 attacker 不得被淘汰清零。
-	for i := range 200 {
-		if b.allow("attacker", 1, 1, now) {
-			t.Fatalf("attacker bucket was reset at iteration %d", i)
-		}
-		key := "flood-" + string(rune('a'+i%26)) + "-" + string(rune('A'+(i/26)%26))
-		_ = b.allow(key, 1, 1, now)
-	}
-	if len(b.items) != 3 {
-		t.Fatalf("bucket count = %d, want 3", len(b.items))
-	}
-	if _, ok := b.items["idle1"]; ok {
-		t.Fatal("expected idle1 to be evicted")
+	if w2.Header().Get("Retry-After") != "1" {
+		t.Fatalf("Retry-After = %q, want 1", w2.Header().Get("Retry-After"))
 	}
 }
 
 func TestRateLimiterEventsDoesNotConsumeStreamSlot(t *testing.T) {
 	now := time.Unix(3000, 0)
-	rl := NewRateLimiter(RateLimitConfig{
+	rl := ratelimit.New(ratelimit.Config{
 		UserRPS:        10,
 		UserBurst:      10,
 		MaxUserStreams: 1,
@@ -122,7 +63,7 @@ func TestRateLimiterEventsDoesNotConsumeStreamSlot(t *testing.T) {
 
 func TestModelRoutesExtractTraceAndRateLimit(t *testing.T) {
 	now := time.Unix(4000, 0)
-	rl := NewRateLimiter(RateLimitConfig{
+	rl := ratelimit.New(ratelimit.Config{
 		UserRPS:   1,
 		UserBurst: 1,
 		Now:       func() time.Time { return now },
@@ -141,25 +82,30 @@ func TestModelRoutesExtractTraceAndRateLimit(t *testing.T) {
 }
 
 func TestRateLimiterAcquireStreamSharedWithSSE(t *testing.T) {
-	rl := NewRateLimiter(RateLimitConfig{
+	rl := ratelimit.New(ratelimit.Config{
 		UserRPS:        10,
 		UserBurst:      10,
 		MaxUserStreams: 1,
+	})
+	srv := &Server{RateLimiter: rl}
+	streamH := srv.rateLimit(streamPattern, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
 	})
 	relWS, ok, err := rl.AcquireStream(t.Context(), spi.TenantContext{BusinessLine: "bl", EndUser: "u1"})
 	if err != nil || !ok {
 		t.Fatalf("expected first WS stream slot to succeed: ok=%v err=%v", ok, err)
 	}
-	if _, ok := rl.acquire("bl", "u1", true); ok {
-		t.Fatal("SSE stream must be blocked while WS holds the sole user stream slot")
+	sr := httptest.NewRequest(http.MethodGet, "/v1/sessions/s1/stream", nil)
+	sr = sr.WithContext(auth.WithPrincipal(sr.Context(), auth.Principal{BusinessLine: "bl", EndUser: "u1"}))
+	sw := httptest.NewRecorder()
+	streamH(sw, sr)
+	if sw.Code != http.StatusTooManyRequests {
+		t.Fatalf("SSE stream must be blocked while WS holds the sole user stream slot, got %d", sw.Code)
 	}
 	relWS()
-	relSSE, ok := rl.acquire("bl", "u1", true)
-	if !ok {
-		t.Fatal("SSE stream should succeed after WS releases slot")
+	sw2 := httptest.NewRecorder()
+	streamH(sw2, sr)
+	if sw2.Code != http.StatusOK {
+		t.Fatalf("SSE stream should succeed after WS releases slot, got %d", sw2.Code)
 	}
-	if _, ok, _ := rl.AcquireStream(t.Context(), spi.TenantContext{BusinessLine: "bl", EndUser: "u1"}); ok {
-		t.Fatal("WS stream must be blocked while SSE holds the sole user stream slot")
-	}
-	relSSE()
 }

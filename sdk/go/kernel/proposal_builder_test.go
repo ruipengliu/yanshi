@@ -1,16 +1,20 @@
 package kernel_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
@@ -178,4 +182,65 @@ func TestCapabilitySpec(t *testing.T) {
 	if _, err := bad.Intent("i1", []string{"x"}); err == nil {
 		t.Fatal("non-object params must fail closed")
 	}
+}
+
+func TestLastUserTextAndCancelIntentGoldenVectors(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "decider", "last_user_text.json"))
+	if err != nil {
+		t.Fatalf("read golden vectors: %v", err)
+	}
+	var doc struct {
+		LastUserTextCases []struct {
+			Name    string          `json:"name"`
+			Request json.RawMessage `json:"request"`
+			Want    string          `json:"want"`
+		} `json:"last_user_text_cases"`
+		CancelIntentCase struct {
+			IntentID       string          `json:"intent_id"`
+			TargetEffectID string          `json:"target_effect_id"`
+			Want           json.RawMessage `json:"want"`
+		} `json:"cancel_intent_case"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal golden vectors: %v", err)
+	}
+	if len(doc.LastUserTextCases) == 0 {
+		t.Fatal("missing last_user_text_cases")
+	}
+	for _, tc := range doc.LastUserTextCases {
+		t.Run("last_user_text/"+tc.Name, func(t *testing.T) {
+			var req v1.DecideRequest
+			if err := protojson.Unmarshal(tc.Request, &req); err != nil {
+				t.Fatalf("protojson.Unmarshal: %v", err)
+			}
+			if err := v1.ValidateDecide(&req); err != nil {
+				t.Fatalf("ValidateDecide: %v", err)
+			}
+			if got := kernel.LastUserText(&req); got != tc.Want {
+				t.Fatalf("LastUserText = %q, want %q", got, tc.Want)
+			}
+		})
+	}
+
+	t.Run("cancel_intent", func(t *testing.T) {
+		intent, err := kernel.NewCancelIntent(doc.CancelIntentCase.IntentID, doc.CancelIntentCase.TargetEffectID)
+		if err != nil {
+			t.Fatalf("NewCancelIntent: %v", err)
+		}
+		gotJSON, err := protojson.Marshal(intent)
+		if err != nil {
+			t.Fatalf("protojson.Marshal: %v", err)
+		}
+		gotCanon, err := jcs.Canonicalize(gotJSON)
+		if err != nil {
+			t.Fatalf("Canonicalize got: %v", err)
+		}
+		wantCanon, err := jcs.Canonicalize(doc.CancelIntentCase.Want)
+		if err != nil {
+			t.Fatalf("Canonicalize want: %v", err)
+		}
+		if !bytes.Equal(gotCanon, wantCanon) {
+			t.Fatalf("cancel intent mismatch:\ngot:  %s\nwant: %s", gotCanon, wantCanon)
+		}
+	})
 }

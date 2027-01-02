@@ -252,6 +252,7 @@ type ReadOutboxRequest struct {
 	Handle        string                 `protobuf:"bytes,3,opt,name=handle,proto3" json:"handle,omitempty"`
 	Token         string                 `protobuf:"bytes,4,opt,name=token,proto3" json:"token,omitempty"`
 	Limit         uint32                 `protobuf:"varint,5,opt,name=limit,proto3" json:"limit,omitempty"`
+	WaitMs        uint32                 `protobuf:"varint,6,opt,name=wait_ms,json=waitMs,proto3" json:"wait_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -317,6 +318,13 @@ func (x *ReadOutboxRequest) GetToken() string {
 func (x *ReadOutboxRequest) GetLimit() uint32 {
 	if x != nil {
 		return x.Limit
+	}
+	return 0
+}
+
+func (x *ReadOutboxRequest) GetWaitMs() uint32 {
+	if x != nil {
+		return x.WaitMs
 	}
 	return 0
 }
@@ -863,13 +871,14 @@ const file_yanshi_v1_outbox_proto_rawDesc = "" +
 	"\x10single_partition\x18\x02 \x01(\bR\x0fsinglePartition\x12:\n" +
 	"\n" +
 	"partitions\x18\x03 \x03(\v2\x1a.yanshi.v1.OutboxPartitionR\n" +
-	"partitions\"\x92\x01\n" +
+	"partitions\"\xab\x01\n" +
 	"\x11ReadOutboxRequest\x12#\n" +
 	"\rbusiness_line\x18\x01 \x01(\tR\fbusinessLine\x12\x14\n" +
 	"\x05kinds\x18\x02 \x03(\tR\x05kinds\x12\x16\n" +
 	"\x06handle\x18\x03 \x01(\tR\x06handle\x12\x14\n" +
 	"\x05token\x18\x04 \x01(\tR\x05token\x12\x14\n" +
-	"\x05limit\x18\x05 \x01(\rR\x05limit\"\x99\x03\n" +
+	"\x05limit\x18\x05 \x01(\rR\x05limit\x12\x17\n" +
+	"\await_ms\x18\x06 \x01(\rR\x06waitMs\"\x99\x03\n" +
 	"\x0eOutboxEnvelope\x12\x1f\n" +
 	"\venvelope_id\x18\x01 \x01(\tR\n" +
 	"envelopeId\x12#\n" +

@@ -43,26 +43,26 @@ func TestControlContract(t *testing.T) {
 	c := kernel.Client{BaseURL: srv.URL, HTTP: srv.Client()}
 	const seq = 9007199254740993
 	s, err := c.GetSession(t.Context(), "s1")
-	if err != nil || s.Seq != seq || s.Parent != nil || len(s.Executions) != 1 {
+	if err != nil || s.GetSeq() != seq || s.GetParent() != nil || len(s.GetExecutions()) != 1 {
 		t.Fatalf("session: %v", err)
 	}
-	e := s.Executions[0]
-	if e.ExecEpoch != math.MaxUint64 || e.StateRev != seq-1 || len(e.WaitingAll) != 2 || e.WaitingAll[1].EffectID != "b" {
+	e := s.GetExecutions()[0]
+	if e.GetExecEpoch() != math.MaxUint64 || e.GetStateRev() != seq-1 || len(e.GetWaitingAll()) != 2 || e.GetWaitingAll()[1].GetEffectId() != "b" {
 		t.Fatal("execution projection")
 	}
 	targets, err := c.ListTargets(t.Context(), "")
-	if err != nil || len(targets) != 1 || targets[0].MaxRevisions != math.MaxUint64 {
+	if err != nil || len(targets) != 1 || targets[0].GetMaxRevisions() != math.MaxUint64 {
 		t.Fatalf("targets: %v", err)
 	}
 	page, err := c.ListEvents(t.Context(), "s1", kernel.ListEventsOptions{})
-	if err != nil || page.NextAfter != seq || len(page.Events) != 1 || page.Events[0].GetSeq() != seq || !slices.Equal(page.SupersededExecs, []string{"e0", "e2"}) {
+	if err != nil || page.GetNextAfter() != seq || len(page.GetEvents()) != 1 || page.GetEvents()[0].GetSeq() != seq || !slices.Equal(page.GetSupersededExecs(), []string{"e0", "e2"}) {
 		t.Fatalf("events: %v", err)
 	}
 	miss, err := c.GetInputStatus(t.Context(), "s1", "missing")
 	if err != nil || miss.GetFound() || miss.GetAsOfSeq() != seq || miss.Effects != nil {
 		t.Fatalf("miss: %v", err)
 	}
-	hit, err := c.InputStatus(t.Context(), "s1", "i1")
+	hit, err := c.GetInputStatus(t.Context(), "s1", "i1")
 	if err != nil || !hit.GetFound() || hit.GetAsOfSeq() != seq || hit.GetAcceptedSeq() != seq-1 || hit.GetExecEpoch() != math.MaxUint64 ||
 		hit.GetEffects().GetDispatchedPending() != 1 || hit.GetEffects().ConflictedReview == nil || hit.GetEffects().GetConflictedReview() != 0 {
 		t.Fatalf("hit: %v", err)
@@ -125,21 +125,21 @@ func TestKeyedTextAndInputEvidence(t *testing.T) {
 	defer srv.Close()
 	c := kernel.Client{BaseURL: srv.URL}
 	for _, duplicate := range []bool{false, true} {
-		got, err := c.SubmitTextWithID(t.Context(), "s1", "hello", key)
-		if err != nil || got.Duplicate != duplicate || got.ExecID != "e1" {
+		got, err := c.SubmitInput(t.Context(), "s1", kernel.SubmitInputRequest{Text: "hello", InputID: key})
+		if err != nil || got.GetDuplicate() != duplicate || got.GetExecId() != "e1" {
 			t.Fatal("unexpected receipt", err)
 		}
 	}
-	if _, err := c.SubmitTextWithID(t.Context(), "s1", "hello", ""); !errors.Is(err, kernel.ErrInvalidRequest) {
-		t.Fatal("empty input id")
+	if _, err := c.SubmitInput(t.Context(), "", kernel.SubmitInputRequest{Text: "hello", InputID: key}); !errors.Is(err, kernel.ErrInvalidRequest) {
+		t.Fatal("empty session id")
 	}
-	if _, err := c.InputStatus(t.Context(), "s1", "i1"); !errors.Is(err, kernel.ErrInvalidResponse) {
+	if _, err := c.GetInputStatus(t.Context(), "s1", "i1"); !errors.Is(err, kernel.ErrInvalidResponse) {
 		t.Fatal("incomplete nested evidence accepted")
 	}
-	if _, err := c.InputStatus(t.Context(), "s1", "missing_conflicted"); !errors.Is(err, kernel.ErrInvalidResponse) {
+	if _, err := c.GetInputStatus(t.Context(), "s1", "missing_conflicted"); !errors.Is(err, kernel.ErrInvalidResponse) {
 		t.Fatal("missing conflictedReview accepted")
 	}
-	if _, err := c.InputStatus(t.Context(), "s1", "different"); !errors.Is(err, kernel.ErrInvalidResponse) {
+	if _, err := c.GetInputStatus(t.Context(), "s1", "different"); !errors.Is(err, kernel.ErrInvalidResponse) {
 		t.Fatal("wrong key accepted")
 	}
 }

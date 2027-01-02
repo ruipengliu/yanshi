@@ -10,24 +10,6 @@ from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
 from .tools import output_intent
 
 
-def latest_user_text(ctx: DecideContext) -> str:
-    """Extract the most recent user text message from ``ctx.new_facts``."""
-    last = ""
-    for fact in ctx.new_facts:
-        accepted = fact.get("inputAccepted")
-        if not isinstance(accepted, dict):
-            continue
-        parts: list[str] = []
-        for block in accepted.get("input") or []:
-            if isinstance(block, dict):
-                text_obj = block.get("text")
-                if isinstance(text_obj, dict) and isinstance(text_obj.get("text"), str):
-                    parts.append(text_obj["text"])
-        if joined := "".join(parts):
-            last = joined
-    return last
-
-
 class SimpleAgent:
     """Ergonomic high-level wrapper around ``DeciderApp`` for text-first streaming agents.
 
@@ -67,7 +49,7 @@ class SimpleAgent:
     async def _decide(self, ctx: DecideContext, draft: DraftStream) -> Any:
         if self._handler is None:
             raise RuntimeError("SimpleAgent has no @agent.on_message handler registered")
-        text = latest_user_text(ctx)
+        text = ctx.last_user_text()
         sig = inspect.signature(self._handler)
         positional = [
             p

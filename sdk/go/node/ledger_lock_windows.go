@@ -19,7 +19,7 @@ func lockFile(f *os.File, wait bool) (bool, error) {
 	return err == nil, err
 }
 
-// Windows 不支持用普通目录句柄刷盘。文件替换显式要求写穿。
+// Windows does not support syncing a plain directory handle; request write-through explicitly on file replacement.
 func syncLedgerDir(string) error { return nil }
 
 func replaceRecord(from, to string) error {

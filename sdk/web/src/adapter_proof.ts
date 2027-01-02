@@ -1,10 +1,13 @@
 // Online execution checker and ProofGuard for Yanshi v1 controlled adapters.
 
-import { fromJson, type JsonValue } from "@bufbuild/protobuf";
-import { ControlledDispatchSchema, IdempotencyMode } from "./gen/yanshi/v1/adapter_pb.js";
+import { fromJson, isMessage, toJson, type JsonValue } from "@bufbuild/protobuf";
+import { ControlledDispatchSchema, IdempotencyMode, type ControlledDispatch } from "./gen/yanshi/v1/adapter_pb.js";
 import {
-  AdapterAuthError,
   DEFAULT_MAX_CHECK_WINDOW_MS,
+  DispatchDeadlineError,
+  ExecutionDeniedError,
+  InvalidBindingError,
+  InvalidTokenError,
   ReplayConflictError,
   normalizeExecutionCheckResponse,
   normalizeIdempotencyMode,
@@ -42,7 +45,7 @@ export class HttpExecutionChecker implements ExecutionChecker {
       body: JSON.stringify(req),
       redirect: "error",
     });
-    if (!resp.ok) throw new AdapterAuthError(`execution check rejected with HTTP ${resp.status}`);
+    if (!resp.ok) throw new ExecutionDeniedError(`execution check rejected with HTTP ${resp.status}`);
     return normalizeExecutionCheckResponse(await resp.json());
   }
 }
@@ -68,19 +71,28 @@ export class ProofGuard {
     this.#deduper = deduper;
   }
 
-  async authorizeControlled(dispatch: Record<string, unknown>, expected: ControlledExpectation): Promise<ControlledDecision> {
-    try {
-      fromJson(ControlledDispatchSchema, dispatch as JsonValue, { ignoreUnknownFields: false });
-    } catch (err) {
-      throw new AdapterAuthError(`invalid controlled dispatch: ${err instanceof Error ? err.message : String(err)}`);
+  async authorizeControlled(
+    rawDispatch: ControlledDispatch | Record<string, unknown>,
+    expected: ControlledExpectation,
+  ): Promise<ControlledDecision> {
+    let dispatch: Record<string, unknown>;
+    if (isMessage(rawDispatch, ControlledDispatchSchema)) {
+      dispatch = toJson(ControlledDispatchSchema, rawDispatch) as Record<string, unknown>;
+    } else {
+      try {
+        fromJson(ControlledDispatchSchema, rawDispatch as JsonValue, { ignoreUnknownFields: false });
+      } catch (err) {
+        throw new InvalidTokenError(`invalid controlled dispatch: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      dispatch = rawDispatch;
     }
     if (dispatch.protocolVersion !== 1) {
-      throw new AdapterAuthError("expected controlled dispatch protocolVersion 1");
+      throw new InvalidTokenError("expected controlled dispatch protocolVersion 1");
     }
     const req = dispatch.request as Record<string, unknown>;
     const cmd = dispatch.command as Record<string, unknown>;
     const auth = dispatch.authorization as Record<string, unknown>;
-    if (!req || !cmd || !auth) throw new AdapterAuthError("malformed controlled dispatch");
+    if (!req || !cmd || !auth) throw new InvalidTokenError("malformed controlled dispatch");
     const idemMode = normalizeIdempotencyMode(expected.spec.idempotencyMode);
     if (
       expected.adapterId !== cmd.adapterId ||
@@ -93,7 +105,7 @@ export class ProofGuard {
       (expected.expectedRecipient && expected.expectedRecipient !== cmd.recipient) ||
       (expected.allowedBusinessLines?.length && !expected.allowedBusinessLines.includes(String(cmd.businessLine)))
     ) {
-      throw new AdapterAuthError("dispatch identity mismatch");
+      throw new InvalidBindingError("dispatch identity mismatch");
     }
     const digests = await computeDigestBinding(cmd, !!expected.spec.requiresPrepare, {
       sessionId: String(cmd.sessionId ?? ""),
@@ -102,20 +114,20 @@ export class ProofGuard {
       recipient: String(cmd.recipient ?? ""),
     });
     if (digests.paramsSha256 !== req.paramsSha256 || digests.projectionSha256 !== cmd.projectionSha256) {
-      throw new AdapterAuthError("digest binding mismatch");
+      throw new InvalidBindingError("digest binding mismatch");
     }
     const dlParts = parseRfc3339Parts(String(req.deadline ?? ""));
     const deadlineMs = dlParts.seconds * 1000 + Math.floor(dlParts.nanos / 1_000_000);
     if (!Number.isFinite(deadlineMs) || this.#nowMs() >= dlParts.seconds * 1000 + dlParts.nanos / 1_000_000) {
-      throw new AdapterAuthError("dispatch deadline passed");
+      throw new DispatchDeadlineError("dispatch deadline passed");
     }
     const hasApproved = Object.prototype.hasOwnProperty.call(auth, "approved") && auth.approved !== undefined && auth.approved !== null;
     const hasExempt = Object.prototype.hasOwnProperty.call(auth, "exempt") && auth.exempt !== undefined && auth.exempt !== null;
     if (hasApproved === hasExempt) {
-      throw new AdapterAuthError("authorization must specify exactly one of approved or exempt");
+      throw new InvalidTokenError("authorization must specify exactly one of approved or exempt");
     }
     const approved = hasApproved ? (auth.approved as { approvalProof: string; approver: string }) : undefined;
-    if (expected.requireApproval && !approved) throw new AdapterAuthError("approval proof required");
+    if (expected.requireApproval && !approved) throw new InvalidTokenError("approval proof required");
     const revEpoch = parseUint64Safe(auth.revocationEpoch, "revocationEpoch");
     const dispatchEpoch = parseUint64Safe(req.dispatchEpoch, "dispatchEpoch");
     const deliveryNo = parseUint64Safe(req.deliveryNo, "deliveryNo");
@@ -168,7 +180,7 @@ export class ProofGuard {
       approvalJti,
     });
     if (execLife.expiresAtMs > dlParts.seconds * 1000 || (approved && execLife.expiresAtMs > approvalExpMs)) {
-      throw new AdapterAuthError("execution proof exceeds deadline or approval lifetime");
+      throw new InvalidTokenError("execution proof exceeds deadline or approval lifetime");
     }
     const requestId = expected.requestId || `chk:${String(req.effectId)}:${deliveryNo}`;
     const check = normalizeExecutionCheckResponse(
@@ -183,11 +195,11 @@ export class ProofGuard {
     );
     const checkedAtMs = this.#nowMs();
     if (check.requestId !== requestId || !check.authorized || check.rejectionCode || check.revocationEpoch !== revEpoch) {
-      throw new AdapterAuthError("authority rejected execution check");
+      throw new ExecutionDeniedError("authority rejected execution check");
     }
     const validUntilMs = Math.min(execLife.expiresAtMs, Date.parse(check.validUntil), checkedAtMs + this.#maxCheckWindowMs);
     if (!Number.isFinite(validUntilMs) || checkedAtMs >= validUntilMs) {
-      throw new AdapterAuthError("execution check window elapsed");
+      throw new DispatchDeadlineError("execution check window elapsed");
     }
     let replay = false;
     if (this.#deduper) {
@@ -202,7 +214,7 @@ export class ProofGuard {
           idemMode,
         );
       }
-      if (this.#nowMs() >= validUntilMs) throw new AdapterAuthError("execution check window elapsed");
+      if (this.#nowMs() >= validUntilMs) throw new DispatchDeadlineError("execution check window elapsed");
     }
     return { executionJti: execLife.jti, approvalJti, revocationEpoch: revEpoch, validUntilMs, replay };
   }

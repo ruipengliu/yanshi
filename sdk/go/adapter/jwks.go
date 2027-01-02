@@ -356,7 +356,7 @@ func decodeStrictObject(raw []byte, dst any) error {
 		if !ok {
 			return errors.New("expected string key")
 		}
-		// encoding/json 会忽略大小写匹配字段，协议字段只使用小写 ASCII 和数字。
+		// encoding/json matches fields case-insensitively, whereas protocol fields use only lowercase ASCII and digits.
 		for _, r := range key {
 			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
 				return errors.New("invalid json key")
@@ -517,7 +517,7 @@ func (v *JWKSVerifier) cached(kid string) (snap *StaticVerifier, stale, backoff 
 	defer v.mu.RUnlock()
 	now := v.now()
 	stale = v.snapshot != nil && v.maxAge > 0 && !now.Before(v.fetched.Add(v.maxAge))
-	// 首次过期必须刷新，即使最近刚成功拉取过。失败退避期间仍拒绝陈旧快照。
+	// Refresh immediately upon first expiry even if fetched recently; still reject stale snapshots during failure backoff.
 	backoff = (!stale || v.refreshFailed) && !v.lastAttempt.IsZero() && now.Before(v.lastAttempt.Add(v.minGap))
 	if !stale && v.snapshot != nil {
 		if _, ok := v.snapshot.keys[kid]; ok {

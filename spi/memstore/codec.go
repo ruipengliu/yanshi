@@ -1120,8 +1120,13 @@ func (e *Engine) importSnapshotLocked(st snapshotStateJSON) error {
 		e.outboxState = st.OutboxState
 	}
 	e.outboxCheckpoints = st.OutboxCheckpoints
-	for _, r := range e.outboxRows {
-		e.outboxIDs[r.EnvelopeID] = true
+	clear(e.outboxIDs)
+	e.outboxBytes = 0
+	for i := range e.outboxRows {
+		sz := outboxEnvelopeBytes(e.outboxRows[i].OutboxEnvelope)
+		e.outboxRows[i].sizeBytes = sz
+		e.outboxBytes += sz
+		e.outboxIDs[e.outboxRows[i].EnvelopeID] = true
 	}
 	return nil
 }

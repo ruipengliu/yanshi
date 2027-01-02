@@ -675,9 +675,6 @@ func (s *Store) loadArchiveSegment(ctx context.Context, sessionID string, segMet
 	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, fmt.Errorf("%w: cold archive blob read forbidden inside transaction: %w", ErrArchiveUnavailable, err)
 	}
-	if _, err := storage.EnterSessionTxContext(ctx, "_check"); err != nil {
-		return nil, fmt.Errorf("%w: cold archive blob read forbidden inside SessionTx", ErrArchiveUnavailable)
-	}
 	maxBytes := s.maxArchiveSegmentBytes()
 	switch {
 	case s.Blobs == nil:

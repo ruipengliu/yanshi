@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -90,11 +91,19 @@ func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow 
 	})
 }
 
+// Handler returns an http.Handler serving POST /negotiate (TIER_STEP_CHECKPOINT) and POST /decide for this workflow.
+func (w *Workflow) Handler() http.Handler {
+	return kernel.DeciderHandler{
+		GuaranteeTier: TierStepCheckpoint,
+		Decide:        Runner{Workflow: w}.HandleDecideStream,
+	}.Handler()
+}
+
 type Runner struct {
 	Workflow  *Workflow
 	Uploader  ArtifactUploader
 	Reader    ArtifactReader
-	Snapshots *SnapshotClient
+	Snapshots *kernel.SnapshotClient
 }
 
 type checkpoint struct {
@@ -277,23 +286,74 @@ func (s *StepContext) Capability(key, id, version string, target EffectTarget, p
 }
 
 func (s *StepContext) Output(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{
+		Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
+		CapabilityId:      "output",
+		CapabilityVersion: "v1",
+		ParamsJson:        payload,
+	}, target)
+}
+
+// Reply emits a plain-text end_user output intent with key "reply".
+func (s *StepContext) Reply(text string) (string, error) {
+	if text == "" {
+		return "", errors.New("reply text is required")
+	}
+	payload, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return "", err
+	}
+	return s.Output("reply", EffectTarget{
+		Recipient: "end_user",
+		Resource:  "output://end_user/reply",
+		Texts:     []string{text},
+	}, payload)
 }
 
 func (s *StepContext) Interaction(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{
+		Kind:              v1.EffectKind_EFFECT_KIND_INTERACTION,
+		CapabilityId:      "interaction",
+		CapabilityVersion: "v1",
+		ParamsJson:        payload,
+	}, target)
 }
 
 func (s *StepContext) Schedule(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{
+		Kind:              v1.EffectKind_EFFECT_KIND_SCHEDULE,
+		CapabilityId:      "schedule",
+		CapabilityVersion: "v1",
+		ParamsJson:        payload,
+	}, target)
 }
 
 func (s *StepContext) SpawnChild(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, ParamsJson: payload}, target)
+	return s.emitBound(key, &v1.EffectIntent{
+		Kind:              v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
+		CapabilityId:      "child_execution",
+		CapabilityVersion: "v1",
+		ParamsJson:        payload,
+	}, target)
 }
 
 func (s *StepContext) Cancel(key, effectID string, target EffectTarget) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CANCEL, TargetEffectId: effectID, ParamsJson: []byte("{}")}, target)
+	if effectID == "" {
+		return "", errors.New("effect ID is required")
+	}
+	if target.Recipient == "" {
+		target.Recipient = "cancel"
+	}
+	if target.Resource == "" {
+		target.Resource = effectID
+	}
+	return s.emitBound(key, &v1.EffectIntent{
+		Kind:              v1.EffectKind_EFFECT_KIND_CANCEL,
+		CapabilityId:      "cancel",
+		CapabilityVersion: "v1",
+		TargetEffectId:    effectID,
+		ParamsJson:        []byte("{}"),
+	}, target)
 }
 
 func (s *StepContext) Compensate(key, effectID string, input *v1.EffectIntent) (string, error) {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create, toJsonString } from "@bufbuild/protobuf";
 import {
+  ArtifactIntegrityError,
   Client,
   RequestError,
   StoppedError,
@@ -13,8 +14,8 @@ import {
   text,
   type SessionHandler,
 } from "../src/client.js";
+import { StreamCancelledSchema, type LiveDelta, type StreamCancelled } from "../src/gen/yanshi/v1/control_pb.js";
 import { EventSchema, ExecutionControlKind, type Event } from "../src/gen/yanshi/v1/event_pb.js";
-import { StreamCancelledSchema, type LiveDelta, type StreamCancelled } from "../src/gen/yanshi/v1/node_pb.js";
 
 const enc = new TextEncoder();
 
@@ -183,7 +184,7 @@ test("VERSION is 0.2.0 and HTTP control-plane requests cover targets, nodes, ses
   const redoRes = await c.redo("s1", "e1", { inputId: "redo-1" });
   assert.equal(redoRes.execId, "e2");
 
-  await c.interrupt("s1", "e1");
+  await c.interruptExecution("s1", "e1");
   await c.decideApproval("s1", "eff-1", false, { by: "reviewer" });
 
   const resp = await c.respondInteraction("s1", "int-1", "resp-1", '{"choice":"b"}', {
@@ -541,7 +542,206 @@ test("subscribe handles 404, 403, 401 single-refresh retry, handler errors, and 
     });
     const ac = new AbortController();
     ac.abort(new Error("already aborted"));
-    await assert.rejects(c.decide("s1", "eff-1", true, { signal: ac.signal }), /already aborted/);
+    await assert.rejects(c.decideApproval("s1", "eff-1", true, { signal: ac.signal }), /already aborted/);
     assert.equal(sent, false);
+  }
+});
+
+test("createSession encodes deleteAt from Date or RFC 3339 string and rejects invalid values", async () => {
+  const seenDeleteAt: Array<string | undefined> = [];
+  const client = new Client({
+    baseUrl: "https://gw.example",
+    token: "tok",
+    fetch: async (_input, init) => {
+      const parsed = JSON.parse(String(init?.body)) as { deleteAt?: string };
+      seenDeleteAt.push(parsed.deleteAt);
+      return Response.json({ sessionId: "s-del" }, { status: 201 });
+    },
+  });
+
+  const d = new Date("2028-06-01T12:30:00.500Z");
+  assert.equal(await client.createSession("bot", "v1", { deleteAt: d }), "s-del");
+  assert.equal(await client.createSession("bot", "v1", { deleteAt: "2028-06-02T00:00:00Z" }), "s-del");
+  assert.deepEqual(seenDeleteAt, ["2028-06-01T12:30:00.500Z", "2028-06-02T00:00:00Z"]);
+
+  await assert.rejects(client.createSession("bot", "v1", { deleteAt: "" }), /invalid deleteAt/);
+  await assert.rejects(client.createSession("bot", "v1", { deleteAt: "not-a-timestamp" }), /invalid deleteAt/);
+  await assert.rejects(client.createSession("bot", "v1", { deleteAt: new Date("invalid") }), /invalid deleteAt/);
+});
+
+test("Client artifact endpoints enforce Fail-Closed SHA-256, session, URI, and size invariants", async () => {
+  const payload = enc.encode("hello artifact bytes");
+  const digestBuf = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", payload));
+  const payloadSha = Array.from(digestBuf, (b) => b.toString(16).padStart(2, "0")).join("");
+  const badSha = "0".repeat(64);
+
+  const happyMeta = {
+    id: "art_1",
+    uri: "artifact://art_1",
+    sessionId: "sess_1",
+    name: "hello world.txt",
+    mimeType: "text/plain",
+    size: String(payload.byteLength),
+    sha256: payloadSha,
+  };
+
+  // Happy path across all 4 endpoints (including bare ID and artifact:// URI).
+  {
+    const reqLog: Array<{ method: string; url: string; headers: Headers }> = [];
+    const c = new Client({
+      baseUrl: "https://gw.example",
+      token: "tok",
+      fetch: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        const headers = new Headers(init?.headers);
+        reqLog.push({ method, url, headers });
+        const parsed = new URL(url);
+        if (method === "POST" && parsed.pathname === "/v1/sessions/sess_1/artifacts") {
+          assert.equal(parsed.searchParams.get("name"), "hello world.txt");
+          assert.equal(headers.get("Content-Type"), "text/plain");
+          return Response.json(happyMeta, { status: 201 });
+        }
+        if (method === "GET" && parsed.pathname === "/v1/sessions/sess_1/artifacts") {
+          return Response.json({ artifacts: [happyMeta] });
+        }
+        if (method === "GET" && parsed.pathname === "/v1/artifacts/art_1/meta") {
+          return Response.json(happyMeta);
+        }
+        if (method === "GET" && parsed.pathname === "/v1/artifacts/art_1") {
+          assert.equal(headers.get("Accept-Encoding"), "identity");
+          assert.equal(headers.get("X-Yanshi-Session"), "sess_1");
+          return new Response(payload, {
+            status: 200,
+            headers: {
+              "Content-Type": "text/plain",
+              "Content-Length": String(payload.byteLength),
+              "X-Yanshi-Session": "sess_1",
+              "X-Yanshi-Artifact-SHA256": payloadSha,
+              "X-Yanshi-Artifact-Name": "hello+world.txt",
+            },
+          });
+        }
+        return new Response("unexpected", { status: 500 });
+      },
+    });
+
+    const uploaded = await c.uploadArtifact("sess_1", "hello world.txt", payload, { mimeType: "text/plain" });
+    assert.equal(uploaded.id, "art_1");
+    assert.equal(uploaded.size, BigInt(payload.byteLength));
+    assert.equal(uploaded.sha256, payloadSha);
+
+    const listed = await c.listArtifacts("sess_1");
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0]?.uri, "artifact://art_1");
+
+    const metaFromUri = await c.getArtifactMeta("artifact://art_1");
+    assert.equal(metaFromUri.id, "art_1");
+    const metaFromBare = await c.getArtifactMeta("art_1");
+    assert.equal(metaFromBare.sha256, payloadSha);
+
+    const dl = await c.downloadArtifact("artifact://art_1", { sessionId: "sess_1", expectedSha256: payloadSha });
+    assert.equal(dl.id, "art_1");
+    assert.equal(dl.sessionId, "sess_1");
+    assert.equal(dl.name, "hello world.txt");
+    assert.equal(dl.mimeType, "text/plain");
+    assert.equal(dl.sha256, payloadSha);
+    assert.deepEqual(dl.data, payload);
+  }
+
+  // Upload Fail-Closed cases: wrong SHA-256, wrong size, wrong sessionId, wrong URI.
+  for (const badMeta of [
+    { ...happyMeta, sha256: badSha },
+    { ...happyMeta, sha256: "" },
+    { ...happyMeta, size: "999" },
+    { ...happyMeta, sessionId: "sess_other" },
+    { ...happyMeta, uri: "artifact://wrong" },
+  ]) {
+    const c = new Client({
+      baseUrl: "https://gw.example",
+      fetch: async () => Response.json(badMeta, { status: 201 }),
+    });
+    await assert.rejects(c.uploadArtifact("sess_1", "a.txt", payload), ArtifactIntegrityError);
+  }
+
+  // List Fail-Closed cases: wrong sessionId, invalid SHA-256, bad URI.
+  for (const badItem of [
+    { ...happyMeta, sessionId: "sess_other" },
+    { ...happyMeta, sha256: "not-hex" },
+    { ...happyMeta, uri: "https://evil.example/art_1" },
+  ]) {
+    const c = new Client({
+      baseUrl: "https://gw.example",
+      fetch: async () => Response.json({ artifacts: [badItem] }),
+    });
+    await assert.rejects(c.listArtifacts("sess_1"), ArtifactIntegrityError);
+  }
+
+  // GetArtifactMeta Fail-Closed cases: empty SHA-256, mismatched ID/URI.
+  for (const badMeta of [
+    { ...happyMeta, sha256: "" },
+    { ...happyMeta, id: "art_other", uri: "artifact://art_other" },
+    { ...happyMeta, uri: "artifact://wrong" },
+  ]) {
+    const c = new Client({
+      baseUrl: "https://gw.example",
+      fetch: async () => Response.json(badMeta),
+    });
+    await assert.rejects(c.getArtifactMeta("art_1"), ArtifactIntegrityError);
+  }
+
+  // Download Fail-Closed cases: missing SHA-256, tampered content, wrong sessionId, Content-Length mismatch,
+  // expectedSha256 mismatch, and exceeding maxBytes.
+  const dlFailCases: Array<{
+    name: string;
+    body: Uint8Array;
+    headers: Record<string, string>;
+    opts?: { sessionId?: string; expectedSha256?: string; maxBytes?: number };
+  }> = [
+    {
+      name: "missing sha256 header",
+      body: payload,
+      headers: { "Content-Length": String(payload.byteLength), "X-Yanshi-Session": "sess_1" },
+    },
+    {
+      name: "uppercase sha256 header rejected",
+      body: payload,
+      headers: { "X-Yanshi-Artifact-SHA256": payloadSha.toUpperCase(), "X-Yanshi-Session": "sess_1" },
+    },
+    {
+      name: "tampered payload bytes",
+      body: enc.encode("tampered payload!!!!"),
+      headers: { "X-Yanshi-Artifact-SHA256": payloadSha, "X-Yanshi-Session": "sess_1" },
+    },
+    {
+      name: "wrong X-Yanshi-Session",
+      body: payload,
+      headers: { "X-Yanshi-Artifact-SHA256": payloadSha, "X-Yanshi-Session": "sess_other" },
+      opts: { sessionId: "sess_1" },
+    },
+    {
+      name: "Content-Length mismatch",
+      body: payload,
+      headers: { "Content-Length": String(payload.byteLength + 1), "X-Yanshi-Artifact-SHA256": payloadSha },
+    },
+    {
+      name: "expectedSha256 mismatch",
+      body: payload,
+      headers: { "X-Yanshi-Artifact-SHA256": payloadSha },
+      opts: { expectedSha256: badSha },
+    },
+    {
+      name: "exceeds maxBytes",
+      body: payload,
+      headers: { "X-Yanshi-Artifact-SHA256": payloadSha },
+      opts: { maxBytes: 4 },
+    },
+  ];
+  for (const tc of dlFailCases) {
+    const c = new Client({
+      baseUrl: "https://gw.example",
+      fetch: async () => new Response(new Uint8Array(tc.body), { status: 200, headers: tc.headers }),
+    });
+    await assert.rejects(c.downloadArtifact("art_1", tc.opts), ArtifactIntegrityError, tc.name);
   }
 });

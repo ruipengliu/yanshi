@@ -7,9 +7,13 @@ import (
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/protobuf/proto"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // 会话锁单独成句，保证 READ COMMITTED 的下一个语句能看到等待期间提交的写入。
@@ -117,7 +121,13 @@ func BeginLockedSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string) (
 		LockedSessions:        map[string]bool{sid: true},
 	}
 	wrapped := lockedSessionTx{Tx: tx, state: state}
-	txCtx := context.WithValue(txscope.Bind(ctx, sid), transactionKey{}, transactionScope{pool: pool, tx: wrapped, state: state})
+	baseCtx := txscope.Bind(ctx, sid)
+	if !storage.InSessionTx(baseCtx) {
+		if entered, enterErr := storage.EnterSessionTxContext(baseCtx, sid); enterErr == nil {
+			baseCtx = entered
+		}
+	}
+	txCtx := context.WithValue(baseCtx, transactionKey{}, transactionScope{pool: pool, tx: wrapped, state: state})
 	return txCtx, wrapped, nil
 }
 
@@ -134,7 +144,13 @@ func BeginSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string, fn func
 	begin := "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT yanshi_lock_session('" + sessionLockKey(sid) + "')"
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
 		defer state.closed.Store(true)
-		txCtx := context.WithValue(txscope.Bind(ctx, sid), transactionKey{}, transactionScope{pool: pool, tx: tx, state: state})
+		baseCtx := txscope.Bind(ctx, sid)
+		if !storage.InSessionTx(baseCtx) {
+			if entered, enterErr := storage.EnterSessionTxContext(baseCtx, sid); enterErr == nil {
+				baseCtx = entered
+			}
+		}
+		txCtx := context.WithValue(baseCtx, transactionKey{}, transactionScope{pool: pool, tx: tx, state: state})
 		return fn(txCtx, tx)
 	})
 	if err == nil {
@@ -143,4 +159,64 @@ func BeginSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string, fn func
 		}
 	}
 	return err
+}
+
+// SessionDeleted 检查 session_tombstones 与 end_user_tombstones（纯存在性，无墙钟放行）。
+// 当 sessions 索引行缺失时，在单次 SQL 往返中按需取回热快照与 seq=1 首事件解析所有者并复核用户墓碑。
+func SessionDeleted(
+	ctx context.Context,
+	q interface {
+		QueryRow(context.Context, string, ...any) pgx.Row
+	},
+	sessionID string,
+	decodeSnapshot func(data []byte, sessionID string, seq uint64) (bl, eu string),
+) (bool, error) {
+	var deleted bool
+	var snapSeq pgtype.Int8
+	var snapData []byte
+	var evData []byte
+	var evSchema pgtype.Int2
+	err := q.QueryRow(ctx, `
+		WITH status AS (
+			SELECT
+				EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
+				OR EXISTS (
+					SELECT 1 FROM sessions s
+					JOIN end_user_tombstones t
+					  ON t.business_line = s.business_line AND t.end_user = s.end_user
+					WHERE s.session_id = $1
+				) AS deleted,
+				EXISTS (SELECT 1 FROM sessions WHERE session_id = $1) AS has_session
+		)
+		SELECT
+			st.deleted,
+			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT seq FROM session_snapshots WHERE session_id = $1) END,
+			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT data FROM session_snapshots WHERE session_id = $1) END,
+			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT data FROM events WHERE session_id = $1 AND seq = 1) END,
+			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT schema_version FROM events WHERE session_id = $1 AND seq = 1) END
+		FROM status st`, sessionID).Scan(&deleted, &snapSeq, &snapData, &evData, &evSchema)
+	if err != nil {
+		return false, err
+	}
+	if deleted {
+		return true, nil
+	}
+	var bl, eu string
+	if decodeSnapshot != nil && snapSeq.Valid && snapSeq.Int64 > 0 && len(snapData) > 0 {
+		bl, eu = decodeSnapshot(snapData, sessionID, uint64(snapSeq.Int64))
+	}
+	if (bl == "" || eu == "") && len(evData) > 0 && evSchema.Valid && evSchema.Int16 == 1 {
+		ev := &v1.Event{}
+		if err := (proto.UnmarshalOptions{NoLazyDecoding: true}).Unmarshal(evData, ev); err == nil &&
+			ev.GetSessionId() == sessionID && ev.GetSeq() == 1 {
+			if c := ev.GetSessionCreated(); c != nil {
+				bl, eu = c.GetBusinessLine(), c.GetEndUser()
+			}
+		}
+	}
+	if bl == "" || eu == "" {
+		return false, nil
+	}
+	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM end_user_tombstones WHERE business_line = $1 AND end_user = $2)`, bl, eu).Scan(&deleted)
+	return deleted, err
 }

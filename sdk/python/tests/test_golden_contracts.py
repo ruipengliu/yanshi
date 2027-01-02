@@ -15,7 +15,9 @@ from yanshi import (
     EffectOutcome,
     Workflow,
     WorkflowRunner,
+    cancel_intent,
     match_effect_outcome,
+    output_intent,
 )
 from yanshi.workflow import _stable_id
 
@@ -133,3 +135,44 @@ def test_error_codes_golden_contract_schema() -> None:
         assert 400 <= row["http_status"] <= 599
         assert row["http_code"]
         assert isinstance(row["retryable"], bool)
+
+
+def test_decider_last_user_text_and_cancel_intent_golden_contract() -> None:
+    doc = _load_testdata("decider", "last_user_text.json")
+    for tc in doc["last_user_text_cases"]:
+        ctx = DecideContext.from_payload(tc["request"])
+        assert ctx.last_user_text() == tc["want"], tc["name"]
+
+    c = doc["cancel_intent_case"]
+    assert cancel_intent(c["intent_id"], c["target_effect_id"]) == c["want"]
+
+    # Whitespace-only strings are preserved (len > 0), empty strings skipped, non-strings ignored.
+    ctx_edge = DecideContext(
+        raw={},
+        session_id="s1",
+        exec_id="e1",
+        biz_version="v1",
+        consumed_seq=0,
+        exec_epoch=1,
+        state_rev=0,
+        facts_through=1,
+        step_token="",
+        new_facts=[
+            {
+                "inputAccepted": {
+                    "input": [
+                        {"text": {"text": ""}},
+                        {"text": {"text": " "}},
+                        {"text": {"text": 123}},
+                        {"text": {"text": "tail"}},
+                    ]
+                }
+            }
+        ],
+        effect_results=[],
+    )
+    assert ctx_edge.last_user_text() == " \ntail"
+
+    # Voice residue parameter speech_text must not exist on output_intent.
+    with pytest.raises(TypeError):
+        output_intent("o1", "hello", speech_text="legacy")  # type: ignore[call-arg]

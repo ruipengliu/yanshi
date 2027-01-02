@@ -281,10 +281,11 @@ func (j *journal) Compact(lsn uint64, snapshot []byte) error {
 		return nil
 	}
 	// 极端情况：旧 wal.prev 尚未被本次 snapLSN 覆盖，保持现有文件待下轮覆盖后清理轮转。
+	// 此时 wal.log 未截断也未轮转，j.walBytes 未清零；推进退避阈值避免后续每次 Append 紧循环触发全量快照。
 	j.framesSinceSnap = int(j.lsn - lsn) //nolint:gosec // bounded by uncompacted frame count
 	j.lastCompactErr = nil
-	j.backoffUntilFrames = 0
-	j.backoffUntilBytes = 0
+	j.backoffUntilFrames = j.framesSinceSnap + max(64, j.compactFrames/4)
+	j.backoffUntilBytes = j.walBytes + max(int64(256<<10), j.compactBytes/4)
 	return nil
 }
 
@@ -330,16 +331,6 @@ func (j *journal) rotateWALLocked(snapLSN uint64) error {
 }
 
 func writeSnapshotFile(dir string, lsn uint64, body []byte, disableSync bool) error {
-	var buf bytes.Buffer
-	buf.WriteString(snapshotMagic)
-	var hdr [12]byte
-	binary.BigEndian.PutUint32(hdr[0:4], snapshotFormatVersion)
-	binary.BigEndian.PutUint64(hdr[4:12], lsn)
-	buf.Write(hdr[:])
-	buf.Write(body)
-	sum := sha256.Sum256(buf.Bytes())
-	buf.Write(sum[:])
-
 	tmp, err := os.CreateTemp(dir, ".snap-*")
 	if err != nil {
 		return err
@@ -355,7 +346,22 @@ func writeSnapshotFile(dir string, lsn uint64, body []byte, disableSync bool) er
 		_ = tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	var hdr [len(snapshotMagic) + 12]byte
+	copy(hdr[:], snapshotMagic)
+	binary.BigEndian.PutUint32(hdr[len(snapshotMagic):len(snapshotMagic)+4], snapshotFormatVersion)
+	binary.BigEndian.PutUint64(hdr[len(snapshotMagic)+4:], lsn)
+
+	h := sha256.New()
+	mw := io.MultiWriter(tmp, h)
+	if _, err := mw.Write(hdr[:]); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := mw.Write(body); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(h.Sum(nil)); err != nil {
 		_ = tmp.Close()
 		return err
 	}

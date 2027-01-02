@@ -10,14 +10,28 @@ import (
 
 type sessionTxCtxKey struct{}
 
+// InSessionTx reports whether ctx is bound to an active single-session transaction.
+func InSessionTx(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(sessionTxCtxKey{}) != nil
+}
+
+// RequireOutsideSessionTx fails closed if ctx is already bound to an active
+// single-session transaction.
+func RequireOutsideSessionTx(ctx context.Context) error {
+	if InSessionTx(ctx) {
+		return fmt.Errorf("%w: nested session transaction", ErrInvalid)
+	}
+	return nil
+}
+
 // EnterSessionTxContext binds ctx to an active single-session transaction and
 // fails closed if a nested Transact call is attempted on the same context.
 func EnterSessionTxContext(ctx context.Context, sessionID string) (context.Context, error) {
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: empty session_id", ErrInvalid)
 	}
-	if ctx.Value(sessionTxCtxKey{}) != nil {
-		return nil, fmt.Errorf("%w: nested session transaction", ErrInvalid)
+	if err := RequireOutsideSessionTx(ctx); err != nil {
+		return nil, err
 	}
 	return context.WithValue(ctx, sessionTxCtxKey{}, sessionID), nil
 }

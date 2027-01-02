@@ -194,3 +194,73 @@ func TestSnapshotEndUserTombstoneBarrier(t *testing.T) {
 		t.Fatalf("pgsnapshot.Put resurrected snapshot under active EndUser tombstone: rows=%d", count)
 	}
 }
+
+func TestSnapshotEndUserTombstoneBlocksUntilPruned(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	ctx := t.Context()
+	s := pgsnapshot.Store{Pool: pool}
+	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
+
+	const sidExisting = "ses_v1_000_000_eu_expired_existing"
+	const sidNew = "ses_v1_000_000_eu_expired_new"
+
+	// 预先写入一条已有快照，模拟墓碑前存活会话。
+	existingSnap := &v1.SessionSnapshot{
+		Version:   session.ProjectionVersion,
+		SessionId: sidExisting,
+		Seq:       2,
+		Created:   &v1.SessionCreated{BusinessLine: "acme", EndUser: "bob"},
+	}
+	if err := s.Put(ctx, existingSnap); err != nil {
+		t.Fatal(err)
+	}
+
+	// 构造已完成且 expires_at 早于数据库当前时间、但尚未执行 PruneEndUsers 的用户级墓碑。
+	past := time.Now().UTC().Add(-2 * time.Hour)
+	b, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+		BusinessLine: "acme", EndUser: "bob", RequestID: "eu-del-expired", RequestedAt: past.Add(-time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SealEndUser(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteEndUser(ctx, b, past, past.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	// 未执行 PruneEndUsers 前，新快照插入必须被拒写（行不插入）。
+	if err := s.Put(ctx, &v1.SessionSnapshot{
+		Version:   session.ProjectionVersion,
+		SessionId: sidNew,
+		Seq:       3,
+		Created:   &v1.SessionCreated{BusinessLine: "acme", EndUser: "bob"},
+	}); err != nil {
+		t.Fatalf("Put new snapshot under unpruned tombstone: %v", err)
+	}
+	var newCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM session_snapshots WHERE session_id = $1`, sidNew).Scan(&newCount); err != nil {
+		t.Fatal(err)
+	}
+	if newCount != 0 {
+		t.Fatalf("Put inserted snapshot before PruneEndUsers: rows=%d", newCount)
+	}
+
+	// 已有快照行同样不得被推进或更新。
+	if err := s.Put(ctx, &v1.SessionSnapshot{
+		Version:   session.ProjectionVersion,
+		SessionId: sidExisting,
+		Seq:       5,
+		Created:   &v1.SessionCreated{BusinessLine: "acme", EndUser: "bob"},
+	}); err != nil {
+		t.Fatalf("Put update snapshot under unpruned tombstone: %v", err)
+	}
+	got, err := s.Get(ctx, sidExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GetSeq() != 2 {
+		t.Fatalf("Put updated snapshot seq from 2 to %d before PruneEndUsers", got.GetSeq())
+	}
+}

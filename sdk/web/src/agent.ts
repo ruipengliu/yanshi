@@ -2,21 +2,6 @@
 
 import { DeciderApp, ProposalBuilder, outputIntent, type DecideContext, type DraftStream } from "./decider.js";
 
-/** Extracts the latest accepted user text input from DecideContext.newFacts. */
-export function latestUserText(ctx: DecideContext): string {
-  let last = "";
-  for (const fact of ctx.newFacts) {
-    const accepted = fact.inputAccepted as { input?: Array<{ text?: { text?: string } }> } | undefined;
-    if (!accepted?.input) continue;
-    let joined = "";
-    for (const blk of accepted.input) {
-      if (typeof blk?.text?.text === "string") joined += blk.text.text;
-    }
-    if (joined) last = joined;
-  }
-  return last;
-}
-
 export type SimpleMessageHandler = (text: string, draft: DraftStream, ctx: DecideContext) => Promise<string> | string;
 
 /**
@@ -30,7 +15,7 @@ export class SimpleAgent {
     this.#app = new DeciderApp({
       guaranteeTier: opts?.guaranteeTier,
       decide: async (ctx, draft) => {
-        const text = latestUserText(ctx);
+        const text = ctx.lastUserText();
         const reply = await handler(text, draft, ctx);
         const intent = await outputIntent("out-1", "end_user", reply);
         return new ProposalBuilder(ctx).addIntent(intent).done();

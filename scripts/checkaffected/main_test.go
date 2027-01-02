@@ -1,8 +1,13 @@
 package main
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -151,19 +156,55 @@ func TestBuildPlan(t *testing.T) {
 }
 
 func TestSimDetRegexMatchesDeterministicSuite(t *testing.T) {
-	re := regexp.MustCompile(simDetRegex)
-	for _, name := range []string{
-		"TestDeterministic",
-		"TestFaultMatrix",
-		"TestLifecycle",
-		"TestArchiveSimulation",
-		"TestGatewaySimulation",
-	} {
-		if !re.MatchString(name) {
-			t.Fatalf("simDetRegex %q did not match %s", simDetRegex, name)
+	detRe := regexp.MustCompile(simDetRegex)
+	pgRe := regexp.MustCompile(simPGRegex)
+
+	files, err := filepath.Glob(filepath.Join("..", "..", "internal", "testkit", "sim", "*_test.go"))
+	if err != nil {
+		t.Fatalf("glob sim tests: %v", err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no *_test.go files found in internal/testkit/sim")
+	}
+	fset := token.NewFileSet()
+	var detMatched, pgMatched []string
+	for _, path := range files {
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("parse %s: %v", path, err)
+		}
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+				continue
+			}
+			name := fn.Name.Name
+			if detRe.MatchString(name) {
+				detMatched = append(detMatched, name)
+			}
+			if pgRe.MatchString(name) {
+				pgMatched = append(pgMatched, name)
+			}
 		}
 	}
-	if re.MatchString("TestPostgresMatchesMemory") {
+	if len(detMatched) == 0 {
+		t.Fatalf("simDetRegex %q matched 0 tests in internal/testkit/sim", simDetRegex)
+	}
+	if len(pgMatched) == 0 {
+		t.Fatalf("simPGRegex %q matched 0 tests in internal/testkit/sim", simPGRegex)
+	}
+	for _, want := range []string{
+		"TestSimulationIsDeterministic",
+		"TestEffectsSimulationIsDeterministic",
+		"TestScheduleSimulationIsDeterministic",
+		"TestArchiveSimulationIsDeterministic",
+		"TestGatewaySimulationIsDeterministic",
+	} {
+		if !slices.Contains(detMatched, want) {
+			t.Fatalf("simDetRegex %q did not match %s (matched=%v)", simDetRegex, want, detMatched)
+		}
+	}
+	if detRe.MatchString("TestPostgresMatchesMemory") {
 		t.Fatalf("simDetRegex %q must not match PG-only simulation test", simDetRegex)
 	}
 }

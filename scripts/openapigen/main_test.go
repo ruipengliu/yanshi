@@ -74,3 +74,112 @@ func TestOpenAPIGenerationIsDeterministicAndUpToDate(t *testing.T) {
 		t.Fatalf("%s is out of date; run `make gen`", target)
 	}
 }
+
+type openAPISchemaNode struct {
+	Type                 string                       `yaml:"type"`
+	Ref                  string                       `yaml:"$ref"`
+	Title                string                       `yaml:"title"`
+	Properties           map[string]openAPISchemaNode `yaml:"properties"`
+	OneOf                []openAPISchemaNode          `yaml:"oneOf"`
+	AnyOf                []openAPISchemaNode          `yaml:"anyOf"`
+	AllOf                []openAPISchemaNode          `yaml:"allOf"`
+	AdditionalProperties any                          `yaml:"additionalProperties"`
+}
+
+func TestOpenAPIHasNoUntypedObjectBlackholes(t *testing.T) {
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Content map[string]struct {
+					Schema *openAPISchemaNode `yaml:"schema"`
+				} `yaml:"content"`
+			} `yaml:"responses"`
+		} `yaml:"paths"`
+		Components struct {
+			Schemas map[string]openAPISchemaNode `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(generate(), &doc); err != nil {
+		t.Fatalf("unmarshal generated OpenAPI: %v", err)
+	}
+
+	for _, name := range []string{
+		"Event",
+		"LiveDelta",
+		"StreamCancelled",
+		"UploadSnapshotResponse",
+		"JWKSResponse",
+		"JWKKey",
+		"ErrorResponse",
+	} {
+		if _, ok := doc.Components.Schemas[name]; !ok {
+			t.Errorf("components.schemas missing required schema %q", name)
+		}
+	}
+	jwk := doc.Components.Schemas["JWKKey"]
+	for _, field := range []string{"kty", "crv", "alg", "use", "kid", "x", "yanshi_purpose", "yanshi_domain"} {
+		if _, ok := jwk.Properties[field]; !ok {
+			t.Errorf("components.schemas.JWKKey missing JSON property %q", field)
+		}
+	}
+
+	for path, methods := range doc.Paths {
+		for method, op := range methods {
+			for code, resp := range op.Responses {
+				for mime, media := range resp.Content {
+					if media.Schema == nil {
+						t.Errorf("%s %s response %s %s has nil schema", strings.ToUpper(method), path, code, mime)
+						continue
+					}
+					s := media.Schema
+					if s.Type == "object" && s.Ref == "" && len(s.Properties) == 0 && len(s.OneOf) == 0 && len(s.AnyOf) == 0 && len(s.AllOf) == 0 && s.AdditionalProperties == nil {
+						t.Errorf("%s %s response %s %s has untyped bare object schema blackhole", strings.ToUpper(method), path, code, mime)
+					}
+				}
+			}
+		}
+	}
+
+	assertResponseRef := func(path, method, code, mime, wantRef string) {
+		t.Helper()
+		media, ok := doc.Paths[path][method].Responses[code].Content[mime]
+		if !ok || media.Schema == nil {
+			t.Fatalf("%s %s response %s %s missing", strings.ToUpper(method), path, code, mime)
+		}
+		if media.Schema.Ref != wantRef {
+			t.Errorf("%s %s response %s %s $ref = %q, want %q", strings.ToUpper(method), path, code, mime, media.Schema.Ref, wantRef)
+		}
+	}
+	assertResponseRef("/readyz", "get", "503", "application/json", "#/components/schemas/ErrorResponse")
+	assertResponseRef("/.well-known/yanshi-jwks.json", "get", "200", "application/jwk-set+json", "#/components/schemas/JWKSResponse")
+	assertResponseRef("/.well-known/yanshi-jwks.json", "get", "503", "application/json", "#/components/schemas/ErrorResponse")
+	assertResponseRef("/v1/snapshots", "post", "201", "application/json", "#/components/schemas/UploadSnapshotResponse")
+
+	sseMedia, ok := doc.Paths["/v1/sessions/{id}/stream"]["get"].Responses["200"].Content["text/event-stream"]
+	if !ok || sseMedia.Schema == nil {
+		t.Fatal("GET /v1/sessions/{id}/stream 200 text/event-stream schema missing")
+	}
+	wantRefs := map[string]string{
+		"event":            "#/components/schemas/Event",
+		"delta":            "#/components/schemas/LiveDelta",
+		"stream_cancelled": "#/components/schemas/StreamCancelled",
+	}
+	foundControl := false
+	for _, branch := range sseMedia.Schema.OneOf {
+		if wantRef, ok := wantRefs[branch.Title]; ok {
+			if branch.Properties["data"].Ref != wantRef {
+				t.Errorf("SSE frame %q data.$ref = %q, want %q", branch.Title, branch.Properties["data"].Ref, wantRef)
+			}
+			delete(wantRefs, branch.Title)
+		}
+		if branch.Title == "control" {
+			foundControl = true
+		}
+	}
+	if len(wantRefs) > 0 {
+		t.Errorf("SSE oneOf missing typed frame branches: %v", wantRefs)
+	}
+	if !foundControl {
+		t.Error("SSE oneOf missing control frame branch")
+	}
+}

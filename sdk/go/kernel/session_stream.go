@@ -75,7 +75,7 @@ type streamFrame struct {
 func readSessionStream(ctx context.Context, r io.Reader, sid string, last uint64, h StreamHandler) (uint64, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 4096), MaxBodyBytes+1)
-	// 保留换行计入帧的字节预算。断连留下的末尾半行不能成为提交分隔符。
+	// Count newlines toward the frame byte budget. A trailing partial line left by a disconnect cannot act as a frame delimiter.
 	sc.Split(func(data []byte, _ bool) (int, []byte, error) {
 		if i := bytes.IndexByte(data, '\n'); i >= 0 {
 			return i + 1, data[:i+1], nil

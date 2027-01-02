@@ -161,10 +161,51 @@ func yamlStr(s string) string {
 	return s
 }
 
+func writeSSEStreamSchema(buf *bytes.Buffer) {
+	buf.WriteString("              schema:\n")
+	buf.WriteString("                description: >-\n")
+	buf.WriteString("                  Server-Sent Events stream emitting typed JSON data payloads for\n")
+	buf.WriteString("                  event (Event), delta (LiveDelta), stream_cancelled (StreamCancelled),\n")
+	buf.WriteString("                  token_expired, and session_deleted frames.\n")
+	buf.WriteString("                oneOf:\n")
+	buf.WriteString("                  - title: event\n")
+	buf.WriteString("                    type: object\n")
+	buf.WriteString("                    required: [event, id, data]\n")
+	buf.WriteString("                    properties:\n")
+	buf.WriteString("                      event: {const: event}\n")
+	buf.WriteString("                      id: {type: string, format: uint64, pattern: '^[0-9]{1,20}$'}\n")
+	buf.WriteString("                      data: {$ref: '#/components/schemas/Event'}\n")
+	buf.WriteString("                  - title: delta\n")
+	buf.WriteString("                    type: object\n")
+	buf.WriteString("                    required: [event, data]\n")
+	buf.WriteString("                    properties:\n")
+	buf.WriteString("                      event: {const: delta}\n")
+	buf.WriteString("                      data: {$ref: '#/components/schemas/LiveDelta'}\n")
+	buf.WriteString("                  - title: stream_cancelled\n")
+	buf.WriteString("                    type: object\n")
+	buf.WriteString("                    required: [event, data]\n")
+	buf.WriteString("                    properties:\n")
+	buf.WriteString("                      event: {const: stream_cancelled}\n")
+	buf.WriteString("                      data: {$ref: '#/components/schemas/StreamCancelled'}\n")
+	buf.WriteString("                  - title: control\n")
+	buf.WriteString("                    type: object\n")
+	buf.WriteString("                    required: [event, data]\n")
+	buf.WriteString("                    properties:\n")
+	buf.WriteString("                      event:\n")
+	buf.WriteString("                        type: string\n")
+	buf.WriteString("                        enum: [token_expired, session_deleted]\n")
+	buf.WriteString("                      data:\n")
+	buf.WriteString("                        type: object\n")
+	buf.WriteString("                        maxProperties: 0\n")
+}
+
 func generate() []byte {
 	ops := v1.ControlRoutes()
 	col := &schemaCollector{schemas: map[string]string{}}
 	col.collectMessage((&v1.ErrorResponse{}).ProtoReflect().Descriptor())
+	col.collectMessage((&v1.Event{}).ProtoReflect().Descriptor())
+	col.collectMessage((&v1.LiveDelta{}).ProtoReflect().Descriptor())
+	col.collectMessage((&v1.StreamCancelled{}).ProtoReflect().Descriptor())
 
 	byPath := map[string][]v1.ControlRouteSpec{}
 	for _, op := range ops {
@@ -264,15 +305,16 @@ func generate() []byte {
 				}
 				buf.WriteString("          content:\n")
 				fmt.Fprintf(&buf, "            %s:\n", mime)
-				if op.Response != nil {
+				switch {
+				case op.Response != nil:
 					ref := shortName(op.Response.ProtoReflect().Descriptor())
 					fmt.Fprintf(&buf, "              schema:\n                $ref: '#/components/schemas/%s'\n", ref)
-				} else if mime == "application/octet-stream" {
+				case mime == "application/octet-stream":
 					buf.WriteString("              schema:\n                type: string\n                format: binary\n")
-				} else if mime == "application/jwk-set+json" || mime == "application/json" {
-					buf.WriteString("              schema:\n                type: object\n")
-				} else {
-					buf.WriteString("              schema:\n                type: string\n")
+				case mime == "text/event-stream":
+					writeSSEStreamSchema(&buf)
+				default:
+					panic(fmt.Sprintf("openapigen: route %s has untyped response mime %q without response_message", op.Pattern(), mime))
 				}
 			}
 			for _, er := range op.ExtraResponses {
@@ -283,14 +325,13 @@ func generate() []byte {
 					if mime == "" {
 						mime = "application/json"
 					}
+					if er.Response == nil {
+						panic(fmt.Sprintf("openapigen: route %s extra response %s has mime %q without response_message", op.Pattern(), er.Code, mime))
+					}
 					buf.WriteString("          content:\n")
 					fmt.Fprintf(&buf, "            %s:\n", mime)
-					if er.Response != nil {
-						ref := shortName(er.Response.ProtoReflect().Descriptor())
-						fmt.Fprintf(&buf, "              schema:\n                $ref: '#/components/schemas/%s'\n", ref)
-					} else {
-						buf.WriteString("              schema:\n                type: object\n")
-					}
+					ref := shortName(er.Response.ProtoReflect().Descriptor())
+					fmt.Fprintf(&buf, "              schema:\n                $ref: '#/components/schemas/%s'\n", ref)
 				}
 			}
 			if op.Auth != v1.ControlAuthPublic {

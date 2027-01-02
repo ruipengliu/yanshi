@@ -4,7 +4,7 @@ import { buildEndpointUrl, encodePathSegment, MAX_ERROR_BODY_BYTES, parseHttpRej
 import { canonicalizeJSON } from "./jcs.js";
 import type { ClientConfig } from "./types.js";
 
-// 直接依赖 proto3 optional 存在性核对证据字段，避免误把缺失值当作零。
+// Rely directly on proto3 optional presence to verify evidence fields without confusing missing values with zero.
 function isValidInputStatus(result: InputStatusResponse, inputId: string): boolean {
   if (result.found === undefined || result.asOfSeq === undefined) return false;
   if (!result.found) {

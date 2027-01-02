@@ -24,7 +24,13 @@ paths:
           content:
             application/jwk-set+json:
               schema:
-                type: object
+                $ref: '#/components/schemas/JWKSResponse'
+        '503':
+          description: Kernel signing keyset unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /livez:
     get:
       operationId: livez
@@ -45,6 +51,12 @@ paths:
       responses:
         '200':
           description: Success
+        '503':
+          description: Gateway or backing storage not ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /v1/artifacts/{id}:
     get:
       operationId: downloadArtifact
@@ -888,7 +900,40 @@ paths:
           content:
             text/event-stream:
               schema:
-                type: string
+                description: >-
+                  Server-Sent Events stream emitting typed JSON data payloads for
+                  event (Event), delta (LiveDelta), stream_cancelled (StreamCancelled),
+                  token_expired, and session_deleted frames.
+                oneOf:
+                  - title: event
+                    type: object
+                    required: [event, id, data]
+                    properties:
+                      event: {const: event}
+                      id: {type: string, format: uint64, pattern: '^[0-9]{1,20}$'}
+                      data: {$ref: '#/components/schemas/Event'}
+                  - title: delta
+                    type: object
+                    required: [event, data]
+                    properties:
+                      event: {const: delta}
+                      data: {$ref: '#/components/schemas/LiveDelta'}
+                  - title: stream_cancelled
+                    type: object
+                    required: [event, data]
+                    properties:
+                      event: {const: stream_cancelled}
+                      data: {$ref: '#/components/schemas/StreamCancelled'}
+                  - title: control
+                    type: object
+                    required: [event, data]
+                    properties:
+                      event:
+                        type: string
+                        enum: [token_expired, session_deleted]
+                      data:
+                        type: object
+                        maxProperties: 0
         default:
           description: Error response
           content:
@@ -914,7 +959,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
+                $ref: '#/components/schemas/UploadSnapshotResponse'
         default:
           description: Error response
           content:
@@ -1582,6 +1627,32 @@ components:
           format: date-time
         payloadRef:
           type: string
+    JWKKey:
+      type: object
+      properties:
+        kty:
+          type: string
+        crv:
+          type: string
+        alg:
+          type: string
+        use:
+          type: string
+        kid:
+          type: string
+        x:
+          type: string
+        yanshi_purpose:
+          type: string
+        yanshi_domain:
+          type: string
+    JWKSResponse:
+      type: object
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/JWKKey'
     ListArtifactsResponse:
       type: object
       properties:
@@ -1633,6 +1704,39 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TargetView'
+    LiveDelta:
+      type: object
+      properties:
+        sessionId:
+          type: string
+        execId:
+          type: string
+        execEpoch:
+          type: string
+          format: uint64
+          pattern: '^[0-9]{1,20}$'
+        afterSeq:
+          type: string
+          format: uint64
+          pattern: '^[0-9]{1,20}$'
+        text:
+          type: string
+        snapshot:
+          type: boolean
+        end:
+          type: boolean
+        reasoning:
+          type: string
+        generation:
+          type: string
+          format: uint64
+          pattern: '^[0-9]{1,20}$'
+        chunkSeq:
+          type: string
+          format: uint64
+          pattern: '^[0-9]{1,20}$'
+        streamId:
+          type: string
     MandatoryConstraint:
       type: object
       properties:
@@ -1972,6 +2076,19 @@ components:
           type: string
         version:
           type: string
+    StreamCancelled:
+      type: object
+      properties:
+        streamId:
+          type: string
+        generation:
+          type: string
+          format: uint64
+          pattern: '^[0-9]{1,20}$'
+        cancelId:
+          type: string
+        reason:
+          type: string
     StructuredContext:
       type: object
       properties:
@@ -2046,6 +2163,11 @@ components:
       type: object
       properties:
         text:
+          type: string
+    UploadSnapshotResponse:
+      type: object
+      properties:
+        uri:
           type: string
     WaitingView:
       type: object

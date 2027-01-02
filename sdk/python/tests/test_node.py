@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from yanshi import MemoryNodeLedger, NodeClient, NodeFailedConfirmedError, NodeLedgerRecord
+from yanshi import NODE_SDK_VERSION, MemoryNodeLedger, NodeClient, NodeFailedConfirmedError, NodeLedgerRecord
 from yanshi._proto_wire import decode_message_binary, encode_message
 
 
@@ -152,6 +152,8 @@ def test_node_client_dispatch_dedup_cancel_and_forget() -> None:
         node.start()
         hello_msg = await ws.wait_sent(lambda m: "hello" in m)
         assert hello_msg["hello"]["nodeId"] == "py-node-1"
+        assert NODE_SDK_VERSION == "0.2.0"
+        assert hello_msg["hello"]["sdkVersion"] == "0.2.0"
         assert len(hello_msg["hello"]["capabilities"]) == 3
 
         await ws.deliver({"welcome": {"nodeId": "py-node-1", "label": "workstation"}})

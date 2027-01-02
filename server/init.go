@@ -113,6 +113,9 @@ sources:
       extensions: [".yaml", ".yml"]
 
 strategies:
+  # 凭据与端点分层约定：
+  # - ${ENV}：配置加载期字符串插值，仅用于非机密端点/路由参数（如 endpoint、region、bucket）；
+  # - env:VAR / file:PATH：运行期由 SecretStore 惰性解析，专用于敏感凭据（如 dsn、access_key、secret_key）。
   storage:
     provider: postgres
     config:

@@ -786,3 +786,43 @@ func testOutputEvent(id string) *v1.Event {
 		}},
 	}
 }
+
+func TestCompactUncoveredPrevAdvancesBackoff(t *testing.T) {
+	dir := t.TempDir()
+	walPath := filepath.Join(dir, walFileName)
+	wf, err := os.OpenFile(walPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &journal{
+		dir:              dir,
+		walFile:          wf,
+		lsn:              10,
+		lastCompactedLSN: 2,
+		prevMaxLSN:       8,
+		framesSinceSnap:  8,
+		walBytes:         2048,
+		disableSync:      true,
+		compactFrames:    4,
+		compactBytes:     1024,
+	}
+	defer func() { _ = j.Close() }()
+
+	if !j.ShouldCompact() {
+		t.Fatal("expected ShouldCompact=true before Compact")
+	}
+	// lsn=5 < prevMaxLSN=8: wal.prev 未被覆盖，wal.log 未截断也未轮转。
+	if err := j.Compact(5, []byte(`{}`)); err != nil {
+		t.Fatalf("Compact(5): %v", err)
+	}
+	if j.ShouldCompact() {
+		t.Fatal("ShouldCompact must be false immediately after prevMaxLSN > lsn Compact")
+	}
+	// 后续单次小 Append 不得立即重触发 ShouldCompact。
+	if err := j.Append(1, []byte(`{"k":"v"}`)); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if j.ShouldCompact() {
+		t.Fatal("small Append after prevMaxLSN > lsn Compact must not immediately re-trigger ShouldCompact")
+	}
+}

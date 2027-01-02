@@ -18,7 +18,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file yanshi/v1/node.proto.
  */
 export const file_yanshi_v1_node: GenFile = /*@__PURE__*/
-  fileDesc("ChR5YW5zaGkvdjEvbm9kZS5wcm90bxIJeWFuc2hpLnYxIrMCCg5DYXBhYmlsaXR5U3BlYxIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhoKEnBhcmFtc19zY2hlbWFfanNvbhgDIAEoDBISCgppZGVtcG90ZW50GAQgASgIEh0KBHJpc2sYBSABKA4yDy55YW5zaGkudjEuUmlzaxIXCg90aW1lb3V0X3NlY29uZHMYBiABKA0SNQoLZWZmZWN0X3NwZWMYByABKAsyIC55YW5zaGkudjEuQWRhcHRlckNhcGFiaWxpdHlTcGVjEhcKD2FwcHJvdmFsX3BhcmFtcxgIIAMoCRIgChhvcHRpb25hbF9hcHByb3ZhbF9wYXJhbXMYCSADKAkSFgoJcmVhZF9vbmx5GAogASgISACIAQFCDAoKX3JlYWRfb25seSKFAgoLTm9kZU1lc3NhZ2USIQoFaGVsbG8YASABKAsyEC55YW5zaGkudjEuSGVsbG9IABIpCgZyZXN1bHQYAiABKAsyFy55YW5zaGkudjEuSW52b2tlUmVzdWx0SAASOwoPZXhlY3V0aW9uX2NoZWNrGAYgASgLMiAueWFuc2hpLnYxLkV4ZWN1dGlvbkNoZWNrUmVxdWVzdEgAEjEKCmZvcmdldF9hY2sYByABKAsyGy55YW5zaGkudjEuRm9yZ2V0U2Vzc2lvbkFja0gAQgUKA21zZ0oECAMQBEoECAQQBUoECAUQBlIJc3Vic2NyaWJlUgt1bnN1YnNjcmliZVIHcmVxdWVzdCKMAwoOR2F0ZXdheU1lc3NhZ2USJQoHd2VsY29tZRgBIAEoCzISLnlhbnNoaS52MS5XZWxjb21lSAASKwoGaW52b2tlGAIgASgLMhkueWFuc2hpLnYxLkRpc3BhdGNoSW52b2tlSAASIwoGY2FuY2VsGAMgASgLMhEueWFuc2hpLnYxLkNhbmNlbEgAEioKCnJlc3VsdF9hY2sYBCABKAsyFC55YW5zaGkudjEuUmVzdWx0QWNrSAASPgoRZXhlY3V0aW9uX2NoZWNrZWQYCiABKAsyIS55YW5zaGkudjEuRXhlY3V0aW9uQ2hlY2tSZXNwb25zZUgAEjIKDmZvcmdldF9zZXNzaW9uGAsgASgLMhgueWFuc2hpLnYxLkZvcmdldFNlc3Npb25IAEIFCgNtc2dKBAgFEAZKBAgGEAdKBAgHEAhKBAgIEAlKBAgJEApSBWV2ZW50UgVkZWx0YVIIcmVzcG9uc2VSEnN1YnNjcmlwdGlvbl9lbmRlZFIQc3RyZWFtX2NhbmNlbGxlZCKQAgoFSGVsbG8SDwoHbm9kZV9pZBgBIAEoCRINCgV0b2tlbhgCIAEoCRIVCg1idXNpbmVzc19saW5lGAMgASgJEhAKCGVuZF91c2VyGAQgASgJEg0KBWxhYmVsGAUgASgJEgwKBGtpbmQYBiABKAkSEAoIaG9zdF9hcHAYByABKAkSEwoLc2RrX3ZlcnNpb24YCCABKAkSLwoMY2FwYWJpbGl0aWVzGAkgAygLMhkueWFuc2hpLnYxLkNhcGFiaWxpdHlTcGVjEjYKEWRpc3BhdGNoX2ZlYXR1cmVzGAsgASgLMhsueWFuc2hpLnYxLkRpc3BhdGNoRmVhdHVyZXNKBAgKEAtSC2NsaWVudF9vbmx5ImMKB1dlbGNvbWUSDwoHbm9kZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCRI4ChJkaXNwYXRjaF9zZWxlY3Rpb24YAyABKAsyHC55YW5zaGkudjEuRGlzcGF0Y2hTZWxlY3Rpb24izgEKDkRpc3BhdGNoSW52b2tlEg8KB2NhbGxfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRIPCgdleGVjX2lkGAMgASgJEhIKCmNhcGFiaWxpdHkYBCABKAkSEwoLcGFyYW1zX2pzb24YBSABKAwSLAoIZGVhZGxpbmUYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KCGRpc3BhdGNoGAcgASgLMh0ueWFuc2hpLnYxLkNvbnRyb2xsZWREaXNwYXRjaCIZCgZDYW5jZWwSDwoHY2FsbF9pZBgBIAEoCSLrAQoMSW52b2tlUmVzdWx0Eg8KB2NhbGxfaWQYASABKAkSKAoHY29udGVudBgCIAMoCzIXLnlhbnNoaS52MS5Db250ZW50QmxvY2sSEAoIaXNfZXJyb3IYAyABKAgSOwoRb3V0Y29tZV9rbm93bGVkZ2UYBCABKA4yGy55YW5zaGkudjEuT3V0Y29tZUtub3dsZWRnZUgAiAEBEjsKEGRpc3BhdGNoX2JpbmRpbmcYBSABKAsyIS55YW5zaGkudjEuRGlzcGF0Y2hSZWNlaXB0QmluZGluZ0IUChJfb3V0Y29tZV9rbm93bGVkZ2UiHAoJUmVzdWx0QWNrEg8KB2NhbGxfaWQYASABKAkiegoNQ2FwYWJpbGl0eVNldBIvCgxjYXBhYmlsaXRpZXMYASADKAsyGS55YW5zaGkudjEuQ2FwYWJpbGl0eVNwZWMSOAoSZGlzcGF0Y2hfc2VsZWN0aW9uGAIgASgLMhwueWFuc2hpLnYxLkRpc3BhdGNoU2VsZWN0aW9uItEBCglMaXZlRGVsdGESEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdleGVjX2lkGAIgASgJEhIKCmV4ZWNfZXBvY2gYAyABKAQSEQoJYWZ0ZXJfc2VxGAQgASgEEgwKBHRleHQYBSABKAkSEAoIc25hcHNob3QYBiABKAgSCwoDZW5kGAcgASgIEhEKCXJlYXNvbmluZxgIIAEoCRISCgpnZW5lcmF0aW9uGAkgASgEEhEKCWNodW5rX3NlcRgKIAEoBBIRCglzdHJlYW1faWQYCyABKAkiWwoPU3RyZWFtQ2FuY2VsbGVkEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgEEhEKCWNhbmNlbF9pZBgDIAEoCRIOCgZyZWFzb24YBCABKAkifwoQRGlzcGF0Y2hGZWF0dXJlcxIaChJzdXBwb3J0ZWRfdmVyc2lvbnMYASADKA0SFgoOYXBwcm92YWxfcHJvb2YYAiABKAgSFwoPZXhlY3V0aW9uX3Byb29mGAMgASgIEh4KFm9ubGluZV9leGVjdXRpb25fY2hlY2sYBCABKAgipwEKEURpc3BhdGNoU2VsZWN0aW9uEg8KB3ZlcnNpb24YASABKA0SFgoOYXBwcm92YWxfcHJvb2YYAiABKAgSFwoPZXhlY3V0aW9uX3Byb29mGAMgASgIEh4KFm9ubGluZV9leGVjdXRpb25fY2hlY2sYBCABKAgSFQoNa2V5c2V0X3NoYTI1NhgFIAEoCRIZChFrZXlzZXRfZ2VuZXJhdGlvbhgGIAEoBCKGAQoWRGlzcGF0Y2hSZWNlaXB0QmluZGluZxIRCgllZmZlY3RfaWQYASABKAkSFgoOZGlzcGF0Y2hfZXBvY2gYAiABKAQSEwoLZGVsaXZlcnlfbm8YAyABKAQSFQoNcGFyYW1zX3NoYTI1NhgEIAEoCRIVCg1leGVjdXRpb25fanRpGAUgASgJIjQKDUZvcmdldFNlc3Npb24SDwoHY2FsbF9pZBgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJIiMKEEZvcmdldFNlc3Npb25BY2sSDwoHY2FsbF9pZBgBIAEoCSJ0CglJbmJveEl0ZW0SKwoGaW52b2tlGAEgASgLMhkueWFuc2hpLnYxLkRpc3BhdGNoSW52b2tlSAASMgoOZm9yZ2V0X3Nlc3Npb24YAiABKAsyGC55YW5zaGkudjEuRm9yZ2V0U2Vzc2lvbkgAQgYKBGl0ZW0qOQoEUmlzaxIUChBSSVNLX1VOU1BFQ0lGSUVEEAASDAoIUklTS19MT1cQARINCglSSVNLX0hJR0gQAkI1WjNnaXRodWIuY29tL3J1aXBlbmdsaXUveWFuc2hpL2FwaS95YW5zaGkvdjE7eWFuc2hpdjFiBnByb3RvMw", [file_google_protobuf_timestamp, file_yanshi_v1_adapter, file_yanshi_v1_event]);
+  fileDesc("ChR5YW5zaGkvdjEvbm9kZS5wcm90bxIJeWFuc2hpLnYxIrMCCg5DYXBhYmlsaXR5U3BlYxIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhoKEnBhcmFtc19zY2hlbWFfanNvbhgDIAEoDBISCgppZGVtcG90ZW50GAQgASgIEh0KBHJpc2sYBSABKA4yDy55YW5zaGkudjEuUmlzaxIXCg90aW1lb3V0X3NlY29uZHMYBiABKA0SNQoLZWZmZWN0X3NwZWMYByABKAsyIC55YW5zaGkudjEuQWRhcHRlckNhcGFiaWxpdHlTcGVjEhcKD2FwcHJvdmFsX3BhcmFtcxgIIAMoCRIgChhvcHRpb25hbF9hcHByb3ZhbF9wYXJhbXMYCSADKAkSFgoJcmVhZF9vbmx5GAogASgISACIAQFCDAoKX3JlYWRfb25seSKFAgoLTm9kZU1lc3NhZ2USIQoFaGVsbG8YASABKAsyEC55YW5zaGkudjEuSGVsbG9IABIpCgZyZXN1bHQYAiABKAsyFy55YW5zaGkudjEuSW52b2tlUmVzdWx0SAASOwoPZXhlY3V0aW9uX2NoZWNrGAYgASgLMiAueWFuc2hpLnYxLkV4ZWN1dGlvbkNoZWNrUmVxdWVzdEgAEjEKCmZvcmdldF9hY2sYByABKAsyGy55YW5zaGkudjEuRm9yZ2V0U2Vzc2lvbkFja0gAQgUKA21zZ0oECAMQBEoECAQQBUoECAUQBlIJc3Vic2NyaWJlUgt1bnN1YnNjcmliZVIHcmVxdWVzdCKMAwoOR2F0ZXdheU1lc3NhZ2USJQoHd2VsY29tZRgBIAEoCzISLnlhbnNoaS52MS5XZWxjb21lSAASKwoGaW52b2tlGAIgASgLMhkueWFuc2hpLnYxLkRpc3BhdGNoSW52b2tlSAASIwoGY2FuY2VsGAMgASgLMhEueWFuc2hpLnYxLkNhbmNlbEgAEioKCnJlc3VsdF9hY2sYBCABKAsyFC55YW5zaGkudjEuUmVzdWx0QWNrSAASPgoRZXhlY3V0aW9uX2NoZWNrZWQYCiABKAsyIS55YW5zaGkudjEuRXhlY3V0aW9uQ2hlY2tSZXNwb25zZUgAEjIKDmZvcmdldF9zZXNzaW9uGAsgASgLMhgueWFuc2hpLnYxLkZvcmdldFNlc3Npb25IAEIFCgNtc2dKBAgFEAZKBAgGEAdKBAgHEAhKBAgIEAlKBAgJEApSBWV2ZW50UgVkZWx0YVIIcmVzcG9uc2VSEnN1YnNjcmlwdGlvbl9lbmRlZFIQc3RyZWFtX2NhbmNlbGxlZCKQAgoFSGVsbG8SDwoHbm9kZV9pZBgBIAEoCRINCgV0b2tlbhgCIAEoCRIVCg1idXNpbmVzc19saW5lGAMgASgJEhAKCGVuZF91c2VyGAQgASgJEg0KBWxhYmVsGAUgASgJEgwKBGtpbmQYBiABKAkSEAoIaG9zdF9hcHAYByABKAkSEwoLc2RrX3ZlcnNpb24YCCABKAkSLwoMY2FwYWJpbGl0aWVzGAkgAygLMhkueWFuc2hpLnYxLkNhcGFiaWxpdHlTcGVjEjYKEWRpc3BhdGNoX2ZlYXR1cmVzGAsgASgLMhsueWFuc2hpLnYxLkRpc3BhdGNoRmVhdHVyZXNKBAgKEAtSC2NsaWVudF9vbmx5ImMKB1dlbGNvbWUSDwoHbm9kZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCRI4ChJkaXNwYXRjaF9zZWxlY3Rpb24YAyABKAsyHC55YW5zaGkudjEuRGlzcGF0Y2hTZWxlY3Rpb24izgEKDkRpc3BhdGNoSW52b2tlEg8KB2NhbGxfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRIPCgdleGVjX2lkGAMgASgJEhIKCmNhcGFiaWxpdHkYBCABKAkSEwoLcGFyYW1zX2pzb24YBSABKAwSLAoIZGVhZGxpbmUYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KCGRpc3BhdGNoGAcgASgLMh0ueWFuc2hpLnYxLkNvbnRyb2xsZWREaXNwYXRjaCIZCgZDYW5jZWwSDwoHY2FsbF9pZBgBIAEoCSLrAQoMSW52b2tlUmVzdWx0Eg8KB2NhbGxfaWQYASABKAkSKAoHY29udGVudBgCIAMoCzIXLnlhbnNoaS52MS5Db250ZW50QmxvY2sSEAoIaXNfZXJyb3IYAyABKAgSOwoRb3V0Y29tZV9rbm93bGVkZ2UYBCABKA4yGy55YW5zaGkudjEuT3V0Y29tZUtub3dsZWRnZUgAiAEBEjsKEGRpc3BhdGNoX2JpbmRpbmcYBSABKAsyIS55YW5zaGkudjEuRGlzcGF0Y2hSZWNlaXB0QmluZGluZ0IUChJfb3V0Y29tZV9rbm93bGVkZ2UiHAoJUmVzdWx0QWNrEg8KB2NhbGxfaWQYASABKAkiegoNQ2FwYWJpbGl0eVNldBIvCgxjYXBhYmlsaXRpZXMYASADKAsyGS55YW5zaGkudjEuQ2FwYWJpbGl0eVNwZWMSOAoSZGlzcGF0Y2hfc2VsZWN0aW9uGAIgASgLMhwueWFuc2hpLnYxLkRpc3BhdGNoU2VsZWN0aW9uIn8KEERpc3BhdGNoRmVhdHVyZXMSGgoSc3VwcG9ydGVkX3ZlcnNpb25zGAEgAygNEhYKDmFwcHJvdmFsX3Byb29mGAIgASgIEhcKD2V4ZWN1dGlvbl9wcm9vZhgDIAEoCBIeChZvbmxpbmVfZXhlY3V0aW9uX2NoZWNrGAQgASgIIqcBChFEaXNwYXRjaFNlbGVjdGlvbhIPCgd2ZXJzaW9uGAEgASgNEhYKDmFwcHJvdmFsX3Byb29mGAIgASgIEhcKD2V4ZWN1dGlvbl9wcm9vZhgDIAEoCBIeChZvbmxpbmVfZXhlY3V0aW9uX2NoZWNrGAQgASgIEhUKDWtleXNldF9zaGEyNTYYBSABKAkSGQoRa2V5c2V0X2dlbmVyYXRpb24YBiABKAQihgEKFkRpc3BhdGNoUmVjZWlwdEJpbmRpbmcSEQoJZWZmZWN0X2lkGAEgASgJEhYKDmRpc3BhdGNoX2Vwb2NoGAIgASgEEhMKC2RlbGl2ZXJ5X25vGAMgASgEEhUKDXBhcmFtc19zaGEyNTYYBCABKAkSFQoNZXhlY3V0aW9uX2p0aRgFIAEoCSI0Cg1Gb3JnZXRTZXNzaW9uEg8KB2NhbGxfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCSIjChBGb3JnZXRTZXNzaW9uQWNrEg8KB2NhbGxfaWQYASABKAkidAoJSW5ib3hJdGVtEisKBmludm9rZRgBIAEoCzIZLnlhbnNoaS52MS5EaXNwYXRjaEludm9rZUgAEjIKDmZvcmdldF9zZXNzaW9uGAIgASgLMhgueWFuc2hpLnYxLkZvcmdldFNlc3Npb25IAEIGCgRpdGVtKjkKBFJpc2sSFAoQUklTS19VTlNQRUNJRklFRBAAEgwKCFJJU0tfTE9XEAESDQoJUklTS19ISUdIEAJCNVozZ2l0aHViLmNvbS9ydWlwZW5nbGl1L3lhbnNoaS9hcGkveWFuc2hpL3YxO3lhbnNoaXYxYgZwcm90bzM", [file_google_protobuf_timestamp, file_yanshi_v1_adapter, file_yanshi_v1_event]);
 
 /**
  * @generated from message yanshi.v1.CapabilitySpec
@@ -410,105 +410,6 @@ export const CapabilitySetSchema: GenMessage<CapabilitySet> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_node, 9);
 
 /**
- * @generated from message yanshi.v1.LiveDelta
- */
-export type LiveDelta = Message<"yanshi.v1.LiveDelta"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string exec_id = 2;
-   */
-  execId: string;
-
-  /**
-   * @generated from field: uint64 exec_epoch = 3;
-   */
-  execEpoch: bigint;
-
-  /**
-   * @generated from field: uint64 after_seq = 4;
-   */
-  afterSeq: bigint;
-
-  /**
-   * @generated from field: string text = 5;
-   */
-  text: string;
-
-  /**
-   * @generated from field: bool snapshot = 6;
-   */
-  snapshot: boolean;
-
-  /**
-   * @generated from field: bool end = 7;
-   */
-  end: boolean;
-
-  /**
-   * @generated from field: string reasoning = 8;
-   */
-  reasoning: string;
-
-  /**
-   * @generated from field: uint64 generation = 9;
-   */
-  generation: bigint;
-
-  /**
-   * @generated from field: uint64 chunk_seq = 10;
-   */
-  chunkSeq: bigint;
-
-  /**
-   * @generated from field: string stream_id = 11;
-   */
-  streamId: string;
-};
-
-/**
- * Describes the message yanshi.v1.LiveDelta.
- * Use `create(LiveDeltaSchema)` to create a new message.
- */
-export const LiveDeltaSchema: GenMessage<LiveDelta> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 10);
-
-/**
- * @generated from message yanshi.v1.StreamCancelled
- */
-export type StreamCancelled = Message<"yanshi.v1.StreamCancelled"> & {
-  /**
-   * @generated from field: string stream_id = 1;
-   */
-  streamId: string;
-
-  /**
-   * @generated from field: uint64 generation = 2;
-   */
-  generation: bigint;
-
-  /**
-   * @generated from field: string cancel_id = 3;
-   */
-  cancelId: string;
-
-  /**
-   * @generated from field: string reason = 4;
-   */
-  reason: string;
-};
-
-/**
- * Describes the message yanshi.v1.StreamCancelled.
- * Use `create(StreamCancelledSchema)` to create a new message.
- */
-export const StreamCancelledSchema: GenMessage<StreamCancelled> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 11);
-
-/**
  * @generated from message yanshi.v1.DispatchFeatures
  */
 export type DispatchFeatures = Message<"yanshi.v1.DispatchFeatures"> & {
@@ -538,7 +439,7 @@ export type DispatchFeatures = Message<"yanshi.v1.DispatchFeatures"> & {
  * Use `create(DispatchFeaturesSchema)` to create a new message.
  */
 export const DispatchFeaturesSchema: GenMessage<DispatchFeatures> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 12);
+  messageDesc(file_yanshi_v1_node, 10);
 
 /**
  * @generated from message yanshi.v1.DispatchSelection
@@ -580,7 +481,7 @@ export type DispatchSelection = Message<"yanshi.v1.DispatchSelection"> & {
  * Use `create(DispatchSelectionSchema)` to create a new message.
  */
 export const DispatchSelectionSchema: GenMessage<DispatchSelection> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 13);
+  messageDesc(file_yanshi_v1_node, 11);
 
 /**
  * @generated from message yanshi.v1.DispatchReceiptBinding
@@ -617,7 +518,7 @@ export type DispatchReceiptBinding = Message<"yanshi.v1.DispatchReceiptBinding">
  * Use `create(DispatchReceiptBindingSchema)` to create a new message.
  */
 export const DispatchReceiptBindingSchema: GenMessage<DispatchReceiptBinding> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 14);
+  messageDesc(file_yanshi_v1_node, 12);
 
 /**
  * @generated from message yanshi.v1.ForgetSession
@@ -639,7 +540,7 @@ export type ForgetSession = Message<"yanshi.v1.ForgetSession"> & {
  * Use `create(ForgetSessionSchema)` to create a new message.
  */
 export const ForgetSessionSchema: GenMessage<ForgetSession> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 15);
+  messageDesc(file_yanshi_v1_node, 13);
 
 /**
  * @generated from message yanshi.v1.ForgetSessionAck
@@ -656,7 +557,7 @@ export type ForgetSessionAck = Message<"yanshi.v1.ForgetSessionAck"> & {
  * Use `create(ForgetSessionAckSchema)` to create a new message.
  */
 export const ForgetSessionAckSchema: GenMessage<ForgetSessionAck> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 16);
+  messageDesc(file_yanshi_v1_node, 14);
 
 /**
  * @generated from message yanshi.v1.InboxItem
@@ -685,7 +586,7 @@ export type InboxItem = Message<"yanshi.v1.InboxItem"> & {
  * Use `create(InboxItemSchema)` to create a new message.
  */
 export const InboxItemSchema: GenMessage<InboxItem> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 17);
+  messageDesc(file_yanshi_v1_node, 15);
 
 /**
  * @generated from enum yanshi.v1.Risk

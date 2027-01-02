@@ -184,7 +184,7 @@ func TestSessionGatewayUsesCurrentCredentials(t *testing.T) {
 	versions := []string{"one", "two", "three", ""}
 	c := kernel.Client{BaseURL: srv.URL, Token: "stale", TokenSource: func(context.Context) (string, error) { v := versions[0]; versions = versions[1:]; return v, nil }}
 	out, err := c.SubmitInput(t.Context(), "s", kernel.SubmitInputRequest{InputID: "stable", Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "body"}}}}})
-	if err != nil || !out.Steered || !out.Duplicate || out.ExecID != "e" {
+	if err != nil || !out.GetSteered() || !out.GetDuplicate() || out.GetExecId() != "e" {
 		t.Fatalf("invalid input receipt: %v", err)
 	}
 	if err := c.InterruptExecution(t.Context(), "s", "e"); err != nil {
@@ -220,7 +220,7 @@ func TestSessionGatewayDisallowsRedirects(t *testing.T) {
 func TestSessionGatewayCredentialErrorsArePrivate(t *testing.T) {
 	cause := errors.New("secret-marker")
 	c := kernel.Client{BaseURL: "http://example.invalid", TokenSource: func(context.Context) (string, error) { return "", cause }}
-	_, err := c.SubmitText(t.Context(), "s", "hello")
+	_, err := c.SubmitInput(t.Context(), "s", kernel.SubmitInputRequest{Text: "hello"})
 	if !errors.Is(err, cause) || strings.Contains(err.Error(), "secret-marker") {
 		t.Fatal("credential error must preserve cause without exposing source details")
 	}

@@ -32,7 +32,7 @@ from .adapter import (
     compute_digest_binding,
 )
 
-NODE_SDK_VERSION = "0.1.0"
+NODE_SDK_VERSION = "0.2.0"
 DEFAULT_NODE_LEDGER_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
 

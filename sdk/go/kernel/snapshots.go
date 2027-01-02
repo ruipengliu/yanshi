@@ -11,6 +11,9 @@ import (
 	"net/url"
 	"strings"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -132,16 +135,17 @@ func (c SnapshotClient) UploadSnapshot(ctx context.Context, stepToken string, da
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return "", decodeSnapshotHTTPError(resp.StatusCode, raw)
 	}
-	var out struct {
-		URI string `json:"uri"`
+	var out v1.UploadSnapshotResponse
+	if _, err := jcs.Canonicalize(raw); err != nil {
+		return "", errors.New("kernel: invalid snapshot upload response")
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := protojson.Unmarshal(raw, &out); err != nil {
 		return "", fmt.Errorf("kernel: decode snapshot upload response: %w", err)
 	}
-	if !strings.HasPrefix(out.URI, "artifact://") || out.URI == "artifact://" {
+	if !strings.HasPrefix(out.GetUri(), "artifact://") || out.GetUri() == "artifact://" {
 		return "", errors.New("kernel: invalid snapshot artifact URI")
 	}
-	return out.URI, nil
+	return out.GetUri(), nil
 }
 
 // DownloadSnapshot retrieves an exact snapshot artifact from GET /v1/snapshots/{id} using a short-lived step_token.

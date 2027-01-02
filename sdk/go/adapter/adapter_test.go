@@ -170,4 +170,19 @@ func TestHTTPHandlerDescriptorsProtoAndControlledDispatch(t *testing.T) {
 		t.Fatalf("legacy dispatch deadline status=%v err=%v, want 504", resp, err)
 	}
 	_ = resp.Body.Close()
+
+	// Duplicate JSON keys must be rejected fail-closed with 400 Bad Request on both /prepare and /controlled-dispatch.
+	dupPrepare := `{"capabilityId":"charge","capabilityId":"charge"}`
+	resp, err = http.Post(srv.URL+"/v1/adapter/prepare", adapter.ContentTypeJSON, bytes.NewReader([]byte(dupPrepare)))
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("duplicate key prepare status=%v err=%v, want 400", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	dupCtrl := `{"protocolVersion":1,"protocolVersion":1}`
+	resp, err = http.Post(srv.URL+"/v1/adapter/controlled-dispatch", adapter.ContentTypeJSON, bytes.NewReader([]byte(dupCtrl)))
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("duplicate key controlled-dispatch status=%v err=%v, want 400", resp, err)
+	}
+	_ = resp.Body.Close()
 }

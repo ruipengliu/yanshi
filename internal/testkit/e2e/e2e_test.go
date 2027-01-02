@@ -548,7 +548,7 @@ func TestCrossInstanceOnPostgres(t *testing.T) {
 	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "stream 50"}, nil)
 	select {
 	case d := <-deltas:
-		if !strings.HasPrefix(d.Text, "chunk") {
+		if !strings.HasPrefix(d.GetText(), "chunk") {
 			t.Fatalf("delta = %+v", d)
 		}
 	case <-time.After(10 * time.Second):
@@ -565,7 +565,7 @@ func TestCrossInstanceOnPostgres(t *testing.T) {
 	}
 }
 
-func (e *env) subscribe(sid string) (<-chan live.Delta, chan string) {
+func (e *env) subscribe(sid string) (<-chan *v1.LiveDelta, chan string) {
 	e.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	e.t.Cleanup(cancel)
@@ -575,7 +575,7 @@ func (e *env) subscribe(sid string) (<-chan live.Delta, chan string) {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	deltas, events := make(chan live.Delta, 1024), make(chan string, 1024)
+	deltas, events := make(chan *v1.LiveDelta, 1024), make(chan string, 1024)
 	go func() {
 		defer resp.Body.Close()
 		sc := bufio.NewScanner(resp.Body)
@@ -591,8 +591,8 @@ func (e *env) subscribe(sid string) (<-chan live.Delta, chan string) {
 				continue
 			}
 			if kind == "delta" {
-				var d live.Delta
-				if json.Unmarshal([]byte(data), &d) == nil {
+				d := &v1.LiveDelta{}
+				if protojson.Unmarshal([]byte(data), d) == nil {
 					select {
 					case deltas <- d:
 					default:

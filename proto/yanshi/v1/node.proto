@@ -107,27 +107,6 @@ message CapabilitySet {
   DispatchSelection dispatch_selection = 2;
 }
 
-message LiveDelta {
-  string session_id = 1;
-  string exec_id = 2;
-  uint64 exec_epoch = 3;
-  uint64 after_seq = 4;
-  string text = 5;
-  bool snapshot = 6;
-  bool end = 7;
-  string reasoning = 8;
-  uint64 generation = 9;
-  uint64 chunk_seq = 10;
-  string stream_id = 11;
-}
-
-message StreamCancelled {
-  string stream_id = 1;
-  uint64 generation = 2;
-  string cancel_id = 3;
-  string reason = 4;
-}
-
 message DispatchFeatures {
   repeated uint32 supported_versions = 1;
   bool approval_proof = 2;

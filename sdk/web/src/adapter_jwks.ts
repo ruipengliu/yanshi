@@ -2,9 +2,13 @@
 
 import {
   AdapterAuthError,
+  ApprovalExpiredError,
   CLOCK_SKEW_SEC,
   DEFAULT_APPROVAL_PROOF_MAX_TTL_SEC,
   DEFAULT_EXECUTION_PROOF_MAX_TTL_SEC,
+  DispatchDeadlineError,
+  InvalidBindingError,
+  InvalidTokenError,
   b64UrlDecode,
   bytesOf,
   singleAudienceMatches,
@@ -110,31 +114,39 @@ export class JwksVerifier {
     maxTtlSec: number,
     allowSkew: boolean,
   ): Promise<Record<string, unknown>> {
-    if (!validText(domain)) throw new AdapterAuthError("invalid domain");
+    if (!validText(domain)) throw new InvalidTokenError("invalid domain");
     const parts = token.split(".");
     const [p0, p1, p2] = parts;
-    if (parts.length !== 3 || !p0 || !p1 || !p2) throw new AdapterAuthError("malformed JWT");
-    const header = JSON.parse(textDecoder.decode(b64UrlDecode(p0))) as Record<string, unknown>;
-    const claims = JSON.parse(textDecoder.decode(b64UrlDecode(p1))) as Record<string, unknown>;
-    const sig = b64UrlDecode(p2);
-    if (!header || typeof header !== "object" || Array.isArray(header)) throw new AdapterAuthError("invalid JWT header");
+    if (parts.length !== 3 || !p0 || !p1 || !p2) throw new InvalidTokenError("malformed JWT");
+    let header: Record<string, unknown>;
+    let claims: Record<string, unknown>;
+    let sig: Uint8Array<ArrayBuffer>;
+    try {
+      header = JSON.parse(textDecoder.decode(b64UrlDecode(p0))) as Record<string, unknown>;
+      claims = JSON.parse(textDecoder.decode(b64UrlDecode(p1))) as Record<string, unknown>;
+      sig = b64UrlDecode(p2);
+    } catch (err) {
+      if (err instanceof AdapterAuthError) throw err;
+      throw new InvalidTokenError("JWT decode failed");
+    }
+    if (!header || typeof header !== "object" || Array.isArray(header)) throw new InvalidTokenError("invalid JWT header");
     for (const key of Object.keys(header)) {
-      if (key !== "alg" && key !== "typ" && key !== "kid") throw new AdapterAuthError("unexpected JWT header field");
+      if (key !== "alg" && key !== "typ" && key !== "kid") throw new InvalidTokenError("unexpected JWT header field");
     }
     const typ = header.typ === undefined ? "" : header.typ;
     if (typeof typ !== "string" || (typ !== "" && typ !== "JWT")) {
-      throw new AdapterAuthError("unexpected JWT typ");
+      throw new InvalidTokenError("unexpected JWT typ");
     }
-    if (header.alg !== "EdDSA") throw new AdapterAuthError("unexpected JWT alg");
+    if (header.alg !== "EdDSA") throw new InvalidTokenError("unexpected JWT alg");
     const kid = header.kid;
-    if (typeof kid !== "string" || !validText(kid)) throw new AdapterAuthError("missing JWT kid");
-    if (sig.byteLength !== 64) throw new AdapterAuthError("invalid Ed25519 signature length");
+    if (typeof kid !== "string" || !validText(kid)) throw new InvalidTokenError("missing JWT kid");
+    if (sig.byteLength !== 64) throw new InvalidTokenError("invalid Ed25519 signature length");
     const entry = this.#keys.get(kid);
     if (!entry || entry.purpose !== expectedPurpose || entry.domain !== domain) {
-      throw new AdapterAuthError("unknown or mismatched JWK");
+      throw new InvalidTokenError("unknown or mismatched JWK");
     }
     const ok = await globalThis.crypto.subtle.verify({ name: "Ed25519" }, entry.cryptoKey, sig, bytesOf(`${p0}.${p1}`));
-    if (!ok) throw new AdapterAuthError("JWT signature verification failed");
+    if (!ok) throw new InvalidTokenError("JWT signature verification failed");
     const nowSec = this.#nowMs() / 1000;
     const iat = claims.iat;
     const exp = claims.exp;
@@ -145,21 +157,24 @@ export class JwksVerifier {
       typeof exp !== "number" ||
       !Number.isSafeInteger(exp)
     ) {
-      throw new AdapterAuthError("JWT missing valid jti, iat, or exp");
+      throw new InvalidTokenError("JWT missing valid jti, iat, or exp");
     }
     if (exp <= iat || exp - iat > maxTtlSec) {
-      throw new AdapterAuthError("JWT lifetime out of bounds");
+      throw new InvalidTokenError("JWT lifetime out of bounds");
     }
     if (claims.nbf !== undefined && (typeof claims.nbf !== "number" || !Number.isSafeInteger(claims.nbf) || nowSec < claims.nbf)) {
-      throw new AdapterAuthError("JWT not yet valid");
+      throw new InvalidTokenError("JWT not yet valid");
     }
     if (claims.purpose !== expectedPurpose || claims.domain !== domain) {
-      throw new AdapterAuthError("JWT claim purpose or domain mismatch");
+      throw new InvalidTokenError("JWT claim purpose or domain mismatch");
     }
     if (allowSkew ? nowSec + CLOCK_SKEW_SEC < iat : nowSec < iat) {
-      throw new AdapterAuthError("JWT issued in the future");
+      throw new InvalidTokenError("JWT issued in the future");
     }
-    if (nowSec >= exp) throw new AdapterAuthError("JWT expired");
+    if (nowSec >= exp) {
+      if (expectedPurpose === "approval_proof") throw new ApprovalExpiredError("approval proof expired");
+      throw new DispatchDeadlineError("execution proof expired");
+    }
     return claims;
   }
 
@@ -177,7 +192,7 @@ export class JwksVerifier {
       !Number.isSafeInteger(c.revocation_epoch) ||
       c.revocation_epoch !== b.revocationEpoch
     ) {
-      throw new AdapterAuthError("approval binding mismatch");
+      throw new InvalidBindingError("approval binding mismatch");
     }
     return { jti: String(c.jti), expiresAtMs: Number(c.exp) * 1000 };
   }
@@ -185,7 +200,7 @@ export class JwksVerifier {
   async verifyExecutionProof(token: string, domain: string, b: ExecutionBinding): Promise<TokenLifetime> {
     const c = await this.#verifyJwt(token, "execution_proof", domain, this.#executionMaxTtlSec, false);
     if (c.protocol_version !== 1 || (b.protocolVersion !== undefined && b.protocolVersion !== 1)) {
-      throw new AdapterAuthError("execution proof protocol_version must be 1");
+      throw new InvalidTokenError("execution proof protocol_version must be 1");
     }
     if (
       !singleAudienceMatches(c.aud, b.audience) ||
@@ -219,14 +234,14 @@ export class JwksVerifier {
       typeof c.approval_jti !== "string" ||
       (b.approvalRequired ? !validText(b.approvalJti) || c.approval_jti !== b.approvalJti : c.approval_jti !== "")
     ) {
-      throw new AdapterAuthError("execution binding mismatch");
+      throw new InvalidBindingError("execution binding mismatch");
     }
     if (b.deadlineSeconds !== undefined && b.deadlineNanos !== undefined) {
       if (c.deadline_seconds !== b.deadlineSeconds || c.deadline_nanos !== b.deadlineNanos) {
-        throw new AdapterAuthError("execution deadline mismatch");
+        throw new InvalidBindingError("execution deadline mismatch");
       }
       if (Number(c.exp) > b.deadlineSeconds) {
-        throw new AdapterAuthError("execution proof exceeds deadline");
+        throw new InvalidTokenError("execution proof exceeds deadline");
       }
     }
     return { jti: String(c.jti), expiresAtMs: Number(c.exp) * 1000 };

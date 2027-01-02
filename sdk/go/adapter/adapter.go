@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -257,6 +258,10 @@ func readProtoOrJSON(w http.ResponseWriter, r *http.Request, msg proto.Message) 
 			return false, false
 		}
 	case ContentTypeJSON, "":
+		if _, err := jcs.Canonicalize(raw); err != nil {
+			http.Error(w, "invalid request json", http.StatusBadRequest)
+			return false, false
+		}
 		if err := protojson.Unmarshal(raw, msg); err != nil {
 			http.Error(w, "invalid request json", http.StatusBadRequest)
 			return false, false
@@ -282,6 +287,10 @@ func readControlledDispatch(w http.ResponseWriter, r *http.Request) (*v1.Control
 	case ContentTypeProto:
 		req, err = v1.DecodeControlledDispatchProto(raw)
 	case ContentTypeJSON, "":
+		if _, err = jcs.Canonicalize(raw); err != nil {
+			http.Error(w, "invalid controlled dispatch", http.StatusBadRequest)
+			return nil, false, false
+		}
 		req, err = v1.DecodeControlledDispatchJSON(raw)
 	default:
 		http.Error(w, "unsupported content type", http.StatusUnsupportedMediaType)

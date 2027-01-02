@@ -51,7 +51,7 @@ func TestInspectAuditPagination(t *testing.T) {
 				fmt.Fprintf(w, `{"events":[{"sessionId":%q,"seq":"%d","effectDispatched":{"effectId":"effect","deliveryNo":"2"}},{"sessionId":%q,"seq":"3","effectCancelRequested":{"effectId":"effect","reason":"private"}},{"sessionId":%q,"seq":"4","effectEvidenceRecorded":{"effectId":"effect","outcomeKnowledge":"OUTCOME_KNOWLEDGE_UNKNOWN"}}],"auditThrough":"%d"}`, sid, seq, sid, sid, through)
 			}))
 			defer srv.Close()
-			events, err := fetchSessionEvents(t.Context(), srv.URL, "sid", "", "", "service", time.Second*5)
+			events, err := fetchSessionEvents(t.Context(), srv.URL, "sid", "service", time.Second*5)
 			if mode != "ok" {
 				if err == nil || len(events) > 0 {
 					t.Fatal("accepted invalid audit page")

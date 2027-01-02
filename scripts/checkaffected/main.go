@@ -22,7 +22,7 @@ import (
 const (
 	defaultPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable" //nolint:gosec // G101: local docker-compose dev database DSN
 	simPGRegex   = "^Test(EffectsPostgresMatchesMemory|PostgresMatchesMemory)$"
-	simDetRegex  = "^Test(Deterministic|FaultMatrix|Lifecycle|ArchiveSimulation|GatewaySimulation)$"
+	simDetRegex  = "^Test(Simulation|EffectsSimulation|ScheduleSimulation|ArchiveSimulation|GatewaySimulation)IsDeterministic$"
 )
 
 type pkgInfo struct {

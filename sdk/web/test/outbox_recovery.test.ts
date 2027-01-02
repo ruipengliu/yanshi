@@ -25,12 +25,14 @@ const vectors = JSON.parse(readFileSync(new URL("../../../../testdata/outbox/rec
   view: { partitions: { recoveryToken: string }[] };
 };
 const baseUrl = "https://example.invalid";
+const testBearer = () => "outbox-test-token";
 
 test("Fresh Outbox consumers require an explicit start policy", async () => {
   let calls = 0;
   const client = new OutboxClient({
     baseUrl,
     businessLine: "bl",
+    bearer: testBearer,
     fetch: async () => Response.json(++calls === 1 ? vectors.view : vectors.page),
   });
   const store = new MemoryOutboxCheckpointStore();
@@ -55,6 +57,7 @@ for (const tc of [...vectors.starts, ...vectors.invalid]) {
     const client = new OutboxClient({
       baseUrl,
       businessLine: "bl",
+      bearer: testBearer,
       fetch: async (input) => {
         const url = new URL(String(input));
         const q = url.searchParams;
@@ -127,6 +130,7 @@ test("Outbox does not acknowledge a lazy handler", async () => {
   const client = new OutboxClient({
     baseUrl,
     businessLine: "bl",
+    bearer: testBearer,
     fetch: async (input) => Response.json(String(input).includes("/events") ? vectors.page : vectors.view),
   });
   const store = new MemoryOutboxCheckpointStore();
@@ -144,6 +148,7 @@ for (const step of ["applyFacts", "confirmDeletion"]) {
     const client = new OutboxClient({
       baseUrl,
       businessLine: "bl",
+      bearer: testBearer,
       fetch: async (input) => {
         if (new URL(String(input)).pathname.endsWith("/partitions")) return Response.json(vectors.view);
         const page = vectors.pages[pages++]!;

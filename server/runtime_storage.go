@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -165,13 +166,26 @@ func (r *readiness) check(ctx context.Context) error {
 	return nil
 }
 
+func writeReadinessUnavailable(w http.ResponseWriter, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}{
+		Error: msg,
+		Code:  "unavailable",
+	})
+}
+
 func (r *readiness) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if r.serving != nil && !r.serving() {
-		http.Error(w, "not accepting work", http.StatusServiceUnavailable)
+		writeReadinessUnavailable(w, "not accepting work")
 		return
 	}
 	if err := r.check(req.Context()); err != nil {
-		http.Error(w, safeReadinessMessage(err), http.StatusServiceUnavailable)
+		writeReadinessUnavailable(w, safeReadinessMessage(err))
 		return
 	}
 	w.WriteHeader(http.StatusOK)

@@ -93,9 +93,10 @@ type Executor struct {
 
 	mu       sync.Mutex
 	inflight map[string]running
-	// forgotten 是本进程中已清除记录的 Session 及清除时间。清除时仍在执行的调用之后才写下结果，
-	// 写下后复查这里并删除（"先写、后查"），否则个人数据会在清除之后留在设备上。
-	// 只需在进程内记住：进程退出时正在执行的调用随之结束，不会再写入。
+	// forgotten tracks sessions cleared in this process and the clear timestamp. An invocation still running
+	// when a session is cleared may finish writing its record afterward; rechecking here after writing
+	// ("write then check") ensures personal data is deleted rather than left on the device.
+	// Process-local memory suffices because in-flight invocations exit when the process terminates.
 	forgotten map[string]time.Time
 }
 
@@ -167,7 +168,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.DispatchInvoke) (*v1.Inv
 	if rec.State != StateNew && (rec.SessionID != sid || rec.CommandBindingSHA256 != binding) {
 		return nil, ErrCallConflict
 	}
-	// 写下记录之后复查：执行期间 Session 被清除时删除刚写下的记录（无论成功、出错还是被取消）。
+	// Recheck after persisting the record: delete it immediately if the session was cleared while executing (regardless of outcome).
 	defer func() {
 		if e.wasForgotten(sid) {
 			_ = e.ledger.Forget(sid)
@@ -206,7 +207,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.DispatchInvoke) (*v1.Inv
 		if err := e.ledger.Put(id, &saved); err != nil {
 			return nil, err
 		}
-		// 落盘期间可能过期。只有本次进入时为 StateNew，才能确认从未执行。
+		// The record may expire while being persisted; only StateNew on entry guarantees it never ran.
 		if expired() {
 			res = expiredResult(id, initial)
 			break
@@ -223,7 +224,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.DispatchInvoke) (*v1.Inv
 	return res, nil
 }
 
-// 将普通调用绑定到原始参数字节。下次送达可以更新截止时间，不能更改业务命令。
+// Bind an ordinary invocation to its raw parameter bytes. Redeliveries may extend the deadline but cannot alter the command.
 func invocationBinding(inv *v1.DispatchInvoke) (string, error) {
 	b, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&v1.DispatchInvoke{
 		SessionId: inv.GetSessionId(), ExecId: inv.GetExecId(), CallId: inv.GetCallId(),
@@ -236,12 +237,12 @@ func invocationBinding(inv *v1.DispatchInvoke) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// 内置账本额外持有本地执行锁。分布式接收方通过投递号和条件提交判断所有权。
+// Built-in ledgers additionally hold a local execution lock; distributed receivers determine ownership via delivery_no and conditional commits.
 type callLocker interface {
 	tryBeginCall(string) (release func(), err error)
 }
 
-// begin 让两种协议共享同一去重与删除屏障。不得在执行器互斥锁内等待文件操作。
+// begin shares deduplication and erasure barriers across both protocols; never wait on file I/O while holding the executor mutex.
 func (e *Executor) begin(ctx context.Context, id, sid string) (context.Context, func(), bool, error) {
 	if id == "" {
 		return ctx, nil, false, ErrCallConflict
@@ -299,7 +300,7 @@ func runHandler(ctx context.Context, h Handler, inv *v1.DispatchInvoke) (*v1.Inv
 	return res, nil
 }
 
-// 宿主处理函数可能在动作生效后异常退出，仍须落盘并阻止重复执行。
+// A host handler may panic after its action takes effect; persist the failure and prevent duplicate execution.
 func invokeHandler(ctx context.Context, h Handler, args string) (content []*v1.ContentBlock, err error) {
 	defer func() {
 		if recover() != nil {
@@ -351,7 +352,7 @@ func (e *Executor) Forget(sessionID string) error {
 	if sessionID == "" {
 		return errors.New("forget: session_id is required")
 	}
-	// 先记、后清：此后完成的调用会发现标记并删除自己写下的记录；正在执行的随之取消。
+	// Record first, then purge: invocations finishing afterward see the marker and delete their own records; running ones are cancelled.
 	e.mu.Lock()
 	e.forgotten[sessionID] = e.now()
 	for _, r := range e.inflight {
@@ -375,8 +376,8 @@ func (e *Executor) Prune(before time.Time) error {
 	return e.ledger.Prune(before)
 }
 
-// validUTF8 替换文本中的非法 UTF-8 字节：处理函数可能返回按字节截断的文件内容，
-// 而 protobuf 拒绝序列化非法 UTF-8，结果将无法回传，调用只能等到超时。
+// validUTF8 replaces invalid UTF-8 bytes in text: handlers may return byte-truncated file contents,
+// whereas protobuf rejects invalid UTF-8 during marshaling, preventing the result from being sent back.
 func validUTF8(blocks []*v1.ContentBlock) []*v1.ContentBlock {
 	for _, b := range blocks {
 		if t := b.GetText(); t != nil && !utf8.ValidString(t.GetText()) {

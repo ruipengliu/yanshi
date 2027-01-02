@@ -96,7 +96,7 @@ export function parseHttpRejection(status: number, raw: string, retryAfterHeader
       return new RequestError(code, message, retryAt, CLASSIFICATION_RE.test(reason) ? reason : "", status);
     }
   } catch {
-    // 无法验证的错误体只保留 HTTP 状态与 Retry-After，不泄露原始文本。
+    // Keep only HTTP status and Retry-After for unverified error bodies; never leak raw text.
   }
   return new RequestError("", message, retryAt, "", status);
 }

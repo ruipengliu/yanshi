@@ -16,6 +16,41 @@ export class AdapterAuthError extends Error {
   }
 }
 
+export class InvalidTokenError extends AdapterAuthError {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidTokenError";
+  }
+}
+
+export class InvalidBindingError extends AdapterAuthError {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidBindingError";
+  }
+}
+
+export class ApprovalExpiredError extends AdapterAuthError {
+  constructor(message = "approval proof expired") {
+    super(message);
+    this.name = "ApprovalExpiredError";
+  }
+}
+
+export class DispatchDeadlineError extends AdapterAuthError {
+  constructor(message = "dispatch deadline passed") {
+    super(message);
+    this.name = "DispatchDeadlineError";
+  }
+}
+
+export class ExecutionDeniedError extends AdapterAuthError {
+  constructor(message = "authority rejected execution check") {
+    super(message);
+    this.name = "ExecutionDeniedError";
+  }
+}
+
 export class ReplayConflictError extends AdapterAuthError {
   constructor(message = "execution proof jti replayed") {
     super(message);
@@ -293,12 +328,12 @@ function b64UrlEncode(bytes: Uint8Array): string {
 }
 
 export function b64UrlDecode(segment: string): Uint8Array<ArrayBuffer> {
-  if (!segment || /[+/=]/.test(segment)) throw new AdapterAuthError("invalid base64url segment");
+  if (!segment || /[+/=]/.test(segment)) throw new InvalidTokenError("invalid base64url segment");
   const padded = segment.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (segment.length % 4)) % 4);
   const bin = globalThis.atob(padded);
   const out = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  if (b64UrlEncode(out) !== segment) throw new AdapterAuthError("non-canonical base64url segment");
+  if (b64UrlEncode(out) !== segment) throw new InvalidTokenError("non-canonical base64url segment");
   return out;
 }
 

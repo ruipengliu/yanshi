@@ -472,6 +472,23 @@ func testJanitorQueue(t *testing.T, factory Factory) {
 	}
 }
 
+func waitSafeArchiveThrough(t *testing.T, ledger storage.ArchiveStore, sid string, want uint64) (storage.ArchiveManifest, bool) {
+	t.Helper()
+	// Under shared PostgreSQL instances (parallel test packages), pg_snapshot_xmin may
+	// briefly trail a just-committed xid8 until unrelated transactions finish.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m, ok, err := ledger.GetManifest(t.Context(), sid)
+		if err != nil {
+			t.Fatalf("GetManifest(%s): %v", sid, err)
+		}
+		if m.SafeThroughSeq >= want || time.Now().After(deadline) {
+			return m, ok
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func testArchiveStore(t *testing.T, factory Factory) {
 	h, core := openHarness(t, factory)
 	if core.Archives == nil {
@@ -492,9 +509,9 @@ func testArchiveStore(t *testing.T, factory Factory) {
 	if segs, err := ledger.GetSegments(ctx, sid); err != nil || len(segs) != 0 {
 		t.Fatalf("initial GetSegments = (%+v, %v), want empty", segs, err)
 	}
-	initial, ok, err := ledger.GetManifest(ctx, sid)
-	if err != nil || ok || initial.SessionID != sid || initial.SafeThroughSeq != 3 || len(initial.Segments) != 0 {
-		t.Fatalf("initial GetManifest = (%+v, %v, %v), want ok=false safe=3", initial, ok, err)
+	initial, ok := waitSafeArchiveThrough(t, ledger, sid, 3)
+	if ok || initial.SessionID != sid || initial.SafeThroughSeq != 3 || len(initial.Segments) != 0 {
+		t.Fatalf("initial GetManifest = (%+v, %v), want ok=false safe=3", initial, ok)
 	}
 
 	k1 := "archives/test/seg-1-2.yseg"
@@ -670,5 +687,139 @@ func testArchiveStore(t *testing.T, factory Factory) {
 	}
 	if has, err := ledger.HasSession(ctx, sid); err != nil || has {
 		t.Fatalf("HasSession sid after full cleanup = (%v, %v), want (false, nil)", has, err)
+	}
+}
+
+func testEndUserTombstoneAfterArchivePruneAndIndexDelete(t *testing.T, factory Factory) {
+	h, core := openHarness(t, factory)
+	if core.Archives == nil || core.Index == nil || core.Snapshots == nil || core.Effects == nil {
+		t.Skip("backend does not provide Archives, SessionIndex, Snapshots, and Effects")
+	}
+	ctx := t.Context()
+	now := h.now().UTC().Truncate(time.Microsecond)
+
+	sid := h.sessionID("eu_pruned")
+	const bl, eu = "acme", "alice_pruned"
+	scope := storage.Scope{SessionID: sid, BusinessLine: bl, EndUser: eu}
+
+	if _, err := core.Index.Put(ctx, &storage.SessionRecord{
+		ID:           sid,
+		BusinessLine: bl,
+		EndUser:      eu,
+		TargetID:     "assistant",
+		CreatedAt:    now,
+		LastInputAt:  now,
+	}); err != nil {
+		t.Fatalf("Index.Put: %v", err)
+	}
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 0, nil, nil, sessionCreatedEvent(bl, eu), outputEvent("e1"), outputEvent("e2")); err != nil {
+		t.Fatalf("seed log: %v", err)
+	}
+	waitSafeArchiveThrough(t, core.Archives, sid, 2)
+
+	k1 := "archives/eu_pruned/seg-1-2.yseg"
+	k2 := "archives/eu_pruned/seg-3-3.yseg"
+	k3 := "archives/eu_pruned/seg-post-tomb.yseg"
+	if err := core.Archives.StageArchiveObject(ctx, sid, k1, now, now.Add(15*time.Minute)); err != nil {
+		t.Fatalf("StageArchiveObject k1: %v", err)
+	}
+	if err := core.Archives.StageArchiveObject(ctx, sid, k2, now, now.Add(15*time.Minute)); err != nil {
+		t.Fatalf("StageArchiveObject k2: %v", err)
+	}
+	seg1 := storage.ArchiveSegment{
+		FromSeq:   1,
+		ToSeq:     2,
+		BlobKey:   k1,
+		SHA256:    strings.Repeat("a", 64),
+		SizeBytes: 128,
+		SealedAt:  now,
+	}
+	snap2 := &v1.SessionSnapshot{
+		Version:   62,
+		SessionId: sid,
+		Seq:       2,
+		Created:   &v1.SessionCreated{BusinessLine: bl, EndUser: eu},
+	}
+	if err := core.Archives.CommitStagedArchiveAndPrune(ctx, sid, seg1, snap2); err != nil {
+		t.Fatalf("CommitStagedArchiveAndPrune seg1: %v", err)
+	}
+
+	// Remove the sessions index row after seq=1 has been pruned, leaving only the hot snapshot as owner source.
+	if err := core.Index.Delete(ctx, eu, sid); err != nil {
+		t.Fatalf("Index.Delete: %v", err)
+	}
+
+	// Mark an EndUser tombstone without writing a per-session tombstone.
+	if _, err := core.Deletions.MarkEndUser(ctx, &storage.EndUserTombstone{
+		BusinessLine: bl,
+		EndUser:      eu,
+		RequestID:    "req-eu-pruned",
+		RequestedAt:  now,
+	}); err != nil {
+		t.Fatalf("MarkEndUser: %v", err)
+	}
+
+	// 1. Snapshots.Put must not advance or resurrect the snapshot.
+	snap3 := &v1.SessionSnapshot{
+		Version:   62,
+		SessionId: sid,
+		Seq:       3,
+		Created:   &v1.SessionCreated{BusinessLine: bl, EndUser: eu},
+	}
+	if err := core.Snapshots.Put(ctx, snap3); err != nil {
+		t.Fatalf("Snapshots.Put under EndUser tombstone returned err: %v", err)
+	}
+	gotSnap, err := core.Snapshots.Get(ctx, sid)
+	if err != nil {
+		t.Fatalf("Snapshots.Get: %v", err)
+	}
+	if gotSnap.GetSeq() != 2 {
+		t.Fatalf("Snapshots.Put advanced seq to %d under EndUser tombstone, want 2", gotSnap.GetSeq())
+	}
+
+	// 2. Archives.StageArchiveObject and CommitStagedArchiveAndPrune must fail closed with ErrGone.
+	if err := core.Archives.StageArchiveObject(ctx, sid, k3, now, now.Add(15*time.Minute)); !errors.Is(err, storage.ErrGone) {
+		t.Fatalf("StageArchiveObject after EndUser tombstone = %v, want ErrGone", err)
+	}
+	seg2 := storage.ArchiveSegment{
+		FromSeq:   3,
+		ToSeq:     3,
+		BlobKey:   k2,
+		SHA256:    strings.Repeat("b", 64),
+		SizeBytes: 64,
+		SealedAt:  now.Add(time.Second),
+	}
+	if err := core.Archives.CommitStagedArchiveAndPrune(ctx, sid, seg2, snap3); !errors.Is(err, storage.ErrGone) {
+		t.Fatalf("CommitStagedArchiveAndPrune after EndUser tombstone = %v, want ErrGone", err)
+	}
+
+	// 3. Effects.Insert must fail closed with ErrGone.
+	effID := h.childID("eff", sid, "eu_pruned")
+	if err := core.Effects.Insert(ctx, storage.Effect{
+		Key:                   storage.Key{SessionID: sid, EffectID: effID},
+		ExecID:                "exec_eu_pruned",
+		AdapterID:             "capability",
+		CapabilityID:          "cap.send",
+		CapabilityVersion:     "1",
+		Recipient:             "rcpt",
+		Resource:              "res",
+		DispatchStage:         storage.EffectReady,
+		OutcomeKnowledge:      storage.EffectPending,
+		CancelDisposition:     storage.EffectCancelNone,
+		ParamsSHA256:          strings.Repeat("c", 64),
+		ProjectionSHA256:      strings.Repeat("d", 64),
+		AuthorizationEpoch:    1,
+		ReconcileUntil:        now.Add(time.Hour),
+		CreatedAt:             now,
+		UpdatedAt:             now,
+		ParamsJSON:            `{}`,
+		SafetyProjectionProto: "projection",
+	}); !errors.Is(err, storage.ErrGone) {
+		t.Fatalf("Effects.Insert after EndUser tombstone = %v, want ErrGone", err)
+	}
+
+	// 4. Deletions.Blocked with session-only scope must detect the EndUser tombstone via snapshot owner fallback.
+	if blocked, err := core.Deletions.Blocked(ctx, storage.Scope{SessionID: sid}); err != nil || !blocked {
+		t.Fatalf("Deletions.Blocked(session-only) = (%v, %v), want (true, nil)", blocked, err)
 	}
 }

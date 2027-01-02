@@ -335,15 +335,32 @@ export async function childExecutionIntent(
   };
 }
 
-/** Builds an EFFECT_KIND_CANCEL intent targeting an existing effect. */
-export function cancelIntent(intentId: string, targetEffectId: string): EffectIntentJSON {
+const EMPTY_OBJECT_JSON_B64 = "e30=";
+const EMPTY_OBJECT_JCS_SHA256 = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+
+/** Builds an EFFECT_KIND_CANCEL intent targeting an existing effect with full authority bindings. */
+export function cancelIntent(intentId: string, targetEffectId: string, opts?: { recipient?: string; resource?: string }): EffectIntentJSON {
   if (!intentId || !targetEffectId) {
     throw new Error("cancelIntent requires intentId and targetEffectId");
+  }
+  const recipient = opts?.recipient ?? "cancel";
+  const resource = opts?.resource ?? targetEffectId;
+  if (!recipient || !resource) {
+    throw new Error("cancelIntent requires non-empty recipient and resource");
   }
   return {
     intentId,
     kind: "EFFECT_KIND_CANCEL",
+    capabilityId: "cancel",
+    capabilityVersion: "v1",
     targetEffectId,
+    recipient,
+    resource,
+    paramsJson: EMPTY_OBJECT_JSON_B64,
+    safetyProjection: {
+      recipient,
+      payloadSha256: EMPTY_OBJECT_JCS_SHA256,
+    },
   };
 }
 
@@ -475,14 +492,10 @@ export class DecideContext {
   readonly sessionId: string;
   readonly execId: string;
   readonly bizVersion: string;
-  readonly execEpoch: number;
-  readonly stateRev: number;
-  readonly factsThrough: number;
-  readonly consumedSeq: number;
-  readonly execEpochBigInt: bigint;
-  readonly stateRevBigInt: bigint;
-  readonly factsThroughBigInt: bigint;
-  readonly consumedSeqBigInt: bigint;
+  readonly execEpoch: bigint;
+  readonly stateRev: bigint;
+  readonly factsThrough: bigint;
+  readonly consumedSeq: bigint;
   readonly stepToken: string;
   readonly exactSnapshot: Uint8Array;
   readonly exactSnapshotArtifactRef: string;
@@ -495,14 +508,10 @@ export class DecideContext {
     sessionId: string;
     execId: string;
     bizVersion: string;
-    execEpoch: number;
-    stateRev: number;
-    factsThrough: number;
-    consumedSeq: number;
-    execEpochBigInt: bigint;
-    stateRevBigInt: bigint;
-    factsThroughBigInt: bigint;
-    consumedSeqBigInt: bigint;
+    execEpoch: bigint;
+    stateRev: bigint;
+    factsThrough: bigint;
+    consumedSeq: bigint;
     stepToken: string;
     exactSnapshot: Uint8Array;
     exactSnapshotArtifactRef: string;
@@ -518,10 +527,6 @@ export class DecideContext {
     this.stateRev = init.stateRev;
     this.factsThrough = init.factsThrough;
     this.consumedSeq = init.consumedSeq;
-    this.execEpochBigInt = init.execEpochBigInt;
-    this.stateRevBigInt = init.stateRevBigInt;
-    this.factsThroughBigInt = init.factsThroughBigInt;
-    this.consumedSeqBigInt = init.consumedSeqBigInt;
     this.stepToken = init.stepToken;
     this.exactSnapshot = init.exactSnapshot;
     this.exactSnapshotArtifactRef = init.exactSnapshotArtifactRef;
@@ -606,14 +611,10 @@ export class DecideContext {
       sessionId,
       execId,
       bizVersion,
-      execEpoch: Number(execEpoch),
-      stateRev: Number(stateRev),
-      factsThrough: Number(factsThrough),
-      consumedSeq: Number(consumedSeq),
-      execEpochBigInt: execEpoch,
-      stateRevBigInt: stateRev,
-      factsThroughBigInt: factsThrough,
-      consumedSeqBigInt: consumedSeq,
+      execEpoch,
+      stateRev,
+      factsThrough,
+      consumedSeq,
       stepToken: msg.stepToken,
       exactSnapshot,
       exactSnapshotArtifactRef,
@@ -725,11 +726,13 @@ export class DecideContext {
     for (let i = this.proto.newFacts.length - 1; i >= 0; i--) {
       const fact = this.proto.newFacts[i]!;
       if (fact.payload.case !== "inputAccepted") continue;
+      const parts: string[] = [];
       for (const block of fact.payload.value.input) {
         if (block.kind.case === "text" && block.kind.value.text.length > 0) {
-          return block.kind.value.text;
+          parts.push(block.kind.value.text);
         }
       }
+      if (parts.length > 0) return parts.join("\n");
     }
     return "";
   }
@@ -807,8 +810,7 @@ export class ProposalBuilder {
   private async resolveProposalId(): Promise<string> {
     if (!this.proposalIdValue) {
       this.proposalIdValue =
-        "ts_" +
-        (await sha256Hex(textEncoder.encode(`${this.ctx.execId}:${this.ctx.execEpochBigInt}:${this.ctx.stateRevBigInt}`))).slice(0, 24);
+        "ts_" + (await sha256Hex(textEncoder.encode(`${this.ctx.execId}:${this.ctx.execEpoch}:${this.ctx.stateRev}`))).slice(0, 24);
     }
     return this.proposalIdValue;
   }
@@ -852,9 +854,9 @@ export class ProposalBuilder {
     const out: ProposalJSON = {
       proposalId: id,
       execId: this.ctx.execId,
-      execEpoch: this.ctx.execEpochBigInt.toString(),
-      expectedStateRev: this.ctx.stateRevBigInt.toString(),
-      consumedSeq: this.ctx.factsThroughBigInt.toString(),
+      execEpoch: this.ctx.execEpoch.toString(),
+      expectedStateRev: this.ctx.stateRev.toString(),
+      consumedSeq: this.ctx.factsThrough.toString(),
       barrier: this.barrierValue,
       control: this.controlValue,
     };
@@ -1032,10 +1034,10 @@ export class DeciderApp {
     if (
       !parsed.proposalId ||
       parsed.execId !== ctx.execId ||
-      parsed.execEpoch !== ctx.execEpochBigInt ||
-      parsed.expectedStateRev !== ctx.stateRevBigInt ||
-      parsed.consumedSeq < ctx.consumedSeqBigInt ||
-      parsed.consumedSeq > ctx.factsThroughBigInt ||
+      parsed.execEpoch !== ctx.execEpoch ||
+      parsed.expectedStateRev !== ctx.stateRev ||
+      parsed.consumedSeq < ctx.consumedSeq ||
+      parsed.consumedSeq > ctx.factsThrough ||
       !isKnownCommitBarrier(parsed.barrier) ||
       !parsed.control ||
       !isKnownControlKind(parsed.control.kind) ||

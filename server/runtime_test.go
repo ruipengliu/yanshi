@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -30,6 +31,7 @@ import (
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
+	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 	"github.com/ruipengliu/yanshi/spi/storagetest"
 )
 
@@ -430,6 +432,22 @@ func TestReadinessAndLifecycleAggregation(t *testing.T) {
 	if rec2.Code != http.StatusServiceUnavailable {
 		t.Fatalf("readyz status when provider unready = %d, want 503", rec2.Code)
 	}
+	if ct := rec2.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("readyz 503 Content-Type = %q, want application/json", ct)
+	}
+	if cc := rec2.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("readyz 503 Cache-Control = %q, want no-store", cc)
+	}
+	var errResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("readyz 503 body not valid JSON: %v (%q)", err, rec2.Body.String())
+	}
+	if errResp.Code != "unavailable" || errResp.Error != "not ready" {
+		t.Fatalf("readyz 503 payload = %+v, want code=unavailable error='not ready'", errResp)
+	}
 	if got := httpShutdownTimeout(2 * time.Second); got != 5*time.Second {
 		t.Fatalf("httpShutdownTimeout(2s) = %v, want 5s", got)
 	}
@@ -437,4 +455,96 @@ func TestReadinessAndLifecycleAggregation(t *testing.T) {
 		t.Fatalf("httpShutdownTimeout(30s) = %v, want 30s", got)
 	}
 	_ = clock.Real{}
+}
+
+type lifecycleSecretsStub struct {
+	started bool
+	closed  bool
+}
+
+func (s *lifecycleSecretsStub) Start(context.Context) error {
+	s.started = true
+	return nil
+}
+
+func (s *lifecycleSecretsStub) Close(context.Context) error {
+	s.closed = true
+	return nil
+}
+
+func (s *lifecycleSecretsStub) Resolve(context.Context, string) ([]byte, error) {
+	return nil, spisecrets.ErrNotFound
+}
+
+func (s *lifecycleSecretsStub) SessionKeySecret(context.Context) ([]byte, error) { return nil, nil }
+
+func (s *lifecycleSecretsStub) OutboxKeys(context.Context) (spisecrets.OutboxKeyRing, error) {
+	return spisecrets.OutboxKeyRing{}, nil
+}
+
+type lifecycleOpsStorageStub struct {
+	check func(spisecrets.SecretStore)
+}
+
+func (s lifecycleOpsStorageStub) Open(context.Context, spi.RawConfig, spistorage.OpenOptions) (spistorage.Backend, error) {
+	return nil, errors.New("unused")
+}
+
+func (s lifecycleOpsStorageStub) Migrate(_ context.Context, _ spi.RawConfig, opts spistorage.OpenOptions, _ io.Writer) error {
+	if s.check != nil {
+		s.check(opts.Secrets)
+	}
+	return nil
+}
+
+func (s lifecycleOpsStorageStub) RotateOutboxEpoch(_ context.Context, _ spi.RawConfig, opts spistorage.OpenOptions, _ io.Writer) error {
+	if s.check != nil {
+		s.check(opts.Secrets)
+	}
+	return nil
+}
+
+func TestOpsSecretsLifecycleStarterAndCloser(t *testing.T) {
+	for _, op := range []string{"migrate", "rotate"} {
+		t.Run(op, func(t *testing.T) {
+			var sec *lifecycleSecretsStub
+			var sawStarted, sawNotClosed bool
+
+			reg := NewRegistry()
+			Secrets.MustRegister(reg, "lc-sec", StrategyMeta{}, func(context.Context, spi.RawConfig, spisecrets.BuildOptions) (spisecrets.SecretStore, error) {
+				sec = &lifecycleSecretsStub{}
+				return sec, nil
+			})
+			Storage.MustRegister(reg, "lc-st", StrategyMeta{}, lifecycleOpsStorageStub{
+				check: func(store spisecrets.SecretStore) {
+					st := store.(*lifecycleSecretsStub)
+					sawStarted = st.started
+					sawNotClosed = !st.closed
+				},
+			})
+
+			app := NewApp(reg)
+			app.SetOutput(io.Discard, io.Discard)
+			cfg := &Config{
+				Version: 1,
+				Roles:   []string{"gateway"},
+				Strategies: StrategiesConfig{
+					Storage: StrategySpec{Provider: "lc-st"},
+					Secrets: StrategySpec{Provider: "lc-sec"},
+				},
+			}
+			var err error
+			if op == "migrate" {
+				err = app.MigrateConfig(t.Context(), cfg)
+			} else {
+				err = app.RotateOutboxEpoch(t.Context(), cfg, true, io.Discard)
+			}
+			if err != nil {
+				t.Fatalf("%s failed: %v", op, err)
+			}
+			if sec == nil || !sawStarted || !sawNotClosed || !sec.closed {
+				t.Fatalf("unexpected secrets lifecycle: sec=%+v sawStarted=%v sawNotClosed=%v", sec, sawStarted, sawNotClosed)
+			}
+		})
+	}
 }

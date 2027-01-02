@@ -11,8 +11,8 @@ import (
 var _ AtomicLedger = FileLedger{}
 var _ AtomicLedger = (*MemLedger)(nil)
 
-// 目录锁只保护短暂的文件操作。处理器和授权请求期间只保留该编号自己的锁。
-// 锁的所有权由系统维护，崩溃后无需用时间猜测旧进程是否存活。
+// The directory lock protects only brief file operations; during handler and authorization calls only the per-ID lock is held.
+// Lock ownership is tracked by the OS, so crash recovery never guesses process liveness from timestamps.
 func (l FileLedger) transaction(fn func() error) error {
 	if err := os.MkdirAll(l.Dir, 0o700); err != nil {
 		return err
@@ -57,7 +57,7 @@ func (l FileLedger) tryBeginCall(id string) (func(), error) {
 		return nil, err
 	}
 	return func() {
-		// 先在目录锁内关闭再删除，避免其他进程锁在同名的不同文件上。
+		// Close before unlinking under the directory lock so another process cannot lock a different inode at the same path.
 		_ = l.transaction(func() error {
 			_ = held.Close()
 			held = nil
@@ -69,7 +69,7 @@ func (l FileLedger) tryBeginCall(id string) (func(), error) {
 	}, nil
 }
 
-// busy 只能在目录锁内调用，顺便回收崩溃进程遗留的空锁文件。
+// busy must be called under the directory lock; it also reclaims empty lock files left behind by crashed processes.
 func (l FileLedger) busy(name string) (bool, error) {
 	path := l.activePath(name)
 	f, err := os.OpenFile(path, os.O_RDWR, 0)

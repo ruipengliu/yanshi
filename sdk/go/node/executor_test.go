@@ -69,7 +69,7 @@ func TestDuplicateDeliveryExecutesOnce(t *testing.T) {
 func TestCrashMidExecution(t *testing.T) {
 	for name, l := range ledgers(t) {
 		t.Run(name, func(t *testing.T) {
-			// 模拟上次执行时进程被杀：ledger 停在 started。
+			// Simulate a crash during the previous run: ledger stays in started state.
 			putBoundRecord(t, l, &v1.DispatchInvoke{CallId: "c1", Capability: "send"}, nil)
 			putBoundRecord(t, l, &v1.DispatchInvoke{CallId: "c2", Capability: "read"}, nil)
 			n := 0
@@ -124,8 +124,8 @@ func TestFileLedgerRejectsUnsafeIDs(t *testing.T) {
 	}
 }
 
-// 清除 Session 的记录时仍在执行的调用（处理函数不理会取消）：它之后写下的结果随即删除；
-// 清除之后到达的同一 Session 的调用不执行。
+// An invocation still running when a session is cleared (handler ignores cancellation) has its written record
+// deleted immediately afterward; subsequent invocations for that session are not executed.
 func TestForgetWinsOverInflightCalls(t *testing.T) {
 	for name, l := range ledgers(t) {
 		t.Run(name, func(t *testing.T) {
@@ -249,7 +249,7 @@ func checkStartedDeadline(t *testing.T, idempotent bool, elapsed time.Duration) 
 				if err != nil || calls != 0 || !proto.Equal(got, want) {
 					t.Fatalf("result=%v err=%v calls=%d", got, err, calls)
 				}
-				// 重投时延长截止时间，仍须复用原回执。
+				// Extending the deadline on redelivery must still reuse the original receipt.
 				inv.Deadline = timestamppb.New(deadline.Add(time.Minute))
 			}
 			if len(l.writes) != 1 || l.writes[0] != StateDone {
@@ -376,7 +376,7 @@ func TestCrashBeforeCapabilityRemoval(t *testing.T) {
 	for name, ledger := range ledgers(t) {
 		t.Run(name, func(t *testing.T) {
 			putBoundRecord(t, ledger, &v1.DispatchInvoke{CallId: "lost", Capability: "removed"}, nil)
-			// 升级后能力被移除，无法据此证明旧版本没有执行。
+			// Removing a capability on upgrade does not prove an older version never executed it.
 			for range 2 {
 				result, err := NewExecutor(ledger).Execute(t.Context(), &v1.DispatchInvoke{CallId: "lost", Capability: "removed"})
 				if err != nil || result.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {

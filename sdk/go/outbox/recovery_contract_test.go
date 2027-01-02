@@ -134,7 +134,7 @@ func (s *recoveryStore) Update(_ context.Context, _ PartitionKey, rev uint64, ap
 	if s.checkpoint.Revision != rev {
 		return errors.New("stale checkpoint")
 	}
-	// 模拟可串行化事务首次尝试被回滚。回调消费的参数不得污染下一次尝试。
+	// Simulate a serializable transaction rolling back on the first attempt; arguments consumed by the callback must not taint the next attempt.
 	previous := &recoveryTx{pollTx: pollTx{store: &s.pollStore}, through: s.through}
 	if err := apply(previous); err != nil {
 		return err

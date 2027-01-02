@@ -82,7 +82,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		next.SnapshotSeq = 0
 		finish(&next)
 	}
-	// 其他分区的补读可能已经推进了共享会话水位。
+	// Recovery on another partition may have already advanced the shared session watermark.
 	if known.Gone || (p.SnapshotSeq != 0 && known.ThroughSeq >= p.SnapshotSeq) ||
 		(p.Phase == Confirm && key.Single && known.SingleSeenHandle == key.Handle && known.SingleSeenRound == p.Round) {
 		complete()

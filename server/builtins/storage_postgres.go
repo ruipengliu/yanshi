@@ -94,7 +94,7 @@ func (PostgresStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts
 	if err != nil {
 		return nil, err
 	}
-	migrateOnStart := true
+	migrateOnStart := !bool(opts.Production)
 	if pgCfg.MigrateOnStart != nil {
 		migrateOnStart = *pgCfg.MigrateOnStart
 	}

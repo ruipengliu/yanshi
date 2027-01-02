@@ -127,3 +127,81 @@ func TestArtifactRejectsAmbiguousTransport(t *testing.T) {
 		t.Fatal("unsafe download error")
 	}
 }
+
+func TestListArtifactsAndGetArtifactMeta(t *testing.T) {
+	validSHA := fmt.Sprintf("%x", sha256.Sum256([]byte("payload")))
+	t.Run("list_valid_and_fail_closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			body  string
+			valid bool
+		}{
+			{"ok", `{"artifacts":[{"id":"art_1","uri":"artifact://art_1","sessionId":"s1","name":"a.txt","mimeType":"text/plain","size":"7","sha256":"` + validSHA + `"}]}`, true},
+			{"empty", `{}`, true},
+			{"wrong_session", `{"artifacts":[{"id":"art_1","uri":"artifact://art_1","sessionId":"s2","sha256":"` + validSHA + `"}]}`, false},
+			{"mismatched_uri", `{"artifacts":[{"id":"art_1","uri":"artifact://other","sessionId":"s1","sha256":"` + validSHA + `"}]}`, false},
+			{"bad_sha", `{"artifacts":[{"id":"art_1","uri":"artifact://art_1","sessionId":"s1","sha256":"not-hex"}]}`, false},
+			{"duplicate_key", `{"artifacts":[],"artifacts":[]}`, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/v1/sessions/s1/artifacts" {
+						http.NotFound(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", kernel.ContentTypeJSON)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer srv.Close()
+				c := kernel.Client{BaseURL: srv.URL, HTTP: srv.Client()}
+				list, err := c.ListArtifacts(t.Context(), "s1")
+				if (err == nil) != tc.valid {
+					t.Fatalf("valid=%v err=%v", tc.valid, err)
+				}
+				if tc.valid && tc.name == "ok" && (len(list) != 1 || list[0].GetId() != "art_1" || list[0].GetSize() != 7) {
+					t.Fatalf("unexpected artifacts: %+v", list)
+				}
+			})
+		}
+	})
+
+	t.Run("get_meta_valid_and_fail_closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			arg   string
+			body  string
+			valid bool
+		}{
+			{"bare_id", "art_1", `{"id":"art_1","uri":"artifact://art_1","sessionId":"s1","sha256":"` + validSHA + `"}`, true},
+			{"uri_prefix", "artifact://art_1", `{"id":"art_1","uri":"artifact://art_1","sessionId":"s1","sha256":"` + validSHA + `"}`, true},
+			{"wrong_id", "art_1", `{"id":"art_2","uri":"artifact://art_2","sessionId":"s1","sha256":"` + validSHA + `"}`, false},
+			{"wrong_uri", "art_1", `{"id":"art_1","uri":"artifact://art_2","sessionId":"s1","sha256":"` + validSHA + `"}`, false},
+			{"missing_sha", "art_1", `{"id":"art_1","uri":"artifact://art_1","sessionId":"s1"}`, false},
+			{"duplicate_key", "art_1", `{"id":"art_1","id":"art_1","uri":"artifact://art_1","sha256":"` + validSHA + `"}`, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/v1/artifacts/art_1/meta" {
+						http.NotFound(w, r)
+						return
+					}
+					w.Header().Set("Content-Type", kernel.ContentTypeJSON)
+					_, _ = io.WriteString(w, tc.body)
+				}))
+				defer srv.Close()
+				c := kernel.Client{BaseURL: srv.URL, HTTP: srv.Client()}
+				meta, err := c.GetArtifactMeta(t.Context(), tc.arg)
+				if (err == nil) != tc.valid {
+					t.Fatalf("valid=%v err=%v", tc.valid, err)
+				}
+				if tc.valid && (meta.GetId() != "art_1" || meta.GetSha256() != validSHA) {
+					t.Fatalf("unexpected meta: %+v", meta)
+				}
+			})
+		}
+		c := kernel.Client{BaseURL: "http://example.invalid"}
+		if _, err := c.GetArtifactMeta(t.Context(), "artifact://"); !errors.Is(err, kernel.ErrInvalidRequest) {
+			t.Fatalf("expected ErrInvalidRequest for empty URI, got %v", err)
+		}
+	})
+}

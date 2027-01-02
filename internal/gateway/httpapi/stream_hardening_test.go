@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -63,8 +65,16 @@ func TestSSEDeltaIncludesV2Fields(t *testing.T) {
 	}
 	_, hasRun := payload["run_id"]
 	_, hasAttempt := payload["attempt"]
-	if payload["exec_id"] != "exec_42" || payload["exec_epoch"] != float64(3) || hasRun || hasAttempt {
-		t.Fatalf("unexpected delta payload: %+v", payload)
+	_, hasSnakeExec := payload["exec_id"]
+	if payload["execId"] != "exec_42" || payload["execEpoch"] != "3" || hasRun || hasAttempt || hasSnakeExec {
+		t.Fatalf("unexpected canonical LiveDelta payload: %+v", payload)
+	}
+	var protoDelta v1.LiveDelta
+	if err := protojson.Unmarshal([]byte(line), &protoDelta); err != nil {
+		t.Fatalf("protojson.Unmarshal LiveDelta: %v", err)
+	}
+	if protoDelta.GetSessionId() != "ses_1" || protoDelta.GetExecId() != "exec_42" || protoDelta.GetExecEpoch() != 3 || protoDelta.GetText() != "hi" {
+		t.Fatalf("unexpected decoded LiveDelta: %+v", &protoDelta)
 	}
 }
 

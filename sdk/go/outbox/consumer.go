@@ -246,7 +246,7 @@ func (c *Consumer) save(ctx context.Context, key PartitionKey, old, next Checkpo
 				return err
 			}
 		}
-		// Update 可在事务回滚后重试，不能将上一次调用接触过的可变数据带入下一次。
+		// Update may retry after transaction rollback; never leak mutable state touched by a previous attempt into the next.
 		checkpoint := next
 		checkpoint.Pending = slices.Clone(next.Pending)
 		return tx.Save(checkpoint)

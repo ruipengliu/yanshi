@@ -94,8 +94,8 @@ func (b *MemBus) Generation() uint64 {
 	return b.gen.Load()
 }
 
-// BumpGeneration increments the generation counter (useful in tests simulating reconnects).
-func (b *MemBus) BumpGeneration() uint64 {
+// bumpGeneration increments the generation counter (used in tests simulating reconnects).
+func (b *MemBus) bumpGeneration() uint64 {
 	if b == nil {
 		return 0
 	}

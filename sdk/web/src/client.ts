@@ -1,7 +1,10 @@
 // Canonical HTTP/JSON + SSE session control-plane client for the Yanshi v1 gateway.
 
-import { create, toJsonString, type DescMessage, type MessageShape } from "@bufbuild/protobuf";
+import { create, fromJson, toJsonString, type DescMessage, type MessageShape } from "@bufbuild/protobuf";
+import { TimestampSchema, timestampFromDate, type Timestamp } from "@bufbuild/protobuf/wkt";
+import { sha256Hex } from "./_bytes.js";
 import {
+  ArtifactMetaViewSchema,
   CloseSessionRequestSchema,
   CreateSessionRequestSchema,
   CreateSessionResponseSchema,
@@ -9,27 +12,30 @@ import {
   DeleteEndUserResponseSchema,
   DeletionRequestResponseSchema,
   GetSessionResponseSchema,
+  ListArtifactsResponseSchema,
   ListEventsResponseSchema,
   ListNodesResponseSchema,
   ListSessionsResponseSchema,
   ListTargetsResponseSchema,
+  LiveDeltaSchema,
   RespondInteractionRequestSchema,
   RespondInteractionResponseSchema,
   SessionDeletionResponseSchema,
+  StreamCancelledSchema,
   SubmitInputRequestSchema,
   SubmitInputResponseSchema,
+  type ArtifactMetaView,
   type DeletionRequestResponse,
   type GetSessionResponse,
   type InputStatusResponse,
   type ListEventsResponse,
+  type ListSessionsResponse,
   type NodeView,
   type RespondInteractionResponse,
   type SessionDeletionResponse,
   type TargetView,
-  type ListSessionsResponse,
 } from "./gen/yanshi/v1/control_pb.js";
 import { EventSchema } from "./gen/yanshi/v1/event_pb.js";
-import { LiveDeltaSchema, StreamCancelledSchema } from "./gen/yanshi/v1/node_pb.js";
 import {
   buildEndpointUrl,
   DEFAULT_MAX_BODY_BYTES,
@@ -42,12 +48,14 @@ import {
 import { queryInputStatus } from "./input-status.js";
 import { parseJsonRejectingDuplicateKeys } from "./jcs.js";
 import {
+  ArtifactIntegrityError,
   newInputId,
   RequestError,
   StoppedError,
   StreamClosedError,
   StreamTokenExpiredError,
   text,
+  type ArtifactDownloadResult,
   type ClientConfig,
   type ContentBlockInit,
   type RequestOptions,
@@ -59,8 +67,43 @@ import { strictFromJsonString } from "./wire-json.js";
 export * from "./types.js";
 
 const UINT64_RE = /^[1-9]\d*$/;
+const DECIMAL_NONNEG_RE = /^\d+$/;
+const HEX64_RE = /^[0-9a-fA-F]{64}$/;
+const LOWER_HEX64_RE = /^[0-9a-f]{64}$/;
+const DEFAULT_MAX_ARTIFACT_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_UINT64 = 0xffffffffffffffffn;
 const utf8Encoder = new TextEncoder();
+
+function normalizeArtifactId(artifactId: string): string {
+  const bare = artifactId.startsWith("artifact://") ? artifactId.slice("artifact://".length) : artifactId;
+  if (!bare.trim() || bare === "." || bare === ".." || /[/?#\\]/.test(bare)) {
+    throw new Error("artifactId is required");
+  }
+  return bare;
+}
+
+function decodeArtifactName(raw: string): string {
+  if (!raw) return "";
+  try {
+    return decodeURIComponent(raw.replace(/\+/g, "%20"));
+  } catch {
+    throw new ArtifactIntegrityError("invalid X-Yanshi-Artifact-Name header");
+  }
+}
+
+function parseDeleteAt(value: Date | string): Timestamp {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) throw new Error("invalid deleteAt");
+    return timestampFromDate(value);
+  }
+  const trimmed = value.trim();
+  if (!trimmed) throw new Error("invalid deleteAt");
+  try {
+    return fromJson(TimestampSchema, trimmed);
+  } catch {
+    throw new Error("invalid deleteAt");
+  }
+}
 
 interface SseFrame {
   kind: string;
@@ -176,11 +219,18 @@ export class Client {
   async createSession(
     targetId: string,
     targetVersion = "",
-    opts?: RequestOptions & { idempotencyKey?: string; businessLine?: string; endUser?: string; hiddenFromList?: boolean },
+    opts?: RequestOptions & {
+      idempotencyKey?: string;
+      businessLine?: string;
+      endUser?: string;
+      hiddenFromList?: boolean;
+      deleteAt?: Date | string;
+    },
   ): Promise<string> {
     if (!targetId.trim()) throw new Error("targetId is required");
     if (opts?.idempotencyKey === "") throw new Error("idempotencyKey must not be empty");
     const idempotencyKey = opts?.idempotencyKey ?? newInputId();
+    const deleteAt = opts?.deleteAt !== undefined ? parseDeleteAt(opts.deleteAt) : undefined;
     const body = toJsonString(
       CreateSessionRequestSchema,
       create(CreateSessionRequestSchema, {
@@ -188,6 +238,7 @@ export class Client {
         endUser: opts?.endUser ?? this.#cfg.endUser ?? "",
         targetId,
         targetVersion,
+        deleteAt,
         idempotencyKey,
         hiddenFromList: opts?.hiddenFromList ?? false,
       }),
@@ -353,7 +404,7 @@ export class Client {
     }
   }
 
-  async interrupt(sessionId: string, execId: string, opts?: RequestOptions): Promise<void> {
+  async interruptExecution(sessionId: string, execId: string, opts?: RequestOptions): Promise<void> {
     const sid = encodePathSegment("sessionId", sessionId);
     const eid = encodePathSegment("execId", execId);
     await this.#doEmpty("POST", `/v1/sessions/${sid}/executions/${eid}/interrupt`, {
@@ -364,7 +415,7 @@ export class Client {
 
   // --- Approvals, Interactions & Effect Cancellation ---
 
-  async decide(sessionId: string, effectId: string, approve: boolean, opts?: RequestOptions & { by?: string }): Promise<void> {
+  async decideApproval(sessionId: string, effectId: string, approve: boolean, opts?: RequestOptions & { by?: string }): Promise<void> {
     const sid = encodePathSegment("sessionId", sessionId);
     const eid = encodePathSegment("effectId", effectId);
     const body = toJsonString(
@@ -379,11 +430,6 @@ export class Client {
       expectedStatuses: [204],
       signal: opts?.signal,
     });
-  }
-
-  /** Alias for `decide` aligned with the Go and Python control-plane SDKs. */
-  decideApproval(sessionId: string, effectId: string, approve: boolean, opts?: RequestOptions & { by?: string }): Promise<void> {
-    return this.decide(sessionId, effectId, approve, opts);
   }
 
   /** Submits a JSON response to a pending interaction. Pass the version from EffectDispatched.interaction. */
@@ -425,6 +471,176 @@ export class Client {
       expectedStatuses: [204],
       signal: opts?.signal,
     });
+  }
+
+  // --- Artifacts (Fail-Closed SHA-256) ---
+
+  /** Uploads immutable artifact bytes into `sessionId` and verifies returned ID, URI, owner, size, and SHA-256. */
+  async uploadArtifact(
+    sessionId: string,
+    name: string,
+    data: Uint8Array,
+    opts?: RequestOptions & { mimeType?: string },
+  ): Promise<ArtifactMetaView> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    if (!name.trim()) throw new Error("name is required");
+    const sentSha256 = await sha256Hex(data);
+    const query = new URLSearchParams({ name });
+    const payload = new Uint8Array(new ArrayBuffer(data.byteLength));
+    payload.set(data);
+    const { ac, cleanup } = this.#linkAbort(opts?.signal);
+    try {
+      const response = await this.#fetchResponse("POST", `/v1/sessions/${sid}/artifacts`, {
+        query,
+        body: payload,
+        contentType: opts?.mimeType || "application/octet-stream",
+        accept: "application/json",
+        expectedStatuses: [200, 201],
+        ac,
+        callerSignal: opts?.signal,
+      });
+      const limit = this.#cfg.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+      let raw: string;
+      try {
+        raw = await readBoundedText(response.body, limit);
+      } catch (err) {
+        if (this.#stopped) throw new StoppedError();
+        if (opts?.signal?.aborted) throw opts.signal.reason;
+        if (err instanceof Error && err.message === "HTTP response too large") throw err;
+        throw new Error("kernel transport failed");
+      }
+      let meta: ArtifactMetaView;
+      try {
+        meta = strictFromJsonString(ArtifactMetaViewSchema, raw);
+      } catch {
+        throw new Error("invalid kernel response");
+      }
+      if (
+        !meta.id.trim() ||
+        meta.uri !== `artifact://${meta.id}` ||
+        meta.sessionId !== sessionId ||
+        meta.size === undefined ||
+        meta.size !== BigInt(data.byteLength) ||
+        !HEX64_RE.test(meta.sha256) ||
+        meta.sha256.toLowerCase() !== sentSha256
+      ) {
+        throw new ArtifactIntegrityError("artifact upload metadata mismatch");
+      }
+      return meta;
+    } finally {
+      cleanup();
+    }
+  }
+
+  /** Lists artifacts belonging to `sessionId` and verifies ID, URI, owner, and SHA-256 format on every entry. */
+  async listArtifacts(sessionId: string, opts?: RequestOptions): Promise<ArtifactMetaView[]> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const res = await this.#doJson("GET", `/v1/sessions/${sid}/artifacts`, ListArtifactsResponseSchema, {
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    for (const meta of res.artifacts) {
+      if (!meta.id.trim() || meta.uri !== `artifact://${meta.id}` || !HEX64_RE.test(meta.sha256) || meta.sessionId !== sessionId) {
+        throw new ArtifactIntegrityError("artifact list metadata integrity mismatch");
+      }
+    }
+    return res.artifacts;
+  }
+
+  /** Fetches metadata for `artifactId` (bare ID or `artifact://` URI) and verifies ID, URI, and SHA-256 format. */
+  async getArtifactMeta(artifactId: string, opts?: RequestOptions): Promise<ArtifactMetaView> {
+    const bareId = normalizeArtifactId(artifactId);
+    const aid = encodePathSegment("artifactId", bareId);
+    const meta = await this.#doJson("GET", `/v1/artifacts/${aid}/meta`, ArtifactMetaViewSchema, {
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    if (meta.id !== bareId || meta.uri !== `artifact://${bareId}` || !HEX64_RE.test(meta.sha256)) {
+      throw new ArtifactIntegrityError("artifact metadata integrity mismatch");
+    }
+    return meta;
+  }
+
+  /**
+   * Downloads artifact bytes and verifies `Content-Length`, `X-Yanshi-Session`, and
+   * `X-Yanshi-Artifact-SHA256` against WebCrypto SHA-256 before exposing any bytes.
+   */
+  async downloadArtifact(
+    artifactId: string,
+    opts?: RequestOptions & { sessionId?: string; expectedSha256?: string; maxBytes?: number },
+  ): Promise<ArtifactDownloadResult> {
+    const bareId = normalizeArtifactId(artifactId);
+    const aid = encodePathSegment("artifactId", bareId);
+    const maxBytes = opts?.maxBytes ?? DEFAULT_MAX_ARTIFACT_DOWNLOAD_BYTES;
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      throw new Error("maxBytes must be a positive safe integer");
+    }
+    const extraHeaders: Record<string, string> = { "Accept-Encoding": "identity" };
+    if (opts?.sessionId) extraHeaders["X-Yanshi-Session"] = opts.sessionId;
+
+    const { ac, cleanup } = this.#linkAbort(opts?.signal);
+    try {
+      const response = await this.#fetchResponse("GET", `/v1/artifacts/${aid}`, {
+        accept: "application/octet-stream",
+        extraHeaders,
+        expectedStatuses: [200],
+        ac,
+        callerSignal: opts?.signal,
+      });
+
+      const contentLength = response.headers.get("Content-Length");
+      if (contentLength !== null) {
+        const trimmedCl = contentLength.trim();
+        if (!DECIMAL_NONNEG_RE.test(trimmedCl)) {
+          void response.body?.cancel().catch(() => {});
+          throw new ArtifactIntegrityError("invalid Content-Length header");
+        }
+        if (BigInt(trimmedCl) > BigInt(maxBytes)) {
+          void response.body?.cancel().catch(() => {});
+          throw new ArtifactIntegrityError("artifact exceeds maxBytes");
+        }
+      }
+
+      let data: Uint8Array;
+      try {
+        data = await readBoundedBytes(response.body, maxBytes);
+      } catch (err) {
+        if (this.#stopped) throw new StoppedError();
+        if (opts?.signal?.aborted) throw opts.signal.reason;
+        if (err instanceof Error && err.message === "HTTP response too large") {
+          throw new ArtifactIntegrityError("artifact exceeds maxBytes");
+        }
+        throw new Error("kernel transport failed");
+      }
+
+      if (contentLength !== null && BigInt(contentLength.trim()) !== BigInt(data.byteLength)) {
+        throw new ArtifactIntegrityError("artifact Content-Length mismatch");
+      }
+
+      const headerSession = (response.headers.get("X-Yanshi-Session") ?? "").trim();
+      if (opts?.sessionId && headerSession !== opts.sessionId) {
+        throw new ArtifactIntegrityError("artifact X-Yanshi-Session mismatch");
+      }
+
+      const headerSha = (response.headers.get("X-Yanshi-Artifact-SHA256") ?? "").trim();
+      if (!LOWER_HEX64_RE.test(headerSha)) {
+        throw new ArtifactIntegrityError("missing or malformed X-Yanshi-Artifact-SHA256 header");
+      }
+
+      const actualSha = await sha256Hex(data);
+      if (actualSha !== headerSha) {
+        throw new ArtifactIntegrityError("artifact content sha256 mismatch");
+      }
+      if (opts?.expectedSha256 && actualSha !== opts.expectedSha256.trim().toLowerCase()) {
+        throw new ArtifactIntegrityError("artifact sha256 does not match caller expectation");
+      }
+
+      const name = decodeArtifactName(response.headers.get("X-Yanshi-Artifact-Name") ?? "");
+      const mimeType = response.headers.get("Content-Type") || "application/octet-stream";
+      return { id: bareId, sessionId: headerSession, name, mimeType, sha256: actualSha, data };
+    } finally {
+      cleanup();
+    }
   }
 
   // --- Events & SSE Streaming ---
@@ -781,7 +997,8 @@ export class Client {
     path: string,
     opts: {
       query?: URLSearchParams;
-      body?: string;
+      body?: BodyInit;
+      contentType?: string;
       accept: string;
       extraHeaders?: Record<string, string>;
       expectedStatuses: number[];
@@ -794,7 +1011,8 @@ export class Client {
     this.#assertActive(opts.callerSignal);
 
     const headers: Record<string, string> = { Accept: opts.accept, ...opts.extraHeaders };
-    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    if (opts.contentType !== undefined) headers["Content-Type"] = opts.contentType;
+    else if (typeof opts.body === "string") headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = `Bearer ${token}`;
     if (this.#cfg.businessLine) headers["X-Business-Line"] = this.#cfg.businessLine;
     if (this.#cfg.endUser) headers["X-End-User"] = this.#cfg.endUser;

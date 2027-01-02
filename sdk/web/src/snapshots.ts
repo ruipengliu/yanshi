@@ -1,8 +1,12 @@
 // Step-token /v1/snapshots HTTP client for TypeScript/Node.js Deciders.
 
-import { readBoundedBytes } from "./http.js";
+import { UploadSnapshotResponseSchema } from "./gen/yanshi/v1/control_pb.js";
+import { readBoundedBytes, readBoundedText } from "./http.js";
+import { strictFromJsonString } from "./wire-json.js";
 
 export const MAX_SNAPSHOT_ARTIFACT_BYTES = 16 * 1024 * 1024;
+const MAX_SNAPSHOT_RESPONSE_BYTES = 64 * 1024;
+const MAX_SNAPSHOT_ERROR_BYTES = 16 * 1024;
 
 export interface SnapshotErrorBody {
   code?: string;
@@ -33,7 +37,8 @@ export interface SnapshotCallOptions {
 
 async function decodeGatewayError(resp: Response, fallbackCode = ""): Promise<SnapshotError> {
   try {
-    const body = (await resp.json()) as { error?: SnapshotErrorBody | string; code?: string; reason?: string };
+    const raw = await readBoundedText(resp.body, MAX_SNAPSHOT_ERROR_BYTES);
+    const body = JSON.parse(raw) as { error?: SnapshotErrorBody | string; code?: string; reason?: string };
     if (body && typeof body.code === "string" && body.code) {
       return new SnapshotError(resp.status, body.code, typeof body.reason === "string" ? body.reason : "");
     }
@@ -41,7 +46,7 @@ async function decodeGatewayError(resp: Response, fallbackCode = ""): Promise<Sn
       return new SnapshotError(resp.status, body.error.code || fallbackCode, "");
     }
   } catch {
-    // ignore non-JSON bodies
+    // Ignore non-JSON or oversized error bodies to avoid leaking unverified content.
   }
   return new SnapshotError(resp.status, fallbackCode);
 }
@@ -76,8 +81,14 @@ export class SnapshotClient {
     if (resp.status !== 200 && resp.status !== 201) {
       throw await decodeGatewayError(resp, "snapshot_upload_failed");
     }
-    const body = (await resp.json()) as { uri?: string };
-    if (!body?.uri || !body.uri.startsWith("artifact://") || body.uri === "artifact://") {
+    let body: { uri: string };
+    try {
+      const rawText = await readBoundedText(resp.body, MAX_SNAPSHOT_RESPONSE_BYTES);
+      body = strictFromJsonString(UploadSnapshotResponseSchema, rawText);
+    } catch {
+      throw new SnapshotError(502, "invalid_snapshot_response", "gateway returned invalid snapshot response");
+    }
+    if (!body.uri || !body.uri.startsWith("artifact://") || body.uri === "artifact://") {
       throw new SnapshotError(502, "invalid_snapshot_uri", "gateway returned invalid snapshot artifact URI");
     }
     return body.uri;

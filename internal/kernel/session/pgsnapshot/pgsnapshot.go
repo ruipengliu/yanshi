@@ -66,53 +66,44 @@ func (s Store) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
 	if err != nil {
 		return err
 	}
-	seqArg := snap.GetSeq()
-	id := snap.GetSessionId()
-	bl := snap.GetCreated().GetBusinessLine()
-	eu := snap.GetCreated().GetEndUser()
-	const endUserNotTombstoned = `AND NOT EXISTS (
-		SELECT 1 FROM end_user_tombstones
-		WHERE ($4 <> '' AND $5 <> '')
-		  AND business_line = $4 AND end_user = $5
-		  AND (completed_at IS NULL OR expires_at IS NULL OR expires_at > statement_timestamp())
-	)`
+	seqArg, id := snap.GetSeq(), snap.GetSessionId()
+	bl, eu := snap.GetCreated().GetBusinessLine(), snap.GetCreated().GetEndUser()
+	// 纯存在性检查双墓碑（对齐 pglifecycle.VisibilitySQL），不依赖墙钟放行。
+	const notTombstoned = `NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
+		AND NOT EXISTS (SELECT 1 FROM end_user_tombstones WHERE $3 <> '' AND $4 <> '' AND business_line = $3 AND end_user = $4)
+		AND NOT EXISTS (SELECT 1 FROM sessions s JOIN end_user_tombstones t ON t.business_line = s.business_line AND t.end_user = s.end_user WHERE s.session_id = $1)`
 	return s.write(ctx, id, func(tx pgx.Tx) error {
+		if bl == "" || eu == "" {
+			if gone, err := pg.SessionDeleted(ctx, tx, id, func(data []byte, sid string, seq uint64) (string, string) {
+				if prev, err := snapshotcodec.Decode(data, sid, seq); err == nil && prev.GetCreated() != nil {
+					return prev.GetCreated().GetBusinessLine(), prev.GetCreated().GetEndUser()
+				}
+				return "", ""
+			}); err != nil || gone {
+				return err
+			}
+		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO session_snapshots (session_id, seq, data)
-			SELECT $1, $2, $3
-			WHERE NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
-			  `+endUserNotTombstoned+`
+			SELECT $1, $2, $5 WHERE `+notTombstoned+`
 			ON CONFLICT (session_id) DO UPDATE
 			SET seq = EXCLUDED.seq, data = EXCLUDED.data, updated_at = now()
-			WHERE session_snapshots.seq < EXCLUDED.seq
-			  AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
-			  `+endUserNotTombstoned,
-			id, seqArg, b, bl, eu)
+			WHERE session_snapshots.seq < EXCLUDED.seq AND `+notTombstoned,
+			id, seqArg, bl, eu, b)
 		if err != nil || tag.RowsAffected() != 0 {
 			return err
 		}
-		// 只有写入未推进时才回读。仍在该会话的快照锁内，且写回必须再次检查会话与用户双墓碑。
 		var old []byte
-		err = tx.QueryRow(ctx, `
-			SELECT data FROM session_snapshots WHERE session_id = $1 AND seq = $2
-			AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
-			AND NOT EXISTS (
-				SELECT 1 FROM end_user_tombstones
-				WHERE ($3 <> '' AND $4 <> '')
-				  AND business_line = $3 AND end_user = $4
-				  AND (completed_at IS NULL OR expires_at IS NULL OR expires_at > statement_timestamp())
-			)`, id, seqArg, bl, eu).Scan(&old)
+		err = tx.QueryRow(ctx, `SELECT data FROM session_snapshots WHERE session_id = $1 AND seq = $2 AND `+notTombstoned,
+			id, seqArg, bl, eu).Scan(&old)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil || bytes.Equal(old, b) || !session.CanRepairSnapshot(old, snap) {
 			return err
 		}
-		_, err = tx.Exec(ctx, `
-			UPDATE session_snapshots SET data = $3, updated_at = now()
-			WHERE session_id = $1 AND seq = $2
-			AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
-			`+endUserNotTombstoned, id, seqArg, b, bl, eu)
+		_, err = tx.Exec(ctx, `UPDATE session_snapshots SET data = $5, updated_at = now() WHERE session_id = $1 AND seq = $2 AND `+notTombstoned,
+			id, seqArg, bl, eu, b)
 		return err
 	})
 }

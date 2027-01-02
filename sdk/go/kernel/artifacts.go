@@ -19,8 +19,9 @@ type artifactProof struct {
 	digest string
 }
 
-// 只有真实读到 EOF 才生成证据。HTTP 传输层可能在返回响应后仍在读上传体，
-// 不能在另一条 goroutine 中直接读取进行中的哈希或字节计数。
+// Produce evidence only after reaching true EOF. The HTTP transport may still be reading
+// the upload body after returning a response, so another goroutine must not read the
+// in-progress hash or byte count directly.
 type artifactReader struct {
 	src  io.Reader
 	hash hash.Hash
@@ -47,6 +48,18 @@ func (r *artifactReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func validSHA256Hex(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for _, ch := range s {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // UploadArtifact streams an object into sessionID. It accepts a media block
 // only after verifying the owner's ID, artifact URI, byte count and SHA-256
 // against the bytes actually sent. It does not retry ambiguous uploads.
@@ -69,29 +82,61 @@ func (c *Client) UploadArtifact(ctx context.Context, sessionID, name, mimeType s
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var m struct {
-		ID        string  `json:"id"`
-		URI       string  `json:"uri"`
-		SessionID string  `json:"sessionId"`
-		Name      string  `json:"name"`
-		MimeType  string  `json:"mimeType"`
-		Size      *uint64 `json:"size,string"`
-		SHA256    string  `json:"sha256"`
-	}
-	if err := readJSON(resp.Body, &m); err != nil {
+	var m v1.ArtifactMetaView
+	if err := readProtoJSON(resp.Body, &m); err != nil {
 		return nil, err
 	}
 	select {
 	case sent := <-proof:
-		if m.ID == "" || m.URI != "artifact://"+m.ID || m.SessionID != sessionID || m.Name == "" || m.MimeType == "" ||
-			m.Size == nil || *m.Size != sent.size || m.SHA256 != sent.digest {
+		if m.GetId() == "" || m.GetUri() != "artifact://"+m.GetId() || m.GetSessionId() != sessionID ||
+			m.GetName() == "" || m.GetMimeType() == "" ||
+			m.Size == nil || *m.Size < 0 || uint64(*m.Size) != sent.size || m.GetSha256() != sent.digest {
 			return nil, ErrInvalidResponse
 		}
 	default:
 		return nil, ErrInvalidResponse
 	}
-	media := &v1.Media{Uri: m.URI, Name: m.Name, MimeType: m.MimeType, Size: *m.Size}
+	media := &v1.Media{Uri: m.GetUri(), Name: m.GetName(), MimeType: m.GetMimeType(), Size: uint64(*m.Size)}
 	return &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: media}}, nil
+}
+
+// ListArtifacts lists artifact metadata belonging to sessionID via GET /v1/sessions/{id}/artifacts.
+// It fails closed if any entry has missing or mismatched identity, URI, session binding, or SHA-256.
+func (c *Client) ListArtifacts(ctx context.Context, sessionID string) ([]*v1.ArtifactMetaView, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, ErrInvalidRequest
+	}
+	var resp v1.ListArtifactsResponse
+	if err := c.doProtoJSON(ctx, http.MethodGet, sessionPath(sessionID)+"/artifacts", nil, &resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	for _, m := range resp.GetArtifacts() {
+		if m == nil || m.GetId() == "" || m.GetUri() != "artifact://"+m.GetId() ||
+			m.GetSessionId() != sessionID || !validSHA256Hex(m.GetSha256()) {
+			return nil, ErrInvalidResponse
+		}
+	}
+	if resp.Artifacts == nil {
+		return []*v1.ArtifactMetaView{}, nil
+	}
+	return resp.Artifacts, nil
+}
+
+// GetArtifactMeta fetches metadata for a bare artifact ID or artifact:// URI via GET /v1/artifacts/{id}/meta.
+// It fails closed if the returned ID, URI, or SHA-256 does not match the requested artifact.
+func (c *Client) GetArtifactMeta(ctx context.Context, artifactID string) (*v1.ArtifactMetaView, error) {
+	bareID := strings.TrimPrefix(artifactID, "artifact://")
+	if bareID == "" || strings.TrimSpace(bareID) != bareID || strings.ContainsAny(bareID, "/?#\\") {
+		return nil, ErrInvalidRequest
+	}
+	var out v1.ArtifactMetaView
+	if err := c.doProtoJSON(ctx, http.MethodGet, "/v1/artifacts/"+url.PathEscape(bareID)+"/meta", nil, &out, http.StatusOK); err != nil {
+		return nil, err
+	}
+	if out.GetId() != bareID || out.GetUri() != "artifact://"+bareID || !validSHA256Hex(out.GetSha256()) {
+		return nil, ErrInvalidResponse
+	}
+	return &out, nil
 }
 
 // DownloadArtifact accepts a bare artifact ID or artifact:// URI and verifies

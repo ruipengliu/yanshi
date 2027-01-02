@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -77,8 +78,16 @@ func (b *Backend) reader(ctx context.Context) (rowReader, error) {
 	return b.pool, nil
 }
 
+func decodeSnapshotOwner(data []byte, sid string, seq uint64) (string, string) {
+	snap, err := snapshotcodec.Decode(data, sid, seq)
+	if err != nil || snap.GetCreated() == nil {
+		return "", ""
+	}
+	return snap.GetCreated().GetBusinessLine(), snap.GetCreated().GetEndUser()
+}
+
 // 创建与清扫使用统一会话锁；外部事务中的插入尚未提交时，Janitor 也必须等到它可见后再清扫。
-// 先标墓碑再清扫，所以先拿到锁的清扫者结束后，创建者会读到墓碑并拒绝插入。
+// 先标墓碑再清扫，所以先拿到锁的清扫者结束后，创建者会读到会话或用户双墓碑并拒绝插入。
 func (b *Backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
 	state := pg.SessionState(ctx, b.pool)
 	if state != nil && state.LiveSessions[sid] {
@@ -87,8 +96,8 @@ func (b *Backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) er
 	if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
 		return err
 	}
-	var gone bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone); err != nil {
+	gone, err := pg.SessionDeleted(ctx, tx, sid, decodeSnapshotOwner)
+	if err != nil {
 		return err
 	}
 	if gone {
@@ -254,16 +263,10 @@ func (b *Backend) PrepareBatchUpdate(
 		var inserted bool
 		var scanErr error
 		if changed {
-			batch.Queue(optimisticUpdateWithReceiptSQL,
-				e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
-				e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
-				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
-				nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
-				nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
-				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
-				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion,
+			args := append(updateEffectArgs(e, revEpoch),
 				receiptID, receipt.DispatchEpoch, receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, receipt.MetadataSHA256, at,
-			).QueryRow(func(row pgx.Row) error {
+			)
+			batch.Queue(optimisticUpdateWithReceiptSQL, args...).QueryRow(func(row pgx.Row) error {
 				scanErr = row.Scan(&inserted)
 				return scanErr
 			})
@@ -297,16 +300,21 @@ func (b *Backend) PrepareBatchUpdate(
 			receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, receipt.MetadataSHA256, at)
 	}
 	if changed {
-		batch.Queue(updateEffectSQL,
-			e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
-			e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
-			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
-			nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
-			nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
-			e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
-			nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+		batch.Queue(updateEffectSQL, updateEffectArgs(e, revEpoch)...)
 	}
 	return func() error { return nil }, nil
+}
+
+func updateEffectArgs(e effect.Effect, revEpoch int64) []any {
+	return []any{
+		e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
+		e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
+		e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
+		nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
+		nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
+		e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
+		nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion,
+	}
 }
 
 func (b *Backend) execUpdate(ctx context.Context, tx pgx.Tx, key effect.Key, before, e effect.Effect, receiptID string, receipt effect.Receipt, at time.Time) error {
@@ -319,14 +327,7 @@ func (b *Backend) execUpdate(ctx context.Context, tx pgx.Tx, key effect.Key, bef
 		batch := &pgx.Batch{}
 		batch.Queue(insertReceiptSQL, key.SessionID, key.EffectID, receiptID, receipt.DispatchEpoch,
 			receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, receipt.MetadataSHA256, at)
-		batch.Queue(updateEffectSQL,
-			e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
-			e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
-			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
-			nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
-			nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
-			e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
-			nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+		batch.Queue(updateEffectSQL, updateEffectArgs(e, revEpoch)...)
 		return tx.SendBatch(ctx, batch).Close()
 	}
 	if receiptID != "" {
@@ -335,14 +336,7 @@ func (b *Backend) execUpdate(ctx context.Context, tx pgx.Tx, key effect.Key, bef
 		return err
 	}
 	if changed {
-		_, err = tx.Exec(ctx, updateEffectSQL,
-			e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
-			e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
-			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
-			nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
-			nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
-			e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
-			nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+		_, err = tx.Exec(ctx, updateEffectSQL, updateEffectArgs(e, revEpoch)...)
 		return err
 	}
 	return nil

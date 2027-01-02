@@ -1,6 +1,7 @@
 package builtins
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,10 +18,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ratelimit"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi"
 	spiauth "github.com/ruipengliu/yanshi/spi/auth"
@@ -521,7 +522,7 @@ func (s *fileEnvSecretStore) Resolve(_ context.Context, ref string) ([]byte, err
 			}
 			return nil, spisecrets.ErrInvalid
 		}
-		return b, nil
+		return bytes.TrimRight(b, "\r\n"), nil
 	}
 	name := ref
 	if stripped, ok := strings.CutPrefix(ref, "secret:"); ok {
@@ -535,7 +536,7 @@ func (s *fileEnvSecretStore) Resolve(_ context.Context, ref string) ([]byte, err
 	if dir := strings.TrimSpace(s.cfg.Dir); dir != "" {
 		b, err := os.ReadFile(filepath.Join(filepath.Clean(dir), name)) //nolint:gosec // G703: operator-configured secret directory
 		if err == nil {
-			return b, nil
+			return bytes.TrimRight(b, "\r\n"), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return nil, spisecrets.ErrInvalid
@@ -591,11 +592,6 @@ func (s *fileEnvSecretStore) OutboxKeys(ctx context.Context) (spisecrets.OutboxK
 		if err != nil {
 			return spisecrets.OutboxKeyRing{}, errors.New("cannot read YANSHI_OUTBOX_KEYS_FILE")
 		}
-	case strings.TrimSpace(os.Getenv("YANSHI_OUTBOX_KEYS")) != "":
-		data, err = s.Resolve(ctx, "file:"+strings.TrimSpace(os.Getenv("YANSHI_OUTBOX_KEYS")))
-		if err != nil {
-			return spisecrets.OutboxKeyRing{}, errors.New("cannot read YANSHI_OUTBOX_KEYS")
-		}
 	case strings.TrimSpace(s.cfg.Dir) != "":
 		data, err = s.Resolve(ctx, "outbox_keys")
 		if errors.Is(err, spisecrets.ErrNotFound) {
@@ -634,7 +630,7 @@ func memoryRateLimitFactory(_ context.Context, raw spi.RawConfig, opts spirateli
 	if cfg.UserRPS <= 0 && cfg.LineRPS <= 0 && maxStreams <= 0 {
 		return nil, nil
 	}
-	rl := httpapi.NewRateLimiter(httpapi.RateLimitConfig{
+	rl := ratelimit.New(ratelimit.Config{
 		UserRPS:        cfg.UserRPS,
 		UserBurst:      cfg.UserBurst,
 		LineRPS:        cfg.LineRPS,

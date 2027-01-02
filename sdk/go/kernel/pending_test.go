@@ -14,7 +14,7 @@ func TestPendingTrackerLifecycleAndSessionFilter(t *testing.T) {
 	tr := NewPendingTracker("s1")
 	tr.OnEvent(nil)
 
-	// 其他会话事件必须忽略。
+	// Events from other sessions must be ignored.
 	tr.OnEvent(&v1.Event{
 		SessionId: "s2",
 		Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
@@ -25,7 +25,7 @@ func TestPendingTrackerLifecycleAndSessionFilter(t *testing.T) {
 		t.Fatalf("expected foreign session event ignored, got %+v", tr.Items())
 	}
 
-	// 同会话事件与无 session_id 事件均生效，并验证 Items 确定性排序。
+	// Events for this session and events without session_id both apply; verify deterministic Items ordering.
 	tr.OnEvent(&v1.Event{
 		SessionId: "s1",
 		Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
@@ -54,7 +54,7 @@ func TestPendingTrackerLifecycleAndSessionFilter(t *testing.T) {
 		t.Fatalf("unexpected items: %+v", items)
 	}
 
-	// PENDING 非交互证据不得清除挂起项；终态证据、决策与取消精确清除。
+	// PENDING non-interaction evidence must not clear pending items; terminal evidence, decisions, and cancellations clear them precisely.
 	tr.OnEvent(&v1.Event{
 		SessionId: "s1",
 		Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
@@ -173,7 +173,7 @@ func TestPendingTrackerExecScopedCleanupRules(t *testing.T) {
 }
 
 func TestPendingTrackerPublicStreamEmptyExecIDCleanup(t *testing.T) {
-	// 验证 Envelope.ExecId 回退：载荷未带 ExecId 但信封携带时保留该 ExecId。
+	// Verify Envelope.ExecId fallback: preserve ExecId from the envelope when omitted in the payload.
 	t.Run("envelope_exec_id_fallback", func(t *testing.T) {
 		tr := NewPendingTracker("s1")
 		tr.OnEvent(&v1.Event{
@@ -197,8 +197,8 @@ func TestPendingTrackerPublicStreamEmptyExecIDCleanup(t *testing.T) {
 		}
 	})
 
-	// 公开 interactions.v1 流会剥离 InteractionDisclosure.ExecId（空串）；
-	// 同一 Session 仅有一个活跃 Execution，终结事件应干净清除未携带 ExecId 的挂起交互。
+	// The public interactions.v1 stream strips InteractionDisclosure.ExecId (empty string);
+	// since a session has at most one active execution, terminal events must cleanly clear pending interactions without ExecId.
 	seedPublicInteraction := func(tr *PendingTracker) {
 		tr.OnEvent(&v1.Event{
 			SessionId: "s1",

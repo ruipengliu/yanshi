@@ -20,11 +20,13 @@ const errors = {
   generic: OutboxError,
 };
 const baseUrl = "https://example.invalid";
+const testBearer = () => "outbox-test-token";
 test("Outbox recovery never rounds cursors", async () => {
   let requests = 0;
   const client = new OutboxClient({
     baseUrl,
     businessLine: "bl",
+    bearer: testBearer,
     fetch: async (input) => {
       requests++;
       const q = new URL(String(input)).searchParams;
@@ -67,6 +69,7 @@ for (const tc of vectors.poll) {
     const client = new OutboxClient({
       baseUrl,
       businessLine: "bl",
+      bearer: testBearer,
       kinds: tc.kinds,
       fetch: async (input) => {
         const url = new URL(String(input));
@@ -111,6 +114,7 @@ for (const tc of vectors.errors) {
     const client = new OutboxClient({
       baseUrl,
       businessLine: "bl",
+      bearer: testBearer,
       fetch: async (_input, init) => {
         redirect = init?.redirect;
         const data = tc.raw + " ".repeat(tc.pad ?? 0);
@@ -142,12 +146,12 @@ for (const tc of vectors.errors) {
 
 test("Outbox endpoint and error privacy", async () => {
   for (const url of ["https://private-marker@host", "https://host?private-marker", "https://host#private-marker"]) {
-    assert.throws(() => new OutboxClient({ baseUrl: url, businessLine: "bl" }), OutboxError);
+    assert.throws(() => new OutboxClient({ baseUrl: url, businessLine: "bl", bearer: testBearer }), OutboxError);
   }
   const fail = () => {
     throw new Error("private-marker");
   };
-  for (const options of [{ bearer: fail }, { fetch: fail }]) {
+  for (const options of [{ bearer: fail }, { bearer: testBearer, fetch: fail }]) {
     const client = new OutboxClient({ baseUrl, businessLine: "bl", ...options });
     await assert.rejects(
       () => client.discover(),
@@ -156,9 +160,33 @@ test("Outbox endpoint and error privacy", async () => {
   }
 });
 
+test("Outbox fails closed when bearer is missing or returns empty/whitespace without sending requests", async () => {
+  assert.throws(
+    () => new OutboxClient({ baseUrl, businessLine: "bl", bearer: undefined as never }),
+    (err: unknown) => err instanceof OutboxError && err.message === "outbox bearer token unavailable",
+  );
+  for (const emptyToken of ["", "   ", "\t\n"]) {
+    let called = 0;
+    const client = new OutboxClient({
+      baseUrl,
+      businessLine: "bl",
+      bearer: () => emptyToken,
+      fetch: async () => {
+        called++;
+        return Response.json({});
+      },
+    });
+    await assert.rejects(
+      () => client.discover(),
+      (err: unknown) => err instanceof OutboxError && err.message === "outbox bearer token unavailable",
+    );
+    assert.equal(called, 0);
+  }
+});
+
 test("Outbox rejects imprecise numeric cursors before JSON conversion", async () => {
   for (const raw of ['{"throughSeq":9007199254740995}', '{"snapshotSeq":18446744073709551615}', '{"throughSeq":1.00000000000000000001}']) {
-    const client = new OutboxClient({ baseUrl, businessLine: "bl", fetch: async () => new Response(raw) });
+    const client = new OutboxClient({ baseUrl, businessLine: "bl", bearer: testBearer, fetch: async () => new Response(raw) });
     await assert.rejects(client.facts("p", "head", "s"), OutboxError);
   }
 });

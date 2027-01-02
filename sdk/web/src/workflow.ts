@@ -61,7 +61,7 @@ interface Checkpoint {
 }
 
 async function stableId(prefix: string, ctx: DecideContext, ...keys: string[]): Promise<string> {
-  const parts = [prefix, ctx.execId, ctx.stateRevBigInt.toString(), ...keys];
+  const parts = [prefix, ctx.execId, ctx.stateRev.toString(), ...keys];
   let total = 0;
   const encodedParts = parts.map((p) => {
     const body = textEncoder.encode(p);
@@ -165,7 +165,7 @@ function bindCheckpointEffects(cp: Checkpoint, ctx: DecideContext): void {
     const p = fact?.proposalAccepted as Record<string, unknown> | undefined;
     if (!p || typeof p !== "object") continue;
     const rev = typeof p.stateRev === "string" ? BigInt(p.stateRev) : typeof p.stateRev === "number" ? BigInt(p.stateRev) : -1n;
-    if (p.execId !== ctx.execId || rev !== ctx.stateRevBigInt) continue;
+    if (p.execId !== ctx.execId || rev !== ctx.stateRev) continue;
     if (receipt !== undefined || p.proposalId !== cp.proposal_id) {
       throw new Error("ambiguous or mismatched workflow receipt");
     }
@@ -419,7 +419,11 @@ export class StepContext {
 
   cancel(key: string, effectId: string, target: EffectTarget): Promise<string> {
     if (!effectId) throw new Error("cancel requires target effectId");
-    return this.#emitBound(key, "EFFECT_KIND_CANCEL", target, "{}", { targetEffectId: effectId });
+    return this.#emitBound(key, "EFFECT_KIND_CANCEL", target, "{}", {
+      capabilityId: "cancel",
+      capabilityVersion: "v1",
+      targetEffectId: effectId,
+    });
   }
 
   compensate(key: string, effectId: string, intent: Omit<EffectIntentJSON, "intentId"> & { intentId?: string }): Promise<string> {
@@ -615,10 +619,10 @@ export class WorkflowRunner {
   async #restore(ctx: DecideContext, keys: Set<string>): Promise<Checkpoint> {
     let raw = ctx.exactSnapshot;
     const ref = ctx.exactSnapshotArtifactRef;
-    if (ctx.stateRevBigInt === 0n && raw.byteLength === 0 && !ref && !ctx.bizStateVersion) {
+    if (ctx.stateRev === 0n && raw.byteLength === 0 && !ref && !ctx.bizStateVersion) {
       return { cursor: 0, completed: {}, values: {}, effects: {}, pending: [], proposal_id: "" };
     }
-    if (ctx.stateRevBigInt === 0n || ctx.bizStateVersion !== this.workflow.bizStateVersion || (raw.byteLength === 0) === !ref) {
+    if (ctx.stateRev === 0n || ctx.bizStateVersion !== this.workflow.bizStateVersion || (raw.byteLength === 0) === !ref) {
       throw new Error("missing workflow snapshot or unsupported state version");
     }
     if (ref) {

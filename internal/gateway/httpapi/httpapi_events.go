@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -244,7 +243,7 @@ func (k sseSink) Delta(d live.Delta) error {
 		_, err = fmt.Fprintf(k.w, "event: stream_cancelled\ndata: %s\n\n", b)
 		return err
 	}
-	b, err := json.Marshal(d)
+	b, err := pj.Marshal(d.Proto())
 	if err != nil {
 		return err
 	}

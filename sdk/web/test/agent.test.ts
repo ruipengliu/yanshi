@@ -51,6 +51,6 @@ test("SimpleAgent handles negotiate and streaming NDJSON decide", async () => {
   };
   assert.equal(proposal.intents?.[0]?.kind, "EFFECT_KIND_OUTPUT");
   assert.equal(proposal.intents?.[0]?.recipient, "end_user");
-  assert.deepEqual(proposal.intents?.[0]?.safetyProjection.texts, ["echo:hello"]);
+  assert.deepEqual(proposal.intents?.[0]?.safetyProjection.texts, ["echo:he\nllo"]);
   assert.equal(proposal.control?.kind, "EXECUTION_CONTROL_KIND_DONE");
 });

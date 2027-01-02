@@ -8,7 +8,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// 旧账本没有命令绑定。不能把旧结果交给新命令，也不能把缺失绑定当作允许重试。
+// Legacy ledger records lack command bindings; never return an old result for a new command or treat a missing binding as retryable.
 func TestUnboundRecordCannotProveReplay(t *testing.T) {
 	for name, l := range ledgers(t) {
 		t.Run(name, func(t *testing.T) {

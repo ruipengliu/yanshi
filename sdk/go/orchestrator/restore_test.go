@@ -114,7 +114,7 @@ func TestRejectInvalidWorkflowBeforeFirstStep(t *testing.T) {
 	}
 }
 
-// 回到第一步是合法分支。游标为零和缺少游标必须可区分。
+// Branching back to step 0 is valid; a zero cursor must remain distinguishable from a missing cursor.
 func TestRestoreLoopToFirstStep(t *testing.T) {
 	w := (&orchestrator.Workflow{BizVersion: "biz", BizStateVersion: "v1"}).
 		Step("again", func(s *orchestrator.StepContext) error {

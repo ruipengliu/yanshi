@@ -1,4 +1,4 @@
-"""ASGI HTTP v2 server for external Yanshi controlled effect adapters.
+"""ASGI Yanshi v1 server for external Yanshi controlled effect adapters.
 
 Implements Yanshi's ``/v1/adapter/*`` JSON (ProtoJSON) contract:
 - ``POST /v1/adapter/descriptors``
@@ -47,7 +47,7 @@ ExpectationFn = Callable[[dict[str, Any]], ControlledExpectation]
 
 
 class AdapterApp:
-    """ASGI application serving Yanshi's external HTTP v2 controlled effect adapter endpoints."""
+    """ASGI application serving Yanshi's external Yanshi v1 controlled effect adapter endpoints."""
 
     def __init__(
         self,

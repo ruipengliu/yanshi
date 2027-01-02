@@ -9,12 +9,15 @@ Use `kernel.Client` for the HTTP gateway and `kernel.NewAgentClient(client, targ
 
 ```go
 key := kernel.NewInputID() // Persist before sending.
-receipt, err := client.SubmitTextWithID(ctx, sessionID, text, key)
+receipt, err := client.SubmitInput(ctx, sessionID, kernel.SubmitInputRequest{
+    Text:    text,
+    InputID: key,
+})
 ```
 
-On an ambiguous result, use a fresh context with `client.InputStatus(ctx, sessionID, key)` (also available as `GetInputStatus`).
+On an ambiguous result, use a fresh context with `client.GetInputStatus(ctx, sessionID, key)`.
 A hit identifies the execution and acceptance sequence. A miss only covers events through `AsOfSeq`.
-Retry the same input with its original key. Plain `SubmitText` is unkeyed.
+Retry the same input with its original key. Leaving `InputID` empty submits an unkeyed input.
 `kernel.IsStatus(err, "conflict", "input_accepted_more_than_once")` matches a structured rejection even through wrapping.
 Pass an empty reason for code-only matching.
 
@@ -28,8 +31,8 @@ handler := decider.Handler()
 ```
 
 Mount the handler on an HTTP server. It serves negotiation and decision requests, proposing a single output and DONE.
-Use `orchestrator.Workflow` for multi-step durable state, automatic `exact_snapshot` spillover, `effect_id` receipt binding, and explicit `EffectOutcome` (`Succeeded` / `FailedConfirmed` / `Unknown`) checks.
-Use `kernel.DeciderHandler`, `kernel.NewProposal`, `kernel.DefineCapability`, `kernel.LatestEffectOutcome`, and `kernel.MatchEffectOutcome` for direct control over barriers, typed projections, and exhaustive outcome handling.
+Use `orchestrator.Workflow` for multi-step durable state, automatic `exact_snapshot` spillover, `effect_id` receipt binding, and explicit five-state `EffectOutcome` (`Pending` / `Succeeded` / `FailedConfirmed` / `Unknown` / `ConflictedReview`) checks.
+Use `kernel.DeciderHandler`, `kernel.NewProposal`, `kernel.DefineCapability`, `kernel.LatestEffectOutcome`, and `kernel.MatchEffectOutcome` for direct control over barriers, typed projections, and exhaustive five-state outcome handling.
 
 ## Publishing the two modules
 

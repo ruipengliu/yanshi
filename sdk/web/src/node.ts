@@ -213,7 +213,7 @@ export interface NodeControlledOptions {
   deduper?: ReceiptDeduper;
 }
 
-export interface NodeAgentOptions {
+export interface NodeClientOptions {
   /** Gateway WebSocket URL, e.g. ws://127.0.0.1:8080/v1/connect. */
   url: string;
   /** Stable device node identifier persisted across restarts. */
@@ -310,9 +310,9 @@ function timestampToMs(ts?: { seconds: bigint; nanos: number }): number | undefi
   return Number(ts.seconds) * 1000 + Math.floor(ts.nanos / 1_000_000);
 }
 
-/** Device node agent maintaining a persistent /v1/connect WebSocket session to a Yanshi gateway. */
-export class NodeAgent {
-  readonly #opts: NodeAgentOptions;
+/** Device node client maintaining a persistent /v1/connect WebSocket session to a Yanshi gateway. */
+export class NodeClient {
+  readonly #opts: NodeClientOptions;
   readonly #ledger: NodeLedger;
   readonly #caps = new Map<string, RegisteredCapability>();
   readonly #inflight = new Map<string, { controller: AbortController; sessionId: string }>();
@@ -326,9 +326,9 @@ export class NodeAgent {
   #connectedPromise: Promise<void>;
   #checkWaiters = new Map<string, { resolve: (r: ExecutionCheckResponse) => void; reject: (e: unknown) => void }>();
 
-  constructor(opts: NodeAgentOptions) {
-    if (!opts.url) throw new Error("NodeAgent requires url");
-    if (!opts.nodeId) throw new Error("NodeAgent requires nodeId");
+  constructor(opts: NodeClientOptions) {
+    if (!opts.url) throw new Error("NodeClient requires url");
+    if (!opts.nodeId) throw new Error("NodeClient requires nodeId");
     this.#opts = opts;
     this.#ledger = opts.ledger ?? new MemoryNodeLedger();
     this.#nowMs = opts.nowMs ?? (() => Date.now());
@@ -369,11 +369,11 @@ export class NodeAgent {
       this.#reconnectTimer = undefined;
     }
     for (const entry of this.#inflight.values()) {
-      entry.controller.abort(new Error("node agent closed"));
+      entry.controller.abort(new Error("node client closed"));
     }
     this.#inflight.clear();
     for (const waiter of this.#checkWaiters.values()) {
-      waiter.reject(new Error("node agent closed"));
+      waiter.reject(new Error("node client closed"));
     }
     this.#checkWaiters.clear();
     const ws = this.#ws;
@@ -887,6 +887,3 @@ export class NodeAgent {
     }
   }
 }
-
-export { NodeAgent as NodeClient };
-export type { NodeAgentOptions as NodeClientOptions };

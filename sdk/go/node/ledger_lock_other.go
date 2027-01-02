@@ -4,7 +4,7 @@ package node
 
 import "os"
 
-// 没有跨进程互斥原语时，禁止退化成无锁执行。
+// Never fall back to lockless execution when no cross-process mutex primitive is available.
 func lockFile(*os.File, bool) (bool, error) { return false, os.ErrInvalid }
 func syncLedgerDir(string) error            { return os.ErrInvalid }
 func replaceRecord(string, string) error    { return os.ErrInvalid }

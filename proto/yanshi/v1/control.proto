@@ -151,6 +151,28 @@ message ListEventsResponse {
   repeated string superseded_execs = 4;
 }
 
+// GET /v1/sessions/{id}/stream
+message LiveDelta {
+  string session_id = 1;
+  string exec_id = 2;
+  uint64 exec_epoch = 3;
+  uint64 after_seq = 4;
+  string text = 5;
+  bool snapshot = 6;
+  bool end = 7;
+  string reasoning = 8;
+  uint64 generation = 9;
+  uint64 chunk_seq = 10;
+  string stream_id = 11;
+}
+
+message StreamCancelled {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string cancel_id = 3;
+  string reason = 4;
+}
+
 // POST /v1/sessions/{id}/approvals/{effect_id}
 message DecideApprovalRequest {
   optional bool approve = 1;
@@ -237,4 +259,25 @@ message DeletionRequestResponse {
   optional uint32 sessions = 3;
   optional uint32 completed = 4;
   optional bool done = 5;
+}
+
+// POST /v1/snapshots
+message UploadSnapshotResponse {
+  string uri = 1;
+}
+
+// GET /.well-known/yanshi-jwks.json
+message JWKKey {
+  string kty = 1;
+  string crv = 2;
+  string alg = 3;
+  string use = 4;
+  string kid = 5;
+  string x = 6;
+  string yanshi_purpose = 7 [json_name = "yanshi_purpose"];
+  string yanshi_domain = 8 [json_name = "yanshi_domain"];
+}
+
+message JWKSResponse {
+  repeated JWKKey keys = 1;
 }

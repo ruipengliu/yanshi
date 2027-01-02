@@ -17,6 +17,8 @@ import (
 )
 
 // LastUserText extracts the latest plain-text user input from a DecideRequest's new_facts.
+// It scans new_facts in reverse order and returns the newline-joined non-empty text blocks
+// from the most recent InputAccepted event that contains at least one non-empty text block.
 func LastUserText(req *v1.DecideRequest) string {
 	facts := req.GetNewFacts()
 	for i := len(facts) - 1; i >= 0; i-- {
@@ -24,12 +26,14 @@ func LastUserText(req *v1.DecideRequest) string {
 		if acc == nil {
 			continue
 		}
-		var text strings.Builder
+		var parts []string
 		for _, block := range acc.GetInput() {
-			text.WriteString(block.GetText().GetText())
+			if t := block.GetText().GetText(); len(t) > 0 {
+				parts = append(parts, t)
+			}
 		}
-		if text.Len() > 0 {
-			return text.String()
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
 		}
 	}
 	return ""
@@ -284,15 +288,31 @@ func NewCapabilityIntent(intentID, capabilityID, capabilityVersion, recipient, r
 	}, nil
 }
 
-// NewCancelIntent builds an EFFECT_KIND_CANCEL intent targeting an existing effect ID.
+// NewCancelIntent builds an EFFECT_KIND_CANCEL intent targeting an existing effect ID,
+// populated with the full capability, recipient, resource, and JCS SafetyProjection binding
+// required by the L0 kernel authority resolver.
 func NewCancelIntent(intentID, targetEffectID string) (*v1.EffectIntent, error) {
 	if intentID == "" || targetEffectID == "" {
 		return nil, errors.New("sdk/go/kernel: intentID and targetEffectID are required")
 	}
+	params := []byte("{}")
+	sha, err := jcs.ParamsSHA256(params)
+	if err != nil {
+		return nil, err
+	}
 	return &v1.EffectIntent{
-		IntentId:       intentID,
-		Kind:           v1.EffectKind_EFFECT_KIND_CANCEL,
-		TargetEffectId: targetEffectID,
+		IntentId:          intentID,
+		Kind:              v1.EffectKind_EFFECT_KIND_CANCEL,
+		CapabilityId:      "cancel",
+		CapabilityVersion: "v1",
+		TargetEffectId:    targetEffectID,
+		Recipient:         "cancel",
+		Resource:          targetEffectID,
+		ParamsJson:        params,
+		SafetyProjection: &v1.SafetyProjection{
+			Recipient:     "cancel",
+			PayloadSha256: sha,
+		},
 	}, nil
 }
 

@@ -466,6 +466,19 @@ MESSAGES = {
         "outcomeKnowledge": ("OutcomeKnowledge", ""),
         "dispatchBinding": ("DispatchReceiptBinding", ""),
     },
+    "JWKKey": {
+        "kty": ("string", ""),
+        "crv": ("string", ""),
+        "alg": ("string", ""),
+        "use": ("string", ""),
+        "kid": ("string", ""),
+        "x": ("string", ""),
+        "yanshi_purpose": ("string", ""),
+        "yanshi_domain": ("string", ""),
+    },
+    "JWKSResponse": {
+        "keys": ("[]JWKKey", ""),
+    },
     "JsonCommand": {
         "paramsJson": ("bytes", ""),
         "safetyProjection": ("SafetyProjection", ""),
@@ -488,6 +501,19 @@ MESSAGES = {
     },
     "ListTargetsResponse": {
         "targets": ("[]TargetView", ""),
+    },
+    "LiveDelta": {
+        "sessionId": ("string", ""),
+        "execId": ("string", ""),
+        "execEpoch": ("uint64", ""),
+        "afterSeq": ("uint64", ""),
+        "text": ("string", ""),
+        "snapshot": ("bool", ""),
+        "end": ("bool", ""),
+        "reasoning": ("string", ""),
+        "generation": ("uint64", ""),
+        "chunkSeq": ("uint64", ""),
+        "streamId": ("string", ""),
     },
     "MandatoryConstraint": {
         "kind": ("string", ""),
@@ -704,6 +730,12 @@ MESSAGES = {
         "sourceSha256": ("string", ""),
         "ruleVersion": ("uint32", ""),
     },
+    "StreamCancelled": {
+        "streamId": ("string", ""),
+        "generation": ("uint64", ""),
+        "cancelId": ("string", ""),
+        "reason": ("string", ""),
+    },
     "StructuredContext": {
         "schemaUri": ("string", ""),
         "mediaType": ("string", ""),
@@ -754,6 +786,9 @@ MESSAGES = {
     },
     "Text": {
         "text": ("string", ""),
+    },
+    "UploadSnapshotResponse": {
+        "uri": ("string", ""),
     },
     "WaitOrDone": {
         "kind": ("ExecutionControlKind", ""),

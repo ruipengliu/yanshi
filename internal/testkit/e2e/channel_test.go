@@ -122,7 +122,7 @@ func TestStreamSessionToEveryDevice(t *testing.T) {
 	startStream(t, phone, sid, 0, &onPhone)
 
 	sub, err := phone.SubmitInput(ctx, sid, sdkkernel.SubmitInputRequest{Text: "stream 40"})
-	if err != nil || sub.Steered || sub.ExecID == "" {
+	if err != nil || sub.GetSteered() || sub.GetExecId() == "" {
 		t.Fatalf("submit: %+v err=%v", sub, err)
 	}
 	eventually(t, "phone sees deltas", 5*time.Second, func() bool {
@@ -221,7 +221,7 @@ func TestNodeExecutionWithHTTPApproval(t *testing.T) {
 	}
 	var rec recorder
 	startStream(t, client, sid, 0, &rec)
-	if _, err := client.SubmitText(ctx, sid, "call macbook__write_file"); err != nil {
+	if _, err := client.SubmitInput(ctx, sid, sdkkernel.SubmitInputRequest{Text: "call macbook__write_file"}); err != nil {
 		t.Fatal(err)
 	}
 	var effectID string
@@ -268,8 +268,11 @@ func TestControlPlaneOnlyReachesOwnSessions(t *testing.T) {
 		t.Fatalf("foreign stream err = %v, want not_found", streamErr)
 	}
 	for name, err := range map[string]error{
-		"get":       func() error { _, err := theirs.GetSession(ctx, sid); return err }(),
-		"submit":    func() error { _, err := theirs.SubmitText(ctx, sid, "hi"); return err }(),
+		"get": func() error { _, err := theirs.GetSession(ctx, sid); return err }(),
+		"submit": func() error {
+			_, err := theirs.SubmitInput(ctx, sid, sdkkernel.SubmitInputRequest{Text: "hi"})
+			return err
+		}(),
 		"close":     theirs.CloseSession(ctx, sid, ""),
 		"interrupt": theirs.InterruptExecution(ctx, sid, "run_x"),
 	} {
@@ -392,12 +395,12 @@ func TestStreamResumesAfterTokenExpiry(t *testing.T) {
 		t.Fatal("initial SSE stream not ready")
 	}
 
-	if _, err := c.SubmitText(ctx, sid, "hello"); err != nil {
+	if _, err := c.SubmitInput(ctx, sid, sdkkernel.SubmitInputRequest{Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "first run completes", 5*time.Second, func() bool { return rec.completed(1) })
 	eventually(t, "reconnect after token expires", 8*time.Second, func() bool { return connects.Load() >= 2 })
-	if _, err := c.SubmitText(ctx, sid, "again"); err != nil {
+	if _, err := c.SubmitInput(ctx, sid, sdkkernel.SubmitInputRequest{Text: "again"}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "second run completes", 5*time.Second, func() bool { return rec.completed(2) })
@@ -417,7 +420,7 @@ func TestStreamResumesAfterTokenExpiry(t *testing.T) {
 		t.Fatalf("ListEvents: %v", err)
 	}
 	var wantSeqs []uint64
-	for _, ev := range page.Events {
+	for _, ev := range page.GetEvents() {
 		wantSeqs = append(wantSeqs, ev.GetSeq())
 	}
 	if !slices.Equal(gotSeqs, wantSeqs) {
@@ -473,7 +476,7 @@ func TestAskUserAcrossDevices(t *testing.T) {
 	startStream(t, phone, sid, 0, &onPhone)
 	startStream(t, pc, sid, 0, &onPC)
 
-	if _, err := phone.SubmitText(ctx, sid, "ask 订哪个会议室？"); err != nil {
+	if _, err := phone.SubmitInput(ctx, sid, sdkkernel.SubmitInputRequest{Text: "ask 订哪个会议室？"}); err != nil {
 		t.Fatal(err)
 	}
 	var interactionID string
@@ -483,17 +486,17 @@ func TestAskUserAcrossDevices(t *testing.T) {
 		interactionID, interactionVer = pendingInteraction(events)
 		return interactionID != ""
 	})
-	if _, err := pc.RespondInteraction(ctx, sid, interactionID, sdkkernel.InteractionResponseRequest{
+	if _, err := pc.RespondInteraction(ctx, sid, interactionID, &v1.RespondInteractionRequest{
 		Version:    interactionVer,
-		ResponseID: "r1",
+		ResponseId: "r1",
 		Response:   []byte(`{"choice":"b"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "both see the execution complete", 5*time.Second, func() bool { return onPhone.completed(1) && onPC.completed(1) })
-	_, err = phone.RespondInteraction(ctx, sid, interactionID, sdkkernel.InteractionResponseRequest{
+	_, err = phone.RespondInteraction(ctx, sid, interactionID, &v1.RespondInteractionRequest{
 		Version:    interactionVer,
-		ResponseID: "r2",
+		ResponseId: "r2",
 		Response:   []byte(`{"choice":"a"}`),
 	})
 	if !sdkkernel.IsStatus(err, "conflict", "") {
@@ -521,7 +524,7 @@ func TestRetryAfterLostResponseAppliesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := c.SubmitInput(ctx, sid, req)
-	if err != nil || !again.Duplicate || again.ExecID != first.ExecID {
+	if err != nil || !again.GetDuplicate() || again.GetExecId() != first.GetExecId() {
 		t.Fatalf("second retry: %+v err=%v (first %+v)", again, err, first)
 	}
 	var rec recorder

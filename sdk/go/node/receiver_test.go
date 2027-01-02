@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// 两个执行器各自有一份进程内状态。第一个处理器已经生效，写回执前阻塞。
+// Two executors each hold independent in-process state; the first handler takes effect and blocks before writing its receipt.
 func TestSharedLedgerDuringDelivery(t *testing.T) {
 	for _, name := range []string{"mem", "file"} {
 		for _, controlled := range []bool{false, true} {
@@ -61,7 +61,7 @@ func TestSharedLedgerDuringDelivery(t *testing.T) {
 				case <-time.After(5 * time.Second):
 					t.Fatal("first delivery stalled")
 				}
-				// 第二个编号必须仍可前进，不能用全局锁包住外部动作。
+				// The second ID must still make progress; external actions must not be serialized behind a global lock.
 				other, err := second.Execute(t.Context(), &v1.DispatchInvoke{SessionId: "s", CallId: "other", Capability: "send"})
 				if err != nil || other.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 					t.Error("unrelated call blocked", err)

@@ -337,6 +337,7 @@ def test_artifact_client_upload_download_and_tamper_detection() -> None:
             store[art_id] = (name, mime_type, data)
             resp = json.dumps({
                 "id": art_id,
+                "uri": f"artifact://{art_id}",
                 "sessionId": "ses-1",
                 "name": name,
                 "mimeType": mime_type,
@@ -412,6 +413,114 @@ def test_artifact_client_rejects_redirect() -> None:
         with pytest.raises(ArtifactError, match="redirects are not allowed"):
             client.stat("art_1")
         assert not leaked[0]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_artifact_client_fail_closed_integrity_and_token_source() -> None:
+    payload = b"hello-yanshi"
+    good_sha = hashlib.sha256(payload).hexdigest()
+    response_body: list[bytes] = [b"{}"]
+    seen_auth: list[str] = []
+
+    class BadMetaHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _reply(self, status: int) -> None:
+            seen_auth.append(self.headers.get("Authorization", ""))
+            raw = response_body[0]
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            self._reply(201)
+
+        def do_GET(self) -> None:
+            self._reply(200)
+
+    srv = HTTPServer(("127.0.0.1", 0), BadMetaHandler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        good_meta = {
+            "id": "art_1",
+            "uri": "artifact://art_1",
+            "sessionId": "ses-1",
+            "name": "a.txt",
+            "mimeType": "text/plain",
+            "size": str(len(payload)),
+            "sha256": good_sha,
+        }
+
+        # token_source supplies Authorization header; failing or blank token_source fails closed.
+        response_body[0] = json.dumps(good_meta).encode("utf-8")
+        c_tok = ArtifactClient(base, token_source=lambda: "dyn-tok")
+        assert c_tok.stat("art_1").sha256 == good_sha
+        assert seen_auth[-1] == "Bearer dyn-tok"
+
+        with pytest.raises(ArtifactError, match="credentials"):
+            ArtifactClient(base, token_source=lambda: "   ").stat("art_1")
+
+        def _boom() -> str:
+            raise RuntimeError("vault down")
+
+        with pytest.raises(ArtifactError, match="credentials"):
+            ArtifactClient(base, token_source=_boom).stat("art_1")
+
+        client = ArtifactClient(base, token="tok")
+
+        # Empty/malformed sha256, empty id, missing/wrong uri, wrong sessionId must fail closed with ArtifactIntegrityError.
+        bad_metas = [
+            {**good_meta, "sha256": ""},
+            {**good_meta, "sha256": "z" * 64},
+            {**good_meta, "sha256": "a" * 63},
+            {**good_meta, "sha256": "0" * 64},
+            {**good_meta, "id": ""},
+            {**good_meta, "uri": ""},
+            {**good_meta, "uri": "artifact://other"},
+            {**good_meta, "sessionId": "ses-other"},
+        ]
+        for bad in bad_metas:
+            response_body[0] = json.dumps(bad).encode("utf-8")
+            with pytest.raises(ArtifactIntegrityError):
+                client.upload("ses-1", "a.txt", payload)
+
+        # stat & list_session also fail closed on empty/malformed sha256, wrong id, or wrong session.
+        for bad in [
+            {**good_meta, "sha256": ""},
+            {**good_meta, "sha256": "not-hex"},
+            {**good_meta, "uri": "artifact://wrong"},
+            {**good_meta, "id": "art_other", "uri": "artifact://art_other"},
+        ]:
+            response_body[0] = json.dumps(bad).encode("utf-8")
+            with pytest.raises(ArtifactIntegrityError):
+                client.stat("art_1")
+
+        for bad in [
+            {**good_meta, "sha256": ""},
+            {**good_meta, "sessionId": "ses-other"},
+            {**good_meta, "uri": ""},
+        ]:
+            response_body[0] = json.dumps({"artifacts": [bad]}).encode("utf-8")
+            with pytest.raises(ArtifactIntegrityError):
+                client.list_session("ses-1")
+
+        # Duplicate JSON keys are rejected by strict load_json.
+        response_body[0] = (
+            f'{{"id":"art_1","id":"art_1","uri":"artifact://art_1","sessionId":"ses-1",'
+            f'"name":"a.txt","mimeType":"text/plain","size":"{len(payload)}","sha256":"{good_sha}"}}'
+        ).encode("utf-8")
+        with pytest.raises(ArtifactError):
+            client.stat("art_1")
     finally:
         srv.shutdown()
         srv.server_close()

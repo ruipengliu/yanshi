@@ -134,17 +134,11 @@ def output_intent(
     text: str,
     *,
     recipient: str = "end_user",
-    speech_text: str | None = None,
 ) -> dict[str, Any]:
     """Build an ``EFFECT_KIND_OUTPUT`` intent with valid JCS digest and SafetyProjection."""
     if not intent_id or not recipient or not text:
         raise ValueError("intent_id, recipient, and text are required")
     payload: dict[str, Any] = {"text": text}
-    texts = [text]
-    if speech_text:
-        payload["speech_text"] = speech_text
-        if speech_text != text:
-            texts.append(speech_text)
     raw, digest = jcs_sha256(payload)
     return {
         "intentId": intent_id,
@@ -157,7 +151,7 @@ def output_intent(
         "safetyProjection": {
             "recipient": recipient,
             "payloadSha256": digest,
-            "texts": texts,
+            "texts": [text],
         },
     }
 
@@ -283,6 +277,8 @@ def cancel_intent(
     return {
         "intentId": intent_id,
         "kind": "EFFECT_KIND_CANCEL",
+        "capabilityId": "cancel",
+        "capabilityVersion": "v1",
         "recipient": recipient,
         "resource": res,
         "targetEffectId": target_effect_id,

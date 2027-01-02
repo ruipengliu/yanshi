@@ -1,0 +1,246 @@
+{
+  "version": 1,
+  "description": "Cross-language SSOT golden vectors for Decider last_user_text extraction and cancel_intent Canonical ProtoJSON.",
+  "last_user_text_cases": [
+    {
+      "name": "single_text",
+      "request": {
+        "sessionId": "sess_golden_1",
+        "execId": "exec_golden_1",
+        "bizVersion": "v1",
+        "execEpoch": "1",
+        "stateRev": "0",
+        "consumedSeq": "0",
+        "factsThrough": "1",
+        "newFacts": [
+          {
+            "id": "evt_1",
+            "sessionId": "sess_golden_1",
+            "seq": "1",
+            "inputAccepted": {
+              "execId": "exec_golden_1",
+              "inputId": "in_1",
+              "input": [
+                {
+                  "text": {
+                    "text": "hello world"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "want": "hello world"
+    },
+    {
+      "name": "multi_block_joined_with_newline",
+      "request": {
+        "sessionId": "sess_golden_2",
+        "execId": "exec_golden_2",
+        "bizVersion": "v1",
+        "execEpoch": "1",
+        "stateRev": "0",
+        "consumedSeq": "0",
+        "factsThrough": "1",
+        "newFacts": [
+          {
+            "id": "evt_1",
+            "sessionId": "sess_golden_2",
+            "seq": "1",
+            "inputAccepted": {
+              "execId": "exec_golden_2",
+              "inputId": "in_1",
+              "input": [
+                {
+                  "text": {
+                    "text": "Summarize:"
+                  }
+                },
+                {
+                  "media": {
+                    "uri": "artifact://art_1",
+                    "name": "a.pdf",
+                    "mimeType": "application/pdf",
+                    "size": "12"
+                  }
+                },
+                {
+                  "text": {
+                    "text": ""
+                  }
+                },
+                {
+                  "text": {
+                    "text": "Focus on safety."
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "want": "Summarize:\nFocus on safety."
+    },
+    {
+      "name": "latest_input_wins",
+      "request": {
+        "sessionId": "sess_golden_3",
+        "execId": "exec_golden_3",
+        "bizVersion": "v1",
+        "execEpoch": "1",
+        "stateRev": "0",
+        "consumedSeq": "1",
+        "factsThrough": "3",
+        "newFacts": [
+          {
+            "id": "evt_2",
+            "sessionId": "sess_golden_3",
+            "seq": "2",
+            "inputAccepted": {
+              "execId": "exec_golden_3",
+              "inputId": "in_1",
+              "input": [
+                {
+                  "text": {
+                    "text": "first"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "evt_3",
+            "sessionId": "sess_golden_3",
+            "seq": "3",
+            "inputAccepted": {
+              "execId": "exec_golden_3",
+              "inputId": "in_2",
+              "input": [
+                {
+                  "text": {
+                    "text": "second"
+                  }
+                }
+              ],
+              "steered": true
+            }
+          }
+        ]
+      },
+      "want": "second"
+    },
+    {
+      "name": "media_only_latest_falls_back_to_prior_text",
+      "request": {
+        "sessionId": "sess_golden_4",
+        "execId": "exec_golden_4",
+        "bizVersion": "v1",
+        "execEpoch": "1",
+        "stateRev": "0",
+        "consumedSeq": "1",
+        "factsThrough": "3",
+        "newFacts": [
+          {
+            "id": "evt_2",
+            "sessionId": "sess_golden_4",
+            "seq": "2",
+            "inputAccepted": {
+              "execId": "exec_golden_4",
+              "inputId": "in_1",
+              "input": [
+                {
+                  "text": {
+                    "text": "earlier prompt"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "evt_3",
+            "sessionId": "sess_golden_4",
+            "seq": "3",
+            "inputAccepted": {
+              "execId": "exec_golden_4",
+              "inputId": "in_2",
+              "input": [
+                {
+                  "media": {
+                    "uri": "artifact://art_1",
+                    "name": "a.pdf",
+                    "mimeType": "application/pdf",
+                    "size": "12"
+                  }
+                }
+              ],
+              "steered": true
+            }
+          }
+        ]
+      },
+      "want": "earlier prompt"
+    },
+    {
+      "name": "no_user_text",
+      "request": {
+        "sessionId": "sess_golden_5",
+        "execId": "exec_golden_5",
+        "bizVersion": "v1",
+        "execEpoch": "1",
+        "stateRev": "0",
+        "consumedSeq": "0",
+        "factsThrough": "2",
+        "newFacts": [
+          {
+            "id": "evt_1",
+            "sessionId": "sess_golden_5",
+            "seq": "1",
+            "sessionCreated": {
+              "businessLine": "bl_golden",
+              "endUser": "user_golden"
+            }
+          },
+          {
+            "id": "evt_2",
+            "sessionId": "sess_golden_5",
+            "seq": "2",
+            "inputAccepted": {
+              "execId": "exec_golden_5",
+              "inputId": "in_1",
+              "input": [
+                {
+                  "media": {
+                    "uri": "artifact://art_1",
+                    "name": "a.pdf",
+                    "mimeType": "application/pdf",
+                    "size": "12"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "want": ""
+    }
+  ],
+  "cancel_intent_case": {
+    "intent_id": "cancel-1",
+    "target_effect_id": "eff_target_1",
+    "want": {
+      "intentId": "cancel-1",
+      "kind": "EFFECT_KIND_CANCEL",
+      "capabilityId": "cancel",
+      "capabilityVersion": "v1",
+      "targetEffectId": "eff_target_1",
+      "recipient": "cancel",
+      "resource": "eff_target_1",
+      "paramsJson": "e30=",
+      "safetyProjection": {
+        "recipient": "cancel",
+        "payloadSha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+      }
+    }
+  }
+}

@@ -45,7 +45,7 @@ func TestMemBusPublishSubscribeAndGeneration(t *testing.T) {
 	default:
 	}
 
-	if got := b.BumpGeneration(); got != 2 || b.Generation() != 2 {
+	if got := b.bumpGeneration(); got != 2 || b.Generation() != 2 {
 		t.Fatalf("generation after bump = %d", got)
 	}
 	if k1, k2 := EventTopicKey("s1"), EventTopicKey("s2"); len(k1) != 64 || k1 == k2 {

@@ -92,7 +92,8 @@ export interface OutboxClientConfig {
   /** Defaults to execution completion and failure, approval requests, session closure and deletion.
    * An envelope outside the selected kinds invalidates the entire page. */
   kinds?: string[];
-  bearer?: () => string | Promise<string>;
+  /** Returns a non-empty bearer token on every request; empty or failed refreshes fail closed. */
+  bearer: () => string | Promise<string>;
   fetch?: typeof globalThis.fetch;
 }
 
@@ -234,7 +235,7 @@ export class OutboxClient {
   readonly #baseUrl: string;
   readonly #businessLine: string;
   readonly #kinds: string[];
-  readonly #bearer?: () => string | Promise<string>;
+  readonly #bearer: () => string | Promise<string>;
   readonly #fetchFn: typeof globalThis.fetch;
 
   constructor(cfg: OutboxClientConfig) {
@@ -245,6 +246,9 @@ export class OutboxClient {
       this.#baseUrl = u.href.replace(/\/+$/, "");
     } catch {
       throw new OutboxError("invalid outbox baseUrl or businessLine");
+    }
+    if (typeof cfg.bearer !== "function") {
+      throw new OutboxError("outbox bearer token unavailable");
     }
     this.#businessLine = cfg.businessLine;
     const kinds = cfg.kinds?.length ? cfg.kinds : defaultKinds;
@@ -307,11 +311,19 @@ export class OutboxClient {
     }
     q.set("business_line", this.#businessLine);
     for (const kind of this.#kinds) q.append("kinds", kind);
+    let token: string;
+    try {
+      token = await this.#bearer();
+    } catch {
+      throw new OutboxError("outbox bearer token unavailable");
+    }
+    if (typeof token !== "string" || !token.trim()) {
+      throw new OutboxError("outbox bearer token unavailable");
+    }
     let resp: Response;
     let raw: string;
     try {
-      const headers: Record<string, string> = {};
-      if (this.#bearer) headers.Authorization = `Bearer ${await this.#bearer()}`;
+      const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
       resp = await this.#fetchFn(`${path}?${q.toString()}`, { method: "GET", headers, redirect: "error" });
       raw = await readBody(resp, resp.status === 200 ? 64 << 20 : 4096);
     } catch {
@@ -320,7 +332,7 @@ export class OutboxClient {
     if (resp.status !== 200) throw responseError(resp.status, raw, q.has("session_id"));
     const schema = { "": DiscoverOutboxResponseSchema, events: ReadOutboxResponseSchema, recovery: RecoverOutboxResponseSchema }[operation];
     try {
-      // 在解析器把裸数字转换成近似值前，拒绝有精度损失的输入。
+      // Reject precision-losing JSON numbers before the parser coerces them into approximations.
       return toJson(schema, fromJsonString(schema, canonicalizeJSON(raw)));
     } catch {
       throw new OutboxError("invalid outbox response");
@@ -353,7 +365,7 @@ export interface OutboxConsumerOptions {
 }
 
 function requireCompletion(result: unknown): void {
-  // 生成器返回对象时处理函数还没有执行，不能确认交付。
+  // Returning a generator object means the handler body has not run yet, so delivery cannot be acknowledged.
   if (result !== undefined) throw new OutboxError("outbox writes must complete and return undefined");
 }
 
@@ -453,7 +465,7 @@ export class OutboxConsumer {
         cursor = page.nextSession ?? "";
       } while (cursor);
     }
-    // 列表缺席不能证明删除，每个已知会话均须单独确认。
+    // Absence from an account listing does not prove deletion; verify every known session individually.
     let sid = "";
     while ((sid = nextId(await target.nextKnownSession(sid), sid))) await recoverSession(sid);
     requireCompletion(await this.#checkpoints.save(handle, head));

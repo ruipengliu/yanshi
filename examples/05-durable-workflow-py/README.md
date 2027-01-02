@@ -3,7 +3,7 @@
 A concise multi-step external Decider built on `yanshi.Workflow`, demonstrating:
 - Automatic `exact_snapshot` checkpoint persistence across restarts
 - Automatic `intent_id -> effect_id` binding from `ProposalAccepted` receipts
-- First-class `ctx.effect_outcome(...)` branching between `SUCCEEDED`, `FAILED_CONFIRMED`, and `UNKNOWN`
+- First-class `ctx.effect_outcome(...)` branching across `SUCCEEDED`, `FAILED_CONFIRMED`, `UNKNOWN`, and `CONFLICTED_REVIEW`
 
 ## Run locally
 

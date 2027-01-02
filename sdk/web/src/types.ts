@@ -3,22 +3,9 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { ContentBlock, Event } from "./gen/yanshi/v1/event_pb.js";
 import { ContentBlockSchema } from "./gen/yanshi/v1/event_pb.js";
-import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
+import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/control_pb.js";
 
 export const VERSION = "0.2.0";
-
-/** Minimal WebSocket subset supported by browsers and Node.js 22+. */
-export interface WebSocketLike {
-  binaryType: string;
-  send(data: Uint8Array): void;
-  close(code?: number, reason?: string): void;
-  onopen: ((ev: unknown) => void) | null;
-  onmessage: ((ev: { data: unknown }) => void) | null;
-  onclose: ((ev: unknown) => void) | null;
-  onerror: ((ev: unknown) => void) | null;
-}
-
-export type WebSocketFactory = (url: string) => WebSocketLike;
 
 export interface ClientConfig {
   /** Gateway HTTP(S) base URL, e.g. "https://api.example.com" or "http://127.0.0.1:8080". */
@@ -101,6 +88,24 @@ export class StreamClosedError extends Error {
     super(message);
     this.name = "StreamClosedError";
   }
+}
+
+/** Raised when artifact metadata or downloaded bytes fail Fail-Closed integrity verification. */
+export class ArtifactIntegrityError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ArtifactIntegrityError";
+  }
+}
+
+/** Verified artifact payload downloaded from `GET /v1/artifacts/{id}`. */
+export interface ArtifactDownloadResult {
+  id: string;
+  sessionId: string;
+  name: string;
+  mimeType: string;
+  sha256: string;
+  data: Uint8Array;
 }
 
 export interface RequestOptions {

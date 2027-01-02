@@ -1,7 +1,7 @@
 // Package kernel provides a lightweight public Go SDK (Go 1.24+, zero server dependencies)
 // for integrating external services with a pure-L0 Yanshi kernel:
 //   - DeciderHandler implements /negotiate and /decide (unary JSON Proposal and streaming application/x-ndjson drafts)
-//   - Client manages sessions, inputs, target discovery, artifacts, schedules, and end-user erasure
+//   - Client manages sessions, inputs, events, approvals, interactions, targets, nodes, artifacts, snapshots, and erasure
 package kernel
 
 import (
@@ -111,6 +111,10 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req v1.DecideRequest
+	if _, err := jcs.Canonicalize(raw); err != nil {
+		http.Error(w, "invalid decide request", http.StatusBadRequest)
+		return
+	}
 	if err := protojson.Unmarshal(raw, &req); err != nil {
 		http.Error(w, "invalid decide request", http.StatusBadRequest)
 		return
@@ -147,7 +151,7 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if draft.started {
-		// 只有校验过的字节可以进入终帧，超限或写入失败时直接结束未完成的流。
+		// Only validated bytes may enter the final frame; end the unfinished stream immediately on overflow or write failure.
 		const prefix = `{"proposal":`
 		if len(prefix)+len(body)+2 > draft.remaining {
 			return

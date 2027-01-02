@@ -358,7 +358,7 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 		return []*v1.CapabilityVersion{
 			{CapabilityId: "transfer", CapabilityVersion: "v1"},
 			{CapabilityId: "refund", CapabilityVersion: "v1"},
-			{CapabilityId: v1.EffectKind_EFFECT_KIND_OUTPUT.String(), CapabilityVersion: "v1"},
+			{CapabilityId: "output", CapabilityVersion: "v1"},
 		}, nil
 	}
 	p.sid, err = p.svc.Create(ctx, service.CreateRequest{BusinessLine: goldenLine, EndUser: goldenUser, TargetID: "claim"})

@@ -50,7 +50,18 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 				&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{InputId: "first", ExecId: "exec", Input: textBlocks("hello")}}},
 				&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "1"}}},
 			))
-			manifest, ok, err := k.Store.ArchiveSession(ctx, present, 3)
+			var (
+				manifest storage.ArchiveManifest
+				ok       bool
+				err      error
+			)
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				manifest, ok, err = k.Store.ArchiveSession(ctx, present, 3)
+				if !errors.Is(err, storage.ErrNotReady) || !time.Now().Before(deadline) {
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
 			executionMust(t, err)
 			if !ok {
 				t.Fatal("archive skipped")

@@ -18,9 +18,9 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 
-// writeTimeout 是一次写入的上限：超过它的写入关闭连接并重连。
+// writeTimeout bounds a single write; exceeding it closes the connection and triggers reconnect.
 const writeTimeout = 15 * time.Second
 
 type Config struct {
@@ -244,7 +244,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 				c.cfg.Executor.Cancel(m.Cancel.GetCallId())
 			}
 		case *v1.GatewayMessage_ResultAck:
-			// 结果已持久化；Ledger 中的记录保留用于去重。
+			// Result is already persisted; keep the ledger record for deduplication.
 		}
 	}
 }

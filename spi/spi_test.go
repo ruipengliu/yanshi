@@ -54,8 +54,8 @@ func TestRawConfigDecode(t *testing.T) {
 func TestError(t *testing.T) {
 	base := errors.New("boom")
 	err := NewError("config_invalid", "bad setting", base)
-	if err.ErrorCode() != "config_invalid" {
-		t.Fatalf("ErrorCode = %q", err.ErrorCode())
+	if err.Code != "config_invalid" || err.SafeErrorCode() != "config_invalid" {
+		t.Fatalf("Code=%q SafeErrorCode=%q", err.Code, err.SafeErrorCode())
 	}
 	if !errors.Is(err, base) {
 		t.Fatal("Unwrap did not preserve base error")

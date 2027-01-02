@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
 import { EffectKind, EventSchema, ExecutionControlKind } from "../src/gen/yanshi/v1/event_pb.js";
-import { LiveDeltaSchema } from "../src/gen/yanshi/v1/node_pb.js";
+import { LiveDeltaSchema } from "../src/gen/yanshi/v1/control_pb.js";
 import { Draft, inputText, replyText } from "../src/view.js";
 
 function delta(partial: Parameters<typeof create<typeof LiveDeltaSchema>>[1]) {

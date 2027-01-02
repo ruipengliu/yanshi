@@ -23,15 +23,33 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
+
+type pgDeletions struct {
+	pglifecycle.Deletions
+	log *pglog.Log
+}
+
+var (
+	_ storage.DeletionStore   = pgDeletions{}
+	_ storage.DeletionWatcher = pgDeletions{}
+)
+
+func (d pgDeletions) Blocked(ctx context.Context, scope storage.Scope) (bool, error) {
+	if scope.EndUser != "" {
+		return d.Deletions.Blocked(ctx, scope)
+	}
+	return d.log.SessionDeleted(ctx, scope.SessionID)
+}
 
 type pgSessionTx struct {
 	pool         *pgxpool.Pool
 	log          *pglog.Log
 	queue        *pgqueue.Queue
 	effects      *pgeffect.Backend
-	deletions    pglifecycle.Deletions
+	deletions    storage.DeletionStore
 	interactions pglog.InteractionIndex
 	artifacts    pgartifact.Meta
 	locks        *[256]sync.Mutex
@@ -87,7 +105,7 @@ type pgSessionView struct {
 	lazy         *lazyPGSessionTx
 	log          *pglog.Log
 	effects      *pgeffect.Backend
-	deletions    pglifecycle.Deletions
+	deletions    storage.DeletionStore
 	interactions pglog.InteractionIndex
 	artifacts    pgartifact.Meta
 }
@@ -208,6 +226,9 @@ func (m pgSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(
 	if err := scope.Validate(); err != nil {
 		return storage.SessionCommitResult{}, err
 	}
+	if err := txscope.RequireOutside(ctx); err != nil {
+		return storage.SessionCommitResult{}, fmt.Errorf("%w: %w", storage.ErrInvalid, err)
+	}
 	txEnterCtx, err := storage.EnterSessionTxContext(ctx, scope.SessionID)
 	if err != nil {
 		return storage.SessionCommitResult{}, err
@@ -219,7 +240,7 @@ func (m pgSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(
 	lazy := &lazyPGSessionTx{
 		pool:      m.pool,
 		sessionID: scope.SessionID,
-		baseCtx:   txEnterCtx,
+		baseCtx:   ctx,
 	}
 	defer func() {
 		if lazy.tx != nil {
@@ -248,7 +269,7 @@ func (m pgSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(
 	}
 	if commit.Empty() {
 		if !lazy.isVerified(effectiveScope) {
-			checkCtx := txEnterCtx
+			checkCtx := ctx
 			if lazy.tx != nil {
 				checkCtx = lazy.txCtx
 			}
@@ -264,7 +285,7 @@ func (m pgSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(
 	}
 	// 1-RTT 盲追加快路径：回调未触发事务内 SQL 且仅写入事件/Outbox/Wake，直接单条原子 CTE 提交。
 	if lazy.tx == nil && commit.Proposal == nil && len(commit.Effects) == 0 {
-		head, err := m.log.CommitBatch(txEnterCtx, effectiveScope, commit.ExpectedSeq, m.queue, commit.Wake, commit.Outbox, commit.Events...)
+		head, err := m.log.CommitBatch(ctx, effectiveScope, commit.ExpectedSeq, m.queue, commit.Wake, commit.Outbox, commit.Events...)
 		return storage.SessionCommitResult{HeadSeq: head}, err
 	}
 
@@ -273,78 +294,50 @@ func (m pgSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(
 		return storage.SessionCommitResult{}, err
 	}
 	var res storage.SessionCommitResult
-	switch {
-	case commit.Proposal != nil && len(commit.Effects) == 0 && len(commit.Events) > 0:
-		// 提案回执/planned 效果行与事件追加合并为单次 pgx.Batch 往返。
+	runBatchCommit := func(enqueue func(*pgx.Batch) (func() error, error)) (uint64, error) {
 		var batch pgx.Batch
-		finishProposal, err := m.effects.EnqueueInsertBatch(txCtx, tx, &batch, commit.Proposal.Effects, commit.Proposal.Receipt)
+		finishOp, err := enqueue(&batch)
 		if err != nil {
-			return storage.SessionCommitResult{}, err
+			return 0, err
 		}
 		queued, finishLog, err := m.log.EnqueueCommitBatch(txCtx, &batch, effectiveScope, commit.ExpectedSeq, m.queue, commit.Wake, commit.Outbox, commit.Events...)
 		if err != nil {
-			return storage.SessionCommitResult{}, err
-		}
-		closeErr := tx.SendBatch(txCtx, &batch).Close()
-		if err := finishProposal(); err != nil {
-			return storage.SessionCommitResult{}, err
-		}
-		if queued {
-			head, err := finishLog()
-			if err != nil {
-				return storage.SessionCommitResult{}, err
-			}
-			if closeErr != nil {
-				return storage.SessionCommitResult{}, closeErr
-			}
-			res.HeadSeq = head
-		} else {
-			if closeErr != nil {
-				return storage.SessionCommitResult{}, closeErr
-			}
-			head, err := m.log.CommitBatch(txCtx, effectiveScope, commit.ExpectedSeq, m.queue, commit.Wake, commit.Outbox, commit.Events...)
-			if err != nil {
-				return storage.SessionCommitResult{}, err
-			}
-			res.HeadSeq = head
-		}
-	case commit.Proposal == nil && len(commit.Effects) == 1 && len(commit.Events) > 0:
-		// 单效果更新（如本地输出一步完成或证据落盘）的写回与事件追加合并为单次 pgx.Batch 往返。
-		var batch pgx.Batch
-		key := storage.Key{SessionID: scope.SessionID, EffectID: commit.Effects[0].EffectID}
-		finishEffect, err := m.effects.PrepareBatchUpdate(txCtx, tx, key, commit.Effects[0].Apply, &batch)
-		if err != nil {
-			return storage.SessionCommitResult{}, err
-		}
-		queued, finishLog, err := m.log.EnqueueCommitBatch(txCtx, &batch, effectiveScope, commit.ExpectedSeq, m.queue, commit.Wake, commit.Outbox, commit.Events...)
-		if err != nil {
-			return storage.SessionCommitResult{}, err
+			return 0, err
 		}
 		var closeErr error
 		if batch.Len() > 0 {
 			closeErr = tx.SendBatch(txCtx, &batch).Close()
 		}
-		if err := finishEffect(); err != nil {
-			return storage.SessionCommitResult{}, err
+		if err := finishOp(); err != nil {
+			return 0, err
 		}
 		if queued {
 			head, err := finishLog()
 			if err != nil {
-				return storage.SessionCommitResult{}, err
+				return 0, err
 			}
-			if closeErr != nil {
-				return storage.SessionCommitResult{}, closeErr
-			}
-			res.HeadSeq = head
-		} else {
-			if closeErr != nil {
-				return storage.SessionCommitResult{}, closeErr
-			}
-			head, err := m.log.CommitBatch(txCtx, effectiveScope, commit.ExpectedSeq, m.queue, commit.Wake, commit.Outbox, commit.Events...)
-			if err != nil {
-				return storage.SessionCommitResult{}, err
-			}
-			res.HeadSeq = head
+			return head, closeErr
+		}
+		if closeErr != nil {
+			return 0, closeErr
+		}
+		return m.log.CommitBatch(txCtx, effectiveScope, commit.ExpectedSeq, m.queue, commit.Wake, commit.Outbox, commit.Events...)
+	}
+	switch {
+	case commit.Proposal != nil && len(commit.Effects) == 0 && len(commit.Events) > 0:
+		// 提案回执/planned 效果行与事件追加合并为单次 pgx.Batch 往返。
+		if res.HeadSeq, err = runBatchCommit(func(batch *pgx.Batch) (func() error, error) {
+			return m.effects.EnqueueInsertBatch(txCtx, tx, batch, commit.Proposal.Effects, commit.Proposal.Receipt)
+		}); err != nil {
+			return storage.SessionCommitResult{}, err
+		}
+	case commit.Proposal == nil && len(commit.Effects) == 1 && len(commit.Events) > 0:
+		// 单效果更新（如本地输出一步完成或证据落盘）的写回与事件追加合并为单次 pgx.Batch 往返。
+		key := storage.Key{SessionID: scope.SessionID, EffectID: commit.Effects[0].EffectID}
+		if res.HeadSeq, err = runBatchCommit(func(batch *pgx.Batch) (func() error, error) {
+			return m.effects.PrepareBatchUpdate(txCtx, tx, key, commit.Effects[0].Apply, batch)
+		}); err != nil {
+			return storage.SessionCommitResult{}, err
 		}
 	default:
 		if commit.Proposal != nil {
@@ -388,7 +381,7 @@ func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) storage.CoreS
 	interactions := pglog.NewInteractionIndex(pool)
 	l := pglog.New(pool, n).WithInputIndex(inputs).WithInteractionIndex(interactions)
 	q := pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
-	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
+	d := pgDeletions{Deletions: pglifecycle.Deletions{Pool: pool, Notifier: n}, log: l}
 	effects := pgeffect.New(pool)
 	snapshots := pgsnapshot.Store{Pool: pool}
 	artifacts := pgartifact.Meta{Pool: pool, Notifier: n}

@@ -6,16 +6,12 @@ import {
   DispatchInvokeSchema,
   ForgetSessionSchema,
   GatewayMessageSchema,
-  MemoryNodeLedger,
-  NODE_SDK_VERSION,
-  NodeAgent,
-  NodeClient,
   NodeMessageSchema,
-  Risk,
   WelcomeSchema,
   type GatewayMessage,
   type NodeMessage,
-} from "../src/index.js";
+} from "../src/gen/yanshi/v1/node_pb.js";
+import { MemoryNodeLedger, NODE_SDK_VERSION, NodeClient, Risk } from "../src/index.js";
 
 class FakeWebSocket extends EventTarget {
   static CONNECTING = 0;
@@ -59,7 +55,6 @@ class FakeWebSocket extends EventTarget {
 }
 
 test("MemoryNodeLedger dedupes, forgets by session, and prunes old entries", () => {
-  assert.equal(NodeClient, NodeAgent);
   assert.equal(NODE_SDK_VERSION, "0.2.0");
 
   const ledger = new MemoryNodeLedger();
@@ -79,7 +74,7 @@ test("MemoryNodeLedger dedupes, forgets by session, and prunes old entries", () 
   assert.equal(ledger.get("call-2"), undefined);
 });
 
-test("NodeAgent executes capabilities with call_id dedup, cancel, and forget_session", async () => {
+test("NodeClient executes capabilities with call_id dedup, cancel, and forget_session", async () => {
   let activeWs!: FakeWebSocket;
   class WiredWS extends FakeWebSocket {
     constructor(url: string) {
@@ -95,11 +90,10 @@ test("NodeAgent executes capabilities with call_id dedup, cancel, and forget_ses
     releaseSlow = r;
   });
 
-  assert.equal(NodeClient, NodeAgent);
   assert.equal(NODE_SDK_VERSION, "0.2.0");
 
   const ledger = new MemoryNodeLedger();
-  const agent = new NodeAgent({
+  const agent = new NodeClient({
     url: "ws://example.invalid/v1/connect",
     nodeId: "ts-node-1",
     businessLine: "demo",
@@ -211,7 +205,6 @@ test("NodeAgent executes capabilities with call_id dedup, cancel, and forget_ses
 });
 
 test("MemoryNodeLedger enforces atomic monotonic (dispatchEpoch, deliveryNo) fencing", () => {
-  assert.equal(NodeClient, NodeAgent);
   assert.equal(NODE_SDK_VERSION, "0.2.0");
 
   const ledger = new MemoryNodeLedger();
