@@ -144,23 +144,30 @@ func ApplyInteractionEvent(changes InteractionChanges, seq uint64, e *v1.Event) 
 			sourceRun = m.GetExecId()
 		}
 		changes.BindRun(m.GetExecId(), sourceRun)
-	case *v1.Event_InteractionOpened:
-		m := p.InteractionOpened
+	case *v1.Event_EffectDispatched:
+		m := p.EffectDispatched
+		inter := m.GetInteraction()
+		if inter == nil {
+			return
+		}
 		row := InteractionRecord{
-			ID:             m.GetInteractionId(),
-			ExecID:         m.GetExecId(),
-			Kind:           m.GetKind(),
-			Version:        m.GetVersion(),
-			ResponderScope: m.GetResponderScope(),
+			ID:             m.GetEffectId(),
+			ExecID:         inter.GetExecId(),
+			Kind:           inter.GetKind(),
+			Version:        inter.GetVersion(),
+			ResponderScope: inter.GetResponderScope(),
 			OpenedSeq:      seq,
 		}
-		if m.GetDeadline() != nil {
-			row.Deadline = m.GetDeadline().AsTime()
+		if inter.GetDeadline() != nil {
+			row.Deadline = inter.GetDeadline().AsTime()
 		}
 		changes.Open(row)
-	case *v1.Event_InteractionResponded:
-		m := p.InteractionResponded
-		changes.Settle(m.GetInteractionId(), m.GetResponseId(), m.GetResponseSha256(), seq, true)
+	case *v1.Event_EffectEvidenceRecorded:
+		m := p.EffectEvidenceRecorded
+		if m.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION {
+			return
+		}
+		changes.Settle(m.GetEffectId(), m.GetReceiverReceiptId(), m.GetEvidenceSha256(), seq, true)
 	case *v1.Event_EffectCancelRequested:
 		changes.Settle(p.EffectCancelRequested.GetEffectId(), "", "", seq, false)
 	case *v1.Event_InputAccepted:

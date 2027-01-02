@@ -57,19 +57,23 @@ func TestSSEInteractionViewUsesCommittedEvents(t *testing.T) {
 	for _, e := range log {
 		view := &v1.Event{Id: e.GetId(), Seq: e.GetSeq(), SessionId: sid, Time: e.GetTime()}
 		switch {
-		case e.GetInteractionOpened() != nil:
-			if e.GetInteractionOpened().GetPayloadRef() != ref || e.GetEnvelope() == nil {
+		case e.GetEffectDispatched().GetInteraction() != nil:
+			if e.GetEffectDispatched().GetInteraction().GetPayloadRef() != ref || e.GetEnvelope() == nil {
 				t.Fatal("missing private fields on committed open")
 			}
-			view.Payload = &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-				InteractionId: interactionID, Version: 1, Deadline: timestamppb.New(deadline),
+			view.Payload = &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: interactionID, Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+				Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+					Version: 1, Deadline: timestamppb.New(deadline),
+				}},
 			}}
-		case e.GetInteractionResponded() != nil:
-			if e.GetInteractionResponded().GetResponseRef() != ref || e.GetInteractionResponded().GetResponseSha256() == "" {
+		case e.GetEffectEvidenceRecorded().GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION:
+			if e.GetEffectEvidenceRecorded().GetEvidenceRef() != ref || e.GetEffectEvidenceRecorded().GetEvidenceSha256() == "" {
 				t.Fatal("missing private fields on committed response")
 			}
-			view.Payload = &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-				InteractionId: interactionID, Version: 1,
+			view.Payload = &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: interactionID, Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+				OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 			}}
 		default:
 			continue
@@ -153,7 +157,7 @@ func scanInteractionSSE(t *testing.T, resp *http.Response) []*v1.Event {
 		if e.GetSessionClosed() != nil {
 			return got
 		}
-		if e.GetInteractionOpened() != nil || e.GetInteractionResponded() != nil {
+		if e.GetEffectDispatched().GetInteraction() != nil || e.GetEffectEvidenceRecorded().GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
 			got = append(got, e)
 		}
 	}

@@ -25,9 +25,14 @@ func TestQueuedDraftBeforeCommit(t *testing.T) {
 	next := text
 	next.Generation, next.AfterSeq, next.Text = 2, 2, "next"
 	msg := func() *v1.Event {
-		return &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: run}}}
+		return &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: run}},
+		}}}
 	}
-	blocked := &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{ExecId: run, ExecEpoch: 1, Reason: "policy_denied"}}}
+	blocked := &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: run, ExecEpoch: 1, Reason: "policy_denied",
+	}}}
 	interrupted := &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: run}}}
 	for _, tc := range []struct {
 		name   string
@@ -70,7 +75,7 @@ func TestQueuedDraftBeforeCommit(t *testing.T) {
 				}
 				return nil
 			}, event: func(e *v1.Event) error {
-				if e.GetOutputDelivered() != nil {
+				if e.GetEffectDispatched().GetOutput() != nil {
 					got = append(got, "committed")
 				}
 				if e.GetSessionClosed() != nil {

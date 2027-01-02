@@ -24,11 +24,6 @@ func TestSelectEnvelope(t *testing.T) {
 			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", StateRev: stateRev, ConsumedSeq: 2, EffectIds: []string{effectID},
 		}}}
 	}
-	effDispatched := func(effectID string) *v1.Event {
-		return &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-			EffectId: effectID, AdapterId: "output", CapabilityVersion: "v1",
-		}}}
-	}
 	cases := []struct {
 		name                             string
 		prefix                           []*v1.Event
@@ -39,20 +34,23 @@ func TestSelectEnvelope(t *testing.T) {
 		{"completed", base(), completed("r1", 1), outbox.ExecutionCompleted, "r1", "", "", "", ""},
 		{"failed", base(), failed("r1", 1), outbox.ExecutionFailed, "r1", "", "", "", ""},
 		{"approval", base(proposalAccept(1, "c")), &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{ExecId: "r1", ExecEpoch: 1, EffectId: "c", Deadline: timestamppb.New(time.Unix(1_700_000_000, 0))}}}, outbox.ApprovalRequested, "r1", "c", "", "", ""},
-		{"interaction", base(), &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{ExecId: "r1", InteractionId: "i1", Version: 1}}}, outbox.InteractionPending, "r1", "i1", "", "", ""},
+		{"interaction", base(), &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "i1", AdapterId: "interaction", CapabilityVersion: "v1",
+			Kind:       v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: "r1", Version: 1}},
+		}}}, outbox.InteractionPending, "r1", "i1", "", "", ""},
 		{"closed", base(completed("r1", 1)), closed(), outbox.SessionClosed, "", "", "", "", ""},
 		{"proposal accepted does not emit output", base(), proposalAccept(1, "e1"), "", "", "", "", "", ""},
-		{"output delivered", base(proposalAccept(1, "e1"), effDispatched("e1")), &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-			ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{"text":"hello"}`),
+		{"output delivered", base(proposalAccept(1, "e1")), &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "e1", AdapterId: "output", CapabilityVersion: "v1",
+			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r1", ProposalId: "p1", ParamsJson: []byte(`{"text":"hello"}`)}},
 		}}}, outbox.OutputDelivered, "r1", "", "p1", "e1", ""},
-		{"output blocked moderation", base(proposalAccept(1, "e1")), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", EffectId: "e1", Reason: "moderation_blocked",
+		{"output blocked moderation", base(proposalAccept(1, "e1")), &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", Reason: "moderation_blocked",
 		}}}, outbox.OutputBlocked, "r1", "", "p1", "e1", "moderation_blocked"},
-		{"output blocked barrier exhausted", base(), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-			ExecId: "r1", ExecEpoch: 1, Reason: "barrier_exhausted",
-		}}}, outbox.OutputBlocked, "r1", "", "", "", "barrier_exhausted"},
-		{"output blocked after interrupt", base(proposalAccept(1, "e1"), interrupted("r1")), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", EffectId: "e1", Reason: "interrupted",
+		{"output blocked after interrupt", base(proposalAccept(1, "e1"), interrupted("r1")), &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", Reason: "interrupted",
 		}}}, outbox.OutputBlocked, "r1", "", "p1", "e1", "interrupted"},
 		{"ordinary input", base(completed("r1", 1)), requested("r2"), "", "", "", "", "", ""},
 		{"ordinary steering", base(), steered("r1"), "", "", "", "", "", ""},
@@ -70,24 +68,41 @@ func TestSelectEnvelope(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := st.Clone()
-			got := SelectEnvelope(st, tc.event)
+			got := SelectEnvelopes(st, tc.event)
 			if !Equal(before, st) {
 				t.Fatal("selector mutated projection")
 			}
 			if tc.kind == "" {
-				if got != nil {
-					t.Fatalf("unexpected envelope: %+v", got)
+				if len(got) != 0 {
+					t.Fatalf("unexpected envelopes: %+v", got)
 				}
 				return
 			}
-			want := &outbox.Envelope{EnvelopeID: outbox.ID("ses_v1_000_000_s", tc.event.Seq, tc.kind), BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s",
+			want := []outbox.Envelope{{EnvelopeID: outbox.ID("ses_v1_000_000_s", tc.event.Seq, tc.kind), BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s",
 				Seq: tc.event.Seq, Kind: tc.kind, ExecID: tc.run, CallID: tc.call, TargetID: st.Target.GetTargetId(), TargetVersion: st.Target.GetVersion(),
-				ProposalID: tc.proposal, EffectID: tc.effect, Reason: tc.rsn}
+				ProposalID: tc.proposal, EffectID: tc.effect, Reason: tc.rsn}}
 			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("envelope=%+v want=%+v", got, want)
+				t.Fatalf("envelopes=%+v want=%+v", got, want)
 			}
 		})
 	}
+	t.Run("barrier exhausted emits both failed and output_blocked", func(t *testing.T) {
+		st, err := Reduce(build(base()...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev := &v1.Event{SessionId: "ses_v1_000_000_s", Seq: st.Seq + 1, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExecId: "r1", ExecEpoch: 1, ProposalId: "sys:barrier_exhausted:r1:0", StateRev: 1, ConsumedSeq: 2,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "barrier_exhausted",
+		}}}
+		if err := st.Check(ev); err != nil {
+			t.Fatal(err)
+		}
+		got := SelectEnvelopes(st, ev)
+		if len(got) != 2 || got[0].Kind != outbox.ExecutionFailed || got[1].Kind != outbox.OutputBlocked || got[1].Reason != "barrier_exhausted" {
+			t.Fatalf("barrier exhausted envelopes = %+v", got)
+		}
+	})
 }
 
 // 同批创建、切版本、结束多个 Execution：必须按每个事件之前的投影选择，不能都套最终版本。

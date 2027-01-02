@@ -6,14 +6,14 @@ import (
 	"fmt"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/core"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
 )
 
 // ToolVersion 返回目录能力在执行契约中对应的权威版本描述（按声明与目标确定性计算指纹）。
 func ToolVersion(tool Tool) *v1.CapabilityVersion {
 	targetID := tool.NodeID
-	if core.IsSandboxNode(targetID) {
-		targetID = core.SandboxLabel
+	if node.IsSandboxNode(targetID) {
+		targetID = node.SandboxLabel
 	}
 	spec := tool.Spec
 	fields := []any{spec.Name, spec.Description, string(spec.InputSchema), spec.Idempotent, spec.ReadOnly,

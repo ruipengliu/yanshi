@@ -22,7 +22,14 @@ func textBlocks(s string) []*v1.ContentBlock {
 	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
 }
 
-func scheduleProjection(t *testing.T) (*session.Store, *session.State, *v1.ScheduleCreated, *clock.Fake) {
+func scheduleEvent(m *v1.ScheduleDisclosure) *v1.Event {
+	return &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: core.ScheduleEffectID(m.GetScheduleId()), AdapterId: "schedule", CapabilityVersion: "1",
+		Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, Disclosure: &v1.EffectDispatched_Schedule{Schedule: m},
+	}}}
+}
+
+func scheduleProjection(t *testing.T) (*session.Store, *session.State, *v1.ScheduleDisclosure, *clock.Fake) {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
 	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clk, IDs: ids.Sequential("s")}
@@ -30,26 +37,26 @@ func scheduleProjection(t *testing.T) (*session.Store, *session.State, *v1.Sched
 	if err := store.Commit(context.Background(), st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
 		t.Fatal(err)
 	}
-	m := &v1.ScheduleCreated{ScheduleId: "one", Input: textBlocks("提醒"), DueAt: timestamppb.New(clk.Now().Add(time.Hour)), By: "service"}
+	m := &v1.ScheduleDisclosure{ScheduleId: "one", Input: textBlocks("提醒"), DueAt: timestamppb.New(clk.Now().Add(time.Hour)), By: "service"}
 	return store, st, m, clk
 }
 
 func TestScheduleDeclarationProjection(t *testing.T) {
-	mutations := map[string]func(*v1.ScheduleCreated){
-		"empty id":   func(m *v1.ScheduleCreated) { m.ScheduleId = "" },
-		"newline id": func(m *v1.ScheduleCreated) { m.ScheduleId = "one\nuser" },
-		"no text":    func(m *v1.ScheduleCreated) { m.Input = nil },
-		"media": func(m *v1.ScheduleCreated) {
+	mutations := map[string]func(*v1.ScheduleDisclosure){
+		"empty id":   func(m *v1.ScheduleDisclosure) { m.ScheduleId = "" },
+		"newline id": func(m *v1.ScheduleDisclosure) { m.ScheduleId = "one\nuser" },
+		"no text":    func(m *v1.ScheduleDisclosure) { m.Input = nil },
+		"media": func(m *v1.ScheduleDisclosure) {
 			m.Input = []*v1.ContentBlock{{Kind: &v1.ContentBlock_Media{Media: &v1.Media{}}}}
 		},
-		"no due": func(m *v1.ScheduleCreated) { m.DueAt = nil },
-		"by":     func(m *v1.ScheduleCreated) { m.By = "token" },
+		"no due": func(m *v1.ScheduleDisclosure) { m.DueAt = nil },
+		"by":     func(m *v1.ScheduleDisclosure) { m.By = "token" },
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {
 			store, st, m, _ := scheduleProjection(t)
 			mutate(m)
-			if err := store.Commit(context.Background(), st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}); err == nil {
+			if err := store.Commit(context.Background(), st, scheduleEvent(m)); err == nil {
 				t.Fatal("invalid declaration accepted")
 			}
 			if st.Seq != 1 {
@@ -58,7 +65,7 @@ func TestScheduleDeclarationProjection(t *testing.T) {
 		})
 	}
 	store, st, m, _ := scheduleProjection(t)
-	e := &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}
+	e := scheduleEvent(m)
 	if err := store.Commit(context.Background(), st, e); err != nil {
 		t.Fatal(err)
 	}
@@ -66,15 +73,15 @@ func TestScheduleDeclarationProjection(t *testing.T) {
 		t.Fatal("duplicate accepted")
 	}
 	for i := 1; i < session.MaxSchedules; i++ {
-		c := proto.Clone(m).(*v1.ScheduleCreated)
+		c := proto.Clone(m).(*v1.ScheduleDisclosure)
 		c.ScheduleId = fmt.Sprint(i)
-		if err := store.Commit(context.Background(), st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: c}}); err != nil {
+		if err := store.Commit(context.Background(), st, scheduleEvent(c)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	c := proto.Clone(m).(*v1.ScheduleCreated)
+	c := proto.Clone(m).(*v1.ScheduleDisclosure)
 	c.ScheduleId = "overflow"
-	if err := store.Commit(context.Background(), st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: c}}); err == nil {
+	if err := store.Commit(context.Background(), st, scheduleEvent(c)); err == nil {
 		t.Fatal("limit accepted")
 	}
 	restored, err := session.FromSnapshot(st.Snapshot())
@@ -91,31 +98,34 @@ func TestScheduleInputIDNaming(t *testing.T) {
 	}
 }
 
-func TestSchedulePairValidation(t *testing.T) {
-	for _, kind := range []string{"valid", "unpaired fire", "unpaired mark", "wrong input", "wrong input id", "wrong due", "wrong run", "active", "replay"} {
+func TestScheduleFireValidation(t *testing.T) {
+	for _, kind := range []string{"valid", "unknown schedule", "wrong input", "wrong input id", "wrong due", "early", "steered", "active", "replay"} {
 		t.Run(kind, func(t *testing.T) {
 			store, st, m, clk := scheduleProjection(t)
 			ctx := context.Background()
-			if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}); err != nil {
+			if err := store.Commit(ctx, st, scheduleEvent(m)); err != nil {
 				t.Fatal(err)
 			}
-			clk.Advance(time.Hour)
-			f := &v1.ScheduleFired{ScheduleId: "one", DueAt: m.DueAt, ExecId: "r"}
-			r := &v1.InputAccepted{ExecId: "r", Input: m.Input, InputId: session.ScheduleInputID("one", clk.Now()), Schedule: &v1.ScheduleMark{ScheduleId: "one", DueAt: m.DueAt}}
-			events := []*v1.Event{{Payload: &v1.Event_ScheduleFired{ScheduleFired: f}}, {Payload: &v1.Event_InputAccepted{InputAccepted: r}}}
+			if kind != "early" {
+				clk.Advance(time.Hour)
+			}
+			r := &v1.InputAccepted{ExecId: "r", Input: m.Input, InputId: session.ScheduleInputID("one", m.DueAt.AsTime()), Schedule: &v1.ScheduleMark{ScheduleId: "one", DueAt: m.DueAt}}
+			events := []*v1.Event{{Payload: &v1.Event_InputAccepted{InputAccepted: r}}}
 			switch kind {
-			case "unpaired fire":
-				events = events[:1]
-			case "unpaired mark":
-				events = events[1:]
+			case "unknown schedule":
+				r.Schedule.ScheduleId = "absent"
+				r.InputId = session.ScheduleInputID("absent", m.DueAt.AsTime())
 			case "wrong input":
 				r.Input = textBlocks("伪造")
 			case "wrong input id":
 				r.InputId = "client"
 			case "wrong due":
-				f.DueAt = timestamppb.New(clk.Now().Add(-time.Second))
-			case "wrong run":
-				r.ExecId = "other"
+				r.Schedule.DueAt = timestamppb.New(clk.Now().Add(-time.Second))
+			case "steered":
+				if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}}); err != nil {
+					t.Fatal(err)
+				}
+				r.Steered = true
 			case "active":
 				if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "user"}}}); err != nil {
 					t.Fatal(err)
@@ -136,7 +146,7 @@ func TestSchedulePairValidation(t *testing.T) {
 					}
 				}
 			} else if err == nil {
-				t.Fatal("invalid pair accepted")
+				t.Fatal("invalid schedule firing accepted")
 			}
 		})
 	}
@@ -153,31 +163,21 @@ func TestScheduleCannotBeCreatedInChildOrClosedSession(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := store.Commit(context.Background(), st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}); err == nil {
+		if err := store.Commit(context.Background(), st, scheduleEvent(m)); err == nil {
 			t.Fatal("created schedule in child or closed Session")
 		}
 	}
 }
 
-func TestScheduleSnapshotRejectsPendingPairAndPreservesCancellation(t *testing.T) {
-	store, st, m, clk := scheduleProjection(t)
+func TestScheduleSnapshotPreservesCancellation(t *testing.T) {
+	store, st, m, _ := scheduleProjection(t)
 	ctx := context.Background()
-	if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}); err != nil {
+	if err := store.Commit(ctx, st, scheduleEvent(m)); err != nil {
 		t.Fatal(err)
 	}
-	clk.Advance(time.Hour)
-	f := &v1.Event{SessionId: st.SessionID, Seq: st.Seq + 1, Time: timestamppb.New(clk.Now()), Payload: &v1.Event_ScheduleFired{ScheduleFired: &v1.ScheduleFired{ScheduleId: "one", DueAt: m.DueAt, ExecId: "r"}}}
-	prefix := st.Clone()
-	if err := prefix.Apply(f); err != nil {
-		t.Fatal(err)
-	}
-	if prefix.Snapshot() != nil {
-		t.Fatal("snapshot accepted an unpaired Fired")
-	}
-	if session.Equal(prefix, prefix) {
-		t.Fatal("invalid snapshots compared equal")
-	}
-	if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ScheduleCancelled{ScheduleCancelled: &v1.ScheduleCancelled{ScheduleId: "one", By: "end_user"}}}); err != nil {
+	if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: core.ScheduleEffectID("one"), Reason: "end_user", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+	}}}); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := session.FromSnapshot(st.Snapshot())
@@ -193,12 +193,11 @@ func TestScheduleReplayUsesPersistedUTC(t *testing.T) {
 	store, st, m, clk := scheduleProjection(t)
 	ctx := context.Background()
 	m.DueAt = timestamppb.New(clk.Now().Add(90 * time.Minute))
-	if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}); err != nil {
+	if err := store.Commit(ctx, st, scheduleEvent(m)); err != nil {
 		t.Fatal(err)
 	}
 	clk.Advance(90 * time.Minute)
 	if err := store.Commit(ctx, st,
-		&v1.Event{Payload: &v1.Event_ScheduleFired{ScheduleFired: &v1.ScheduleFired{ScheduleId: "one", DueAt: m.DueAt, ExecId: "r"}}},
 		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r", Input: m.Input, InputId: session.ScheduleInputID("one", clk.Now()), Schedule: &v1.ScheduleMark{ScheduleId: "one", DueAt: m.DueAt}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +208,5 @@ func TestScheduleReplayUsesPersistedUTC(t *testing.T) {
 	replayed, err := session.Reduce(events)
 	if err != nil || replayed.Active() == nil {
 		t.Fatalf("replay: %v", err)
-	}
-	if _, err := session.Reduce(events[:len(events)-1]); err == nil {
-		t.Fatal("complete log accepted a dangling Fired")
 	}
 }

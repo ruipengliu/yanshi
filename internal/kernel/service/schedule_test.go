@@ -152,10 +152,10 @@ func TestScheduleFire(t *testing.T) {
 			events, _ := eventlog.ReadAll(ctx, s.Store.Log, sid, 0)
 			fired, cancelled := 0, 0
 			for _, e := range events {
-				if e.GetScheduleFired() != nil {
+				if e.GetInputAccepted().GetSchedule() != nil {
 					fired++
 				}
-				if e.GetScheduleCancelled() != nil {
+				if e.GetEffectCancelRequested().GetKind() == v1.EffectKind_EFFECT_KIND_SCHEDULE {
 					cancelled++
 				}
 			}
@@ -265,12 +265,15 @@ func TestScheduleFireAnchorsPersistedDueAt(t *testing.T) {
 	s, clk, sid := scheduleService(t)
 	start := clk.Now()
 	due := start.Add(30 * time.Minute)
-	m := &v1.ScheduleCreated{ScheduleId: "history", Input: testTextBlocks("提醒"), DueAt: timestamppb.New(due), By: "service"}
+	m := &v1.ScheduleDisclosure{ScheduleId: "history", Input: testTextBlocks("提醒"), DueAt: timestamppb.New(due), By: "service"}
 	st, err := s.Load(ctx, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}); err != nil {
+	if err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: "sched:history", AdapterId: "schedule", CapabilityVersion: "1",
+		Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, Disclosure: &v1.EffectDispatched_Schedule{Schedule: m},
+	}}}); err != nil {
 		t.Fatal(err)
 	}
 	clk.Advance(2 * time.Hour)
@@ -282,10 +285,10 @@ func TestScheduleFireAnchorsPersistedDueAt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fired *v1.ScheduleFired
+	var fired *v1.ScheduleMark
 	for _, e := range events {
-		if e.GetScheduleFired() != nil {
-			fired = e.GetScheduleFired()
+		if m := e.GetInputAccepted().GetSchedule(); m != nil {
+			fired = m
 		}
 	}
 	if fired == nil || !fired.GetDueAt().AsTime().Equal(due) {

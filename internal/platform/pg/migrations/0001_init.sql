@@ -232,15 +232,18 @@ CREATE INDEX inbox_versions_node ON inbox_versions (node_id);
 -- ============================================================================
 
 CREATE TABLE artifacts (
-    id          text        PRIMARY KEY,
-    session_id  text        NOT NULL,
-    name        text        NOT NULL,
-    mime_type   text        NOT NULL,
-    size        bigint      NOT NULL,
-    sha256      text        NOT NULL,
-    created_at  timestamptz NOT NULL,
-    blocked_at  timestamptz,
-    purge_state text        NOT NULL DEFAULT 'active'
+    id                 text        PRIMARY KEY,
+    session_id         text        NOT NULL,
+    name               text        NOT NULL,
+    mime_type          text        NOT NULL,
+    size               bigint      NOT NULL,
+    sha256             text        NOT NULL,
+    created_at         timestamptz NOT NULL,
+    blocked_at         timestamptz,
+    purge_state        text        NOT NULL DEFAULT 'active',
+    source_session_id  text        NOT NULL DEFAULT '',
+    source_artifact_id text        NOT NULL DEFAULT '',
+    source_effect_id   text        NOT NULL DEFAULT ''
 );
 CREATE INDEX artifacts_session ON artifacts (session_id, created_at);
 

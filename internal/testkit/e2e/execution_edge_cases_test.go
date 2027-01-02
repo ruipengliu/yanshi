@@ -82,10 +82,10 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 		executionMust(t, err)
 		var blockedReason string
 		for _, ev := range events {
-			if ev.GetOutputDelivered() != nil {
+			if ev.GetEffectDispatched().GetOutput() != nil {
 				t.Fatalf("unprojected output must not be delivered: %v", ev)
 			}
-			if b := ev.GetOutputBlocked(); b != nil {
+			if b := ev.GetEffectCancelRequested(); b != nil && b.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
 				blockedReason = b.GetReason()
 			}
 		}

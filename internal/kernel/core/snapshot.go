@@ -18,8 +18,8 @@ import (
 // MinCompatibleProjectionVersion 是允许直接读取（免全量日志重放）的最低兼容快照版本；
 // 仅当新版本快照格式向后兼容（N-1 可由新代码无损恢复）时保持为 N-1，破坏性变更时与 ProjectionVersion 对齐。
 const (
-	ProjectionVersion              = 62
-	MinCompatibleProjectionVersion = 62
+	ProjectionVersion              = 63
+	MinCompatibleProjectionVersion = 63
 )
 
 // CanRepairDecodedSnapshot checks whether next may repair an existing decoded snapshot at the same seq.
@@ -55,11 +55,8 @@ func fromTS(t *timestamppb.Timestamp) time.Time {
 	return t.AsTime()
 }
 
-// Snapshot 返回投影快照。非提交边界返回 nil。
+// Snapshot 返回投影快照。
 func (s *State) Snapshot() *v1.SessionSnapshot {
-	if s.pendingSchedule != nil {
-		return nil
-	}
 	snap := &v1.SessionSnapshot{
 		Version:             ProjectionVersion,
 		SessionId:           s.SessionID,
@@ -127,11 +124,11 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	slices.Sort(snap.SupersededExecs)
 	for _, item := range s.Schedules {
 		snap.Schedules = append(snap.Schedules, &v1.ScheduleSnapshot{
-			Created: item.Created, Envelope: item.Envelope, NextDue: ts(item.NextDue),
+			Disclosure: item.Created, Envelope: item.Envelope, NextDue: ts(item.NextDue),
 		})
 	}
 	slices.SortFunc(snap.Schedules, func(a, b *v1.ScheduleSnapshot) int {
-		return strings.Compare(a.GetCreated().GetScheduleId(), b.GetCreated().GetScheduleId())
+		return strings.Compare(a.GetDisclosure().GetScheduleId(), b.GetDisclosure().GetScheduleId())
 	})
 	if len(s.Inputs) > 0 {
 		snap.Inputs = make([]*v1.InputSnapshot, 0, len(s.Inputs))
@@ -259,8 +256,8 @@ func fromSnapshotInRange(snap *v1.SessionSnapshot, minVersion, maxVersion uint32
 		s.Schedules = make(map[string]*Schedule, n)
 	}
 	for _, item := range snap.GetSchedules() {
-		s.Schedules[item.GetCreated().GetScheduleId()] = &Schedule{
-			Created: item.GetCreated(), Envelope: item.GetEnvelope(), NextDue: fromTS(item.GetNextDue()),
+		s.Schedules[item.GetDisclosure().GetScheduleId()] = &Schedule{
+			Created: item.GetDisclosure(), Envelope: item.GetEnvelope(), NextDue: fromTS(item.GetNextDue()),
 		}
 	}
 	if n := len(snap.GetInputs()); n > 0 {

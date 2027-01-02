@@ -90,7 +90,7 @@ func TestBackgroundResultTracing(t *testing.T) {
 			}
 			content := testTextBlocks("private result")
 			if tc.adapter == effect.ChildExecutionAdapterID {
-				err = core.Service.DelegationResult(ctx, sid, execID, effID, content, false, nil)
+				err = core.Service.DelegationResult(ctx, sid, execID, effID, content, false)
 			} else {
 				err = core.Service.NodeResult(ctx, sid, execID, service.NodeEffectCallID(sid, effID), content, false)
 			}

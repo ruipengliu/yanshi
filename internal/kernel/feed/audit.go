@@ -139,37 +139,26 @@ func Audit(e *v1.Event) *v1.Event {
 	case *v1.Event_EffectDispatched:
 		m := p.EffectDispatched
 		out.Payload = &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-			EffectId:          AuditID(m.GetEffectId()),
-			AdapterId:         AuditID(m.GetAdapterId()),
-			CapabilityId:      AuditID(m.GetCapabilityId()),
-			CapabilityVersion: AuditID(m.GetCapabilityVersion()),
-			ApprovalProofId:   AuditID(m.GetApprovalProofId()),
-			ParamsSha256:      digest(m.GetParamsSha256()),
-			ProjectionSha256:  digest(m.GetProjectionSha256()),
-			DeliveryNo:        m.GetDeliveryNo(),
-			DispatchEpoch:     m.GetDispatchEpoch(),
+			EffectId: AuditID(m.GetEffectId()), AdapterId: AuditID(m.GetAdapterId()),
+			CapabilityId: AuditID(m.GetCapabilityId()), CapabilityVersion: AuditID(m.GetCapabilityVersion()),
+			ApprovalProofId: AuditID(m.GetApprovalProofId()), ParamsSha256: digest(m.GetParamsSha256()),
+			ProjectionSha256: digest(m.GetProjectionSha256()), DeliveryNo: m.GetDeliveryNo(),
+			DispatchEpoch: m.GetDispatchEpoch(), Kind: m.GetKind(),
 		}}
 	case *v1.Event_EffectCancelRequested:
-		out.Payload = &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: AuditID(p.EffectCancelRequested.GetEffectId())}}
+		m := p.EffectCancelRequested
+		cr := &v1.EffectCancelRequested{EffectId: AuditID(m.GetEffectId()), Kind: m.GetKind()}
+		if m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
+			cr.ExecId, cr.ExecEpoch, cr.ProposalId, cr.Reason = AuditID(m.GetExecId()), m.GetExecEpoch(), AuditID(m.GetProposalId()), AuditCode(m.GetReason())
+			for _, lbl := range m.GetLabels() {
+				cr.Labels = append(cr.Labels, AuditID(lbl))
+			}
+		}
+		out.Payload = &v1.Event_EffectCancelRequested{EffectCancelRequested: cr}
 	case *v1.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
-		out.Payload = &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: AuditID(m.GetEffectId()), DispatchEpoch: m.GetDispatchEpoch(), OutcomeKnowledge: m.GetOutcomeKnowledge(), CancelDisposition: m.GetCancelDisposition(), EvidenceSha256: digest(m.GetEvidenceSha256())}}
-	case *v1.Event_OutputDelivered:
-		m := p.OutputDelivered
-		out.Payload = &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: AuditID(m.GetExecId()), EffectId: AuditID(m.GetEffectId())}}
-	case *v1.Event_OutputBlocked:
-		m := p.OutputBlocked
-		b := &v1.OutputBlocked{
-			ExecId:     AuditID(m.GetExecId()),
-			ExecEpoch:  m.GetExecEpoch(),
-			ProposalId: AuditID(m.GetProposalId()),
-			EffectId:   AuditID(m.GetEffectId()),
-			Reason:     AuditCode(m.GetReason()),
-		}
-		for _, lbl := range m.GetLabels() {
-			b.Labels = append(b.Labels, AuditID(lbl))
-		}
-		out.Payload = &v1.Event_OutputBlocked{OutputBlocked: b}
+		// 显式剥离 reported_by 与 evidence_ref，防止应答身份或受管工件路径泄漏进零 PII 审计投影。
+		out.Payload = &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: AuditID(m.GetEffectId()), DispatchEpoch: m.GetDispatchEpoch(), OutcomeKnowledge: m.GetOutcomeKnowledge(), CancelDisposition: m.GetCancelDisposition(), EvidenceSha256: digest(m.GetEvidenceSha256()), Kind: m.GetKind()}}
 	}
 	return out
 }

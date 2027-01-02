@@ -25,7 +25,7 @@ type PendingItem struct {
 	ExecID        string
 	EffectID      string
 	InteractionID string
-	Interaction   *v1.InteractionOpened
+	Interaction   *v1.InteractionDisclosure
 	Summary       string
 	Deadline      time.Time
 }
@@ -68,18 +68,31 @@ func (t *PendingTracker) OnEvent(e *v1.Event) {
 		}
 	case *v1.Event_ApprovalDecided:
 		delete(t.approvals, p.ApprovalDecided.GetEffectId())
-	case *v1.Event_InteractionOpened:
-		m := p.InteractionOpened
-		t.interactions[m.GetInteractionId()] = PendingItem{
-			Kind:          PendingInteraction,
-			SessionID:     t.sessionID,
-			ExecID:        m.GetExecId(),
-			InteractionID: m.GetInteractionId(),
-			Interaction:   m,
-			Deadline:      m.GetDeadline().AsTime(),
+	case *v1.Event_EffectDispatched:
+		m := p.EffectDispatched
+		if inter := m.GetInteraction(); inter != nil {
+			t.interactions[m.GetEffectId()] = PendingItem{
+				Kind:          PendingInteraction,
+				SessionID:     t.sessionID,
+				ExecID:        inter.GetExecId(),
+				EffectID:      m.GetEffectId(),
+				InteractionID: m.GetEffectId(),
+				Interaction:   inter,
+				Deadline:      inter.GetDeadline().AsTime(),
+			}
 		}
-	case *v1.Event_InteractionResponded:
-		delete(t.interactions, p.InteractionResponded.GetInteractionId())
+	case *v1.Event_EffectCancelRequested:
+		id := p.EffectCancelRequested.GetEffectId()
+		delete(t.approvals, id)
+		delete(t.interactions, id)
+	case *v1.Event_EffectEvidenceRecorded:
+		m := p.EffectEvidenceRecorded
+		if m.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION ||
+			(m.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED &&
+				m.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING) {
+			delete(t.approvals, m.GetEffectId())
+			delete(t.interactions, m.GetEffectId())
+		}
 	case *v1.Event_SessionClosed:
 		clear(t.approvals)
 		clear(t.interactions)

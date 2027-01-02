@@ -572,9 +572,9 @@ func (x *InputSnapshot) GetSteered() bool {
 
 type ScheduleSnapshot struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Created       *ScheduleCreated       `protobuf:"bytes,1,opt,name=created,proto3" json:"created,omitempty"`
 	Envelope      *EventEnvelope         `protobuf:"bytes,2,opt,name=envelope,proto3" json:"envelope,omitempty"`
 	NextDue       *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=next_due,json=nextDue,proto3" json:"next_due,omitempty"`
+	Disclosure    *ScheduleDisclosure    `protobuf:"bytes,4,opt,name=disclosure,proto3" json:"disclosure,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -609,13 +609,6 @@ func (*ScheduleSnapshot) Descriptor() ([]byte, []int) {
 	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{4}
 }
 
-func (x *ScheduleSnapshot) GetCreated() *ScheduleCreated {
-	if x != nil {
-		return x.Created
-	}
-	return nil
-}
-
 func (x *ScheduleSnapshot) GetEnvelope() *EventEnvelope {
 	if x != nil {
 		return x.Envelope
@@ -626,6 +619,13 @@ func (x *ScheduleSnapshot) GetEnvelope() *EventEnvelope {
 func (x *ScheduleSnapshot) GetNextDue() *timestamppb.Timestamp {
 	if x != nil {
 		return x.NextDue
+	}
+	return nil
+}
+
+func (x *ScheduleSnapshot) GetDisclosure() *ScheduleDisclosure {
+	if x != nil {
+		return x.Disclosure
 	}
 	return nil
 }
@@ -702,11 +702,13 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\rInputSnapshot\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x17\n" +
 	"\aexec_id\x18\x02 \x01(\tR\x06execId\x12\x18\n" +
-	"\asteered\x18\x03 \x01(\bR\asteered\"\xb5\x01\n" +
+	"\asteered\x18\x03 \x01(\bR\asteered\"\xcd\x01\n" +
 	"\x10ScheduleSnapshot\x124\n" +
-	"\acreated\x18\x01 \x01(\v2\x1a.yanshi.v1.ScheduleCreatedR\acreated\x124\n" +
 	"\benvelope\x18\x02 \x01(\v2\x18.yanshi.v1.EventEnvelopeR\benvelope\x125\n" +
-	"\bnext_due\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\anextDueB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
+	"\bnext_due\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\anextDue\x12=\n" +
+	"\n" +
+	"disclosure\x18\x04 \x01(\v2\x1d.yanshi.v1.ScheduleDisclosureR\n" +
+	"disclosureJ\x04\b\x01\x10\x02R\acreatedB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_snapshot_proto_rawDescOnce sync.Once
@@ -740,7 +742,7 @@ var file_yanshi_v1_snapshot_proto_goTypes = []any{
 	(CancelDisposition)(0),        // 15: yanshi.v1.CancelDisposition
 	(*ApprovalRequested)(nil),     // 16: yanshi.v1.ApprovalRequested
 	(*ApprovalDecided)(nil),       // 17: yanshi.v1.ApprovalDecided
-	(*ScheduleCreated)(nil),       // 18: yanshi.v1.ScheduleCreated
+	(*ScheduleDisclosure)(nil),    // 18: yanshi.v1.ScheduleDisclosure
 }
 var file_yanshi_v1_snapshot_proto_depIdxs = []int32{
 	6,  // 0: yanshi.v1.SessionSnapshot.created:type_name -> yanshi.v1.SessionCreated
@@ -763,9 +765,9 @@ var file_yanshi_v1_snapshot_proto_depIdxs = []int32{
 	15, // 17: yanshi.v1.EffectStateSnapshot.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
 	16, // 18: yanshi.v1.EffectStateSnapshot.approval:type_name -> yanshi.v1.ApprovalRequested
 	17, // 19: yanshi.v1.EffectStateSnapshot.decision:type_name -> yanshi.v1.ApprovalDecided
-	18, // 20: yanshi.v1.ScheduleSnapshot.created:type_name -> yanshi.v1.ScheduleCreated
-	9,  // 21: yanshi.v1.ScheduleSnapshot.envelope:type_name -> yanshi.v1.EventEnvelope
-	12, // 22: yanshi.v1.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
+	9,  // 20: yanshi.v1.ScheduleSnapshot.envelope:type_name -> yanshi.v1.EventEnvelope
+	12, // 21: yanshi.v1.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
+	18, // 22: yanshi.v1.ScheduleSnapshot.disclosure:type_name -> yanshi.v1.ScheduleDisclosure
 	23, // [23:23] is the sub-list for method output_type
 	23, // [23:23] is the sub-list for method input_type
 	23, // [23:23] is the sub-list for extension type_name

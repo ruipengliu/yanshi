@@ -273,11 +273,34 @@ func BuildSessionReport(events []*v1.Event) SessionReport {
 			if m.GetDispatchEpoch() > eff.DispatchEpoch {
 				eff.DispatchEpoch = m.GetDispatchEpoch()
 			}
+			if m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT || m.GetOutput() != nil {
+				if eid := m.GetOutput().GetExecId(); eid != "" {
+					ensureExec(eid, seq, ts)
+				} else if ref, ok := propByEffect[m.GetEffectId()]; ok {
+					ensureExec(report.Executions[ref[0]].ExecID, seq, ts)
+				}
+				eff.AdapterID = "output"
+				eff.outputSeq, eff.outputState = seq, "delivered"
+				if eff.Outcome == "" || eff.Outcome == "PENDING" {
+					eff.Outcome = "SUCCEEDED"
+				}
+			}
 		case *v1.Event_EffectCancelRequested:
-			eff := ensureEffect(p.EffectCancelRequested.GetEffectId())
+			m := p.EffectCancelRequested
+			eff := ensureEffect(m.GetEffectId())
 			eff.Facts = append(eff.Facts, EffectFact{Seq: seq, Kind: "cancel_requested"})
 			if eff.CancelDisposition == "" {
 				eff.CancelDisposition = "CANCEL_REQUESTED"
+			}
+			if m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
+				if m.GetExecId() != "" {
+					ensureExec(m.GetExecId(), seq, ts)
+				} else if ref, ok := propByEffect[m.GetEffectId()]; ok {
+					ensureExec(report.Executions[ref[0]].ExecID, seq, ts)
+				}
+				eff.AdapterID = "output"
+				eff.outputSeq, eff.outputState = seq, "blocked"
+				eff.Outcome = "BLOCKED"
 			}
 		case *v1.Event_EffectEvidenceRecorded:
 			m := p.EffectEvidenceRecorded
@@ -289,24 +312,6 @@ func BuildSessionReport(events []*v1.Event) SessionReport {
 			}
 			eff.EvidenceSHA256 = m.GetEvidenceSha256()
 			eff.Facts = append(eff.Facts, EffectFact{Seq: seq, Kind: "evidence", Epoch: m.GetDispatchEpoch(), Outcome: eff.Outcome, EvidenceSHA256: eff.EvidenceSHA256, CancelDisposition: cd})
-		case *v1.Event_OutputDelivered:
-			m := p.OutputDelivered
-			if m.GetExecId() != "" {
-				ensureExec(m.GetExecId(), seq, ts)
-			}
-			eff := ensureEffect(m.GetEffectId())
-			eff.AdapterID = "output"
-			eff.outputSeq, eff.outputState = seq, "delivered"
-			eff.Outcome = "SUCCEEDED"
-		case *v1.Event_OutputBlocked:
-			m := p.OutputBlocked
-			if m.GetExecId() != "" {
-				ensureExec(m.GetExecId(), seq, ts)
-			}
-			eff := ensureEffect(m.GetEffectId())
-			eff.AdapterID = "output"
-			eff.outputSeq, eff.outputState = seq, "blocked"
-			eff.Outcome = "BLOCKED"
 		}
 	}
 

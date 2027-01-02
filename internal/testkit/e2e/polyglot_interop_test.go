@@ -409,14 +409,19 @@ func (e *polyEnv) seedOutbox(sid string) []string {
 			BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "dev", Version: "1"},
 		}}},
 		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "1"}}},
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExecId: "exec", ExecEpoch: 1, ProposalId: "prop-2", StateRev: 1, ConsumedSeq: 2, EffectIds: []string{"eff-2"},
+		}}},
 		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 			EffectId: "eff-1", AdapterId: "output", CapabilityVersion: "1", DeliveryNo: 1, DispatchEpoch: 1,
+			Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+				ExecId: "exec", ProposalId: "prop-1", ParamsJson: []byte(`{"text":"ok"}`),
+			}},
 		}}},
-		&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-			ExecId: "exec", ProposalId: "prop-1", EffectId: "eff-1", ParamsJson: []byte(`{"text":"ok"}`),
-		}}},
-		&v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-			ExecId: "exec", ExecEpoch: 1, ProposalId: "prop-2", EffectId: "eff-2", Reason: "moderation_blocked",
+		&v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "eff-2", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			ExecId: "exec", ExecEpoch: 1, ProposalId: "prop-2", Reason: "moderation_blocked",
 		}}},
 	))
 	return []string{outbox.ID(sid, 4, outbox.OutputDelivered), outbox.ID(sid, 5, outbox.OutputBlocked)}

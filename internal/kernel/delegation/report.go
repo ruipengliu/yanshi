@@ -126,17 +126,17 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 	}
 	switch exec.Status {
 	case session.ExecutionDone:
-		content, copies, err := d.handBack(ctx, child.SessionID, p, text, media)
+		content, err := d.handBack(ctx, child.SessionID, p, text, media)
 		if err != nil || content == nil {
 			return err
 		}
-		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID, content, false, copies)
+		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID, content, false)
 	case session.ExecutionFailed:
 		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID,
-			textBlocks("the delegated target failed: "+text), true, nil)
+			textBlocks("the delegated target failed: "+text), true)
 	default:
 		return d.write(ctx, p.GetSessionId(), p.GetExecId(), p.GetEffectId(), child.DelegatedExecID,
-			textBlocks("the delegated task was interrupted"), true, nil)
+			textBlocks("the delegated task was interrupted"), true)
 	}
 }
 
@@ -144,7 +144,7 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execI
 	text := ""
 	var media []*v1.Media
 	err := session.ScanLog(ctx, d.Service.Store.History(), child.SessionID, func(e *v1.Event) bool {
-		if out := e.GetOutputDelivered(); out != nil && out.GetExecId() == execID {
+		if out := e.GetEffectDispatched().GetOutput(); out != nil && out.GetExecId() == execID {
 			var t string
 			if d.DeliveredText != nil {
 				t = d.DeliveredText(out)
@@ -173,7 +173,7 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execI
 	return text, media, err
 }
 
-func defaultOutputDeliveredMedia(out *v1.OutputDelivered) []*v1.Media {
+func defaultOutputDeliveredMedia(out *v1.OutputDisclosure) []*v1.Media {
 	if out == nil || len(out.GetParamsJson()) == 0 {
 		return nil
 	}
@@ -205,7 +205,7 @@ func defaultOutputDeliveredMedia(out *v1.OutputDelivered) []*v1.Media {
 	return outMedia
 }
 
-func defaultOutputDeliveredText(out *v1.OutputDelivered) string {
+func defaultOutputDeliveredText(out *v1.OutputDisclosure) string {
 	if out == nil || len(out.GetParamsJson()) == 0 {
 		return ""
 	}
@@ -222,7 +222,7 @@ func defaultOutputDeliveredText(out *v1.OutputDelivered) string {
 	return ""
 }
 
-func (d *Delegator) handBack(ctx context.Context, child string, p *v1.ParentRef, text string, media []*v1.Media) ([]*v1.ContentBlock, []*v1.ArtifactCopied, error) {
+func (d *Delegator) handBack(ctx context.Context, child string, p *v1.ParentRef, text string, media []*v1.Media) ([]*v1.ContentBlock, error) {
 	var refs []string
 	for _, m := range media {
 		if id, ok := artifact.ParseURI(m.GetUri()); ok && !slices.Contains(refs, id) {
@@ -235,46 +235,44 @@ func (d *Delegator) handBack(ctx context.Context, child string, p *v1.ParentRef,
 		}
 	}
 	if len(refs) == 0 || d.Artifacts == nil {
-		return textBlocks(text), nil, nil
+		return textBlocks(text), nil
 	}
 	if waiting, err := d.parentWaiting(ctx, p); err != nil || !waiting {
-		return nil, nil, err
+		return nil, err
 	}
 	var blocks []*v1.ContentBlock
-	var copies []*v1.ArtifactCopied
 	skipped := 0
 	for _, src := range refs {
 		if _, err := d.Artifacts.Stat(ctx, child, src); errors.Is(err, artifact.ErrNotFound) {
 			continue
 		} else if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		if len(copies) == MaxArtifacts {
+		if len(blocks) == MaxArtifacts {
 			skipped++
 			continue
 		}
-		m, c, err := d.copy(ctx, child, src, p.GetSessionId(), p.GetEffectId())
+		m, err := d.copy(ctx, child, src, p.GetSessionId(), p.GetEffectId())
 		if errors.Is(err, artifact.ErrNotFound) {
-			return nil, nil, nil
+			return nil, nil
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		text = strings.ReplaceAll(text, src, m.ID)
 		blocks = append(blocks, m.Block())
-		copies = append(copies, c)
 	}
 	if skipped > 0 {
 		text += fmt.Sprintf("\n\n[%d more artifacts were not handed over: at most %d per delegation]", skipped, MaxArtifacts)
 	}
-	return append(textBlocks(text), blocks...), copies, nil
+	return append(textBlocks(text), blocks...), nil
 }
 
 func (d *Delegator) result(ctx context.Context, sessionID, execID, effectID, text string, isErr bool) error {
-	return d.write(ctx, sessionID, execID, effectID, "", textBlocks(text), isErr, nil)
+	return d.write(ctx, sessionID, execID, effectID, "", textBlocks(text), isErr)
 }
 
-func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, childExecID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, labels ...string) error {
+func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, childExecID string, content []*v1.ContentBlock, isErr bool, labels ...string) error {
 	var span *tracing.Span
 	if d.Tracer.Enabled() {
 		span = d.Tracer.Start(tracing.ToolResult, tracing.Session(sessionID), tracing.Exec(execID), tracing.Call(effectID),
@@ -282,7 +280,7 @@ func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, chil
 		ctx = span.Context(ctx)
 		defer span.End(tracing.Error)
 	}
-	err := d.Service.DelegationResult(ctx, sessionID, execID, effectID, content, isErr, copies, labels...)
+	err := d.Service.DelegationResult(ctx, sessionID, execID, effectID, content, isErr, labels...)
 	switch {
 	case err == nil:
 		outcome := tracing.OK

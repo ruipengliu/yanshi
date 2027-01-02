@@ -112,3 +112,27 @@ func TestCoreCannotImportOptionalCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestPureCoreProductLiteralsRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		lit  string
+		want string
+	}{
+		{"mcp", `"mcp_"`, `产品前缀字面量 "mcp_"`},
+		{"sbx", `"sbx_demo"`, `产品前缀字面量 "sbx_"`},
+		{"agent", `"@agent/child"`, `产品前缀字面量 "@agent"`},
+		{"sandbox", `"sandbox"`, `产品字面量 "sandbox"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fixture(t, "internal/kernel/core/bad.go", "const bad = "+tc.lit)
+			if len(got) != 1 || !strings.Contains(got[0], tc.want) {
+				t.Fatalf("期望命中纯核心产品字面量禁令 %q，实际: %v", tc.want, got)
+			}
+		})
+	}
+	if got := fixture(t, "internal/kernel/core/ok_test.go", `const ok = "mcp_sandbox"`); len(got) != 0 {
+		t.Fatalf("测试文件不应命中纯核心产品字面量禁令，实际: %v", got)
+	}
+}

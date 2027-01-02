@@ -29,8 +29,10 @@ func (s Meta) Create(ctx context.Context, m *artifact.Meta) error {
 	if state == "" {
 		state = artifact.PurgeActive
 	}
-	_, err := pg.Exec(ctx, s.Pool, `INSERT INTO artifacts (id, session_id, name, mime_type, size, sha256, created_at, blocked_at, purge_state)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, m.ID, m.SessionID, m.Name, m.MimeType, m.Size, m.SHA256, m.CreatedAt, blockedAt, state)
+	_, err := pg.Exec(ctx, s.Pool, `INSERT INTO artifacts (id, session_id, name, mime_type, size, sha256, created_at, blocked_at, purge_state, source_session_id, source_artifact_id, source_effect_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		m.ID, m.SessionID, m.Name, m.MimeType, m.Size, m.SHA256, m.CreatedAt, blockedAt, state,
+		m.SourceSessionID, m.SourceArtifactID, m.SourceEffectID)
 	return err
 }
 
@@ -45,7 +47,7 @@ func (s Meta) BlockSession(ctx context.Context, sid string, at time.Time) error 
 	return err
 }
 
-const cols = `id, session_id, name, mime_type, size, sha256, created_at, blocked_at, purge_state`
+const cols = `id, session_id, name, mime_type, size, sha256, created_at, blocked_at, purge_state, source_session_id, source_artifact_id, source_effect_id`
 
 func query(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgx.Rows, error) {
 	tx, joined, err := pg.Tx(ctx, pool)
@@ -61,7 +63,7 @@ func query(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pg
 func scan(r pgx.CollectableRow) (*artifact.Meta, error) {
 	m := &artifact.Meta{}
 	var at *time.Time
-	err := r.Scan(&m.ID, &m.SessionID, &m.Name, &m.MimeType, &m.Size, &m.SHA256, &m.CreatedAt, &at, &m.PurgeState)
+	err := r.Scan(&m.ID, &m.SessionID, &m.Name, &m.MimeType, &m.Size, &m.SHA256, &m.CreatedAt, &at, &m.PurgeState, &m.SourceSessionID, &m.SourceArtifactID, &m.SourceEffectID)
 	if at != nil {
 		m.BlockedAt = at.UTC()
 	}

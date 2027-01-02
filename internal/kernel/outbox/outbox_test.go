@@ -225,18 +225,21 @@ func TestOutputEnvelopes(t *testing.T) {
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 1, []outbox.Envelope{delivered}, &v1.Event{Payload: &v1.Event_OutputDelivered{
-				OutputDelivered: &v1.OutputDelivered{ExecId: "run-1", ProposalId: "prop-1", EffectId: "eff-1", ParamsJson: []byte(`{"text":"hi"}`)},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 1, []outbox.Envelope{delivered}, &v1.Event{Payload: &v1.Event_EffectDispatched{
+				EffectDispatched: &v1.EffectDispatched{
+					EffectId: "eff-1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+					Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "run-1", ProposalId: "prop-1", ParamsJson: []byte(`{"text":"hi"}`)}},
+				},
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 2, []outbox.Envelope{blockedModeration}, &v1.Event{Payload: &v1.Event_OutputBlocked{
-				OutputBlocked: &v1.OutputBlocked{ExecId: "run-2", ExecEpoch: 1, ProposalId: "prop-2", EffectId: "eff-2", Reason: "moderation_blocked"},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 2, []outbox.Envelope{blockedModeration}, &v1.Event{Payload: &v1.Event_EffectCancelRequested{
+				EffectCancelRequested: &v1.EffectCancelRequested{EffectId: "eff-2", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "run-2", ExecEpoch: 1, ProposalId: "prop-2", Reason: "moderation_blocked"},
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 3, []outbox.Envelope{blockedBarrier}, &v1.Event{Payload: &v1.Event_OutputBlocked{
-				OutputBlocked: &v1.OutputBlocked{ExecId: "run-3", ExecEpoch: 1, Reason: "barrier_exhausted"},
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 3, []outbox.Envelope{blockedBarrier}, &v1.Event{Payload: &v1.Event_ProposalAccepted{
+				ProposalAccepted: &v1.ProposalAccepted{ExecId: "run-3", ExecEpoch: 1, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "barrier_exhausted"},
 			}}); err != nil {
 				t.Fatal(err)
 			}

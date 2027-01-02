@@ -15,7 +15,6 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -70,7 +69,6 @@ func TestControlEncodingFailsClosed(t *testing.T) {
 	defer slog.SetDefault(old)
 	for _, msg := range []proto.Message{
 		&v1.GetSessionResponse{SessionId: "sentinel\xff"},
-		&v1.ScheduleView{Input: "sentinel", DueAt: &timestamppb.Timestamp{Seconds: math.MaxInt64}},
 		&v1.ListEventsResponse{Events: []*v1.Event{{SessionId: "sentinel\xff"}}},
 		(*v1.ErrorResponse)(nil),
 	} {

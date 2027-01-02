@@ -64,8 +64,6 @@ type Server struct {
 	Targets target.Registry
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
 	Feeds *feed.Hub
-	// DisableSchedules 为 true 时禁用内置定时唤醒接口，返回 501。
-	DisableSchedules bool
 	// RateLimiter 非 nil 时对已鉴权的业务请求施加每用户/每业务线令牌桶与并发流上限。
 	RateLimiter spiratelimit.Limiter
 	// IsUnavailable 非 nil 时识别第三方存储后端的瞬时不可用错误，映射为 HTTP 503。
@@ -144,9 +142,6 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"POST /v1/sessions/{id}/approvals/{effect_id}":                   s.decide,
 		"POST /v1/sessions/{id}/effects/{effect_id}/cancel":              s.cancelEffect,
 		"POST /v1/sessions/{id}/interactions/{interaction_id}/responses": s.respondInteraction,
-		"POST /v1/sessions/{id}/schedules":                               s.createSchedule,
-		"GET /v1/sessions/{id}/schedules":                                s.listSchedules,
-		"DELETE /v1/sessions/{id}/schedules/{schedule_id}":               s.cancelSchedule,
 		"GET /v1/nodes":                                                  s.listNodes,
 		"POST /v1/sessions/{id}/artifacts":                               s.uploadArtifact,
 		"GET /v1/sessions/{id}/artifacts":                                s.listArtifacts,

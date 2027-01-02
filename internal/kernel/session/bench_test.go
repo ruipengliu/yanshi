@@ -61,7 +61,10 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 			st.ContextFacts = append(st.ContextFacts,
 				&v1.Event{Envelope: &v1.EventEnvelope{BusinessLine: "shop", Provenance: v1.Provenance_PROVENANCE_USER_DIRECT},
 					Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: id, InputId: id, Input: textBlocks("用户输入")}}},
-				&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: id}}},
+				&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+					Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+					Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: id}},
+				}}},
 			)
 		}
 		b.Run(fmt.Sprint(n, "inputs"), func(b *testing.B) {
@@ -134,9 +137,11 @@ func benchmarkEffectCommit(b *testing.B, n int) {
 	proposal := cloneProposal()
 	proposal.GetProposalAccepted().ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 	batch := []*v1.Event{
-		proposal, cloneDispatch("new"),
-		{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-			ExecId: "live", ProposalId: "p", EffectId: "new", ParamsJson: []byte("{}"),
+		proposal,
+		{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "new", AdapterId: "output", CapabilityVersion: "v1",
+			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "live", ProposalId: "p", ParamsJson: []byte("{}")}},
 		}}},
 		{Envelope: &v1.EventEnvelope{ExecId: "live"}, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 			EffectId: "new", FactId: "receipt", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
@@ -148,7 +153,7 @@ func benchmarkEffectCommit(b *testing.B, n int) {
 	b.ReportAllocs()
 	for b.Loop() {
 		next, envelopes, err := prepareCommit(st, batch...)
-		if err != nil || next.Seq != st.Seq+4 || len(envelopes) != 3 || next.Active() != nil {
+		if err != nil || next.Seq != st.Seq+3 || len(envelopes) != 3 || next.Active() != nil {
 			b.Fatalf("invalid effect commit, envelopes=%d err=%v", len(envelopes), err)
 		}
 	}

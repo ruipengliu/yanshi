@@ -140,8 +140,8 @@ runtime:
 		{http.MethodGet, "/v1/sessions/" + sid + "/schedules", ""},
 		{http.MethodDelete, "/v1/sessions/" + sid + "/schedules/sched-1", ""},
 	} {
-		if resp, body := doTestJSON(t, tc.method, base+tc.path, tc.body); resp.StatusCode != http.StatusNotImplemented {
-			t.Fatalf("expected 501 for disabled schedule route %s %s, got %d body=%s", tc.method, tc.path, resp.StatusCode, body)
+		if resp, body := doTestJSON(t, tc.method, base+tc.path, tc.body); resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 404/405 for removed schedule route %s %s, got %d body=%s", tc.method, tc.path, resp.StatusCode, body)
 		}
 	}
 }

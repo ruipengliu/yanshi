@@ -122,7 +122,7 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 			if err != nil || len(replies) == 0 {
 				t.Fatalf("missing history: %v", err)
 			}
-			if got := string(replies[len(replies)-1].GetOutputDelivered().GetParamsJson()); got != tc.params {
+			if got := string(replies[len(replies)-1].GetEffectDispatched().GetOutput().GetParamsJson()); got != tc.params {
 				t.Fatalf("delivered params = %q", got)
 			}
 		})

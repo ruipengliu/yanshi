@@ -3,7 +3,7 @@
 //   YANSHI_URL=ws://.../v1/connect YANSHI_TOKEN=... YANSHI_OTHER_TOKEN=... node dist/test/interop.js
 //
 // Uses e2e's scriptedV1Decider:
-//   - "stream <n>" emits n NDJSON deltas then commits outputDelivered ("streamed")
+//   - "stream <n>" emits n NDJSON deltas then commits EFFECT_KIND_OUTPUT effectDispatched ("streamed")
 //   - "ask <question>" opens a v1 EFFECT_KIND_INTERACTION
 // Prints "ok" and exits 0 on success.
 

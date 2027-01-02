@@ -26,12 +26,9 @@ func (s *State) checkNext(e *v1.Event) error {
 	if e.GetSessionId() != s.SessionID {
 		return fmt.Errorf("event belongs to session %q", e.GetSessionId())
 	}
-	// 关闭后仅允许追加符合条件的迟到 EffectEvidenceRecorded。
-	if s.Closed != nil && e.GetEffectEvidenceRecorded() == nil && e.GetScheduleCancelled() == nil {
+	// 关闭后仅允许追加符合条件的迟到 EffectEvidenceRecorded 或定时取消。
+	if s.Closed != nil && e.GetEffectEvidenceRecorded() == nil && e.GetEffectCancelRequested().GetKind() != v1.EffectKind_EFFECT_KIND_SCHEDULE {
 		return fmt.Errorf("session is closed")
-	}
-	if s.pendingSchedule != nil && e.GetInputAccepted() == nil {
-		return fmt.Errorf("ScheduleFired must be followed by InputAccepted")
 	}
 
 	return nil
@@ -101,56 +98,6 @@ func (s *State) apply(e *v1.Event) error {
 			next.Resume = true
 			s.setExecution(next)
 		}
-	case *v1.Event_OutputDelivered:
-		m := p.OutputDelivered
-		if m.GetExecId() == "" || m.GetProposalId() == "" || m.GetEffectId() == "" || len(m.GetParamsJson()) == 0 {
-			return errors.New("OutputDelivered missing exec_id, proposal_id, effect_id or params_json")
-		}
-		exec := s.Executions.Get(m.GetExecId())
-		if exec == nil || (!exec.Active && exec.Status != ExecutionDone) {
-			return fmt.Errorf("OutputDelivered for inactive execution %q", m.GetExecId())
-		}
-		if !s.EffectStates.Get(m.GetEffectId()).Dispatched {
-			return fmt.Errorf("OutputDelivered references undispatched effect %q", m.GetEffectId())
-		}
-		s.recordOutput(e)
-	case *v1.Event_OutputBlocked:
-		m := p.OutputBlocked
-		if m.GetExecId() == "" || m.GetReason() == "" {
-			return errors.New("OutputBlocked missing exec_id or reason")
-		}
-		if s.Executions.Get(m.GetExecId()) == nil {
-			return fmt.Errorf("OutputBlocked for unknown execution %q", m.GetExecId())
-		}
-		if m.GetEffectId() != "" && s.EffectStates.Get(m.GetEffectId()).Dispatched {
-			return fmt.Errorf("OutputBlocked references already-dispatched effect %q", m.GetEffectId())
-		}
-		s.ContextFacts = append(s.ContextFacts, e)
-	case *v1.Event_InteractionOpened:
-		if m := p.InteractionOpened; m.GetInteractionId() == "" || m.GetExecId() == "" {
-			return errors.New("InteractionOpened missing interaction_id or exec_id")
-		}
-		s.ContextFacts = append(s.ContextFacts, e)
-	case *v1.Event_InteractionResponded:
-		if m := p.InteractionResponded; m.GetInteractionId() == "" || m.GetResponseId() == "" {
-			return errors.New("InteractionResponded missing interaction_id or response_id")
-		}
-		if a := s.Active(); a != nil {
-			next := *a
-			next.Resume = true
-			s.setExecution(next)
-		}
-		s.mergeCompactedDisclosure(e.GetEnvelope())
-		s.ContextFacts = append(s.ContextFacts, e)
-	case *v1.Event_ScheduleCreated, *v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired:
-		s.ensureWritable(schedulesMap)
-		if err := s.applySchedule(e); err != nil {
-			return err
-		}
-	case *v1.Event_ArtifactCopied:
-		if err := checkArtifactCopied(s.SessionID, p.ArtifactCopied); err != nil {
-			return err
-		}
 	case *v1.Event_SessionClosed:
 		if p.SessionClosed == nil {
 			return errors.New("SessionClosed payload is missing")
@@ -215,6 +162,12 @@ func (s *State) applyInputAccepted(e *v1.Event, m *v1.InputAccepted) error {
 		if s.Executions.Get(m.GetExecId()) != nil {
 			return fmt.Errorf("duplicate execution id %q", m.GetExecId())
 		}
+	}
+	scheduled := m.GetSchedule() != nil
+	if scheduled {
+		s.consumeSchedule(m.GetSchedule().GetScheduleId())
+	}
+	if !m.GetSteered() {
 		if m.GetRedoOf() != "" {
 			s.supersede(m.GetRedoOf())
 		}
@@ -232,23 +185,12 @@ func (s *State) applyInputAccepted(e *v1.Event, m *v1.InputAccepted) error {
 			RequestedAt: fromTS(e.GetTime()),
 		})
 	}
-	if err := s.recordInput(InputRef{ID: m.GetInputId(), ExecID: m.GetExecId(), Steered: m.GetSteered()}); err != nil {
+	if err := s.recordInput(InputRef{ID: m.GetInputId(), ExecID: m.GetExecId(), Steered: m.GetSteered()}, scheduled); err != nil {
 		return err
 	}
 	if s.delegatedInput(m.GetInputId()) {
 		s.DelegatedExecID = m.GetExecId()
 	}
-	s.pendingSchedule = nil
 	s.ContextFacts = append(s.ContextFacts, e)
-	return nil
-}
-
-func checkArtifactCopied(sessionID string, m *v1.ArtifactCopied) error {
-	if m.GetEffectId() == "" || m.GetSourceSessionId() == "" || m.GetSourceArtifactId() == "" || m.GetArtifactId() == "" {
-		return errors.New("ArtifactCopied missing required fields")
-	}
-	if m.GetSourceSessionId() == sessionID {
-		return errors.New("ArtifactCopied source session matches destination")
-	}
 	return nil
 }

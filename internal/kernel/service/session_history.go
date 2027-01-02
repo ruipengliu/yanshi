@@ -17,7 +17,7 @@ var ErrHistoryChanged = tracing.NewError("history_changed", "conversation change
 // Conversation 读取会话上下文的只读事实。对外发送前还须按目的端核权和裁剪。
 func (s *Service) Conversation(ctx context.Context, st *session.State) ([]*v1.Event, error) {
 	return s.history(ctx, st, 0, func(e *v1.Event) bool {
-		return e.GetInputAccepted() != nil || e.GetOutputDelivered() != nil
+		return e.GetInputAccepted() != nil || e.GetEffectDispatched().GetOutput() != nil
 	})
 }
 
@@ -38,7 +38,7 @@ func (s *Service) DeliveredReplies(ctx context.Context, st *session.State, execI
 		after = exec.StartSeq - 1
 	}
 	return s.history(ctx, st, after, func(e *v1.Event) bool {
-		return e.GetOutputDelivered().GetExecId() == execID
+		return e.GetEffectDispatched().GetOutput().GetExecId() == execID
 	})
 }
 

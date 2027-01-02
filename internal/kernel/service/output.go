@@ -64,8 +64,8 @@ func (s *Service) DeliverPendingOutput(ctx context.Context, st *session.State, e
 }
 
 // DeliverOutputEffect 对 EFFECT_KIND_OUTPUT 执行写前安全投影校验、披露撤回复查与内容安全审核；
-// 审核通过后同事务原子提交 OutputDelivered（携带 SafetyProjection 与可选 speech_text）。
-// 审核拦截时严禁改写原文，直接阻断派发并原子落盘 OutputBlocked + Execution FAIL ProposalAccepted。
+// 审核通过后同事务原子提交携带 OutputDisclosure 的 EffectDispatched 与 EffectEvidenceRecorded。
+// 审核拦截时严禁改写原文，直接阻断派发并原子落盘输出取消（EffectCancelRequested）+ Execution FAIL ProposalAccepted。
 func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string) error {
 	if !s.canWriteEffects() {
 		return ErrExecutionConfiguration

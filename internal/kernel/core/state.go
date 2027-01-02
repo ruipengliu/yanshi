@@ -34,8 +34,6 @@ type State struct {
 	Schedules       map[string]*Schedule
 	Executions      ExecutionIndex
 	EffectStates    EffectIndex
-	// pendingSchedule 仅在同批 ScheduleFired 与紧随其后的 InputAccepted 之间存在。
-	pendingSchedule *v1.Event
 	// ownedMaps 仅记录运行期独占写权限，不属于快照。nil 与零均视作共享。
 	ownedMaps *atomic.Uint32
 	// cachedTaint 与 schedulesRev 仅用于运行期增量污点缓存，不属于快照。
@@ -93,9 +91,6 @@ func Reduce(events []*v1.Event) (*State, error) {
 		if err := s.Apply(e); err != nil {
 			return nil, err
 		}
-	}
-	if s.pendingSchedule != nil {
-		return nil, fmt.Errorf("unpaired ScheduleFired")
 	}
 	return s, nil
 }
@@ -201,7 +196,7 @@ func (s *State) ensureWritable(mask uint32) {
 // Check 校验 events 能否依次应用到 s 之后，不修改 s。
 func (s *State) Check(events ...*v1.Event) error {
 	// 只预演前缀。最后一条提案经过同样的检查，无需再物化一份投影。
-	if len(events) > 0 && s.pendingSchedule == nil {
+	if len(events) > 0 {
 		if last := events[len(events)-1]; last.GetProposalAccepted() != nil {
 			st := s
 			if len(events) > 1 {
@@ -228,9 +223,6 @@ func (s *State) Check(events ...*v1.Event) error {
 
 // 预演时可以按事件读取应用前的状态。回调不得修改投影，也不能在整批提交前产生外部副作用。
 func (s *State) preview(events []*v1.Event, before func(*State, *v1.Event)) (*State, error) {
-	if s.pendingSchedule != nil {
-		return nil, fmt.Errorf("cannot append after an unpaired ScheduleFired")
-	}
 	cp := s.fork()
 	for i, e := range events {
 		if e.GetSeq() == 0 {
@@ -242,9 +234,6 @@ func (s *State) preview(events []*v1.Event, before func(*State, *v1.Event)) (*St
 		if err := cp.Apply(e); err != nil {
 			return nil, err
 		}
-	}
-	if cp.pendingSchedule != nil {
-		return nil, fmt.Errorf("ScheduleFired requires InputAccepted in the same append")
 	}
 	return cp, nil
 }
@@ -309,9 +298,6 @@ func (tr EffectTrack) DisclosureSeq() uint64 { return tr.disclosureSeq }
 // OwnerID 返回该效果所属的执行 ID。
 func (tr EffectTrack) OwnerID() string { return tr.ownerID }
 
-// HasPendingSchedule 报告投影当前是否处于 ScheduleFired 与其配对 InputAccepted 之间。
-func (s *State) HasPendingSchedule() bool { return s.pendingSchedule != nil }
-
 // ShareMaps 标记内部可变映射进入只读共享态（写时复制边界）。
 func (s *State) ShareMaps() { s.shareMaps() }
 
@@ -366,8 +352,8 @@ func (s *State) Input(id string) *InputRef {
 	return nil
 }
 
-func (s *State) recordInput(ref InputRef) error {
-	if IsScheduleInput(ref.ID) && s.pendingSchedule == nil {
+func (s *State) recordInput(ref InputRef, scheduled bool) error {
+	if IsScheduleInput(ref.ID) && !scheduled {
 		return fmt.Errorf("reserved schedule input_id")
 	}
 	if ref.ID == "" {

@@ -1125,13 +1125,13 @@ func (p *plugpullRun) checkTruth() {
 	}
 	var answers, answerReceipts, outputs int
 	for _, e := range events {
-		if v := e.GetInteractionResponded(); v != nil {
-			answers++
-			if v.GetResponseId() != p.winner || v.GetInteractionId() != p.interaction {
-				p.t.Fatal("事件与独立设备获胜结果不一致")
-			}
-		}
 		if v := e.GetEffectEvidenceRecorded(); v != nil {
+			if v.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
+				answers++
+				if v.GetReceiverReceiptId() != p.winner || v.GetEffectId() != p.interaction {
+					p.t.Fatal("事件与独立设备获胜结果不一致")
+				}
+			}
 			switch v.GetEffectId() {
 			case p.interaction:
 				answerReceipts++

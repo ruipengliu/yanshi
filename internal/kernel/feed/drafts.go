@@ -124,21 +124,28 @@ func (ds *drafts) before(e *v1.Event) error {
 		if m.GetReason() == "moderation" {
 			return ds.cancel(f, seq, "moderation")
 		}
-	case *v1.Event_OutputDelivered:
-		return ds.finish(p.OutputDelivered.GetExecId(), 0, seq)
-	case *v1.Event_OutputBlocked:
-		f := ds.lookup(p.OutputBlocked.GetExecId())
-		f.settled = seq
-		return ds.cancel(f, seq, "moderation")
+	case *v1.Event_EffectDispatched:
+		if out := p.EffectDispatched.GetOutput(); out != nil {
+			return ds.finish(out.GetExecId(), 0, seq)
+		}
+	case *v1.Event_EffectCancelRequested:
+		if m := p.EffectCancelRequested; m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
+			f := ds.lookup(m.GetExecId())
+			f.settled = seq
+			return ds.cancel(f, seq, "moderation")
+		}
 	case *v1.Event_ProposalAccepted:
 		m := p.ProposalAccepted
 		switch m.GetControlKind() {
-		case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
-			v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+		case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
 			if err := ds.finish(m.GetExecId(), m.GetExecEpoch(), seq); err != nil {
 				return err
 			}
 			ds.lookup(m.GetExecId()).blocked = true
+		case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+			f := ds.lookup(m.GetExecId())
+			f.settled, f.blocked = seq, true
+			return ds.cancel(f, seq, "moderation")
 		}
 	case *v1.Event_ExecutionInterrupted:
 		f := ds.lookup(p.ExecutionInterrupted.GetExecId())

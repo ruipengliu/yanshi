@@ -74,7 +74,7 @@ func (a *AgentClient) AskInSession(ctx context.Context, sessionID, text string) 
 
 var errReplyComplete = errors.New("reply complete")
 
-func extractOutputText(out *v1.OutputDelivered) string {
+func extractOutputText(out *v1.OutputDisclosure) string {
 	if texts := out.GetSafetyProjection().GetTexts(); len(texts) > 0 {
 		return strings.Join(texts, "")
 	}
@@ -90,7 +90,7 @@ func extractOutputText(out *v1.OutputDelivered) string {
 }
 
 // WaitReply streams session events starting after cursor until execID emits an
-// OutputDelivered, OutputBlocked, or terminal ExecutionSuspended event.
+// EffectDispatched(OutputDisclosure), output EffectCancelRequested, or terminal ExecutionSuspended event.
 // Optional onDelta receives ephemeral live draft chunks while streaming.
 func (a *AgentClient) WaitReply(ctx context.Context, sessionID, execID string, after uint64, onDelta func(string)) (string, error) {
 	if a == nil || a.Client == nil || sessionID == "" {
@@ -106,12 +106,12 @@ func (a *AgentClient) WaitReply(ctx context.Context, sessionID, execID string, a
 			return nil
 		},
 		Event: func(ev *v1.Event) error {
-			if out := ev.GetOutputDelivered(); out != nil && (execID == "" || out.GetExecId() == execID) {
+			if out := ev.GetEffectDispatched().GetOutput(); out != nil && (execID == "" || out.GetExecId() == execID) {
 				reply.WriteString(extractOutputText(out))
 				found = true
 				return errReplyComplete
 			}
-			if blk := ev.GetOutputBlocked(); blk != nil && (execID == "" || blk.GetExecId() == execID) {
+			if blk := ev.GetEffectCancelRequested(); blk != nil && blk.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT && (execID == "" || blk.GetExecId() == execID) {
 				return errors.New("output blocked by policy")
 			}
 			if susp := ev.GetExecutionSuspended(); susp != nil && (execID == "" || susp.GetExecId() == execID) {

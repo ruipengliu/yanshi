@@ -134,7 +134,10 @@ func BenchmarkTaintAndProposalCheck(b *testing.B) {
 				Envelope: &v1.EventEnvelope{BusinessLine: "bench", Provenance: v1.Provenance_PROVENANCE_USER_DIRECT},
 				Payload:  &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: id, InputId: id}},
 			},
-			&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: id}}},
+			&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: id}},
+			}}},
 		)
 	}
 	st.Executions = session.NewExecutionIndex(session.Execution{ExecID: "live", ExecEpoch: 1, Active: true, Status: session.ExecutionRunning, StateRev: 1})

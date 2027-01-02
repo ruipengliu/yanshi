@@ -90,19 +90,23 @@ func testArtifactMeta(t *testing.T, factory Factory) {
 	aid := h.childID("art", sid, "a1")
 
 	m := &storage.ArtifactMeta{
-		ID:        aid,
-		SessionID: sid,
-		Name:      "report.txt",
-		MimeType:  "text/plain",
-		Size:      42,
-		SHA256:    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-		CreatedAt: now,
+		ID:               aid,
+		SessionID:        sid,
+		Name:             "report.txt",
+		MimeType:         "text/plain",
+		Size:             42,
+		SHA256:           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		CreatedAt:        now,
+		SourceSessionID:  "ses_src",
+		SourceArtifactID: "art_src",
+		SourceEffectID:   "eff_src",
 	}
 	if err := core.ArtifactMeta.Create(ctx, m); err != nil {
 		t.Fatalf("ArtifactMeta.Create: %v", err)
 	}
 	got, err := core.ArtifactMeta.Get(ctx, sid, aid)
-	if err != nil || got.Name != "report.txt" || got.Size != 42 {
+	if err != nil || got.Name != "report.txt" || got.Size != 42 ||
+		got.SourceSessionID != "ses_src" || got.SourceArtifactID != "art_src" || got.SourceEffectID != "eff_src" {
 		t.Fatalf("ArtifactMeta.Get = (%+v, %v)", got, err)
 	}
 	looked, err := core.ArtifactMeta.Lookup(ctx, aid)
@@ -366,11 +370,18 @@ func testInteractionIndex(t *testing.T, factory Factory) {
 	events := []*v1.Event{
 		{Id: "e1", SessionId: sid, Seq: 1, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}},
 		{Id: "e2", SessionId: sid, Seq: 2, Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec-1"}}},
-		{Id: "e3", SessionId: sid, Seq: 3, Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-			InteractionId: "int-1", ExecId: "exec-1", Kind: "form", Version: 1, ResponderScope: []string{"alice"},
+		{Id: "e3", SessionId: sid, Seq: 3, Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "int-1", AdapterId: "interaction", CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+				ExecId: "exec-1", Kind: "form", Version: 1, ResponderScope: []string{"alice"},
+			}},
 		}}},
-		{Id: "e4", SessionId: sid, Seq: 4, Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-			InteractionId: "int-1", ResponseId: "resp-1", ResponseSha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		{Id: "e4", SessionId: sid, Seq: 4, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "int-1", FactId: "resp-1", ReceiverReceiptId: "resp-1",
+			EvidenceSha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			Kind:           v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+			OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}}},
 	}
 	if err := core.Interactions.BackfillPage(ctx, sid, 0, events); err != nil {

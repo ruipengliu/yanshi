@@ -8,19 +8,27 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-const MaxSchedules = 50
+const (
+	MaxSchedules        = 50
+	ScheduleInputPrefix = "schedule_"
+)
+
+// IsScheduleInput 报告输入键是否属于平台定时触发保留前缀。
+func IsScheduleInput(id string) bool { return strings.HasPrefix(id, ScheduleInputPrefix) }
 
 // Schedule 保留单次延时唤醒（WakeAt）声明与触发状态；失效后保留声明使创建重试不会复活定时。
 type Schedule struct {
-	Created  *v1.ScheduleCreated
+	Created  *v1.ScheduleDisclosure
 	Envelope *v1.EventEnvelope
 	NextDue  time.Time
 }
+
+// ScheduleEffectID 返回定时声明对应的 Effect ID。
+func ScheduleEffectID(scheduleID string) string { return "sched:" + scheduleID }
 
 // ScheduleInputID 不依赖 Worker 或重试次数，且不允许定时 ID 中的分隔符造成碰撞。
 func ScheduleInputID(id string, due time.Time) string {
@@ -61,83 +69,77 @@ func (s *State) OpenSchedules() []*Schedule {
 }
 
 func (s *State) NextScheduleDue() (time.Time, bool) {
-	items := s.OpenSchedules()
-	if len(items) == 0 {
-		return time.Time{}, false
+	if items := s.OpenSchedules(); len(items) > 0 {
+		return items[0].NextDue, true
 	}
-	return items[0].NextDue, true
+	return time.Time{}, false
 }
 
-func (s *State) applySchedule(e *v1.Event) error {
-	if m := e.GetScheduleCreated(); m != nil {
-		if m.GetScheduleId() == "" || len(m.GetScheduleId()) > 128 || strings.ContainsAny(m.GetScheduleId(), "\r\n\x00") ||
-			s.Schedules[m.GetScheduleId()] != nil || len(s.OpenSchedules()) >= MaxSchedules ||
-			s.Created.GetParent() != nil || !ScheduleText(m.GetInput()) || !ScheduleBy(m.GetBy()) {
-			return fmt.Errorf("invalid schedule declaration")
-		}
-		if m.GetDueAt() == nil || m.GetDueAt().CheckValid() != nil || !m.GetDueAt().AsTime().After(e.GetTime().AsTime()) {
-			return fmt.Errorf("invalid schedule due_at")
-		}
-		item := &Schedule{Created: m, Envelope: e.GetEnvelope(), NextDue: fromTS(m.GetDueAt())}
-		if s.Schedules == nil {
-			s.Schedules = map[string]*Schedule{}
-		}
-		s.Schedules[m.GetScheduleId()] = item
-		s.schedulesRev++
-		return nil
+func (s *State) applyScheduleCreated(e *v1.Event, effectID string, m *v1.ScheduleDisclosure) error {
+	id := m.GetScheduleId()
+	if id == "" || effectID != ScheduleEffectID(id) || len(id) > 128 || strings.ContainsAny(id, "\r\n\x00") ||
+		s.Schedules[id] != nil || len(s.OpenSchedules()) >= MaxSchedules ||
+		s.Created.GetParent() != nil || !ScheduleText(m.GetInput()) || !ScheduleBy(m.GetBy()) {
+		return fmt.Errorf("invalid schedule declaration")
 	}
-	id := ""
-	switch {
-	case e.GetScheduleCancelled() != nil:
-		id = e.GetScheduleCancelled().GetScheduleId()
-	case e.GetScheduleFired() != nil:
-		id = e.GetScheduleFired().GetScheduleId()
+	if m.GetDueAt() == nil || m.GetDueAt().CheckValid() != nil || !m.GetDueAt().AsTime().After(e.GetTime().AsTime()) {
+		return fmt.Errorf("invalid schedule due_at")
 	}
-	old := s.Schedules[id]
-	if old == nil || old.NextDue.IsZero() {
+	s.ensureWritable(schedulesMap)
+	if s.Schedules == nil {
+		s.Schedules = map[string]*Schedule{}
+	}
+	s.Schedules[id] = &Schedule{Created: m, Envelope: e.GetEnvelope(), NextDue: fromTS(m.GetDueAt())}
+	s.schedulesRev++
+	return nil
+}
+
+func (s *State) applyScheduleCancelled(effectID, by string) error {
+	id, ok := strings.CutPrefix(effectID, "sched:")
+	if old := s.Schedules[id]; !ok || id == "" || old == nil || old.NextDue.IsZero() {
 		return fmt.Errorf("schedule is absent or inactive")
 	}
-	item := *old
-	if m := e.GetScheduleCancelled(); m != nil {
-		if !ScheduleBy(m.GetBy()) {
-			return fmt.Errorf("invalid schedule cancellation by")
-		}
-		item.NextDue = time.Time{}
-	} else if m := e.GetScheduleFired(); m != nil {
-		due := fromTS(m.GetDueAt())
-		if m.GetDueAt() == nil || m.GetDueAt().CheckValid() != nil || s.HasActiveInputExecution() ||
-			m.GetExecId() == "" || !due.Equal(old.NextDue) || due.After(e.GetTime().AsTime()) {
-			return fmt.Errorf("invalid schedule firing")
-		}
-		item.NextDue = time.Time{}
+	if !ScheduleBy(by) {
+		return fmt.Errorf("invalid schedule cancellation by")
 	}
-	s.Schedules[id] = &item
-	if e.GetScheduleFired() != nil {
-		s.pendingSchedule = e
-	}
+	s.consumeSchedule(id)
 	return nil
+}
+
+func (s *State) consumeSchedule(id string) {
+	s.ensureWritable(schedulesMap)
+	item := *s.Schedules[id]
+	item.NextDue = time.Time{}
+	s.Schedules[id] = &item
 }
 
 func (s *State) checkScheduleInput(e *v1.Event, m *v1.InputAccepted) error {
 	mark := m.GetSchedule()
-	f := s.pendingSchedule.GetScheduleFired()
-	if mark == nil && f == nil {
+	if mark == nil {
 		if IsScheduleInput(m.GetInputId()) {
 			return fmt.Errorf("reserved schedule input_id")
 		}
 		return nil
 	}
-	if mark == nil || f == nil || s.pendingSchedule.GetSeq()+1 != e.GetSeq() || !proto.Equal(s.pendingSchedule.GetTime(), e.GetTime()) ||
-		mark.GetScheduleId() != f.GetScheduleId() || !proto.Equal(mark.GetDueAt(), f.GetDueAt()) ||
-		m.GetExecId() != f.GetExecId() || m.GetFromCall() != "" ||
-		m.GetInputId() != ScheduleInputID(mark.GetScheduleId(), fromTS(mark.GetDueAt())) || !ScheduleText(m.GetInput()) {
-		return fmt.Errorf("unpaired schedule input")
+	if m.GetSteered() || m.GetFromCall() != "" || m.GetRedoOf() != "" {
+		return fmt.Errorf("invalid schedule firing")
 	}
-	if !proto.Equal(e.GetEnvelope(), s.pendingSchedule.GetEnvelope()) {
-		return fmt.Errorf("schedule input envelope differs from firing")
+	id := mark.GetScheduleId()
+	old := s.Schedules[id]
+	if old == nil || old.NextDue.IsZero() {
+		return fmt.Errorf("schedule is absent or inactive")
 	}
-	item := s.Schedules[mark.GetScheduleId()]
-	if !proto.Equal(&v1.InputAccepted{Input: m.GetInput()}, &v1.InputAccepted{Input: item.Created.GetInput()}) {
+	if mark.GetDueAt() == nil || mark.GetDueAt().CheckValid() != nil {
+		return fmt.Errorf("invalid schedule firing")
+	}
+	due := fromTS(mark.GetDueAt())
+	if s.HasActiveInputExecution() || !due.Equal(old.NextDue) || due.After(e.GetTime().AsTime()) {
+		return fmt.Errorf("invalid schedule firing")
+	}
+	if m.GetInputId() != ScheduleInputID(id, due) || !ScheduleText(m.GetInput()) {
+		return fmt.Errorf("invalid schedule input")
+	}
+	if !proto.Equal(&v1.InputAccepted{Input: m.GetInput()}, &v1.InputAccepted{Input: old.Created.GetInput()}) {
 		return fmt.Errorf("schedule input differs from declaration")
 	}
 	return nil
@@ -185,13 +187,6 @@ type ScheduleCreateSpec struct {
 	By         string
 }
 
-func scheduleTS(t time.Time) *timestamppb.Timestamp {
-	if t.IsZero() {
-		return nil
-	}
-	return timestamppb.New(t)
-}
-
 // ValidateScheduleCreate 校验会话与创建参数，便于在外部策略调用前拒绝无效请求。
 func ValidateScheduleCreate(st *State, spec ScheduleCreateSpec) error {
 	if st.Closed != nil {
@@ -214,9 +209,9 @@ func PlanScheduleCreate(st *State, spec ScheduleCreateSpec, now time.Time) (Deci
 	if err := ValidateScheduleCreate(st, spec); err != nil {
 		return Decision{}, err
 	}
-	created := &v1.ScheduleCreated{ScheduleId: spec.ScheduleID, Input: spec.Input, By: spec.By}
+	created := &v1.ScheduleDisclosure{ScheduleId: spec.ScheduleID, Input: spec.Input, By: spec.By}
 	if old := st.Schedules[spec.ScheduleID]; old != nil {
-		created.DueAt = scheduleTS(spec.DueAt.UTC())
+		created.DueAt = ts(spec.DueAt.UTC())
 		if proto.Equal(created, old.Created) {
 			return Decision{}, nil
 		}
@@ -229,8 +224,11 @@ func PlanScheduleCreate(st *State, spec ScheduleCreateSpec, now time.Time) (Deci
 	if len(st.OpenSchedules()) >= MaxSchedules {
 		return Decision{}, fmt.Errorf("%w: at most %d active schedules", ErrInvalid, MaxSchedules)
 	}
-	created.DueAt = scheduleTS(due)
-	return Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: created}}}, Wake: true}, nil
+	created.DueAt = ts(due)
+	return Decision{Events: []*v1.Event{{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: ScheduleEffectID(spec.ScheduleID), AdapterId: "schedule", CapabilityVersion: "1",
+		Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, Disclosure: &v1.EffectDispatched_Schedule{Schedule: created},
+	}}}}, Wake: true}, nil
 }
 
 // PlanScheduleCancel 纯评估单次延时唤醒的取消转移。
@@ -246,8 +244,9 @@ func PlanScheduleCancel(st *State, scheduleID, by string) (Decision, error) {
 }
 
 func cancelSchedule(id, by string, wake bool) Decision {
-	cancelled := &v1.ScheduleCancelled{ScheduleId: id, By: by}
-	return Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleCancelled{ScheduleCancelled: cancelled}}}, Wake: wake}
+	return Decision{Events: []*v1.Event{{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: ScheduleEffectID(id), Reason: by, Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+	}}}}, Wake: wake}
 }
 
 // DueSchedule 仅在单次唤醒已到期且无在途输入执行时返回待处理项。
@@ -262,14 +261,10 @@ func DueSchedule(st *State, id string, now time.Time) *Schedule {
 // DropDueSchedule 在会话关闭或披露被拒时取消到期项，无须再次唤醒当前工作者。
 func DropDueSchedule(id string) Decision { return cancelSchedule(id, "service", false) }
 
-// FireDueSchedule 将已授权的到期项与输入接受绑定在同一批次，重试沿用到期时间派生的输入键。
+// FireDueSchedule 构造携带定时标记的输入接受事件，重试沿用到期时间派生的输入键。
 func FireDueSchedule(item *Schedule, execID string, envelope *v1.EventEnvelope) Decision {
 	id, due := item.Created.GetScheduleId(), item.NextDue
-	fired := &v1.ScheduleFired{ScheduleId: id, DueAt: scheduleTS(due), ExecId: execID}
 	input := &v1.InputAccepted{ExecId: execID, Input: item.Created.GetInput(), InputId: ScheduleInputID(id, due),
-		Schedule: &v1.ScheduleMark{ScheduleId: id, DueAt: scheduleTS(due)}}
-	return Decision{Events: []*v1.Event{
-		{Envelope: envelope, Payload: &v1.Event_ScheduleFired{ScheduleFired: fired}},
-		{Envelope: envelope, Payload: &v1.Event_InputAccepted{InputAccepted: input}},
-	}}
+		Schedule: &v1.ScheduleMark{ScheduleId: id, DueAt: ts(due)}}
+	return Decision{Events: []*v1.Event{{Envelope: envelope, Payload: &v1.Event_InputAccepted{InputAccepted: input}}}}
 }

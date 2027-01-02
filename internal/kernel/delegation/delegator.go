@@ -48,7 +48,7 @@ func (r *Router) Cancel(ctx context.Context, endUser, nodeID, callID string) err
 
 // Delegator 派生子 Session、撤回委托，并把子 Execution 的终态写回父效果。
 type Delegator struct {
-	DeliveredText func(*v1.OutputDelivered) string
+	DeliveredText func(*v1.OutputDisclosure) string
 	Policy        *policy.Evaluator
 	Service       *service.Service
 	Tracer        *tracing.Tracer
@@ -195,14 +195,14 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Dispatc
 			return d.result(ctx, parent.SessionID, inv.GetExecId(), inv.GetCallId(), policy.ErrDenied.Error(), true)
 		}
 	}
-	input, copies, err := d.handOver(ctx, parent.SessionID, child, inv.GetCallId(), args)
+	input, err := d.handOver(ctx, parent.SessionID, child, inv.GetCallId(), args)
 	if err != nil {
 		if errors.Is(err, artifact.ErrNotFound) {
 			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
 		}
 		return err
 	}
-	_, err = svc.SubmitDelegated(ctx, child, InputID(inv.GetCallId()), input, copies)
+	_, err = svc.SubmitDelegated(ctx, child, InputID(inv.GetCallId()), input)
 	switch {
 	case err == nil:
 		return nil
@@ -276,40 +276,38 @@ func (d *Delegator) checkArtifacts(ctx context.Context, parentSession string, re
 	return "", nil
 }
 
-func (d *Delegator) handOver(ctx context.Context, parentSession, child, effectID string, args Args) ([]*v1.ContentBlock, []*v1.ArtifactCopied, error) {
+func (d *Delegator) handOver(ctx context.Context, parentSession, child, effectID string, args Args) ([]*v1.ContentBlock, error) {
 	input := textBlocks(args.Input())
 	if len(args.Artifacts) == 0 {
-		return input, nil, nil
+		return input, nil
 	}
 	st, err := d.Service.Store.Load(ctx, child)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if st.DelegatedExecID != "" {
-		return input, nil, nil
+		return input, nil
 	}
-	var copies []*v1.ArtifactCopied
 	for _, src := range args.Artifacts {
-		m, c, err := d.copy(ctx, parentSession, src, child, effectID)
+		m, err := d.copy(ctx, parentSession, src, child, effectID)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		input = append(input, m.Block())
-		copies = append(copies, c)
 	}
-	return input, copies, nil
+	return input, nil
 }
 
-func (d *Delegator) copy(ctx context.Context, srcSession, srcID, dstSession, effectID string) (*artifact.Meta, *v1.ArtifactCopied, error) {
+func (d *Delegator) copy(ctx context.Context, srcSession, srcID, dstSession, effectID string) (*artifact.Meta, error) {
 	dst, err := CopyID(dstSession, effectID, srcID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	m, err := d.Artifacts.Copy(ctx, srcSession, srcID, dstSession, dst)
+	m, err := d.Artifacts.Copy(ctx, srcSession, srcID, dstSession, dst, effectID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("artifact %s: %w", srcID, err)
+		return nil, fmt.Errorf("artifact %s: %w", srcID, err)
 	}
-	return m, &v1.ArtifactCopied{EffectId: effectID, SourceSessionId: srcSession, SourceArtifactId: srcID, ArtifactId: m.ID}, nil
+	return m, nil
 }
 
 // Cancel 中断子 Session 中由这次委托开始的执行（父执行被中断或委托超时）。

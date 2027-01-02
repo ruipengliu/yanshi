@@ -230,10 +230,14 @@ func (s *Service) PutImmutable(ctx context.Context, sid, name, mediaType string,
 
 // Copy 把 srcSession 的工件 srcID 复制为 dstSession 的新工件 dstID（委托交接）：两份各属于自己的
 // Session，按 Session 删除互不影响。dstID 由调用方确定性地推导，重复调用返回已有的副本，派发与回写因此幂等。
+// 来源与目标 Session 不能相同，复制血缘（来源会话、来源工件、触发效果 ID）随副本元数据持久保存。
 // 顺序同 Put：先复制内容、再建元数据、再先写后查目标 Session 的删除记录。
-func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID string) (*Meta, error) {
+func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID, effectID string) (*Meta, error) {
 	if s.Blobs == nil {
 		return nil, ErrUnavailable
+	}
+	if srcSession == "" || srcID == "" || dstSession == "" || dstID == "" || srcSession == dstSession {
+		return nil, errors.New("artifact: invalid copy lineage")
 	}
 	if m, err := s.Meta.Get(ctx, dstSession, dstID); err == nil {
 		return s.attachment(ctx, m)
@@ -248,7 +252,11 @@ func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID
 		_ = s.Blobs.Delete(context.WithoutCancel(ctx), dstID)
 		return nil, err
 	}
-	m := &Meta{ID: dstID, SessionID: dstSession, Name: src.Name, MimeType: src.MimeType, Size: src.Size, SHA256: src.SHA256, CreatedAt: s.Clock.Now(), PurgeState: PurgeActive}
+	m := &Meta{
+		ID: dstID, SessionID: dstSession, Name: src.Name, MimeType: src.MimeType,
+		Size: src.Size, SHA256: src.SHA256, CreatedAt: s.Clock.Now(), PurgeState: PurgeActive,
+		SourceSessionID: srcSession, SourceArtifactID: srcID, SourceEffectID: effectID,
+	}
 	if err := s.Meta.Create(ctx, m); err != nil {
 		// 并发的同一次复制（重复回写）可能刚建好元数据：内容相同，用它。
 		if got, gerr := s.Meta.Get(ctx, dstSession, dstID); gerr == nil {

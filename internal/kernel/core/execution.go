@@ -251,6 +251,27 @@ func (s *State) applyExecution(e *v1.Event) error {
 		if id == "" || m.GetAdapterId() == "" || m.GetCapabilityVersion() == "" {
 			return errors.New("EffectDispatched missing effect_id, adapter_id or capability_version")
 		}
+		inter, out, sched := m.GetInteraction(), m.GetOutput(), m.GetSchedule()
+		if (m.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION) != (inter != nil) || (inter != nil && inter.GetExecId() == "") {
+			return errors.New("EffectDispatched interaction disclosure requires kind and exec_id")
+		}
+		if (m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT) != (out != nil) {
+			return errors.New("EffectDispatched output disclosure requires kind")
+		}
+		if sched != nil {
+			if m.GetKind() != v1.EffectKind_EFFECT_KIND_SCHEDULE {
+				return errors.New("EffectDispatched schedule disclosure requires kind")
+			}
+			return s.applyScheduleCreated(e, id, sched)
+		}
+		if out != nil {
+			if out.GetExecId() == "" || out.GetProposalId() == "" || len(out.GetParamsJson()) == 0 {
+				return errors.New("EffectDispatched output missing exec_id, proposal_id or params_json")
+			}
+			if exec := s.Executions.Get(out.GetExecId()); exec == nil || (!exec.Active && exec.Status != ExecutionDone) {
+				return fmt.Errorf("EffectDispatched output for inactive execution %q", out.GetExecId())
+			}
+		}
 		track, ok := s.EffectStates.Lookup(id)
 		if !ok {
 			track = pendingEffect
@@ -259,11 +280,30 @@ func (s *State) applyExecution(e *v1.Event) error {
 		}
 		track.Dispatched = true
 		s.setEffectTrack(id, track)
+		if inter != nil {
+			s.ContextFacts = append(s.ContextFacts, e)
+		}
+		if out != nil {
+			s.recordOutput(e)
+		}
 	case *v1.Event_EffectCancelRequested:
-		id := p.EffectCancelRequested.GetEffectId()
+		m := p.EffectCancelRequested
+		id := m.GetEffectId()
+		if m.GetKind() == v1.EffectKind_EFFECT_KIND_SCHEDULE {
+			return s.applyScheduleCancelled(id, m.GetReason())
+		}
 		track, ok := s.EffectStates.Lookup(id)
 		if id == "" || !ok {
 			return fmt.Errorf("EffectCancelRequested references unknown effect %q", id)
+		}
+		isOutputBlock := m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT
+		if isOutputBlock {
+			if m.GetExecId() == "" || m.GetReason() == "" || s.Executions.Get(m.GetExecId()) == nil {
+				return fmt.Errorf("EffectCancelRequested output requires valid exec_id and reason")
+			}
+			if track.Dispatched {
+				return fmt.Errorf("EffectCancelRequested output references already-dispatched effect %q", id)
+			}
 		}
 		if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return nil
@@ -283,6 +323,9 @@ func (s *State) applyExecution(e *v1.Event) error {
 		}
 		s.setEffectTrack(id, track)
 		s.refreshEffectOwner(track.ownerID)
+		if isOutputBlock {
+			s.ContextFacts = append(s.ContextFacts, e)
+		}
 	case *v1.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
 		id := m.GetEffectId()
@@ -305,6 +348,14 @@ func (s *State) applyExecution(e *v1.Event) error {
 		s.setEffectTrack(id, track)
 		s.mergeCompactedDisclosure(e.GetEnvelope())
 		s.refreshEffectOwner(track.ownerID)
+		if m.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
+			if a := s.Active(); a != nil {
+				next := *a
+				next.Resume = true
+				s.setExecution(next)
+			}
+			s.ContextFacts = append(s.ContextFacts, e)
+		}
 	}
 	return nil
 }
@@ -461,12 +512,16 @@ func (s *State) EventSuperseded(e *v1.Event) bool {
 		execID = p.ApprovalRequested.GetExecId()
 	case *v1.Event_ApprovalDecided:
 		execID = p.ApprovalDecided.GetExecId()
-	case *v1.Event_OutputDelivered:
-		execID = p.OutputDelivered.GetExecId()
-	case *v1.Event_OutputBlocked:
-		execID = p.OutputBlocked.GetExecId()
-	case *v1.Event_InteractionOpened:
-		execID = p.InteractionOpened.GetExecId()
+	case *v1.Event_EffectCancelRequested:
+		if id := p.EffectCancelRequested.GetExecId(); id != "" {
+			execID = id
+		}
+	case *v1.Event_EffectDispatched:
+		if id := p.EffectDispatched.GetInteraction().GetExecId(); id != "" {
+			execID = id
+		} else if id := p.EffectDispatched.GetOutput().GetExecId(); id != "" {
+			execID = id
+		}
 	}
 	return execID != "" && s.SupersededExecs[execID]
 }

@@ -155,8 +155,8 @@ func TestExecutionProposalReplayAndDecide(t *testing.T) {
 		len(req.GetNewFacts()) != 1 || len(req.GetNewFacts()[0].GetProposalAccepted().GetExactSnapshot()) != 0 {
 		t.Fatalf("decide = %v, %v", req, err)
 	}
-	if err := s.Store.Commit(ctx, st.Clone(), &v1.Event{Payload: &v1.Event_InteractionResponded{
-		InteractionResponded: &v1.InteractionResponded{InteractionId: "i", ResponseId: "r"},
+	if err := s.Store.Commit(ctx, st.Clone(), &v1.Event{Payload: &v1.Event_TargetSwitched{
+		TargetSwitched: &v1.TargetSwitched{To: &v1.TargetRef{TargetId: "t", Version: "2"}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -217,8 +217,8 @@ func TestExecutionProposalUpgradesBarriers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_InteractionResponded{
-		InteractionResponded: &v1.InteractionResponded{InteractionId: "i", ResponseId: "r"},
+	if err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_TargetSwitched{
+		TargetSwitched: &v1.TargetSwitched{To: &v1.TargetRef{TargetId: "t", Version: "2"}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -559,10 +559,21 @@ func TestProposalCannotDropActiveLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.Commit(ctx, st, &v1.Event{
-		Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_OTHER_PARTY, DataLabels: []string{"sensitivity:private"}},
-		Payload:  &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{InteractionId: "i", ResponseId: "r"}},
-	}); err != nil {
+	if err := s.Store.Commit(ctx, st,
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "i", AdapterId: "interaction", CapabilityVersion: "1",
+			Kind:       v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: "exec", Version: 1}},
+		}}},
+		&v1.Event{
+			Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_OTHER_PARTY, DataLabels: []string{"sensitivity:private"}},
+			Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: "i", FactId: "r", ReceiverReceiptId: "r",
+				Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+				OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			}},
+		},
+	); err != nil {
 		t.Fatal(err)
 	}
 	req, err := s.BuildDecideRequest(ctx, st, "exec")
@@ -851,17 +862,21 @@ func TestInteractionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, _ := after.Executions.Get("exec").ReadyToResume(after, s.Store.Clock.Now()); !ready || wake.count != wakes+1 || after.Seq != st.Seq+2 {
+	if ready, _ := after.Executions.Get("exec").ReadyToResume(after, s.Store.Clock.Now()); !ready || wake.count != wakes+1 || after.Seq != st.Seq+1 {
 		t.Fatalf("response did not resume exactly once: seq=%d wakes=%d ready=%v", after.Seq, wake.count, ready)
 	}
-	events, err := s.Store.Log.Read(ctx, sid, st.Seq, 2)
-	if err != nil || len(events) != 2 {
+	events, err := s.Store.Log.Read(ctx, sid, st.Seq, 1)
+	if err != nil || len(events) != 1 {
 		t.Fatalf("response events: %d, %v", len(events), err)
 	}
-	answer, evidence := events[0].GetInteractionResponded(), events[1].GetEffectEvidenceRecorded()
-	if answer.GetResponseId() != resp.ResponseID || evidence.GetFactId() != resp.ResponseID ||
+	evidence := events[0].GetEffectEvidenceRecorded()
+	if evidence.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION ||
+		evidence.GetReceiverReceiptId() != resp.ResponseID ||
+		evidence.GetFactId() != resp.ResponseID ||
+		evidence.GetReportedBy() != resp.Responder ||
+		evidence.GetInteractionVersion() != resp.Version ||
 		!slices.Equal(events[0].GetEnvelope().GetDataLabels(), []string{"sensitivity:claim"}) {
-		t.Fatalf("response and effect evidence disagree: %v, %v", answer, evidence)
+		t.Fatalf("response evidence mismatch: %v", evidence)
 	}
 	seen := map[string]bool{}
 	for _, record := range recorder.Records() {

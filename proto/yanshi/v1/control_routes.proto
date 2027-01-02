@@ -283,45 +283,6 @@ option (control_routes) = {
   response_message: "RespondInteractionResponse"
 };
 
-// Schedules
-option (control_routes) = {
-  method: "POST"
-  path: "/v1/sessions/{id}/schedules"
-  operation_id: "createSchedule"
-  tag: "Schedules"
-  summary: "Create a scheduled wake-up input for a session"
-  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
-  client_route_group: "schedules"
-  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
-  request_message: "CreateScheduleRequest"
-  response_code: "201"
-  response_message: "ScheduleView"
-};
-option (control_routes) = {
-  method: "GET"
-  path: "/v1/sessions/{id}/schedules"
-  operation_id: "listSchedules"
-  tag: "Schedules"
-  summary: "List active schedules for a session"
-  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
-  client_route_group: "schedules"
-  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
-  response_code: "200"
-  response_message: "ListSchedulesResponse"
-};
-option (control_routes) = {
-  method: "DELETE"
-  path: "/v1/sessions/{id}/schedules/{schedule_id}"
-  operation_id: "cancelSchedule"
-  tag: "Schedules"
-  summary: "Cancel an active schedule"
-  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
-  client_route_group: "schedules"
-  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
-  params: {name: "schedule_id" in: "path" required: true schema_type: "string" description: "Schedule ID"}
-  response_code: "204"
-};
-
 // Nodes & Targets
 option (control_routes) = {
   method: "GET"

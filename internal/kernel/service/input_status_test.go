@@ -97,7 +97,7 @@ func TestDelegatedInputReceipt(t *testing.T) {
 	}
 	id := session.DelegatedInputID(effectID)
 	for _, duplicate := range []bool{false, true} {
-		res, err := s.SubmitDelegated(ctx, sid, id, input, nil)
+		res, err := s.SubmitDelegated(ctx, sid, id, input)
 		if err != nil || res == nil || res.Duplicate != duplicate || !res.Steered || res.ExecID != first.ExecID {
 			t.Fatalf("duplicate=%v: %+v, %v", duplicate, res, err)
 		}
@@ -144,7 +144,7 @@ func TestInputStatusPlatformIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	delegationID := session.DelegatedInputID("delegation-call")
-	if _, err := s.SubmitDelegated(ctx, child, delegationID, testTextBlocks("委托"), nil); err != nil {
+	if _, err := s.SubmitDelegated(ctx, child, delegationID, testTextBlocks("委托")); err != nil {
 		t.Fatal(err)
 	}
 	checkMissing(child, delegationID)

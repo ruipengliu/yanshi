@@ -50,8 +50,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        elif self.path.startswith("/v1/sessions/s1/schedules"):
-            self._send_json(200, {"schedules": [{"scheduleId": "sch1", "input": "ping", "dueAt": "2030-01-01T00:00:00Z"}]})
         elif self.path.startswith("/v1/sessions/s1/deletion"):
             self._send_json(200, {"reason": "erasure", "requestedAt": "2026-12-28T00:00:00Z"})
         elif self.path.startswith("/v1/sessions"):
@@ -81,8 +79,6 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
         elif self.path == "/v1/sessions/s1/interactions/i1/responses":
             self._send_json(200, {"interactionId": "i1", "responseId": "r1", "responseSha256": "abc"})
-        elif self.path == "/v1/sessions/s1/schedules":
-            self._send_json(201, {"scheduleId": "sch1", "input": "ping", "dueAt": "2030-01-01T00:00:00Z"})
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -91,9 +87,6 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/sessions/s1?reason=erasure":
             self.send_response(202)
-            self.end_headers()
-        elif self.path == "/v1/sessions/s1/schedules/sch1":
-            self.send_response(204)
             self.end_headers()
         elif self.path.startswith("/v1/end_users/u1"):
             self._send_json(202, {"requestId": "del1"})
@@ -126,9 +119,6 @@ class KernelClientTest(unittest.TestCase):
         self.assertEqual(c.respond_interaction("s1", "i1", version=1, response_id="r1", response={"ok": True})["responseId"], "r1")
         c.cancel_effect("s1", "eff1")
         self.assertEqual(c.list_events("s1", exclude_superseded=True)["nextAfter"], 1)
-        self.assertEqual(c.create_schedule("s1", input_text="ping", due_at="2030-01-01T00:00:00Z")["scheduleId"], "sch1")
-        self.assertEqual(len(c.list_schedules("s1")), 1)
-        c.cancel_schedule("s1", "sch1")
         c.close_session("s1", "done")
         c.delete_session("s1", erasure=True)
         self.assertEqual(c.get_session_deletion("s1", business_line="acme")["reason"], "erasure")

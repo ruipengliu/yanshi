@@ -40,8 +40,6 @@ func TestPublicRejectsUnlistedPayloads(t *testing.T) {
 		"session_created": true, "target_switched": true, "input_accepted": true,
 		"execution_started": true, "execution_suspended": true, "execution_interrupted": true,
 		"approval_requested": true, "approval_decided": true, "session_closed": true,
-		"schedule_created": true, "schedule_cancelled": true, "schedule_fired": true,
-		"artifact_copied": true, "output_delivered": true, "output_blocked": true,
 	}
 	fields := (&v1.Event{}).ProtoReflect().Descriptor().Oneofs().ByName("payload").Fields()
 	for i := range fields.Len() {
@@ -132,21 +130,31 @@ func TestInteractionAudienceV1(t *testing.T) {
 		source, want *v1.Event
 	}{
 		{
-			source: &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-				InteractionId: "interaction", ExecId: "exec", Kind: "custom", Version: 1,
-				ResponderScope: []string{"device"}, Deadline: at, PayloadRef: "artifact://controlled",
+			source: &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "interaction", AdapterId: "interaction", CapabilityVersion: "1",
+				Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+				Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+					ExecId: "exec", Kind: "custom", Version: 1,
+					ResponderScope: []string{"device"}, Deadline: at, PayloadRef: "artifact://controlled",
+				}},
 			}}},
-			want: &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-				InteractionId: "interaction", Version: 1, Deadline: &timestamppb.Timestamp{Seconds: 11},
+			want: &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "interaction", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+				Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+					Version: 1, Deadline: &timestamppb.Timestamp{Seconds: 11},
+				}},
 			}}},
 		},
 		{
-			source: &v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-				InteractionId: "interaction", Version: 1, Responder: "device", ResponseId: "receipt",
-				ResponseSha256: "digest", ResponseRef: "artifact://answer",
+			source: &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: "interaction", FactId: "receipt", ReceiverReceiptId: "receipt",
+				Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+				ReportedBy: "device", EvidenceSha256: "digest", EvidenceRef: "artifact://answer",
+				OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 			}}},
-			want: &v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-				InteractionId: "interaction", Version: 1,
+			want: &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: "interaction", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+				OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 			}}},
 		},
 	} {
@@ -169,13 +177,117 @@ func TestInteractionAudienceV1(t *testing.T) {
 	}
 
 	for _, e := range []*v1.Event{
-		{Payload: (*v1.Event_InteractionOpened)(nil)},
-		{Payload: &v1.Event_InteractionResponded{}},
-		{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: "i"}}},
+		{Payload: (*v1.Event_EffectDispatched)(nil)},
+		{Payload: &v1.Event_EffectEvidenceRecorded{}},
+		{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "i", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY}}},
+		{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "i", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{}},
+		}}},
+		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "i", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, InteractionVersion: 1,
+		}}},
+		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "i", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+		}}},
 	} {
 		if got, ok := Project(e, AudienceEndUserInteractionsV1); got != nil || ok {
 			t.Fatalf("无有效交互版本的事件被放行: %v", got)
 		}
+	}
+}
+
+func TestAuditStripsEffectDisclosureAndReportedBy(t *testing.T) {
+	dispatched := &v1.Event{
+		Id: "e1", SessionId: "ses-secret", Seq: 1,
+		Envelope: &v1.EventEnvelope{EndUser: "alice@example.com"},
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "eff-1", AdapterId: "interaction", CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+				ExecId: "exec-1", Kind: "secret-form", Version: 1,
+				ResponderScope: []string{"alice@example.com"}, PayloadRef: "artifact://secret-payload",
+			}},
+		}},
+	}
+	audDispatch := Audit(dispatched)
+	if audDispatch.GetEffectDispatched().GetDisclosure() != nil || audDispatch.GetEffectDispatched().GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION {
+		t.Fatalf("audit leaked disclosure or lost kind: %v", audDispatch)
+	}
+
+	evidence := &v1.Event{
+		Id: "e2", SessionId: "ses-secret", Seq: 2,
+		Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "eff-1", FactId: "resp-1", ReceiverReceiptId: "resp-1",
+			OutcomeKnowledge:   v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			EvidenceRef:        "artifact://secret-answer",
+			ReportedBy:         "alice@example.com",
+			Kind:               v1.EffectKind_EFFECT_KIND_INTERACTION,
+			InteractionVersion: 2,
+		}},
+	}
+	audEvidence := Audit(evidence)
+	rec := audEvidence.GetEffectEvidenceRecorded()
+	if rec.GetReportedBy() != "" || rec.GetEvidenceRef() != "" || rec.GetInteractionVersion() != 0 ||
+		rec.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION {
+		t.Fatalf("audit leaked sensitive interaction evidence fields: %v", audEvidence)
+	}
+
+	outDispatched := &v1.Event{
+		Id: "e3", SessionId: "ses-secret", Seq: 3,
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "eff-out", AdapterId: "output", CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+				ExecId: "exec-1", ProposalId: "prop-1", ParamsJson: []byte(`{"text":"secret reply"}`),
+				SafetyProjection: &v1.SafetyProjection{Texts: []string{"secret reply"}},
+			}},
+		}},
+	}
+	audOut := Audit(outDispatched)
+	if audOut.GetEffectDispatched().GetDisclosure() != nil || audOut.GetEffectDispatched().GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT {
+		t.Fatalf("audit leaked output disclosure or lost kind: %v", audOut)
+	}
+
+	outCancel := Audit(&v1.Event{Id: "e4", SessionId: "ses-secret", Seq: 4, Payload: &v1.Event_EffectCancelRequested{
+		EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "eff-out", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "exec-1", ProposalId: "prop-1",
+			Reason: "secret-custom-reason", Labels: []string{"lbl-1"},
+		},
+	}})
+	if cr := outCancel.GetEffectCancelRequested(); cr.GetReason() != "custom_redacted" || cr.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT || len(cr.GetLabels()) != 1 {
+		t.Fatalf("audit failed to redact output cancel reason: %v", outCancel)
+	}
+
+	schedDispatched := Audit(&v1.Event{
+		Id: "e5", SessionId: "ses-secret", Seq: 5,
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "sched:s1", AdapterId: "schedule", CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+			Disclosure: &v1.EffectDispatched_Schedule{Schedule: &v1.ScheduleDisclosure{
+				ScheduleId: "s1", By: "end_user",
+				Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "secret reminder"}}}},
+			}},
+		}},
+	})
+	if schedDispatched.GetEffectDispatched().GetDisclosure() != nil || schedDispatched.GetEffectDispatched().GetKind() != v1.EffectKind_EFFECT_KIND_SCHEDULE {
+		t.Fatalf("audit leaked schedule disclosure or lost kind: %v", schedDispatched)
+	}
+	schedCancel := Audit(&v1.Event{Id: "e6", SessionId: "ses-secret", Seq: 6, Payload: &v1.Event_EffectCancelRequested{
+		EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "sched:s1", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, Reason: "end_user",
+		},
+	}})
+	if cr := schedCancel.GetEffectCancelRequested(); cr.GetReason() != "" || cr.GetKind() != v1.EffectKind_EFFECT_KIND_SCHEDULE {
+		t.Fatalf("audit leaked schedule cancel reason: %v", schedCancel)
+	}
+	capCancel := Audit(&v1.Event{Id: "e5", SessionId: "ses-secret", Seq: 5, Payload: &v1.Event_EffectCancelRequested{
+		EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "eff-cap", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, Reason: "user secret note",
+		},
+	}})
+	if cr := capCancel.GetEffectCancelRequested(); cr.GetReason() != "" || cr.GetKind() != v1.EffectKind_EFFECT_KIND_CAPABILITY {
+		t.Fatalf("audit leaked non-output cancel reason: %v", capCancel)
 	}
 }
 
@@ -185,42 +297,71 @@ func TestPublicProjectsOutputEvents(t *testing.T) {
 
 	delivered := &v1.Event{
 		Id: "e1", SessionId: "ses", Seq: 5, Envelope: env,
-		Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-			ExecId: "run_1", ProposalId: "prop_1", EffectId: "eff_1", ParamsJson: []byte(`{"text":"hello"}`),
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "eff_1", AdapterId: "output", CapabilityVersion: "v1",
+			Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+				ExecId: "run_1", ProposalId: "prop_1", ParamsJson: []byte(`{"text":"hello"}`),
+				SafetyProjection: &v1.SafetyProjection{Texts: []string{"internal"}},
+			}},
 		}},
 	}
-	delivered.GetOutputDelivered().ProtoReflect().SetUnknown(unknown)
+	delivered.GetEffectDispatched().GetOutput().ProtoReflect().SetUnknown(unknown)
+	delivered.GetEffectDispatched().ProtoReflect().SetUnknown(unknown)
 	delivered.ProtoReflect().SetUnknown(unknown)
 
 	pubDelivered := Public(delivered)
 	wantDelivered := &v1.Event{
 		Id: "e1", SessionId: "ses", Seq: 5,
-		Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-			ExecId: "run_1", ProposalId: "prop_1", EffectId: "eff_1", ParamsJson: []byte(`{"text":"hello"}`),
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "eff_1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+				ExecId: "run_1", ProposalId: "prop_1", ParamsJson: []byte(`{"text":"hello"}`),
+			}},
 		}},
 	}
-	if !proto.Equal(pubDelivered, wantDelivered) || len(pubDelivered.GetOutputDelivered().ProtoReflect().GetUnknown()) != 0 {
-		t.Fatalf("unexpected public OutputDelivered: got=%v want=%v", pubDelivered, wantDelivered)
+	if !proto.Equal(pubDelivered, wantDelivered) ||
+		len(pubDelivered.GetEffectDispatched().ProtoReflect().GetUnknown()) != 0 ||
+		len(pubDelivered.GetEffectDispatched().GetOutput().ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("unexpected public output dispatch: got=%v want=%v", pubDelivered, wantDelivered)
+	}
+	for _, reject := range []*v1.Event{
+		{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "eff_1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT}}},
+		{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "eff_1", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "run_1"}},
+		}}},
+	} {
+		if got := Public(reject); got != nil {
+			t.Fatalf("non-output EffectDispatched was exposed: %v", got)
+		}
 	}
 
 	blocked := &v1.Event{
 		Id: "e2", SessionId: "ses", Seq: 6, Envelope: env,
-		Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-			ExecId: "run_1", ExecEpoch: 1, ProposalId: "prop_1", EffectId: "eff_1",
+		Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "eff_1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			ExecId: "run_1", ExecEpoch: 1, ProposalId: "prop_1",
 			Reason: "moderation_blocked", Labels: []string{"unsafe"},
 		}},
 	}
-	blocked.GetOutputBlocked().ProtoReflect().SetUnknown(unknown)
+	blocked.GetEffectCancelRequested().ProtoReflect().SetUnknown(unknown)
 	pubBlocked := Public(blocked)
 	wantBlocked := &v1.Event{
 		Id: "e2", SessionId: "ses", Seq: 6,
-		Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-			ExecId: "run_1", ExecEpoch: 1, ProposalId: "prop_1", EffectId: "eff_1",
+		Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "eff_1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			ExecId: "run_1", ExecEpoch: 1, ProposalId: "prop_1",
 			Reason: "moderation_blocked", Labels: []string{"unsafe"},
 		}},
 	}
-	if !proto.Equal(pubBlocked, wantBlocked) || len(pubBlocked.GetOutputBlocked().ProtoReflect().GetUnknown()) != 0 {
-		t.Fatalf("unexpected public OutputBlocked: got=%v want=%v", pubBlocked, wantBlocked)
+	if !proto.Equal(pubBlocked, wantBlocked) || len(pubBlocked.GetEffectCancelRequested().ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("unexpected public output cancel: got=%v want=%v", pubBlocked, wantBlocked)
+	}
+	if got := Public(&v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: "eff_2", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, Reason: "internal",
+	}}}); got != nil {
+		t.Fatalf("non-output EffectCancelRequested was exposed: %v", got)
 	}
 }
 

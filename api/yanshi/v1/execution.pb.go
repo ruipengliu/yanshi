@@ -74,67 +74,6 @@ func (CommitBarrier) EnumDescriptor() ([]byte, []int) {
 	return file_yanshi_v1_execution_proto_rawDescGZIP(), []int{0}
 }
 
-type EffectKind int32
-
-const (
-	EffectKind_EFFECT_KIND_UNSPECIFIED     EffectKind = 0
-	EffectKind_EFFECT_KIND_CAPABILITY      EffectKind = 1
-	EffectKind_EFFECT_KIND_OUTPUT          EffectKind = 2
-	EffectKind_EFFECT_KIND_INTERACTION     EffectKind = 3
-	EffectKind_EFFECT_KIND_SCHEDULE        EffectKind = 4
-	EffectKind_EFFECT_KIND_CHILD_EXECUTION EffectKind = 5
-	EffectKind_EFFECT_KIND_CANCEL          EffectKind = 6
-)
-
-// Enum value maps for EffectKind.
-var (
-	EffectKind_name = map[int32]string{
-		0: "EFFECT_KIND_UNSPECIFIED",
-		1: "EFFECT_KIND_CAPABILITY",
-		2: "EFFECT_KIND_OUTPUT",
-		3: "EFFECT_KIND_INTERACTION",
-		4: "EFFECT_KIND_SCHEDULE",
-		5: "EFFECT_KIND_CHILD_EXECUTION",
-		6: "EFFECT_KIND_CANCEL",
-	}
-	EffectKind_value = map[string]int32{
-		"EFFECT_KIND_UNSPECIFIED":     0,
-		"EFFECT_KIND_CAPABILITY":      1,
-		"EFFECT_KIND_OUTPUT":          2,
-		"EFFECT_KIND_INTERACTION":     3,
-		"EFFECT_KIND_SCHEDULE":        4,
-		"EFFECT_KIND_CHILD_EXECUTION": 5,
-		"EFFECT_KIND_CANCEL":          6,
-	}
-)
-
-func (x EffectKind) Enum() *EffectKind {
-	p := new(EffectKind)
-	*p = x
-	return p
-}
-
-func (x EffectKind) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (EffectKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_execution_proto_enumTypes[1].Descriptor()
-}
-
-func (EffectKind) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_execution_proto_enumTypes[1]
-}
-
-func (x EffectKind) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use EffectKind.Descriptor instead.
-func (EffectKind) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_execution_proto_rawDescGZIP(), []int{1}
-}
-
 type SubmitProposalStatus int32
 
 const (
@@ -171,11 +110,11 @@ func (x SubmitProposalStatus) String() string {
 }
 
 func (SubmitProposalStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_execution_proto_enumTypes[2].Descriptor()
+	return file_yanshi_v1_execution_proto_enumTypes[1].Descriptor()
 }
 
 func (SubmitProposalStatus) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_execution_proto_enumTypes[2]
+	return &file_yanshi_v1_execution_proto_enumTypes[1]
 }
 
 func (x SubmitProposalStatus) Number() protoreflect.EnumNumber {
@@ -184,7 +123,7 @@ func (x SubmitProposalStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SubmitProposalStatus.Descriptor instead.
 func (SubmitProposalStatus) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_execution_proto_rawDescGZIP(), []int{2}
+	return file_yanshi_v1_execution_proto_rawDescGZIP(), []int{1}
 }
 
 type NegotiateRequest struct {
@@ -1548,16 +1487,7 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\x1aCOMMIT_BARRIER_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19COMMIT_BARRIER_STATE_ONLY\x10\x01\x12&\n" +
 	"\"COMMIT_BARRIER_NO_UNCONSUMED_FACTS\x10\x02\x12.\n" +
-	"*COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS\x10\x03*\xcd\x01\n" +
-	"\n" +
-	"EffectKind\x12\x1b\n" +
-	"\x17EFFECT_KIND_UNSPECIFIED\x10\x00\x12\x1a\n" +
-	"\x16EFFECT_KIND_CAPABILITY\x10\x01\x12\x16\n" +
-	"\x12EFFECT_KIND_OUTPUT\x10\x02\x12\x1b\n" +
-	"\x17EFFECT_KIND_INTERACTION\x10\x03\x12\x18\n" +
-	"\x14EFFECT_KIND_SCHEDULE\x10\x04\x12\x1f\n" +
-	"\x1bEFFECT_KIND_CHILD_EXECUTION\x10\x05\x12\x16\n" +
-	"\x12EFFECT_KIND_CANCEL\x10\x06*\xad\x01\n" +
+	"*COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS\x10\x03*\xad\x01\n" +
 	"\x14SubmitProposalStatus\x12&\n" +
 	"\"SUBMIT_PROPOSAL_STATUS_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fSUBMIT_PROPOSAL_STATUS_ACCEPTED\x10\x01\x12#\n" +
@@ -1576,65 +1506,65 @@ func file_yanshi_v1_execution_proto_rawDescGZIP() []byte {
 	return file_yanshi_v1_execution_proto_rawDescData
 }
 
-var file_yanshi_v1_execution_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_yanshi_v1_execution_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_yanshi_v1_execution_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_yanshi_v1_execution_proto_goTypes = []any{
 	(CommitBarrier)(0),             // 0: yanshi.v1.CommitBarrier
-	(EffectKind)(0),                // 1: yanshi.v1.EffectKind
-	(SubmitProposalStatus)(0),      // 2: yanshi.v1.SubmitProposalStatus
-	(*NegotiateRequest)(nil),       // 3: yanshi.v1.NegotiateRequest
-	(*NegotiateResponse)(nil),      // 4: yanshi.v1.NegotiateResponse
-	(*DecideRequest)(nil),          // 5: yanshi.v1.DecideRequest
-	(*DraftDelta)(nil),             // 6: yanshi.v1.DraftDelta
-	(*DecideStreamLine)(nil),       // 7: yanshi.v1.DecideStreamLine
-	(*EffectResultBody)(nil),       // 8: yanshi.v1.EffectResultBody
-	(*EffectResultView)(nil),       // 9: yanshi.v1.EffectResultView
-	(*Proposal)(nil),               // 10: yanshi.v1.Proposal
-	(*EffectIntent)(nil),           // 11: yanshi.v1.EffectIntent
-	(*CapabilitySummary)(nil),      // 12: yanshi.v1.CapabilitySummary
-	(*WaitOrDone)(nil),             // 13: yanshi.v1.WaitOrDone
-	(*SubmitProposalResponse)(nil), // 14: yanshi.v1.SubmitProposalResponse
-	(*SupersededFactRange)(nil),    // 15: yanshi.v1.SupersededFactRange
-	nil,                            // 16: yanshi.v1.DecideRequest.OptionalMetaEntry
-	nil,                            // 17: yanshi.v1.Proposal.OptionalMetaEntry
-	nil,                            // 18: yanshi.v1.EffectIntent.OptionalMetaEntry
-	nil,                            // 19: yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
-	(*TargetRef)(nil),              // 20: yanshi.v1.TargetRef
-	(*Event)(nil),                  // 21: yanshi.v1.Event
-	(*ContentBlock)(nil),           // 22: yanshi.v1.ContentBlock
-	(*MandatoryConstraint)(nil),    // 23: yanshi.v1.MandatoryConstraint
+	(SubmitProposalStatus)(0),      // 1: yanshi.v1.SubmitProposalStatus
+	(*NegotiateRequest)(nil),       // 2: yanshi.v1.NegotiateRequest
+	(*NegotiateResponse)(nil),      // 3: yanshi.v1.NegotiateResponse
+	(*DecideRequest)(nil),          // 4: yanshi.v1.DecideRequest
+	(*DraftDelta)(nil),             // 5: yanshi.v1.DraftDelta
+	(*DecideStreamLine)(nil),       // 6: yanshi.v1.DecideStreamLine
+	(*EffectResultBody)(nil),       // 7: yanshi.v1.EffectResultBody
+	(*EffectResultView)(nil),       // 8: yanshi.v1.EffectResultView
+	(*Proposal)(nil),               // 9: yanshi.v1.Proposal
+	(*EffectIntent)(nil),           // 10: yanshi.v1.EffectIntent
+	(*CapabilitySummary)(nil),      // 11: yanshi.v1.CapabilitySummary
+	(*WaitOrDone)(nil),             // 12: yanshi.v1.WaitOrDone
+	(*SubmitProposalResponse)(nil), // 13: yanshi.v1.SubmitProposalResponse
+	(*SupersededFactRange)(nil),    // 14: yanshi.v1.SupersededFactRange
+	nil,                            // 15: yanshi.v1.DecideRequest.OptionalMetaEntry
+	nil,                            // 16: yanshi.v1.Proposal.OptionalMetaEntry
+	nil,                            // 17: yanshi.v1.EffectIntent.OptionalMetaEntry
+	nil,                            // 18: yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
+	(*TargetRef)(nil),              // 19: yanshi.v1.TargetRef
+	(*Event)(nil),                  // 20: yanshi.v1.Event
+	(*ContentBlock)(nil),           // 21: yanshi.v1.ContentBlock
+	(*MandatoryConstraint)(nil),    // 22: yanshi.v1.MandatoryConstraint
+	(EffectKind)(0),                // 23: yanshi.v1.EffectKind
 	(*SafetyProjection)(nil),       // 24: yanshi.v1.SafetyProjection
 	(*SourceBinding)(nil),          // 25: yanshi.v1.SourceBinding
 	(ExecutionControlKind)(0),      // 26: yanshi.v1.ExecutionControlKind
 	(*timestamppb.Timestamp)(nil),  // 27: google.protobuf.Timestamp
 }
 var file_yanshi_v1_execution_proto_depIdxs = []int32{
-	20, // 0: yanshi.v1.DecideRequest.target:type_name -> yanshi.v1.TargetRef
-	21, // 1: yanshi.v1.DecideRequest.new_facts:type_name -> yanshi.v1.Event
-	12, // 2: yanshi.v1.DecideRequest.capabilities:type_name -> yanshi.v1.CapabilitySummary
-	16, // 3: yanshi.v1.DecideRequest.optional_meta:type_name -> yanshi.v1.DecideRequest.OptionalMetaEntry
-	9,  // 4: yanshi.v1.DecideRequest.effect_results:type_name -> yanshi.v1.EffectResultView
-	15, // 5: yanshi.v1.DecideRequest.superseded_facts:type_name -> yanshi.v1.SupersededFactRange
-	6,  // 6: yanshi.v1.DecideStreamLine.delta:type_name -> yanshi.v1.DraftDelta
-	10, // 7: yanshi.v1.DecideStreamLine.proposal:type_name -> yanshi.v1.Proposal
-	22, // 8: yanshi.v1.EffectResultBody.content:type_name -> yanshi.v1.ContentBlock
-	8,  // 9: yanshi.v1.EffectResultView.inline_body:type_name -> yanshi.v1.EffectResultBody
+	19, // 0: yanshi.v1.DecideRequest.target:type_name -> yanshi.v1.TargetRef
+	20, // 1: yanshi.v1.DecideRequest.new_facts:type_name -> yanshi.v1.Event
+	11, // 2: yanshi.v1.DecideRequest.capabilities:type_name -> yanshi.v1.CapabilitySummary
+	15, // 3: yanshi.v1.DecideRequest.optional_meta:type_name -> yanshi.v1.DecideRequest.OptionalMetaEntry
+	8,  // 4: yanshi.v1.DecideRequest.effect_results:type_name -> yanshi.v1.EffectResultView
+	14, // 5: yanshi.v1.DecideRequest.superseded_facts:type_name -> yanshi.v1.SupersededFactRange
+	5,  // 6: yanshi.v1.DecideStreamLine.delta:type_name -> yanshi.v1.DraftDelta
+	9,  // 7: yanshi.v1.DecideStreamLine.proposal:type_name -> yanshi.v1.Proposal
+	21, // 8: yanshi.v1.EffectResultBody.content:type_name -> yanshi.v1.ContentBlock
+	7,  // 9: yanshi.v1.EffectResultView.inline_body:type_name -> yanshi.v1.EffectResultBody
 	0,  // 10: yanshi.v1.Proposal.barrier:type_name -> yanshi.v1.CommitBarrier
-	11, // 11: yanshi.v1.Proposal.intents:type_name -> yanshi.v1.EffectIntent
-	13, // 12: yanshi.v1.Proposal.control:type_name -> yanshi.v1.WaitOrDone
-	23, // 13: yanshi.v1.Proposal.mandatory:type_name -> yanshi.v1.MandatoryConstraint
-	17, // 14: yanshi.v1.Proposal.optional_meta:type_name -> yanshi.v1.Proposal.OptionalMetaEntry
-	1,  // 15: yanshi.v1.EffectIntent.kind:type_name -> yanshi.v1.EffectKind
+	10, // 11: yanshi.v1.Proposal.intents:type_name -> yanshi.v1.EffectIntent
+	12, // 12: yanshi.v1.Proposal.control:type_name -> yanshi.v1.WaitOrDone
+	22, // 13: yanshi.v1.Proposal.mandatory:type_name -> yanshi.v1.MandatoryConstraint
+	16, // 14: yanshi.v1.Proposal.optional_meta:type_name -> yanshi.v1.Proposal.OptionalMetaEntry
+	23, // 15: yanshi.v1.EffectIntent.kind:type_name -> yanshi.v1.EffectKind
 	24, // 16: yanshi.v1.EffectIntent.safety_projection:type_name -> yanshi.v1.SafetyProjection
-	23, // 17: yanshi.v1.EffectIntent.mandatory:type_name -> yanshi.v1.MandatoryConstraint
-	18, // 18: yanshi.v1.EffectIntent.optional_meta:type_name -> yanshi.v1.EffectIntent.OptionalMetaEntry
+	22, // 17: yanshi.v1.EffectIntent.mandatory:type_name -> yanshi.v1.MandatoryConstraint
+	17, // 18: yanshi.v1.EffectIntent.optional_meta:type_name -> yanshi.v1.EffectIntent.OptionalMetaEntry
 	25, // 19: yanshi.v1.EffectIntent.source_binding:type_name -> yanshi.v1.SourceBinding
 	26, // 20: yanshi.v1.WaitOrDone.kind:type_name -> yanshi.v1.ExecutionControlKind
 	27, // 21: yanshi.v1.WaitOrDone.resume_at:type_name -> google.protobuf.Timestamp
-	2,  // 22: yanshi.v1.SubmitProposalResponse.status:type_name -> yanshi.v1.SubmitProposalStatus
-	19, // 23: yanshi.v1.SubmitProposalResponse.effect_ids_by_intent:type_name -> yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
-	21, // 24: yanshi.v1.SubmitProposalResponse.new_facts:type_name -> yanshi.v1.Event
-	15, // 25: yanshi.v1.SubmitProposalResponse.superseded_facts:type_name -> yanshi.v1.SupersededFactRange
+	1,  // 22: yanshi.v1.SubmitProposalResponse.status:type_name -> yanshi.v1.SubmitProposalStatus
+	18, // 23: yanshi.v1.SubmitProposalResponse.effect_ids_by_intent:type_name -> yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
+	20, // 24: yanshi.v1.SubmitProposalResponse.new_facts:type_name -> yanshi.v1.Event
+	14, // 25: yanshi.v1.SubmitProposalResponse.superseded_facts:type_name -> yanshi.v1.SupersededFactRange
 	26, // [26:26] is the sub-list for method output_type
 	26, // [26:26] is the sub-list for method input_type
 	26, // [26:26] is the sub-list for extension type_name
@@ -1657,7 +1587,7 @@ func file_yanshi_v1_execution_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_execution_proto_rawDesc), len(file_yanshi_v1_execution_proto_rawDesc)),
-			NumEnums:      3,
+			NumEnums:      2,
 			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   0,

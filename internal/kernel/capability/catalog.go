@@ -11,7 +11,6 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -27,10 +26,10 @@ const (
 	DevicePrefix  = "device:"
 	SandboxPrefix = "sandbox:"
 	// SandboxLabel 是沙箱工具名的前缀部分："sandbox__<capability>"。
-	SandboxLabel = core.SandboxLabel
+	SandboxLabel = node.SandboxLabel
 	// AgentPrefix 标记可委托的 Agent："agent:<glob>"；工具名为 "agent__<名称>"。
 	AgentPrefix = "agent:"
-	AgentLabel  = core.AgentLabel
+	AgentLabel  = node.AgentLabel
 )
 
 // AgentInfo 是一个可委托的 AgentDef 对某个 EndUser 生效版本的说明。
@@ -214,7 +213,7 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 			if c.UserTimeout != 0 {
 				timeout = c.UserTimeout
 			}
-			out = append(out, Tool{Spec: user.Spec, NodeID: core.UserNodeID, Capability: a,
+			out = append(out, Tool{Spec: user.Spec, NodeID: node.UserNodeID, Capability: a,
 				Timeout: timeout, ValidateUserArguments: user.Validate})
 			continue
 		}
@@ -242,7 +241,7 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 				desc = "把任务委托给 Agent " + a.Name
 			}
 			agents = append(agents, Tool{
-				Spec:     Spec{Name: core.RoutedCap(core.AgentLabel, a.Name), Description: desc, InputSchema: json.RawMessage(agentSchema), Risk: v1.Risk_RISK_LOW},
+				Spec:     Spec{Name: node.RoutedCap(node.AgentLabel, a.Name), Description: desc, InputSchema: json.RawMessage(agentSchema), Risk: v1.Risk_RISK_LOW},
 				TargetID: a.Name, Capability: a.Name, Timeout: a.Timeout,
 			})
 		}
@@ -252,7 +251,7 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 		for _, cs := range c.Sandbox.Specs {
 			if matchAny(sandboxGlobs, cs.GetName()) {
 				out = append(out, Tool{
-					Spec:   Spec{Name: core.RoutedCap(core.SandboxLabel, cs.GetName()), Description: cs.GetDescription(), InputSchema: json.RawMessage(cs.GetParamsSchemaJson()), Idempotent: cs.GetIdempotent(), Risk: cs.GetRisk()},
+					Spec:   Spec{Name: node.RoutedCap(node.SandboxLabel, cs.GetName()), Description: cs.GetDescription(), InputSchema: json.RawMessage(cs.GetParamsSchemaJson()), Idempotent: cs.GetIdempotent(), Risk: cs.GetRisk()},
 					NodeID: c.Sandbox.NodeID(target.SessionID), Capability: cs.GetName(),
 					Timeout: time.Duration(cs.GetTimeoutSeconds()) * time.Second,
 				})
@@ -268,7 +267,7 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 	}
 	var devices []Tool
 	for _, n := range nodes {
-		if node.Reserved(n.NodeID) || core.IsReservedLabel(n.Label) {
+		if node.Reserved(n.NodeID) || node.IsReservedLabel(n.Label) {
 			continue // 平台的 ID 与标签不属于设备（node.Hub.Connect 已拒绝，这里防御此前写入的登记）
 		}
 		for _, cs := range n.Capabilities {
@@ -324,7 +323,7 @@ func (c *Catalog) deviceTool(n *node.Info, cs *v1.CapabilitySpec) Tool {
 	}
 	return Tool{
 		Spec: Spec{
-			Name:        core.RoutedCap(n.Label, cs.GetName()),
+			Name:        node.RoutedCap(n.Label, cs.GetName()),
 			Description: fmt.Sprintf("[设备 %s（%s）] %s", n.Label, n.Kind, cs.GetDescription()),
 			InputSchema: schema,
 			Idempotent:  cs.GetIdempotent(),

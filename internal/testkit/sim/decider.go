@@ -78,15 +78,15 @@ func (d *simDecider) decide(ctx context.Context, req *v1.DecideRequest) (*v1.Pro
 				}
 			}
 		}
-		if ev.GetEffectEvidenceRecorded() != nil {
+		if rec := ev.GetEffectEvidenceRecorded(); rec != nil {
 			hasEvidence = true
+			if rec.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
+				hasResponse = true
+			}
 		}
-		if opened := ev.GetInteractionOpened(); opened != nil {
+		if d := ev.GetEffectDispatched(); d != nil && d.GetInteraction() != nil {
 			hasInteraction = true
-			pendingInteractionID = opened.GetInteractionId()
-		}
-		if ev.GetInteractionResponded() != nil {
-			hasResponse = true
+			pendingInteractionID = d.GetEffectId()
 		}
 	}
 	if endUser == "" && req.GetSessionId() != "" && w.log != nil {

@@ -12,7 +12,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
-	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	spiauth "github.com/ruipengliu/yanshi/spi/auth"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -110,7 +109,7 @@ func (InsecureDevAuth) Authenticate(_ context.Context, h *v1.Hello) (Identity, e
 
 // Reserved 报告 Node ID 是否属于平台。设备不能以这些 ID 接入：否则持有合法令牌的设备可以收到他人沙箱的调用
 // （含参数）并回写伪造的结果，或让自己声明的能力被当作沙箱调用执行，读到他人的工作区。
-func Reserved(nodeID string) bool { return core.IsReservedNode(nodeID) }
+func Reserved(nodeID string) bool { return IsReservedNode(nodeID) }
 
 var labelInvalid = regexp.MustCompile(`[^a-z0-9-]+`)
 
@@ -123,7 +122,7 @@ func SanitizeLabel(s string) string {
 	switch {
 	case s == "":
 		s = "device"
-	case core.IsReservedLabel(s):
+	case IsReservedLabel(s):
 		s += "-device"
 	}
 	return s

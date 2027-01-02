@@ -350,9 +350,12 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 			eid := child.DelegatedExecID
 			if err := core.Store.Commit(ctx, child,
 				&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: eid, BizVersion: "1", ExecEpoch: 1}}},
-				&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "out1", AdapterId: effect.OutputAdapterID, CapabilityVersion: "1"}}},
-				&v1.Event{Envelope: session.TaintEnvelope(child, taint), Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-					ExecId: eid, ProposalId: "cp1", EffectId: "out1", ParamsJson: []byte(`{"text":"子任务结果"}`),
+				&v1.Event{Envelope: session.TaintEnvelope(child, taint), Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+					EffectId: "out1", AdapterId: effect.OutputAdapterID, CapabilityVersion: "1",
+					Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+					Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+						ExecId: eid, ProposalId: "cp1", ParamsJson: []byte(`{"text":"子任务结果"}`),
+					}},
 				}}},
 				&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: eid, ExecEpoch: 1, ProposalId: "cp1", StateRev: 1, ConsumedSeq: child.Seq,

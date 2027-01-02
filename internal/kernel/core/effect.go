@@ -129,15 +129,17 @@ func PlanUnknownEffect(st *State, row EffectRecord, factID string) (Decision, er
 }
 
 // PlanBlockedOutput 构造输出效果被策略或投影校验拦截时的原子事件批：
-// 取消本输出及同提案兄弟未派发效果、中止活跃执行、追加 OutputBlocked。
+// 取消本输出及同提案兄弟未派发效果（本输出携带阻断元数据），并中止活跃执行。
 func PlanBlockedOutput(st *State, exec *Execution, effectID, proposalID, reason string, labels []string, cancelled []string) Decision {
 	env := ExecutionEnvelope(st, exec)
-	events := make([]*v1.Event, 0, len(cancelled)+2)
+	events := make([]*v1.Event, 0, len(cancelled)+1)
 	for _, id := range cancelled {
-		events = append(events, &v1.Event{
-			Envelope: env,
-			Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}},
-		})
+		cr := &v1.EffectCancelRequested{EffectId: id, Reason: reason}
+		if id == effectID && exec != nil {
+			cr.Kind = v1.EffectKind_EFFECT_KIND_OUTPUT
+			cr.ExecId, cr.ExecEpoch, cr.ProposalId, cr.Labels = exec.ExecID, exec.ExecEpoch, proposalID, slices.Clone(labels)
+		}
+		events = append(events, &v1.Event{Envelope: env, Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: cr}})
 	}
 	if exec != nil && (exec.Active || exec.Status == ExecutionDone) {
 		events = append(events, &v1.Event{
@@ -150,14 +152,6 @@ func PlanBlockedOutput(st *State, exec *Execution, effectID, proposalID, reason 
 				ConsumedSeq: exec.ConsumedSeq,
 				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
 				FailureCode: reason,
-			}},
-		})
-	}
-	if exec != nil {
-		events = append(events, &v1.Event{
-			Envelope: env,
-			Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-				ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: proposalID, EffectId: effectID, Reason: reason, Labels: labels,
 			}},
 		})
 	}

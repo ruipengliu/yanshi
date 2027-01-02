@@ -26,7 +26,7 @@ func TestSimpleAgentAsk(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("event: delta\ndata: {\"sessionId\":\"s-simple\",\"execId\":\"e-1\",\"text\":\"hi \"}\n\n"))
-			_, _ = w.Write([]byte("id: 2\nevent: event\ndata: {\"sessionId\":\"s-simple\",\"seq\":\"2\",\"outputDelivered\":{\"execId\":\"e-1\",\"safetyProjection\":{\"texts\":[\"hi world\"]}}}\n\n"))
+			_, _ = w.Write([]byte("id: 2\nevent: event\ndata: {\"sessionId\":\"s-simple\",\"seq\":\"2\",\"effectDispatched\":{\"effectId\":\"eff-1\",\"kind\":\"EFFECT_KIND_OUTPUT\",\"output\":{\"execId\":\"e-1\",\"safetyProjection\":{\"texts\":[\"hi world\"]}}}}\n\n"))
 		default:
 			http.NotFound(w, r)
 		}

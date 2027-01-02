@@ -121,8 +121,15 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	}
 	err = k.Store.Commit(ctx, st,
 		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: e.execID, BizVersion: "1", ExecEpoch: 1, WorkerId: "w1"}}},
-		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: effOut.EffectID, AdapterId: effect.OutputAdapterID, CapabilityVersion: "1"}}},
-		&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: e.execID, ProposalId: "prop_1", EffectId: effOut.EffectID, ParamsJson: params}}},
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "eff_internal_cap", AdapterId: effect.CapabilityAdapterID, CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
+		}}},
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: effOut.EffectID, AdapterId: effect.OutputAdapterID, CapabilityVersion: "1",
+			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: e.execID, ProposalId: "prop_1", ParamsJson: params}},
+		}}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -136,14 +143,6 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		DispatchStage:            effect.Planned, OutcomeKnowledge: effect.Pending, CancelDisposition: effect.CancelNone,
 		ParamsSHA256: digest, ProjectionSHA256: digest, Recipient: "u1", Resource: "cap://u1/1",
 		ReconcileUntil: clk.Now().Add(time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.CreateSchedule(ctx, e.sid, service.CreateScheduleRequest{
-		ScheduleID: "schedule-delete",
-		Input:      testTextBlocks("提醒"),
-		DueAt:      clk.Now().Add(time.Hour).UTC(),
-		By:         "service",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +283,6 @@ type routeCase struct {
 func (e *authzEnv) cases() map[string]routeCase {
 	s, a := "/v1/sessions/"+e.sid, "/v1/artifacts/"+e.art
 	base := "/v1/outbox/partitions/" + e.api.OutboxTokens.Handle("demo", 0)
-	dueAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	return map[string]routeCase{
 		"GET /v1/outbox/partitions":                                      {http.MethodGet, "/v1/outbox/partitions", nil, http.StatusOK},
 		"GET /v1/outbox/partitions/{handle}/events":                      {http.MethodGet, base + "/events", nil, http.StatusOK},
@@ -301,9 +299,6 @@ func (e *authzEnv) cases() map[string]routeCase {
 		"POST /v1/sessions/{id}/approvals/{effect_id}":                   {http.MethodPost, s + "/approvals/missing_eff", map[string]bool{"approve": true}, http.StatusConflict},
 		"POST /v1/sessions/{id}/effects/{effect_id}/cancel":              {http.MethodPost, s + "/effects/missing_eff/cancel", nil, http.StatusNotFound},
 		"POST /v1/sessions/{id}/interactions/{interaction_id}/responses": {http.MethodPost, s + "/interactions/int1/responses", map[string]any{"version": "1", "responseId": "resp-1", "response": "eyJvayI6dHJ1ZX0="}, http.StatusNotFound},
-		"POST /v1/sessions/{id}/schedules":                               {http.MethodPost, s + "/schedules", map[string]string{"input": "提醒", "dueAt": dueAt}, http.StatusCreated},
-		"GET /v1/sessions/{id}/schedules":                                {http.MethodGet, s + "/schedules", nil, http.StatusOK},
-		"DELETE /v1/sessions/{id}/schedules/{schedule_id}":               {http.MethodDelete, s + "/schedules/schedule-delete", nil, http.StatusNoContent},
 		"GET /v1/nodes":                                                  {http.MethodGet, "/v1/nodes?end_user=u1", nil, http.StatusOK},
 		"POST /v1/sessions/{id}/artifacts":                               {http.MethodPost, s + "/artifacts?name=b.txt", "data", http.StatusCreated},
 		"GET /v1/sessions/{id}/artifacts":                                {http.MethodGet, s + "/artifacts", nil, http.StatusOK},
@@ -447,8 +442,8 @@ func TestEventsHideInternalEvents(t *testing.T) {
 	e := newAuthzEnv(t)
 	tok := e.token(t, "demo/u1", time.Hour)
 	code, body := e.do(t, "GET", "/v1/sessions/"+e.sid+"/events", tok, nil)
-	if code != http.StatusOK || strings.Contains(body, "effectDispatched") {
-		t.Fatalf("events leak internal effectDispatched: %d %s", code, body)
+	if code != http.StatusOK || strings.Contains(body, "eff_internal_cap") || strings.Contains(body, "adapterId") || !strings.Contains(body, "EFFECT_KIND_OUTPUT") {
+		t.Fatalf("events leaked internal effectDispatched or omitted output: %d %s", code, body)
 	}
 }
 

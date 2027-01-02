@@ -460,6 +460,9 @@ func (w *World) CollectStats() {
 				if !p.InputAccepted.GetSteered() {
 					requested++
 				}
+				if p.InputAccepted.GetSchedule() != nil {
+					w.Stats.SchedulesFired++
+				}
 			case *v1.Event_ProposalAccepted:
 				w.Stats.ProposalsAccepted++
 				if p.ProposalAccepted.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
@@ -467,16 +470,20 @@ func (w *World) CollectStats() {
 				}
 			case *v1.Event_ApprovalRequested:
 				w.Stats.Approvals++
-			case *v1.Event_InteractionOpened:
-				w.Stats.Interactions++
-			case *v1.Event_InteractionResponded:
-				w.Stats.InteractionResponses++
+			case *v1.Event_EffectDispatched:
+				if p.EffectDispatched.GetInteraction() != nil {
+					w.Stats.Interactions++
+				}
+			case *v1.Event_EffectEvidenceRecorded:
+				if p.EffectEvidenceRecorded.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
+					w.Stats.InteractionResponses++
+				}
 			case *v1.Event_ExecutionInterrupted:
 				w.Stats.Interrupts++
-			case *v1.Event_ScheduleFired:
-				w.Stats.SchedulesFired++
-			case *v1.Event_ScheduleCancelled:
-				w.Stats.SchedulesCancelled++
+			case *v1.Event_EffectCancelRequested:
+				if p.EffectCancelRequested.GetKind() == v1.EffectKind_EFFECT_KIND_SCHEDULE {
+					w.Stats.SchedulesCancelled++
+				}
 			}
 		}
 		if prev := w.observedRuns[sid]; requested > prev {

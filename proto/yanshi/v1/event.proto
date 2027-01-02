@@ -10,6 +10,8 @@ option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1";
 
 // Event 是 Session 日志中只追加、不可修改的一条记录。
 message Event {
+  reserved 22, 23, 24, 25, 26, 27, 28, 29;
+  reserved "output_delivered", "output_blocked", "interaction_opened", "interaction_responded", "schedule_created", "schedule_cancelled", "schedule_fired", "artifact_copied";
   string id = 1;
   string session_id = 2;
   uint64 seq = 3;
@@ -29,14 +31,6 @@ message Event {
     EffectEvidenceRecorded effect_evidence_recorded = 19;
     ApprovalRequested approval_requested = 20;
     ApprovalDecided approval_decided = 21;
-    OutputDelivered output_delivered = 22;
-    OutputBlocked output_blocked = 23;
-    InteractionOpened interaction_opened = 24;
-    InteractionResponded interaction_responded = 25;
-    ScheduleCreated schedule_created = 26;
-    ScheduleCancelled schedule_cancelled = 27;
-    ScheduleFired schedule_fired = 28;
-    ArtifactCopied artifact_copied = 29;
     SessionClosed session_closed = 30;
   }
 }
@@ -178,6 +172,39 @@ message ExecutionInterrupted {
   string by = 2;
 }
 
+enum EffectKind {
+  EFFECT_KIND_UNSPECIFIED = 0;
+  EFFECT_KIND_CAPABILITY = 1;
+  EFFECT_KIND_OUTPUT = 2;
+  EFFECT_KIND_INTERACTION = 3;
+  EFFECT_KIND_SCHEDULE = 4;
+  EFFECT_KIND_CHILD_EXECUTION = 5;
+  EFFECT_KIND_CANCEL = 6;
+}
+
+message InteractionDisclosure {
+  string exec_id = 1;
+  string kind = 2;
+  uint64 version = 3;
+  repeated string responder_scope = 4;
+  google.protobuf.Timestamp deadline = 5;
+  string payload_ref = 6;
+}
+
+message OutputDisclosure {
+  string exec_id = 1;
+  string proposal_id = 2;
+  bytes params_json = 3;
+  SafetyProjection safety_projection = 4;
+}
+
+message ScheduleDisclosure {
+  string schedule_id = 1;
+  repeated ContentBlock input = 2;
+  google.protobuf.Timestamp due_at = 3;
+  string by = 4;
+}
+
 message EffectDispatched {
   string effect_id = 1;
   string adapter_id = 2;
@@ -189,11 +216,22 @@ message EffectDispatched {
   string recipient = 8;
   string capability_id = 9;
   string projection_sha256 = 10;
+  EffectKind kind = 11;
+  oneof disclosure {
+    InteractionDisclosure interaction = 12;
+    OutputDisclosure output = 13;
+    ScheduleDisclosure schedule = 14;
+  }
 }
 
 message EffectCancelRequested {
   string effect_id = 1;
   string reason = 2;
+  EffectKind kind = 3;
+  string exec_id = 4;
+  uint64 exec_epoch = 5;
+  string proposal_id = 6;
+  repeated string labels = 7;
 }
 
 enum OutcomeKnowledge {
@@ -223,6 +261,9 @@ message EffectEvidenceRecorded {
   uint64 dispatch_epoch = 7;
   string evidence_sha256 = 8;
   string evidence_media_type = 9;
+  string reported_by = 10;
+  EffectKind kind = 11;
+  uint64 interaction_version = 12;
 }
 
 message ApprovalRequested {
@@ -248,74 +289,11 @@ message SafetyProjection {
   string payload_sha256 = 5;
 }
 
-// OutputDelivered 携带经 L0 策略检查的 SafetyProjection。
-message OutputDelivered {
-  string exec_id = 1;
-  string proposal_id = 2;
-  string effect_id = 3;
-  bytes params_json = 4;
-  SafetyProjection safety_projection = 5;
-}
-
-message OutputBlocked {
-  string exec_id = 1;
-  uint64 exec_epoch = 2;
-  string proposal_id = 3;
-  string effect_id = 4;
-  string reason = 5;
-  repeated string labels = 6;
-}
-
-message InteractionOpened {
-  string interaction_id = 1;
-  string exec_id = 2;
-  string kind = 3;
-  uint64 version = 4;
-  repeated string responder_scope = 5;
-  google.protobuf.Timestamp deadline = 6;
-  string payload_ref = 7;
-}
-
-message InteractionResponded {
-  string interaction_id = 1;
-  string response_id = 2;
-  uint64 version = 3;
-  string responder = 4;
-  string response_sha256 = 5;
-  string response_ref = 6;
-}
-
 message SourceBinding {
   uint64 event_seq = 1;
   string selector = 2;
   string source_sha256 = 3;
   uint32 rule_version = 4;
-}
-
-// ScheduleCreated 表示单次延时唤醒（WakeAt）。复杂周期日历由上层或外部调度器在到期时投递输入。
-message ScheduleCreated {
-  string schedule_id = 1;
-  repeated ContentBlock input = 2;
-  google.protobuf.Timestamp due_at = 3;
-  string by = 4;
-}
-
-message ScheduleCancelled {
-  string schedule_id = 1;
-  string by = 2;
-}
-
-message ScheduleFired {
-  string schedule_id = 1;
-  google.protobuf.Timestamp due_at = 2;
-  string exec_id = 3;
-}
-
-message ArtifactCopied {
-  string effect_id = 1;
-  string source_session_id = 2;
-  string source_artifact_id = 3;
-  string artifact_id = 4;
 }
 
 message SessionClosed {

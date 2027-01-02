@@ -302,9 +302,9 @@ func deliverAndReadLog(t *testing.T, core *wiring.Kernel, sid, execID, outputID,
 		if ev.GetSeq() != uint64(i+1) || ev.GetSessionId() != sid {
 			t.Fatal("invalid event sequence")
 		}
-		if out := ev.GetOutputDelivered(); out != nil {
+		if disp := ev.GetEffectDispatched(); disp != nil && disp.GetOutput() != nil {
 			delivered++
-			if out.EffectId != outputID || strings.Join(out.GetSafetyProjection().GetTexts(), "") != message {
+			if disp.GetEffectId() != outputID || strings.Join(disp.GetOutput().GetSafetyProjection().GetTexts(), "") != message {
 				t.Fatal("wrong output")
 			}
 		}

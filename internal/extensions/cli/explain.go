@@ -183,9 +183,9 @@ func BuildExplainReport(events []*v1.Event, proposalFilter string) ExplainReport
 				WaitEffectIDs:  m.GetWaitEffectIds(),
 				EpochTakeovers: execTakeovers[m.GetExecId()],
 			})
-		case *v1.Event_OutputBlocked:
-			m := p.OutputBlocked
-			if filterID != "" && m.GetProposalId() != filterID {
+		case *v1.Event_EffectCancelRequested:
+			m := p.EffectCancelRequested
+			if m.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT || (filterID != "" && m.GetProposalId() != filterID) {
 				continue
 			}
 			report.BlockedOutputs = append(report.BlockedOutputs, BlockedOutputDiagnostic{

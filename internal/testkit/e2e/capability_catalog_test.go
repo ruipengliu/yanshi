@@ -2,13 +2,13 @@ package e2e
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -196,8 +196,10 @@ func TestToolNamesAndProvenance(t *testing.T) {
 			continue
 		}
 		delete(want, name)
-		if core.IsRoutedCap(name) != (w.from == session.FromExternal) || core.IsDelegationCap(name) != w.delegation {
-			t.Errorf("%q: routed=%t, delegation=%t", name, core.IsRoutedCap(name), core.IsDelegationCap(name))
+		routed := strings.Contains(name, node.CapSeparator)
+		deleg := strings.HasPrefix(name, node.AgentLabel+node.CapSeparator)
+		if routed != (w.from == session.FromExternal) || deleg != w.delegation {
+			t.Errorf("%q: routed=%t, delegation=%t", name, routed, deleg)
 		}
 	}
 	if len(want) != 0 {

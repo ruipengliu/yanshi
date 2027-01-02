@@ -35,12 +35,6 @@ MESSAGES = {
         "approvalProof": ("string", ""),
         "approver": ("string", ""),
     },
-    "ArtifactCopied": {
-        "effectId": ("string", ""),
-        "sourceSessionId": ("string", ""),
-        "sourceArtifactId": ("string", ""),
-        "artifactId": ("string", ""),
-    },
     "ArtifactMetaView": {
         "id": ("string", ""),
         "uri": ("string", ""),
@@ -157,11 +151,6 @@ MESSAGES = {
         "command": ("BoundCommand", ""),
         "authorization": ("Authorization", ""),
     },
-    "CreateScheduleRequest": {
-        "scheduleId": ("string", ""),
-        "input": ("string", ""),
-        "dueAt": ("Timestamp", ""),
-    },
     "CreateSession": {
         "targetId": ("string", ""),
         "targetVersion": ("string", ""),
@@ -276,6 +265,11 @@ MESSAGES = {
     "EffectCancelRequested": {
         "effectId": ("string", ""),
         "reason": ("string", ""),
+        "kind": ("EffectKind", ""),
+        "execId": ("string", ""),
+        "execEpoch": ("uint64", ""),
+        "proposalId": ("string", ""),
+        "labels": ("[]string", ""),
     },
     "EffectDispatched": {
         "effectId": ("string", ""),
@@ -288,6 +282,10 @@ MESSAGES = {
         "recipient": ("string", ""),
         "capabilityId": ("string", ""),
         "projectionSha256": ("string", ""),
+        "kind": ("EffectKind", ""),
+        "interaction": ("InteractionDisclosure", "disclosure"),
+        "output": ("OutputDisclosure", "disclosure"),
+        "schedule": ("ScheduleDisclosure", "disclosure"),
     },
     "EffectEvidenceRecorded": {
         "effectId": ("string", ""),
@@ -299,6 +297,9 @@ MESSAGES = {
         "dispatchEpoch": ("uint64", ""),
         "evidenceSha256": ("string", ""),
         "evidenceMediaType": ("string", ""),
+        "reportedBy": ("string", ""),
+        "kind": ("EffectKind", ""),
+        "interactionVersion": ("uint64", ""),
     },
     "EffectIntent": {
         "intentId": ("string", ""),
@@ -353,14 +354,6 @@ MESSAGES = {
         "effectEvidenceRecorded": ("EffectEvidenceRecorded", "payload"),
         "approvalRequested": ("ApprovalRequested", "payload"),
         "approvalDecided": ("ApprovalDecided", "payload"),
-        "outputDelivered": ("OutputDelivered", "payload"),
-        "outputBlocked": ("OutputBlocked", "payload"),
-        "interactionOpened": ("InteractionOpened", "payload"),
-        "interactionResponded": ("InteractionResponded", "payload"),
-        "scheduleCreated": ("ScheduleCreated", "payload"),
-        "scheduleCancelled": ("ScheduleCancelled", "payload"),
-        "scheduleFired": ("ScheduleFired", "payload"),
-        "artifactCopied": ("ArtifactCopied", "payload"),
         "sessionClosed": ("SessionClosed", "payload"),
     },
     "EventEnvelope": {
@@ -516,22 +509,13 @@ MESSAGES = {
         "calls": ("InputCallEvidence", ""),
         "sinceAcceptance": ("InputAcceptanceEvidence", ""),
     },
-    "InteractionOpened": {
-        "interactionId": ("string", ""),
+    "InteractionDisclosure": {
         "execId": ("string", ""),
         "kind": ("string", ""),
         "version": ("uint64", ""),
         "responderScope": ("[]string", ""),
         "deadline": ("Timestamp", ""),
         "payloadRef": ("string", ""),
-    },
-    "InteractionResponded": {
-        "interactionId": ("string", ""),
-        "responseId": ("string", ""),
-        "version": ("uint64", ""),
-        "responder": ("string", ""),
-        "responseSha256": ("string", ""),
-        "responseRef": ("string", ""),
     },
     "InterruptExecution": {
         "sessionId": ("string", ""),
@@ -559,9 +543,6 @@ MESSAGES = {
     },
     "ListNodesResponse": {
         "nodes": ("[]NodeView", ""),
-    },
-    "ListSchedulesResponse": {
-        "schedules": ("[]ScheduleView", ""),
     },
     "ListSessionsResponse": {
         "sessions": ("[]SessionSummary", ""),
@@ -647,18 +628,9 @@ MESSAGES = {
         "status": ("OutboxPartitionStatus", ""),
         "recoveryToken": ("string", ""),
     },
-    "OutputBlocked": {
-        "execId": ("string", ""),
-        "execEpoch": ("uint64", ""),
-        "proposalId": ("string", ""),
-        "effectId": ("string", ""),
-        "reason": ("string", ""),
-        "labels": ("[]string", ""),
-    },
-    "OutputDelivered": {
+    "OutputDisclosure": {
         "execId": ("string", ""),
         "proposalId": ("string", ""),
-        "effectId": ("string", ""),
         "paramsJson": ("bytes", ""),
         "safetyProjection": ("SafetyProjection", ""),
     },
@@ -773,31 +745,15 @@ MESSAGES = {
         "recipient": ("string", ""),
         "payloadSha256": ("string", ""),
     },
-    "ScheduleCancelled": {
-        "scheduleId": ("string", ""),
-        "by": ("string", ""),
-    },
-    "ScheduleCreated": {
+    "ScheduleDisclosure": {
         "scheduleId": ("string", ""),
         "input": ("[]ContentBlock", ""),
         "dueAt": ("Timestamp", ""),
         "by": ("string", ""),
     },
-    "ScheduleFired": {
-        "scheduleId": ("string", ""),
-        "dueAt": ("Timestamp", ""),
-        "execId": ("string", ""),
-    },
     "ScheduleMark": {
         "scheduleId": ("string", ""),
         "dueAt": ("Timestamp", ""),
-    },
-    "ScheduleView": {
-        "scheduleId": ("string", ""),
-        "input": ("string", ""),
-        "dueAt": ("Timestamp", ""),
-        "nextDue": ("Timestamp", ""),
-        "by": ("string", ""),
     },
     "SessionClosed": {
         "by": ("string", ""),
@@ -961,12 +917,6 @@ WIRE_FIELDS = {
     "ApprovedExecution": {
         1: ("approvalProof", "string", False, False),
         2: ("approver", "string", False, False),
-    },
-    "ArtifactCopied": {
-        1: ("effectId", "string", False, False),
-        2: ("sourceSessionId", "string", False, False),
-        3: ("sourceArtifactId", "string", False, False),
-        4: ("artifactId", "string", False, False),
     },
     "Authorization": {
         1: ("executionProof", "string", False, False),
@@ -1159,6 +1109,11 @@ WIRE_FIELDS = {
     "EffectCancelRequested": {
         1: ("effectId", "string", False, False),
         2: ("reason", "string", False, False),
+        3: ("kind", "EffectKind", False, False),
+        4: ("execId", "string", False, False),
+        5: ("execEpoch", "uint64", False, False),
+        6: ("proposalId", "string", False, False),
+        7: ("labels", "string", True, False),
     },
     "EffectDispatched": {
         1: ("effectId", "string", False, False),
@@ -1171,6 +1126,10 @@ WIRE_FIELDS = {
         8: ("recipient", "string", False, False),
         9: ("capabilityId", "string", False, False),
         10: ("projectionSha256", "string", False, False),
+        11: ("kind", "EffectKind", False, False),
+        12: ("interaction", "InteractionDisclosure", False, True),
+        13: ("output", "OutputDisclosure", False, True),
+        14: ("schedule", "ScheduleDisclosure", False, True),
     },
     "EffectEvidenceRecorded": {
         1: ("effectId", "string", False, False),
@@ -1182,6 +1141,9 @@ WIRE_FIELDS = {
         7: ("dispatchEpoch", "uint64", False, False),
         8: ("evidenceSha256", "string", False, False),
         9: ("evidenceMediaType", "string", False, False),
+        10: ("reportedBy", "string", False, False),
+        11: ("kind", "EffectKind", False, False),
+        12: ("interactionVersion", "uint64", False, False),
     },
     "EffectIntent": {
         1: ("intentId", "string", False, False),
@@ -1231,14 +1193,6 @@ WIRE_FIELDS = {
         19: ("effectEvidenceRecorded", "EffectEvidenceRecorded", False, True),
         20: ("approvalRequested", "ApprovalRequested", False, True),
         21: ("approvalDecided", "ApprovalDecided", False, True),
-        22: ("outputDelivered", "OutputDelivered", False, True),
-        23: ("outputBlocked", "OutputBlocked", False, True),
-        24: ("interactionOpened", "InteractionOpened", False, True),
-        25: ("interactionResponded", "InteractionResponded", False, True),
-        26: ("scheduleCreated", "ScheduleCreated", False, True),
-        27: ("scheduleCancelled", "ScheduleCancelled", False, True),
-        28: ("scheduleFired", "ScheduleFired", False, True),
-        29: ("artifactCopied", "ArtifactCopied", False, True),
         30: ("sessionClosed", "SessionClosed", False, True),
     },
     "EventEnvelope": {
@@ -1344,22 +1298,13 @@ WIRE_FIELDS = {
         6: ("schedule", "ScheduleMark", False, True),
         7: ("redoOf", "string", False, False),
     },
-    "InteractionOpened": {
-        1: ("interactionId", "string", False, False),
-        2: ("execId", "string", False, False),
-        3: ("kind", "string", False, False),
-        4: ("version", "uint64", False, False),
-        5: ("responderScope", "string", True, False),
-        6: ("deadline", "Timestamp", False, True),
-        7: ("payloadRef", "string", False, False),
-    },
-    "InteractionResponded": {
-        1: ("interactionId", "string", False, False),
-        2: ("responseId", "string", False, False),
+    "InteractionDisclosure": {
+        1: ("execId", "string", False, False),
+        2: ("kind", "string", False, False),
         3: ("version", "uint64", False, False),
-        4: ("responder", "string", False, False),
-        5: ("responseSha256", "string", False, False),
-        6: ("responseRef", "string", False, False),
+        4: ("responderScope", "string", True, False),
+        5: ("deadline", "Timestamp", False, True),
+        6: ("payloadRef", "string", False, False),
     },
     "InterruptExecution": {
         1: ("sessionId", "string", False, False),
@@ -1445,20 +1390,11 @@ WIRE_FIELDS = {
         2: ("status", "OutboxPartitionStatus", False, False),
         3: ("recoveryToken", "string", False, False),
     },
-    "OutputBlocked": {
-        1: ("execId", "string", False, False),
-        2: ("execEpoch", "uint64", False, False),
-        3: ("proposalId", "string", False, False),
-        4: ("effectId", "string", False, False),
-        5: ("reason", "string", False, False),
-        6: ("labels", "string", True, False),
-    },
-    "OutputDelivered": {
+    "OutputDisclosure": {
         1: ("execId", "string", False, False),
         2: ("proposalId", "string", False, False),
-        3: ("effectId", "string", False, False),
-        4: ("paramsJson", "bytes", False, False),
-        5: ("safetyProjection", "SafetyProjection", False, True),
+        3: ("paramsJson", "bytes", False, False),
+        4: ("safetyProjection", "SafetyProjection", False, True),
     },
     "ParentRef": {
         1: ("sessionId", "string", False, False),
@@ -1552,20 +1488,11 @@ WIRE_FIELDS = {
         4: ("recipient", "string", False, False),
         5: ("payloadSha256", "string", False, False),
     },
-    "ScheduleCancelled": {
-        1: ("scheduleId", "string", False, False),
-        2: ("by", "string", False, False),
-    },
-    "ScheduleCreated": {
+    "ScheduleDisclosure": {
         1: ("scheduleId", "string", False, False),
         2: ("input", "ContentBlock", True, False),
         3: ("dueAt", "Timestamp", False, True),
         4: ("by", "string", False, False),
-    },
-    "ScheduleFired": {
-        1: ("scheduleId", "string", False, False),
-        2: ("dueAt", "Timestamp", False, True),
-        3: ("execId", "string", False, False),
     },
     "ScheduleMark": {
         1: ("scheduleId", "string", False, False),

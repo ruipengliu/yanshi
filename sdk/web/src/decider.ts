@@ -3,11 +3,16 @@
 
 import { fromJson, toJson, type JsonValue } from "@bufbuild/protobuf";
 import { bytesToBase64, sha256Hex, textEncoder } from "./_bytes.js";
-import { CancelDisposition, ExecutionControlKind, OutcomeKnowledge, type MandatoryConstraint } from "./gen/yanshi/v1/event_pb.js";
+import {
+  CancelDisposition,
+  EffectKind,
+  ExecutionControlKind,
+  OutcomeKnowledge,
+  type MandatoryConstraint,
+} from "./gen/yanshi/v1/event_pb.js";
 import {
   CommitBarrier,
   DecideRequestSchema,
-  EffectKind,
   EffectResultBodySchema,
   NegotiateRequestSchema,
   ProposalSchema,

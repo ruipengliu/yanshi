@@ -81,11 +81,14 @@ func recoveryHistory(t testing.TB, n int) []*v1.Event {
 		if i == n {
 			break
 		}
-		add(&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: fx, AdapterId: "local", CapabilityVersion: "1"}}})
 		add(&v1.Event{
 			Envelope: &v1.EventEnvelope{BusinessLine: "bl", EndUser: "owner", Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM, ExecId: exec},
-			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-				ExecId: exec, ProposalId: proposal, EffectId: fx, ParamsJson: []byte(fmt.Sprintf(`{"text":"synthetic %s"}`, id)),
+			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: fx, AdapterId: "output", CapabilityVersion: "1",
+				Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+					ExecId: exec, ProposalId: proposal, ParamsJson: []byte(fmt.Sprintf(`{"text":"synthetic %s"}`, id)),
+				}},
 			}},
 		})
 		add(&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
@@ -135,7 +138,7 @@ func TestHistoryRecoveryAgreement(t *testing.T) {
 	}
 	var want []*v1.Event
 	for _, e := range events {
-		if e.GetInputAccepted() != nil || e.GetOutputDelivered() != nil {
+		if e.GetInputAccepted() != nil || e.GetEffectDispatched().GetOutput() != nil {
 			want = append(want, e)
 		}
 	}

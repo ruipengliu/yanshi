@@ -98,8 +98,11 @@ func TestFileStoreRestartLockAndFailClosed(t *testing.T) {
 	// Trigger WAL compaction across >= 4 frames.
 	for i := uint64(2); i <= 6; i++ {
 		if _, err := core.Log.Append(ctx, scope, i-1, nil, &v1.Event{
-			Id:      "ev",
-			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{EffectId: "ef"}},
+			Id: "ev",
+			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "ef", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{}},
+			}},
 		}); err != nil {
 			t.Fatalf("Append %d: %v", i, err)
 		}

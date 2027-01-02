@@ -28,8 +28,17 @@ func sampleContractEvents() []*v1.Event {
 		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 			EffectId: "effect", FactId: "fact", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 		}}},
-		{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: "interaction", ExecId: "exec"}}},
-		{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{InteractionId: "interaction", ResponseId: "reply"}}},
+		{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "interaction", AdapterId: "interaction", CapabilityVersion: "v1",
+			Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+				ExecId: "exec",
+			}},
+		}}},
+		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "interaction", FactId: "reply", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+			OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		}}},
 	}
 }
 
@@ -96,9 +105,14 @@ func TestP0EventReplay(t *testing.T) {
 				t.Fatal("event envelope lost during replay")
 			}
 			before := st.Snapshot()
-			env := session.SelectEnvelope(st, e)
+			envs := session.SelectEnvelopes(st, e)
+			var env *outbox.Envelope
+			if len(envs) > 0 {
+				env = &envs[0]
+			}
 			if e.GetEffectEvidenceRecorded() != nil {
-				if env == nil || env.Kind != outbox.EffectReconciled || env.CallID != "effect" {
+				wantCall := e.GetEffectEvidenceRecorded().GetEffectId()
+				if env == nil || env.Kind != outbox.EffectReconciled || env.CallID != wantCall {
 					t.Fatalf("unexpected evidence envelope: %+v", env)
 				}
 			} else if env != nil {
@@ -110,7 +124,7 @@ func TestP0EventReplay(t *testing.T) {
 			before.Seq++
 			after := st.Snapshot()
 			before.Executions, before.DispatchedEffects, before.EffectStates = after.Executions, after.DispatchedEffects, after.EffectStates
-			if e.GetInteractionOpened() != nil || e.GetInteractionResponded() != nil {
+			if e.GetEffectDispatched().GetInteraction() != nil || e.GetEffectEvidenceRecorded().GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
 				if len(after.History) != len(before.History)+1 {
 					t.Fatalf("expected one appended history event for %s", p0EventName(e))
 				}
@@ -130,7 +144,8 @@ func TestP0MissingEventFields(t *testing.T) {
 		payload := r.WhichOneof(r.Descriptor().Oneofs().ByName("payload"))
 		// 最小合法样例只设置核心字段，逐个删除以验证任何一个缺失都会拒绝。
 		r.Get(payload).Message().Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
-			if field.Name() == "exact_snapshot" || field.Name() == "outcome_knowledge" {
+			if field.Name() == "exact_snapshot" || field.Name() == "outcome_knowledge" ||
+				(p0EventName(event) == "effect_evidence_recorded" && field.Name() == "kind") {
 				return true
 			}
 			t.Run(p0EventName(event)+"/"+string(field.Name()), func(t *testing.T) {
@@ -159,12 +174,15 @@ func TestP0MissingEventFields(t *testing.T) {
 
 func TestP0ClosedEventAllowlist(t *testing.T) {
 	_, st, schedule, clk := scheduleProjection(t)
-	if err := applyNext(st, &v1.Event{
-		Time: timestamppb.New(clk.Now()), Payload: &v1.Event_ScheduleCreated{ScheduleCreated: schedule},
-	}); err != nil {
+	ev := scheduleEvent(schedule)
+	ev.Time = timestamppb.New(clk.Now())
+	if err := applyNext(st, ev); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyNext(st, sampleContractEvents()[2]); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyNext(st, sampleContractEvents()[5]); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyNext(st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "end_user"}}}); err != nil {
@@ -193,8 +211,8 @@ func TestP0ClosedEventAllowlist(t *testing.T) {
 			t.Fatalf("closed session accepted %T", e.GetPayload())
 		}
 	}
-	if st.Seq != 5 {
-		t.Fatalf("closed session seq = %d, want 5", st.Seq)
+	if st.Seq != 7 {
+		t.Fatalf("closed session seq = %d, want 7", st.Seq)
 	}
 }
 

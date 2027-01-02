@@ -33,7 +33,6 @@ type Options struct {
 	PingInterval         time.Duration
 	MaxHandshakes        int
 	HandshakeWait        time.Duration
-	DisableSchedules     bool
 }
 
 // Runtime 持有装配完成的网关组件。
@@ -115,7 +114,6 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		Artifacts:            k.Artifacts,
 		Targets:              kopts.Targets,
 		Feeds:                feeds,
-		DisableSchedules:     opts.DisableSchedules || kopts.Limits.DisableSchedules,
 		IsUnavailable:        k.Stores.IsUnavailable,
 		Logger:               kopts.Observability.Logger,
 	}

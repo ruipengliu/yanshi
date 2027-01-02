@@ -123,7 +123,7 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 	}
 	snap := st.Snapshot()
 	if snap == nil {
-		// 存在未配对的 ScheduleFired 等不可快照边界时跳过本序号，不强行截断。
+		// 存在不可快照边界时跳过本序号，不强行截断。
 		return storage.ArchiveManifest{}, false, nil
 	}
 

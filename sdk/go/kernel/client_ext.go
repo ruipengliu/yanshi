@@ -122,22 +122,6 @@ type InteractionResponseReceipt struct {
 	ResponseRef    string `json:"responseRef,omitempty"`
 }
 
-// CreateScheduleRequest creates a one-shot UTC wake trigger on a session.
-type CreateScheduleRequest struct {
-	ScheduleID string    `json:"scheduleId,omitempty"`
-	Input      string    `json:"input"`
-	DueAt      time.Time `json:"dueAt"`
-}
-
-// Schedule describes a scheduled one-shot trigger returned by /v1/sessions/{id}/schedules.
-type Schedule struct {
-	ScheduleID string     `json:"scheduleId"`
-	Input      string     `json:"input"`
-	DueAt      time.Time  `json:"dueAt"`
-	NextDue    *time.Time `json:"nextDue,omitempty"`
-	By         string     `json:"by"`
-}
-
 // GetSession fetches session metadata and executions from GET /v1/sessions/{id}.
 func (c *Client) GetSession(ctx context.Context, sessionID string) (*SessionDetail, error) {
 	if strings.TrimSpace(sessionID) == "" {
@@ -339,45 +323,4 @@ func (c *Client) CancelEffect(ctx context.Context, sessionID, effectID string) e
 	}
 	path := sessionPath(sessionID) + "/effects/" + url.PathEscape(effectID) + "/cancel"
 	return c.doJSON(ctx, http.MethodPost, path, nil, nil, http.StatusNoContent)
-}
-
-// CreateSchedule creates a one-shot UTC trigger via POST /v1/sessions/{id}/schedules.
-func (c *Client) CreateSchedule(ctx context.Context, sessionID string, req CreateScheduleRequest) (*Schedule, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, ErrInvalidRequest
-	}
-	var out Schedule
-	if err := c.doJSON(ctx, http.MethodPost, sessionPath(sessionID)+"/schedules", req, &out, http.StatusCreated); err != nil {
-		return nil, err
-	}
-	if out.ScheduleID == "" {
-		return nil, ErrInvalidResponse
-	}
-	return &out, nil
-}
-
-// ListSchedules lists active triggers via GET /v1/sessions/{id}/schedules.
-func (c *Client) ListSchedules(ctx context.Context, sessionID string) ([]Schedule, error) {
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, ErrInvalidRequest
-	}
-	var resp struct {
-		Schedules []Schedule `json:"schedules"`
-	}
-	if err := c.doJSON(ctx, http.MethodGet, sessionPath(sessionID)+"/schedules", nil, &resp, http.StatusOK); err != nil {
-		return nil, err
-	}
-	if resp.Schedules == nil {
-		return []Schedule{}, nil
-	}
-	return resp.Schedules, nil
-}
-
-// CancelSchedule cancels a scheduled trigger via DELETE /v1/sessions/{id}/schedules/{schedule_id}.
-func (c *Client) CancelSchedule(ctx context.Context, sessionID, scheduleID string) error {
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(scheduleID) == "" {
-		return ErrInvalidRequest
-	}
-	path := sessionPath(sessionID) + "/schedules/" + url.PathEscape(scheduleID)
-	return c.doJSON(ctx, http.MethodDelete, path, nil, nil, http.StatusNoContent)
 }

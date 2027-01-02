@@ -53,14 +53,6 @@ func richLog() []*v1.Event {
 			e.Payload = &v1.Event_ApprovalRequested{ApprovalRequested: x}
 		case *v1.ApprovalDecided:
 			e.Payload = &v1.Event_ApprovalDecided{ApprovalDecided: x}
-		case *v1.OutputDelivered:
-			e.Payload = &v1.Event_OutputDelivered{OutputDelivered: x}
-		case *v1.OutputBlocked:
-			e.Payload = &v1.Event_OutputBlocked{OutputBlocked: x}
-		case *v1.InteractionOpened:
-			e.Payload = &v1.Event_InteractionOpened{InteractionOpened: x}
-		case *v1.InteractionResponded:
-			e.Payload = &v1.Event_InteractionResponded{InteractionResponded: x}
 		case *v1.SessionClosed:
 			e.Payload = &v1.Event_SessionClosed{SessionClosed: x}
 		default:
@@ -78,10 +70,16 @@ func richLog() []*v1.Event {
 		ev(&v1.ApprovalDecided{ExecId: "r1", EffectId: "e1", Approved: true, By: "u"}),
 		ev(&v1.EffectDispatched{EffectId: "e1", AdapterId: "node", CapabilityVersion: "v1", Recipient: "n1"}),
 		ev(&v1.EffectEvidenceRecorded{EffectId: "e1", FactId: "f1", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED}),
-		ev(&v1.InteractionOpened{ExecId: "r1", InteractionId: "i1", Version: 1}),
-		ev(&v1.InteractionResponded{InteractionId: "i1", ResponseId: "resp1", Version: 1}),
+		ev(&v1.EffectDispatched{EffectId: "i1", AdapterId: "interaction", CapabilityVersion: "v1",
+			Kind:       v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: "r1", Version: 1}}}),
+		ev(&v1.EffectEvidenceRecorded{EffectId: "i1", FactId: "resp1", ReceiverReceiptId: "resp1",
+			Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+			OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED}),
 		ev(&v1.TargetSwitched{From: &v1.TargetRef{TargetId: "t1", Version: "v1"}, To: &v1.TargetRef{TargetId: "t1", Version: "v2"}}),
-		ev(&v1.OutputDelivered{ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{"text":"ok"}`)}),
+		ev(&v1.EffectDispatched{EffectId: "e_out", AdapterId: "output", CapabilityVersion: "v1",
+			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r1", ProposalId: "p1", ParamsJson: []byte(`{"text":"ok"}`)}}}),
 		ev(&v1.ExecutionSuspended{ExecId: "r1", ExecEpoch: 1, Reason: "wait", Until: timestamppb.New(t0.Add(time.Minute))}),
 		ev(&v1.ExecutionInterrupted{ExecId: "r1", By: "user"}),
 		ev(&v1.SessionClosed{By: "user"}),

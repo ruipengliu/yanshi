@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -46,7 +45,7 @@ func cloneFixture(t testing.TB, n int) *State {
 			OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
 			CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 		}
-		st.Schedules[id] = &Schedule{Created: &v1.ScheduleCreated{ScheduleId: id}}
+		st.Schedules[id] = &Schedule{Created: &v1.ScheduleDisclosure{ScheduleId: id}}
 	}
 	st.Executions = NewExecutionIndex(execs...)
 	st.EffectStates = NewEffectIndex(tracks)
@@ -159,33 +158,5 @@ func TestCorruptSnapshotFallsBackToFullReplay(t *testing.T) {
 	}
 	if st.Seq != 2 || st.Created == nil {
 		t.Fatalf("unexpected fallback state: seq=%d created=%v", st.Seq, st.Created)
-	}
-}
-
-func TestStoreDoesNotWritePendingScheduleSnapshot(t *testing.T) {
-	due := timestamppb.New(time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
-	evts := build(
-		created(),
-		&v1.Event{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: &v1.ScheduleCreated{
-			ScheduleId: "sc1", DueAt: due, Input: textBlocks("hi"), By: "end_user",
-		}}},
-		&v1.Event{Time: due, Payload: &v1.Event_ScheduleFired{ScheduleFired: &v1.ScheduleFired{
-			ScheduleId: "sc1", ExecId: "exec_1", DueAt: due,
-		}}},
-	)
-	st, err := Reduce(evts[:2])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Apply(evts[2]); err != nil {
-		t.Fatal(err)
-	}
-	snaps := newTestSnapshots()
-	store := &Store{Snapshots: snaps}
-	if err := store.putSnapshot(context.Background(), st); err == nil {
-		t.Fatal("pending Fired snapshot accepted")
-	}
-	if snaps.Has(st.SessionID) {
-		t.Fatal("pending Fired snapshot was persisted")
 	}
 }

@@ -28,7 +28,7 @@ flowchart TB
 
 核心隔离红线（均由 `scripts/archlint` 自动门禁守护）：
 
-1. **纯核心零依赖**：`internal/kernel/core` 仅允许依赖 Go 标准库、`api/`、`google.golang.org/protobuf` 与纯内存数据结构 `github.com/tidwall/btree`，禁止导入 `context`、存储、网络、文件系统、日志或任何 `internal/platform` 包。
+1. **纯核心零依赖**：`internal/kernel/core` 仅允许依赖 Go 标准库、`api/`、`google.golang.org/protobuf` 与纯内存数据结构 `github.com/tidwall/btree`，禁止导入 `context`、存储、网络、文件系统、日志或任何 `internal/platform` 包，且禁止硬编码上层产品命名（`mcp_`、`sbx_`、`@agent`、`sandbox`）。
 2. **纯内存参考引擎**：`spi/memstore` 禁止导入 `os`、`syscall`、`path/filepath`、`hash/crc32`；单目录持久化（Snapshot + CRC32C WAL + POSIX flock）独立位于 `spi/memstore/filestore`。
 3. **可选能力不反向侵入内核**：核心内核包（`core`、`effect`、`policy`、`eventlog`、`workqueue`、`service`、`runtime`）不得反向导入 `node`、`outbox`、`janitor` 等可选能力模块；扩展能力通过 `server.CapabilityModule` 注册挂载。
 4. **最小核可独立运行**：`internal/kernel/wiring/minimal_profile_test.go` 证明在零可选存储（无 Outbox、Node、Archive、JanitorQueue、Snapshots、ArtifactMeta）下，L0 内核仍能完整执行 `Session → Input → Proposal → Approval → Dispatch → Timeout → Reconcile → Close → Delete`。

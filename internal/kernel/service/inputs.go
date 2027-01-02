@@ -191,17 +191,15 @@ func (s *Service) SubmitWithID(ctx context.Context, sessionID, inputID string, i
 }
 
 // SubmitDelegated 提交委托给子 Session 的任务：语义同 SubmitWithID，但不经 Submit
-// 准入——子 Run 是进行中的父 Run 的一部分，不是新的交互请求。copies 是派发时复制进子 Session 的
-// 工件，与输入同批写入；输入中引用它们的媒体块照常按本 Session 的工件校验。
-func (s *Service) SubmitDelegated(ctx context.Context, sessionID, inputID string, input []*v1.ContentBlock, copies []*v1.ArtifactCopied) (*SubmitResult, error) {
-	return s.submitInput(ctx, sessionID, submittedInput{inputID: inputID, blocks: input, delegated: true, copies: copies})
+// 准入——子 Run 是进行中的父 Run 的一部分，不是新的交互请求。输入中引用的工件照常按本 Session 的工件校验。
+func (s *Service) SubmitDelegated(ctx context.Context, sessionID, inputID string, input []*v1.ContentBlock) (*SubmitResult, error) {
+	return s.submitInput(ctx, sessionID, submittedInput{inputID: inputID, blocks: input, delegated: true})
 }
 
 type submittedInput struct {
 	inputID   string
 	blocks    []*v1.ContentBlock
 	delegated bool
-	copies    []*v1.ArtifactCopied
 }
 
 // preparedInput 固定本次策略检查的输入。冲突只重算决策，不把审核结果移给其他输入。
@@ -266,7 +264,7 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 	res := &SubmitResult{}
 	var decision session.Decision
 	if active := st.Active(); active != nil {
-		decision = session.DecisionFromCore(core.PlanSteerInput(active, p.inputID, p.blocks, p.copies))
+		decision = session.DecisionFromCore(core.PlanSteerInput(active, p.inputID, p.blocks))
 		res.ExecID, res.Steered = active.ExecID, true
 	} else {
 		req := &v1.InputAccepted{Input: p.blocks, InputId: p.inputID}
@@ -274,8 +272,6 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 		if err != nil {
 			return session.Decision{}, nil, err
 		}
-		coreDec := core.PrependArtifactCopies(core.Decision{Events: decision.Events, Wake: decision.Wake, PreserveEventID: decision.PreserveEventID}, p.copies)
-		decision.Events, decision.Wake, decision.PreserveEventID = coreDec.Events, coreDec.Wake, coreDec.PreserveEventID
 		res.ExecID = req.GetExecId()
 	}
 	// 仅新接受的输入与唤醒同批提交，重放返回零事件。

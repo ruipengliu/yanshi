@@ -88,8 +88,8 @@ func (w *World) syncSessionCache(ctx context.Context, sid string) (*simSessionCa
 				}
 			}
 		}
-		if env := session.SelectEnvelope(&c.state, e); env != nil {
-			c.expectedEnvelopes[env.EnvelopeID] = *env
+		for _, env := range session.SelectEnvelopes(&c.state, e) {
+			c.expectedEnvelopes[env.EnvelopeID] = env
 		}
 		if err := c.state.Apply(e); err != nil {
 			return nil, fmt.Errorf("invariant: session %s invalid log: %w", sid, err)

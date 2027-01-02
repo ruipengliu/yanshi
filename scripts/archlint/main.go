@@ -199,6 +199,12 @@ func checkArchitecture(root string) ([]string, error) {
 				line := fset.PositionFor(id.Pos(), false).Line
 				violations = append(violations, fmt.Sprintf("%s:%d: %s %s", rel, line, id.Name, reason))
 			})
+			if inTree(source, pureCore) {
+				checkCoreProductLiterals(file, func(n ast.Node, reason string) {
+					line := fset.PositionFor(n.Pos(), false).Line
+					violations = append(violations, fmt.Sprintf("%s:%d: %s", rel, line, reason))
+				})
+			}
 		}
 		for _, spec := range file.Imports {
 			line := fset.PositionFor(spec.Path.Pos(), false).Line
@@ -402,6 +408,35 @@ func forbiddenCoreExternalImport(importPath string) string {
 		return "纯核心包 internal/kernel/core 仅允许标准库、api 与纯内存数据结构"
 	}
 	return ""
+}
+
+// checkCoreProductLiterals 禁止纯核心包中的非测试代码硬编码上层产品命名（MCP、沙箱、委派节点等）。
+func checkCoreProductLiterals(file *ast.File, report func(ast.Node, string)) {
+	forbiddenSubstrings := []string{"mcp_", "sbx_", "@agent"}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if _, isImport := n.(*ast.ImportSpec); isImport {
+			return false
+		}
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		val, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			return true
+		}
+		lower := strings.ToLower(val)
+		for _, sub := range forbiddenSubstrings {
+			if strings.Contains(lower, sub) {
+				report(lit, fmt.Sprintf("纯核心包 internal/kernel/core 禁止硬编码产品前缀字面量 %q", sub))
+				return true
+			}
+		}
+		if lower == "sandbox" {
+			report(lit, `纯核心包 internal/kernel/core 禁止硬编码产品字面量 "sandbox"`)
+		}
+		return true
+	})
 }
 
 // 只检查写入和调用，字段声明、读取以及注释中的同名文本不参与裁决。

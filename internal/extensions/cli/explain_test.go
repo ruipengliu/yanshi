@@ -97,8 +97,8 @@ func TestExplainRedactsAllCanaryPIIAndPopulatesAllSections(t *testing.T) {
 	e8 := &v1.Event{
 		SessionId: "ses-raw-1",
 		Seq:       8,
-		Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-			ExecId: "exec-1", ExecEpoch: 2, ProposalId: "prop-target", EffectId: "eff-1",
+		Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: "eff-1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "exec-1", ExecEpoch: 2, ProposalId: "prop-target",
 			Reason: canaryReason, Labels: []string{canaryLabel},
 		}},
 	}

@@ -573,10 +573,10 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 			snapshotSeq = factsPage.GetSnapshotSeq()
 			afterSeq = factsPage.GetThroughSeq()
 			for _, f := range factsPage.GetFacts() {
-				if f.GetOutputDelivered() != nil {
+				if f.GetEffectDispatched().GetOutput() != nil {
 					sawDeliveredFact = true
 				}
-				if f.GetOutputBlocked() != nil && f.GetOutputBlocked().GetReason() == "interrupted" {
+				if cr := f.GetEffectCancelRequested(); cr != nil && cr.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT && cr.GetReason() == "interrupted" {
 					sawBlockedFact = true
 				}
 			}

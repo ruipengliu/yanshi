@@ -82,28 +82,18 @@ func PlanEffectDispatch(st *State, exec *Execution, row EffectRecord) (Decision,
 	return Decision{Events: []*v1.Event{event}}, nil
 }
 
-// PlanEffectCancel 纯构造取消请求事件批（未派发输出效果同步追加 OutputBlocked）。
+// PlanEffectCancel 纯构造取消请求事件批（未派发输出效果直接在取消事件携带输出阻断元数据）。
 func PlanEffectCancel(st *State, exec *Execution, row EffectRecord, reason string, isOutputAdapter bool) Decision {
-	env := ExecutionEnvelope(st, exec)
-	events := []*v1.Event{{
-		Envelope: env,
-		Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: row.EffectID, Reason: reason}},
-	}}
-	if isOutputAdapter && row.CancelDisposition == EffectCancelledBeforeDispatch && exec != nil {
-		if !exec.Status.Terminal() || exec.Status == ExecutionInterrupted {
-			events = append(events, &v1.Event{
-				Envelope: env,
-				Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-					ExecId:     exec.ExecID,
-					ExecEpoch:  exec.ExecEpoch,
-					ProposalId: row.ProposalID,
-					EffectId:   row.EffectID,
-					Reason:     cmp.Or(reason, "interrupted"),
-				}},
-			})
-		}
+	cr := &v1.EffectCancelRequested{EffectId: row.EffectID, Reason: reason}
+	if isOutputAdapter && row.CancelDisposition == EffectCancelledBeforeDispatch && exec != nil &&
+		(!exec.Status.Terminal() || exec.Status == ExecutionInterrupted) {
+		cr.Kind = v1.EffectKind_EFFECT_KIND_OUTPUT
+		cr.ExecId, cr.ExecEpoch, cr.ProposalId, cr.Reason = exec.ExecID, exec.ExecEpoch, row.ProposalID, cmp.Or(reason, "interrupted")
 	}
-	return Decision{Events: events, Wake: true}
+	return Decision{
+		Events: []*v1.Event{{Envelope: ExecutionEnvelope(st, exec), Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: cr}}},
+		Wake:   true,
+	}
 }
 
 // EvidenceSpec 携带构造 EffectEvidenceRecorded 所需的最小纯净值。
@@ -180,100 +170,74 @@ func PlanEffectEvidence(
 	return Decision{Events: events, Wake: wake}, nil
 }
 
-// PlanReviewedOutput 纯构造本地输出效果的单次完结事件批。
-func PlanReviewedOutput(
-	st *State,
-	exec *Execution,
-	sent EffectRecord,
-	factID, receiptID string,
-	paramsJSON []byte,
-	proj *v1.SafetyProjection,
-) (Decision, error) {
+// PlanReviewedOutput 纯构造本地输出效果的单次完结事件批 [EffectDispatched(OutputDisclosure), EffectEvidenceRecorded]。
+func PlanReviewedOutput(st *State, exec *Execution, sent EffectRecord, factID, receiptID string, paramsJSON []byte, proj *v1.SafetyProjection) (Decision, error) {
 	env := ExecutionEnvelope(st, exec)
 	dispatched, err := EffectDispatchedEvent(env, sent)
 	if err != nil {
 		return Decision{}, err
 	}
-	events := []*v1.Event{
+	d := dispatched.GetEffectDispatched()
+	d.Kind = v1.EffectKind_EFFECT_KIND_OUTPUT
+	d.Disclosure = &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+		ExecId: sent.ExecID, ProposalId: sent.ProposalID, ParamsJson: paramsJSON, SafetyProjection: proj,
+	}}
+	return Decision{Events: []*v1.Event{
 		dispatched,
-		{
-			Envelope: env,
-			Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-				EffectId:          sent.EffectID,
-				FactId:            factID,
-				ReceiverReceiptId: receiptID,
-				DispatchEpoch:     dispatched.GetEffectDispatched().GetDispatchEpoch(),
-				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
-			}},
-		},
-		{
-			Envelope: env,
-			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-				ExecId:           sent.ExecID,
-				ProposalId:       sent.ProposalID,
-				EffectId:         sent.EffectID,
-				ParamsJson:       paramsJSON,
-				SafetyProjection: proj,
-			}},
-		},
-	}
-	return Decision{Events: events}, nil
+		{Envelope: env, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: sent.EffectID, FactId: factID, ReceiverReceiptId: receiptID,
+			DispatchEpoch: d.GetDispatchEpoch(), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
+		}}},
+	}}, nil
 }
 
-// PlanInteractionOpen 纯构造交互打开事件批 [EffectDispatched, InteractionOpened]。
-func PlanInteractionOpen(
-	st *State,
-	exec *Execution,
-	row EffectRecord,
-	opened *v1.InteractionOpened,
-) (Decision, error) {
-	env := ExecutionEnvelope(st, exec)
-	dispatched, err := EffectDispatchedEvent(env, row)
+// PlanInteractionOpen 纯构造携带交互披露的 EffectDispatched 单条事件。
+func PlanInteractionOpen(st *State, exec *Execution, row EffectRecord, opened *v1.InteractionDisclosure) (Decision, error) {
+	if opened == nil || opened.GetExecId() == "" {
+		return Decision{}, ErrInvalid
+	}
+	dispatched, err := EffectDispatchedEvent(ExecutionEnvelope(st, exec), row)
 	if err != nil {
 		return Decision{}, err
 	}
-	return Decision{
-		Events: []*v1.Event{
-			dispatched,
-			{Envelope: env, Payload: &v1.Event_InteractionOpened{InteractionOpened: opened}},
-		},
-	}, nil
+	d := dispatched.GetEffectDispatched()
+	d.Kind = v1.EffectKind_EFFECT_KIND_INTERACTION
+	d.Disclosure = &v1.EffectDispatched_Interaction{Interaction: opened}
+	return Decision{Events: []*v1.Event{dispatched}}, nil
 }
 
-// PlanInteractionRespond 纯构造交互响应事件批 [InteractionResponded, EffectEvidenceRecorded]。
-func PlanInteractionRespond(
-	st *State,
-	exec *Execution,
-	row EffectRecord,
-	response *v1.InteractionResponded,
-	provenance v1.Provenance,
-	labels []string,
-) (Decision, error) {
-	if row.DispatchEpoch < 0 {
+// InteractionRespondSpec 携带交互响应写入 EffectEvidenceRecorded 所需的纯净值。
+type InteractionRespondSpec struct {
+	Version                                    uint64
+	ResponseID, Responder, ResponseSHA256, Ref string
+	Provenance                                 v1.Provenance
+	Labels                                     []string
+}
+
+// PlanInteractionRespond 纯构造交互响应的单条 EffectEvidenceRecorded 事件。
+func PlanInteractionRespond(st *State, exec *Execution, row EffectRecord, spec InteractionRespondSpec) (Decision, error) {
+	if row.DispatchEpoch < 0 || spec.ResponseID == "" || spec.Version == 0 {
 		return Decision{}, ErrInvalid
 	}
-	var envelope *v1.EventEnvelope
-	if len(labels) > 0 || provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
-		envelope = ExecutionEnvelope(st, exec)
-		declared := TaintEnvelope(st, TaintContext{Labels: labels})
-		envelope.Provenance, envelope.DataLabels, envelope.Mandatory = provenance, declared.DataLabels, declared.Mandatory
+	envelope := ExecutionEnvelope(st, exec)
+	envelope.Provenance = spec.Provenance
+	if len(spec.Labels) > 0 || spec.Provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
+		declared := TaintEnvelope(st, TaintContext{Labels: spec.Labels})
+		envelope.DataLabels, envelope.Mandatory = declared.DataLabels, declared.Mandatory
 	}
 	return Decision{
 		Wake: true,
-		Events: []*v1.Event{
-			{Envelope: envelope, Payload: &v1.Event_InteractionResponded{InteractionResponded: response}},
-			{Envelope: ExecutionEnvelope(st, exec), Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-				EffectId:          row.EffectID,
-				FactId:            response.GetResponseId(),
-				ReceiverReceiptId: response.GetResponseId(),
-				DispatchEpoch:     uint64(row.DispatchEpoch),
-				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
-				EvidenceRef:       response.GetResponseRef(),
-				EvidenceSha256:    response.GetResponseSha256(),
-			}}},
-		},
+		Events: []*v1.Event{{
+			Envelope: envelope,
+			Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: row.EffectID, FactId: spec.ResponseID, ReceiverReceiptId: spec.ResponseID,
+				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE, EvidenceRef: spec.Ref, EvidenceSha256: spec.ResponseSHA256,
+				ReportedBy: spec.Responder, Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: spec.Version,
+			}},
+		}},
 	}, nil
 }
 

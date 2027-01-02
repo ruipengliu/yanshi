@@ -43,8 +43,8 @@ func TestStalledTakeoversAcrossWorkersAndSnapshots(t *testing.T) {
 			// 跨过一页的无关事件不代表执行进展。
 			var filler []*v1.Event
 			for j := range 40 {
-				filler = append(filler, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: &v1.ArtifactCopied{
-					EffectId: "other", SourceSessionId: "ses_v1_src", SourceArtifactId: fmt.Sprintf("art_v1_s%d", j), ArtifactId: fmt.Sprintf("art_v1_d%d", j),
+				filler = append(filler, &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+					EffectId: fmt.Sprintf("eff_other_%d", j), AdapterId: "other", CapabilityVersion: "1",
 				}}})
 			}
 			if err := d.store.Commit(ctx, w.st, filler...); err != nil {

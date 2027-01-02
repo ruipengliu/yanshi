@@ -59,26 +59,10 @@ func ValidateStructuredContext(input []*v1.ContentBlock) error {
 	return nil
 }
 
-// PrependArtifactCopies 将委托派发时复制到子会话的工件事件前置到输入决策批次之前。
-func PrependArtifactCopies(decision Decision, copies []*v1.ArtifactCopied) Decision {
-	if len(copies) == 0 {
-		return decision
-	}
-	events := make([]*v1.Event, 0, len(copies)+len(decision.Events))
-	for _, c := range copies {
-		events = append(events, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: c}})
-	}
-	decision.Events = append(events, decision.Events...)
-	return decision
-}
-
 // PlanSteerInput 构造向活跃执行插话的输入决策。
-func PlanSteerInput(active *Execution, inputID string, blocks []*v1.ContentBlock, copies []*v1.ArtifactCopied) Decision {
+func PlanSteerInput(active *Execution, inputID string, blocks []*v1.ContentBlock) Decision {
 	in := &v1.InputAccepted{ExecId: active.ExecID, InputId: inputID, Input: blocks, Steered: true}
-	return PrependArtifactCopies(Decision{
-		Events: []*v1.Event{{Payload: &v1.Event_InputAccepted{InputAccepted: in}}},
-		Wake:   true,
-	}, copies)
+	return Decision{Events: []*v1.Event{{Payload: &v1.Event_InputAccepted{InputAccepted: in}}}, Wake: true}
 }
 
 // ExtractRedoInput 核对重答前置条件并深拷贝目标执行的原始输入块。

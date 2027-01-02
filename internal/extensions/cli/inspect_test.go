@@ -88,10 +88,14 @@ func TestInspectReportIsZeroPIIAndCapturesCausalTree(t *testing.T) {
 		},
 		{
 			Id: "ev10", SessionId: "ses_demo", Seq: 10, Time: timestamppb.New(base.Add(140 * time.Millisecond)),
-			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-				ExecId: "exec_1", ProposalId: "prop_2", EffectId: "eff_out",
-				ParamsJson:       []byte(`{"text":"` + secretOutputText + `"}`),
-				SafetyProjection: &v1.SafetyProjection{Texts: []string{secretOutputText}},
+			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "eff_out", AdapterId: "output", DeliveryNo: 1, DispatchEpoch: 1,
+				Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+					ExecId: "exec_1", ProposalId: "prop_2",
+					ParamsJson:       []byte(`{"text":"` + secretOutputText + `"}`),
+					SafetyProjection: &v1.SafetyProjection{Texts: []string{secretOutputText}},
+				}},
 			}},
 		},
 	}
@@ -158,7 +162,7 @@ func TestInspectRejectsFreeText(t *testing.T) {
 	const private = "client-controlled-secret"
 	report := cli.BuildSessionReport([]*v1.Event{
 		{SessionId: private, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: private, ProposalId: private, FailureCode: private, EffectIds: []string{private}}}},
-		{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{EffectId: private, Reason: private}}},
+		{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: private, Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, Reason: private}}},
 		{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: private, EvidenceSha256: private}}},
 		{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{Reason: private}}},
 	})

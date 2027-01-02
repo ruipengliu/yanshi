@@ -21,7 +21,6 @@ const (
 	RouteSessionsApprovals  = v1.RouteGroupSessionsApprovals
 	RouteSessionsAnswers    = v1.RouteGroupSessionsAnswers
 	RouteSessionsBackground = v1.RouteGroupSessionsBackground
-	RouteSchedules          = v1.RouteGroupSchedules
 	RouteArtifacts          = v1.RouteGroupArtifacts
 	RouteNodes              = v1.RouteGroupNodes
 )

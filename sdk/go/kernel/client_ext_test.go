@@ -52,13 +52,6 @@ func TestClientExtendedControlPlane(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"interactionId": "int1", "responseId": "r1", "responseSha256": "abc"})
 		case "POST /v1/sessions/s1/effects/eff1/cancel":
 			w.WriteHeader(http.StatusNoContent)
-		case "POST /v1/sessions/s1/schedules":
-			w.WriteHeader(http.StatusCreated)
-			_ = json.NewEncoder(w).Encode(map[string]any{"scheduleId": "sch1", "input": "ping", "dueAt": now, "by": "service"})
-		case "GET /v1/sessions/s1/schedules":
-			_ = json.NewEncoder(w).Encode(map[string]any{"schedules": []map[string]any{{"scheduleId": "sch1", "input": "ping", "dueAt": now, "by": "service"}}})
-		case "DELETE /v1/sessions/s1/schedules/sch1":
-			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected route: %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -97,16 +90,5 @@ func TestClientExtendedControlPlane(t *testing.T) {
 	}
 	if err := c.CancelEffect(ctx, "s1", "eff1"); err != nil {
 		t.Fatalf("CancelEffect: %v", err)
-	}
-	sch, err := c.CreateSchedule(ctx, "s1", CreateScheduleRequest{Input: "ping", DueAt: now})
-	if err != nil || sch.ScheduleID != "sch1" {
-		t.Fatalf("CreateSchedule: %+v err=%v", sch, err)
-	}
-	schs, err := c.ListSchedules(ctx, "s1")
-	if err != nil || len(schs) != 1 {
-		t.Fatalf("ListSchedules: %+v err=%v", schs, err)
-	}
-	if err := c.CancelSchedule(ctx, "s1", "sch1"); err != nil {
-		t.Fatalf("CancelSchedule: %v", err)
 	}
 }

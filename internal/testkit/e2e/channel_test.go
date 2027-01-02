@@ -57,7 +57,7 @@ func (r *recorder) completed(n int) bool {
 	events, _, _ := r.snapshot()
 	got := 0
 	for _, e := range events {
-		if e.GetOutputDelivered() != nil || e.GetOutputBlocked() != nil {
+		if e.GetEffectDispatched().GetOutput() != nil || e.GetEffectCancelRequested().GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
 			got++
 		}
 	}
@@ -367,10 +367,10 @@ func TestChannelResumesAfterReconnect(t *testing.T) {
 func pendingInteractionID(events []*v1.Event) string {
 	id := ""
 	for _, ev := range events {
-		if io := ev.GetInteractionOpened(); io != nil {
-			id = io.GetInteractionId()
+		if d := ev.GetEffectDispatched(); d != nil && d.GetInteraction() != nil {
+			id = d.GetEffectId()
 		}
-		if ir := ev.GetInteractionResponded(); ir != nil && ir.GetInteractionId() == id {
+		if ir := ev.GetEffectEvidenceRecorded(); ir != nil && ir.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION && ir.GetEffectId() == id {
 			id = ""
 		}
 	}

@@ -275,11 +275,11 @@ func TestExecutionStreamsAndCompletes(t *testing.T) {
 		t.Fatalf("submit: %d %+v", code, sub)
 	}
 	items := readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", nil, func(i sseItem) bool {
-		return i.event.GetOutputDelivered() != nil
+		return i.event.GetEffectDispatched().GetOutput() != nil
 	})
 	var deliveredParams string
 	for _, i := range items {
-		if out := i.event.GetOutputDelivered(); out != nil {
+		if out := i.event.GetEffectDispatched().GetOutput(); out != nil {
 			deliveredParams = string(out.GetParamsJson())
 		}
 	}
@@ -288,7 +288,7 @@ func TestExecutionStreamsAndCompletes(t *testing.T) {
 	}
 
 	resumed := readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", http.Header{"Last-Event-ID": {"2"}}, func(i sseItem) bool {
-		return i.event.GetOutputDelivered() != nil
+		return i.event.GetEffectDispatched().GetOutput() != nil
 	})
 	if first := resumed[0]; first.event.GetSeq() != 3 {
 		t.Fatalf("resumed stream starts at seq %d, want 3", first.event.GetSeq())

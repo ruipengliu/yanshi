@@ -139,12 +139,16 @@ func TestServiceCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	const dst = "art_v1_001_copy"
-	m, err := s.Copy(ctx, parent, src.ID, child, dst)
+	m, err := s.Copy(ctx, parent, src.ID, child, dst, "eff_handoff")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != dst || m.SessionID != child || m.Name != src.Name || m.MimeType != src.MimeType || m.Size != src.Size || m.SHA256 != src.SHA256 {
+	if m.ID != dst || m.SessionID != child || m.Name != src.Name || m.MimeType != src.MimeType || m.Size != src.Size || m.SHA256 != src.SHA256 ||
+		m.SourceSessionID != parent || m.SourceArtifactID != src.ID || m.SourceEffectID != "eff_handoff" {
 		t.Fatalf("copy meta = %+v, source %+v", m, src)
+	}
+	if _, err := s.Copy(ctx, parent, src.ID, parent, "art_v1_001_same", "eff_same"); err == nil {
+		t.Fatal("copy into same session must be rejected")
 	}
 	_, rc, err := s.Open(ctx, child, dst)
 	if err != nil {
@@ -155,11 +159,11 @@ func TestServiceCopy(t *testing.T) {
 	if string(b) != "pdf bytes" {
 		t.Fatalf("copy content = %q", b)
 	}
-	if again, err := s.Copy(ctx, parent, src.ID, child, dst); err != nil || again.ID != dst || !again.CreatedAt.Equal(m.CreatedAt) {
+	if again, err := s.Copy(ctx, parent, src.ID, child, dst, "eff_handoff"); err != nil || again.ID != dst || !again.CreatedAt.Equal(m.CreatedAt) {
 		t.Fatalf("repeated copy = %+v, %v", again, err)
 	}
 	// 来源须属于声称的 Session：别的 Session 的工件与不存在的一样。
-	if _, err := s.Copy(ctx, other, src.ID, child, "art_v1_001_copy2"); !errors.Is(err, artifact.ErrNotFound) {
+	if _, err := s.Copy(ctx, other, src.ID, child, "art_v1_001_copy2", "eff_handoff"); !errors.Is(err, artifact.ErrNotFound) {
 		t.Fatalf("foreign source err = %v", err)
 	}
 	// 删除来源 Session 的工件不影响副本。
@@ -177,7 +181,7 @@ func TestServiceCopy(t *testing.T) {
 	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: child, Reason: "end_user", RequestedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Copy(ctx, other, src2.ID, child, "art_v1_001_copy3"); !errors.Is(err, artifact.ErrNotFound) {
+	if _, err := s.Copy(ctx, other, src2.ID, child, "art_v1_001_copy3", "eff_handoff"); !errors.Is(err, artifact.ErrNotFound) {
 		t.Fatalf("copy into deleted session err = %v", err)
 	}
 	if _, err := s.Stat(ctx, child, "art_v1_001_copy3"); !errors.Is(err, artifact.ErrNotFound) {
@@ -251,7 +255,7 @@ func TestExactSnapshotIsolation(t *testing.T) {
 	if _, _, err := s.Open(ctx, sid, id); !errors.Is(err, artifact.ErrNotFound) {
 		t.Fatal("可直接下载快照", err)
 	}
-	if _, err := s.Copy(ctx, sid, id, other, "copy"); !errors.Is(err, artifact.ErrNotFound) {
+	if _, err := s.Copy(ctx, sid, id, other, "copy", "eff_copy"); !errors.Is(err, artifact.ErrNotFound) {
 		t.Fatal("可复制快照", err)
 	}
 	if _, err := s.ReadExactSnapshot(ctx, other, ref); !errors.Is(err, artifact.ErrNotFound) {
@@ -364,7 +368,7 @@ func TestMissingBlobStoreFailsClosed(t *testing.T) {
 	if got, r, err := s.Open(ctx, sid, m.ID); r != nil || got != nil || !errors.Is(err, artifact.ErrUnavailable) {
 		t.Error("attachment read succeeded")
 	}
-	if got, err := s.Copy(ctx, sid, m.ID, "ses_v1_000_000_dst", "art_v1_000_000_dst"); got != nil || !errors.Is(err, artifact.ErrUnavailable) {
+	if got, err := s.Copy(ctx, sid, m.ID, "ses_v1_000_000_dst", "art_v1_000_000_dst", "eff_copy"); got != nil || !errors.Is(err, artifact.ErrUnavailable) {
 		t.Error("copy succeeded")
 	}
 	if err := s.DeleteSession(ctx, sid); !errors.Is(err, artifact.ErrUnavailable) {

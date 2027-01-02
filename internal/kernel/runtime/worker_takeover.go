@@ -101,14 +101,14 @@ func executionProgress(e *v1.Event, exec *session.Execution) bool {
 		return p.ApprovalRequested.GetExecId() == id
 	case *v1.Event_ApprovalDecided:
 		return p.ApprovalDecided.GetExecId() == id
-	case *v1.Event_InteractionOpened:
-		return p.InteractionOpened.GetExecId() == id
-	case *v1.Event_InteractionResponded, *v1.Event_TargetSwitched:
+	case *v1.Event_TargetSwitched:
 		return true
 	case *v1.Event_EffectDispatched:
-		return slices.Contains(exec.EffectIDs, p.EffectDispatched.GetEffectId())
+		return slices.Contains(exec.EffectIDs, p.EffectDispatched.GetEffectId()) ||
+			p.EffectDispatched.GetInteraction().GetExecId() == id
 	case *v1.Event_EffectEvidenceRecorded:
-		return slices.Contains(exec.EffectIDs, p.EffectEvidenceRecorded.GetEffectId())
+		return slices.Contains(exec.EffectIDs, p.EffectEvidenceRecorded.GetEffectId()) ||
+			p.EffectEvidenceRecorded.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION
 	case *v1.Event_EffectCancelRequested:
 		return slices.Contains(exec.EffectIDs, p.EffectCancelRequested.GetEffectId())
 	}

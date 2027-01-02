@@ -14,8 +14,8 @@ func TestWriteExplainJSONAndText(t *testing.T) {
 		{
 			SessionId: "ses-1",
 			Seq:       1,
-			Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-				ExecId: "exec-1", ProposalId: "p-1", EffectId: "e-1", Reason: "moderation_blocked",
+			Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+				EffectId: "e-1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "exec-1", ProposalId: "p-1", Reason: "moderation_blocked",
 			}},
 		},
 	}, "")

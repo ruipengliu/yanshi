@@ -116,7 +116,11 @@ func TestEvaluateBarrierModesAndSupersededRanges(t *testing.T) {
 	// Non-control fact passes NO_UNCONSUMED_CONTROL_FACTS when CONTINUE without intents.
 	nonCtrl := &v1.Event{
 		Id: "ev4", SessionId: "ses_1", Seq: 4, Time: timestamppb.New(now),
-		Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "exec_1", EffectId: "e1"}},
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: "e1", AdapterId: "output", CapabilityVersion: "1",
+			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "exec_1", ProposalId: "p1", ParamsJson: []byte(`{}`)}},
+		}},
 	}
 	if resp := core.EvaluateBarrier(st, exec, ctrlBarrier, []*v1.Event{nonCtrl}); resp != nil {
 		t.Fatalf("non-control fact should not block NO_UNCONSUMED_CONTROL_FACTS: %+v", resp)
@@ -158,7 +162,7 @@ func TestPlanScheduleCreateIdempotentAndCancel(t *testing.T) {
 		By:         "end_user",
 	}
 	decision, err := core.PlanScheduleCreate(st, spec, now)
-	if err != nil || !decision.Wake || len(decision.Events) != 1 || decision.Events[0].GetScheduleCreated() == nil {
+	if err != nil || !decision.Wake || len(decision.Events) != 1 || decision.Events[0].GetEffectDispatched().GetSchedule() == nil {
 		t.Fatalf("create = %+v, %v", decision, err)
 	}
 	e := decision.Events[0]
@@ -174,7 +178,7 @@ func TestPlanScheduleCreateIdempotentAndCancel(t *testing.T) {
 		t.Fatal("fired while execution active")
 	}
 	decision, err = core.PlanScheduleCancel(st, spec.ScheduleID, "end_user")
-	if err != nil || !decision.Wake || len(decision.Events) != 1 || decision.Events[0].GetScheduleCancelled().GetScheduleId() != spec.ScheduleID {
+	if err != nil || !decision.Wake || len(decision.Events) != 1 || decision.Events[0].GetEffectCancelRequested().GetEffectId() != core.ScheduleEffectID(spec.ScheduleID) {
 		t.Fatalf("cancel = %+v, %v", decision, err)
 	}
 }

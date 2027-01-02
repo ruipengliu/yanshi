@@ -179,27 +179,6 @@ message RespondInteractionResponse {
   string response_ref = 4;
 }
 
-// POST /v1/sessions/{id}/schedules & GET /v1/sessions/{id}/schedules
-message CreateScheduleRequest {
-  string schedule_id = 1;
-  string input = 2;
-  google.protobuf.Timestamp due_at = 3;
-}
-
-message ScheduleView {
-  string schedule_id = 1;
-  string input = 2;
-  google.protobuf.Timestamp due_at = 3;
-  // Pending one-shot wake time. Omitted after firing or cancellation.
-  // Its presence does not imply recurrence or guarantee delivery.
-  google.protobuf.Timestamp next_due = 4;
-  string by = 5;
-}
-
-message ListSchedulesResponse {
-  repeated ScheduleView schedules = 1;
-}
-
 // GET /v1/nodes
 message NodeView {
   string node_id = 1;

@@ -173,9 +173,8 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 		}
 	}
 	rt := gateway.New(kernel, gateway.Options{
-		ReadyHandler:     ready,
-		Extensions:       extensions,
-		DisableSchedules: !cfg.SchedulesEnabled(),
+		ReadyHandler: ready,
+		Extensions:   extensions,
 	})
 	var rlComp any
 	rlProvider := strings.TrimSpace(cfg.Strategies.RateLimit.Provider)

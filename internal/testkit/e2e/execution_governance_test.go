@@ -532,7 +532,7 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		executionMust(t, err)
 		var sawDelivered bool
 		for _, ev := range events {
-			if ev.GetOutputDelivered() != nil {
+			if ev.GetEffectDispatched().GetOutput() != nil {
 				sawDelivered = true
 			}
 		}

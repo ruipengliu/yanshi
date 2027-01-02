@@ -220,8 +220,9 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 	t.Run("ConflictLeavesQueueUnchanged", func(t *testing.T) {
 		_, s := setup(t)
 		const sid, id = "ses_v1_000_000_s", "interaction"
-		open := &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-			ExecId: "exec", InteractionId: id, Version: 1,
+		open := &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: id, AdapterId: "interaction", CapabilityVersion: "1", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: "exec", Version: 1}},
 		}}}
 		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, open); err != nil {
 			t.Fatal(err)
@@ -231,9 +232,9 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 			t.Fatalf("opening was not indexed: %+v, %v", before, err)
 		}
 		for _, expected := range []uint64{0, 2} {
-			response := &v1.Event{Payload: &v1.Event_InteractionResponded{
-				InteractionResponded: &v1.InteractionResponded{InteractionId: id, ResponseId: "rejected"},
-			}}
+			response := &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: id, FactId: "rejected", ReceiverReceiptId: "rejected", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+			}}}
 			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), expected, unbounded, nil, response); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 				t.Fatalf("expected %d: err = %v", expected, err)
 			}

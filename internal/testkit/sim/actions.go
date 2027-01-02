@@ -148,34 +148,39 @@ func (w *World) stepWorker(i int) error {
 	return nil
 }
 
-func openInteractions(st *session.State) []*v1.InteractionOpened {
+type openInteraction struct {
+	id      string
+	version uint64
+}
+
+func openInteractions(st *session.State) []openInteraction {
 	responded := map[string]bool{}
-	var opened []*v1.InteractionOpened
+	var opened []openInteraction
 	for _, ev := range st.ContextFacts {
-		if o := ev.GetInteractionOpened(); o != nil {
-			opened = append(opened, o)
+		if d := ev.GetEffectDispatched(); d != nil && d.GetInteraction() != nil {
+			opened = append(opened, openInteraction{id: d.GetEffectId(), version: d.GetInteraction().GetVersion()})
 		}
-		if r := ev.GetInteractionResponded(); r != nil {
-			responded[r.GetInteractionId()] = true
+		if r := ev.GetEffectEvidenceRecorded(); r != nil && r.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
+			responded[r.GetEffectId()] = true
 		}
 	}
-	var pending []*v1.InteractionOpened
+	var pending []openInteraction
 	for _, o := range opened {
-		if !responded[o.GetInteractionId()] {
+		if !responded[o.id] {
 			pending = append(pending, o)
 		}
 	}
 	return pending
 }
 
-func (w *World) respondOpen(ctx context.Context, sid, responder string, o *v1.InteractionOpened) error {
+func (w *World) respondOpen(ctx context.Context, sid, responder string, o openInteraction) error {
 	w.nextInput++
 	payload := []byte(`{"ok":true}`)
 	sum := sha256.Sum256(payload)
 	return w.svc.RespondInteraction(ctx, sid, service.InteractionResponse{
-		EffectID:       o.GetInteractionId(),
-		InteractionID:  o.GetInteractionId(),
-		Version:        o.GetVersion(),
+		EffectID:       o.id,
+		InteractionID:  o.id,
+		Version:        o.version,
 		ResponseID:     fmt.Sprintf("resp-%d", w.nextInput),
 		Responder:      responder,
 		ResponseSHA256: hex.EncodeToString(sum[:]),

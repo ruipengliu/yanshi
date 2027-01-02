@@ -2,15 +2,15 @@
 // pending interactions, and 3-state effect ledger projection.
 
 import { textOf, type Client } from "./client.js";
-import { ExecutionControlKind, OutcomeKnowledge, type Event } from "./gen/yanshi/v1/event_pb.js";
+import { EffectKind, ExecutionControlKind, OutcomeKnowledge, type Event } from "./gen/yanshi/v1/event_pb.js";
 import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
 
-/** Extracts delivered UTF-8 text from an `outputDelivered` event payload. */
+/** Extracts delivered UTF-8 text from an `effectDispatched` output disclosure payload. */
 export function replyText(e: Event): string | undefined {
   const p = e.payload;
-  if (p.case !== "outputDelivered") return undefined;
+  if (p.case !== "effectDispatched" || p.value.disclosure.case !== "output") return undefined;
   try {
-    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(p.value.paramsJson));
+    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(p.value.disclosure.value.paramsJson));
     if (typeof body?.text === "string") return body.text;
   } catch {
     return undefined;
@@ -21,7 +21,7 @@ export function replyText(e: Event): string | undefined {
 /**
  * Maintains the live streaming draft for the active execution:
  * - `snapshot` replaces the draft (sent when subscribing mid-stream); ordinary deltas append.
- * - `end` deltas or committed `outputDelivered` / `outputBlocked` / `executionSuspended` events clear the draft.
+ * - `end` deltas or committed output `effectDispatched` / output `effectCancelRequested` / `executionSuspended` events clear the draft.
  * - Terminal `proposalAccepted` (`DONE` / `FAIL`) or `executionInterrupted` marks the execution ended so late deltas are ignored.
  */
 export class Draft {
@@ -121,7 +121,9 @@ export class Draft {
       }
       return false;
     }
-    if (p.case !== "outputDelivered" && p.case !== "outputBlocked" && p.case !== "executionSuspended") return false;
+    const isOutput = p.case === "effectDispatched" && p.value.disclosure.case === "output";
+    const isOutputBlocked = p.case === "effectCancelRequested" && p.value.kind === EffectKind.OUTPUT;
+    if (!isOutput && !isOutputBlocked && p.case !== "executionSuspended") return false;
     if (e.seq > this.#committed) this.#committed = e.seq;
     if (!this.active || e.seq <= this.#afterSeq) return false;
     this.#clear();
@@ -238,25 +240,6 @@ export class PendingTracker {
       case "approvalDecided":
         changed = this.#approvals.delete(p.value.effectId);
         break;
-      case "interactionOpened": {
-        const v = p.value;
-        this.#interactions.set(v.interactionId, {
-          kind: "interaction",
-          sessionId: this.#sessionId,
-          interactionId: v.interactionId,
-          execId: v.execId,
-          interactionKind: v.kind,
-          version: v.version,
-          responderScope: [...v.responderScope],
-          payloadRef: v.payloadRef,
-          deadlineMs: timestampMs(v.deadline),
-        });
-        changed = true;
-        break;
-      }
-      case "interactionResponded":
-        changed = this.#interactions.delete(p.value.interactionId);
-        break;
       case "effectDispatched": {
         const v = p.value;
         const cur = this.#effect(v.effectId);
@@ -266,6 +249,20 @@ export class PendingTracker {
         cur.deliveryNo = v.deliveryNo;
         cur.dispatchEpoch = v.dispatchEpoch;
         cur.dispatched = true;
+        if (v.disclosure.case === "interaction") {
+          const inter = v.disclosure.value;
+          this.#interactions.set(v.effectId, {
+            kind: "interaction",
+            sessionId: this.#sessionId,
+            interactionId: v.effectId,
+            execId: inter.execId,
+            interactionKind: inter.kind,
+            version: inter.version,
+            responderScope: [...inter.responderScope],
+            payloadRef: inter.payloadRef,
+            deadlineMs: timestampMs(inter.deadline),
+          });
+        }
         changed = true;
         break;
       }
@@ -284,7 +281,7 @@ export class PendingTracker {
         if (v.outcomeKnowledge !== OutcomeKnowledge.UNSPECIFIED) {
           cur.outcome = v.outcomeKnowledge;
         }
-        if (v.outcomeKnowledge !== OutcomeKnowledge.PENDING) {
+        if (v.kind === EffectKind.INTERACTION || v.outcomeKnowledge !== OutcomeKnowledge.PENDING) {
           this.#approvals.delete(v.effectId);
           this.#interactions.delete(v.effectId);
         }

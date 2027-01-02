@@ -14,7 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
-const frame42 = "id: 42\nevent: event\ndata: " + `{"sessionId":"s","seq":"42","outputDelivered":{"execId":"e"}}` + "\n\n"
+const frame42 = "id: 42\nevent: event\ndata: " + `{"sessionId":"s","seq":"42","effectDispatched":{"effectId":"eff-1","kind":"EFFECT_KIND_OUTPUT","output":{"execId":"e"}}}` + "\n\n"
 
 func TestSessionStreamCommitsOnlyCompleteFrames(t *testing.T) {
 	refused := errors.New("handler refused delivery")
@@ -53,7 +53,7 @@ func TestSessionStreamCommitsOnlyCompleteFrames(t *testing.T) {
 			count := 0
 			last, err := c.StreamSession(t.Context(), "s", 41, kernel.StreamHandler{Event: func(e *v1.Event) error {
 				count++
-				if e.GetSeq() != 42 || e.GetOutputDelivered().GetExecId() != "e" {
+				if e.GetSeq() != 42 || e.GetEffectDispatched().GetOutput().GetExecId() != "e" {
 					t.Errorf("invalid event")
 				}
 				if errors.Is(tc.err, refused) {

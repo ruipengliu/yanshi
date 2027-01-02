@@ -59,21 +59,20 @@ func TestBarrierTrackerAndExhaustion(t *testing.T) {
 	events, ok := PlanBarrierExhaustion(BarrierExhaustionInput{
 		State: st, Exec: exec, ExpectedStateRev: exec.StateRev, TrailingEvents: trailing, NextExecID: "e2",
 	})
-	if !ok || len(events) != 3 {
-		t.Fatalf("expected 3 events with re-queued steer, got ok=%v len=%d", ok, len(events))
+	if !ok || len(events) != 2 {
+		t.Fatalf("expected 2 events with re-queued steer, got ok=%v len=%d", ok, len(events))
 	}
 	if events[0].GetProposalAccepted().GetFailureCode() != "barrier_exhausted" ||
-		events[1].GetOutputBlocked().GetReason() != "barrier_exhausted" ||
-		events[2].GetInputAccepted().GetExecId() != "e2" ||
-		len(events[2].GetInputAccepted().GetInput()) != 1 ||
-		events[2].GetInputAccepted().GetInput()[0].GetText().GetText() != "steer-1" {
+		events[1].GetInputAccepted().GetExecId() != "e2" ||
+		len(events[1].GetInputAccepted().GetInput()) != 1 ||
+		events[1].GetInputAccepted().GetInput()[0].GetText().GetText() != "steer-1" {
 		t.Fatalf("unexpected exhaustion events: %+v", events)
 	}
 	eventsNoSteer, ok := PlanBarrierExhaustion(BarrierExhaustionInput{
 		State: st, Exec: exec, ExpectedStateRev: exec.StateRev, NextExecID: "e2",
 	})
-	if !ok || len(eventsNoSteer) != 2 {
-		t.Fatalf("expected 2 events without steer, got ok=%v len=%d", ok, len(eventsNoSteer))
+	if !ok || len(eventsNoSteer) != 1 {
+		t.Fatalf("expected 1 event without steer, got ok=%v len=%d", ok, len(eventsNoSteer))
 	}
 }
 

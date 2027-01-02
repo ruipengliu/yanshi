@@ -63,25 +63,42 @@ func buildFuzzEvents(data []byte) []*v1.Event {
 				EffectId: effID,
 			}}
 		case 6:
-			ev.Payload = &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-				ExecId: execID, ProposalId: id, EffectId: effID, ParamsJson: []byte(`{}`),
+			ev.Payload = &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: effID, AdapterId: "output", CapabilityVersion: "1",
+				Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: execID, ProposalId: id, ParamsJson: []byte(`{}`)}},
 			}}
 		case 7:
-			ev.Payload = &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-				ExecId: execID, Reason: "policy",
+			ev.Payload = &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+				EffectId: effID, Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: execID, Reason: "policy",
 			}}
 		case 8:
 			ev.Payload = &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}
 		case 9:
-			ev.Payload = &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: "i1", ExecId: execID}}
+			ev.Payload = &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "i1", AdapterId: "interaction", CapabilityVersion: "1",
+				Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+				Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+					ExecId: execID, Version: 1,
+				}},
+			}}
 		case 10:
-			ev.Payload = &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{InteractionId: "i1", ResponseId: "r1"}}
+			ev.Payload = &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: "i1", FactId: "r1", ReceiverReceiptId: "r1",
+				Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+				OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			}}
 		case 11:
 			ev.Payload = &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effID}}
 		case 12:
-			ev.Payload = &v1.Event_ScheduleCreated{ScheduleCreated: &v1.ScheduleCreated{ScheduleId: "s1"}}
+			ev.Payload = &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "sched:s1", AdapterId: "schedule", CapabilityVersion: "1",
+				Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, Disclosure: &v1.EffectDispatched_Schedule{Schedule: &v1.ScheduleDisclosure{ScheduleId: "s1"}},
+			}}
 		case 13:
-			ev.Payload = &v1.Event_ScheduleCancelled{ScheduleCancelled: &v1.ScheduleCancelled{ScheduleId: "s1"}}
+			ev.Payload = &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+				EffectId: "sched:s1", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+			}}
 		case 14:
 			ev.Payload = &v1.Event_ExecutionSuspended{ExecutionSuspended: &v1.ExecutionSuspended{ExecId: execID, ExecEpoch: 1}}
 		case 15:

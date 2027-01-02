@@ -8,8 +8,8 @@ import (
 
 func TestControlRoutesDerivedFromProto(t *testing.T) {
 	routes := ControlRoutes()
-	if len(routes) != 39 {
-		t.Fatalf("ControlRoutes() len = %d, want 39", len(routes))
+	if len(routes) != 36 {
+		t.Fatalf("ControlRoutes() len = %d, want 36", len(routes))
 	}
 	for _, r := range routes {
 		if r.Method == "" || r.Path == "" || r.OperationID == "" || r.Tag == "" || r.Summary == "" || r.ResponseCode == "" {

@@ -189,8 +189,9 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 					SessionID: "ses_v1_000_000_s", Seq: 3, Kind: outbox.OutputBlocked, ExecID: "r1",
 				}
 				if err := appendEvents(ctx, s, "ses_v1_000_000_s", 0, []outbox.Envelope{del, blk},
-					&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{}`)}}},
-					&v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{ExecId: "r1", ProposalId: "p2", EffectId: "e2", Reason: "moderation_blocked"}}},
+					&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "e1", AdapterId: "output", CapabilityVersion: "1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+						Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r1", ProposalId: "p1", ParamsJson: []byte(`{}`)}}}}},
+					&v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: "e2", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "r1", ProposalId: "p2", Reason: "moderation_blocked"}}},
 				); err != nil {
 					t.Fatal(err)
 				}

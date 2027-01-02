@@ -230,8 +230,8 @@ func (s *Service) NodeReceipt(ctx context.Context, sessionID, _ string, res *v1.
 }
 
 // DelegationResult 将子 Session 执行终态作为 ChildExecutionAdapterID 效果证据写入父 Session。
-// copies 是交还给父 Session 的工件副本，与结果在同一事务决策中写入；labels 由受信委托路径传递给父 Session。
-func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, labels ...string) error {
+// labels 由受信委托路径传递给父 Session。
+func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID string, content []*v1.ContentBlock, isErr bool, labels ...string) error {
 	st, err := s.Store.Load(ctx, sessionID)
 	if err != nil {
 		return err
@@ -267,10 +267,6 @@ func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID s
 	if artErr != nil {
 		return artErr
 	}
-	var preEvents []*v1.Event
-	for _, c := range copies {
-		preEvents = append(preEvents, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: c}})
-	}
 	return s.recordEffectEvidenceWithEvents(ctx, effect.Evidence{
 		Key:               row.Key,
 		AdapterID:         row.AdapterID,
@@ -283,7 +279,7 @@ func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID s
 		EvidenceSHA256:    sha,
 		EvidenceMediaType: mediaType,
 		Labels:            labels,
-	}, preEvents)
+	}, nil)
 }
 
 // touch 在开启新执行之后按 TouchEvery 分段更新索引中的最近输入时间；prev 是此前最近一次执行的请求时间。

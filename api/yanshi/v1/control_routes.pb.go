@@ -511,7 +511,7 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"\x1fCONTROL_ROUTE_AUTH_BUSINESS_JWT\x10\x01\x12!\n" +
 	"\x1dCONTROL_ROUTE_AUTH_STEP_TOKEN\x10\x02\x12\x1d\n" +
 	"\x19CONTROL_ROUTE_AUTH_PUBLIC\x10\x03:d\n" +
-	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\xd1P\x8a\xb5\x18\xfc\x01\n" +
+	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\x86L\x8a\xb5\x18\xfc\x01\n" +
 	"\x04POST\x12\f/v1/sessions\x1a\rcreateSession\"\bSessions*BCreate a new session (idempotent when idempotency_key is provided)0\x01:\x0fsessions.createR\x14CreateSessionRequestb\x03201j\x15CreateSessionResponse\x82\x01C\n" +
 	"\x03200\x12%Idempotent replay of existing session\x1a\x15CreateSessionResponse\x8a\xb5\x18\x9a\x03\n" +
 	"\x03GET\x12\f/v1/sessions\x1a\flistSessions\"\bSessions*)List sessions for the authenticated scope0\x01:\rsessions.readJJ\n" +
@@ -578,17 +578,7 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"\x04POST\x129/v1/sessions/{id}/interactions/{interaction_id}/responses\x1a\x12respondInteraction\"\aEffects*@Submit a response to a pending human/external interaction effect0\x01:\x10sessions.answersJ \n" +
 	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
 	"Session IDJ7\n" +
-	"\x0einteraction_id\x12\x04path\x18\x01\"\x06string*\x15Interaction effect IDR\x19RespondInteractionRequestb\x03200j\x1aRespondInteractionResponse\x8a\xb5\x18\xc7\x01\n" +
-	"\x04POST\x12\x1b/v1/sessions/{id}/schedules\x1a\x0ecreateSchedule\"\tSchedules*.Create a scheduled wake-up input for a session0\x01:\tschedulesJ \n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDR\x15CreateScheduleRequestb\x03201j\fScheduleView\x8a\xb5\x18\xac\x01\n" +
-	"\x03GET\x12\x1b/v1/sessions/{id}/schedules\x1a\rlistSchedules\"\tSchedules*#List active schedules for a session0\x01:\tschedulesJ \n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDb\x03200j\x15ListSchedulesResponse\x8a\xb5\x18\xc9\x01\n" +
-	"\x06DELETE\x12)/v1/sessions/{id}/schedules/{schedule_id}\x1a\x0ecancelSchedule\"\tSchedules*\x19Cancel an active schedule0\x01:\tschedulesJ \n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDJ*\n" +
-	"\vschedule_id\x12\x04path\x18\x01\"\x06string*\vSchedule IDb\x03204\x8a\xb5\x18\xfb\x01\n" +
+	"\x0einteraction_id\x12\x04path\x18\x01\"\x06string*\x15Interaction effect IDR\x19RespondInteractionRequestb\x03200j\x1aRespondInteractionResponse\x8a\xb5\x18\xfb\x01\n" +
 	"\x03GET\x12\t/v1/nodes\x1a\tlistNodes\"\x05Nodes*>List registered device nodes and their advertised capabilities0\x01:\x05nodesJA\n" +
 	"\rbusiness_line\x12\x05query\"\x06string*!Business line (unrestricted mode)J3\n" +
 	"\bend_user\x12\x05query\"\x06string*\x18End user (service token)b\x03200j\x11ListNodesResponse\x8a\xb5\x18\xd6\x01\n" +

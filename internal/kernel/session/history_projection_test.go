@@ -20,9 +20,13 @@ func historySequence() []*v1.Event {
 	in.Envelope = &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_USER_DIRECT}
 	in.GetInputAccepted().InputId = "stable"
 	in.GetInputAccepted().Input = textBlocks("request")
-	out := &v1.Event{Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM}, Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "live", EffectId: "new", ProposalId: "p", ParamsJson: []byte(`{"text":"private-reply"}`)}}}
+	out := &v1.Event{Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM}, Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: "new", AdapterId: "output", CapabilityVersion: "v1",
+		Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+		Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "live", ProposalId: "p", ParamsJson: []byte(`{"text":"private-reply"}`)}},
+	}}}
 	evidence := &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: "new", FactId: "receipt", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED}}}
-	return build(created(), in, attempt("live", 1), p, cloneDispatch("new"), out, evidence)
+	return build(created(), in, attempt("live", 1), p, out, evidence)
 }
 
 func TestHistoryProjectionBoundaries(t *testing.T) {
@@ -36,7 +40,7 @@ func TestHistoryProjectionBoundaries(t *testing.T) {
 		if _, retained := snap.EffectDisclosures["new"]; retained != (i < len(events)) {
 			t.Errorf("seq %d retained disclosure: %v", i, retained)
 		}
-		if slices.ContainsFunc(snap.GetHistory(), func(e *v1.Event) bool { return e.GetOutputDelivered() != nil }) {
+		if slices.ContainsFunc(snap.GetHistory(), func(e *v1.Event) bool { return e.GetEffectDispatched().GetOutput() != nil }) {
 			t.Errorf("seq %d stored reply body twice", i)
 		}
 		restored, err := FromSnapshot(proto.CloneOf(snap))
@@ -48,7 +52,7 @@ func TestHistoryProjectionBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if !slices.Equal(restored.InputSourcesThrough(7), []string{"stable"}) || restored.SessionTaintContext().Provenance != v1.Provenance_PROVENANCE_PLATFORM_SYSTEM {
+		if !slices.Equal(restored.InputSourcesThrough(uint64(len(events))), []string{"stable"}) || restored.SessionTaintContext().Provenance != v1.Provenance_PROVENANCE_PLATFORM_SYSTEM {
 			t.Fatal("dropped an authority dependency or provenance")
 		}
 	}
@@ -57,12 +61,12 @@ func TestHistoryProjectionBoundaries(t *testing.T) {
 func TestOutputProjectionKeepsPolicy(t *testing.T) {
 	for _, env := range []*v1.EventEnvelope{nil, {Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM}, {Provenance: v1.Provenance_PROVENANCE_USER_DIRECT}, {Provenance: v1.Provenance_PROVENANCE_OTHER_PARTY}, {DataLabels: []string{"unknown"}}, {Mandatory: []*v1.MandatoryConstraint{{Kind: "future"}}}, {ArtifactRefs: []string{"invalid"}}} {
 		events := historySequence()
-		events[5].Envelope = env
+		events[4].Envelope = env
 		st, err := Reduce(events)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reference := &State{Created: st.Created, ContextFacts: []*v1.Event{events[1], events[5]}}
+		reference := &State{Created: st.Created, ContextFacts: []*v1.Event{events[1], events[4]}}
 		copy, err := FromSnapshot(proto.CloneOf(st.Snapshot()))
 		if err != nil {
 			t.Fatal(err)
@@ -136,7 +140,7 @@ func TestSettledDisclosureReference(t *testing.T) {
 		}
 	}
 	// 成功后的矛盾回执只能转为待复核，不得丢失原提案的证据。
-	e := proto.CloneOf(events[6])
+	e := proto.CloneOf(events[5])
 	e.Seq++
 	e.GetEffectEvidenceRecorded().OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW
 	if err := state.Apply(e); err != nil {
@@ -151,8 +155,8 @@ func TestSettledDisclosureReference(t *testing.T) {
 
 func TestUnresolvedDisclosureStaysLocal(t *testing.T) {
 	events := historySequence()
-	events[6].GetEffectEvidenceRecorded().OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
-	for _, n := range []int{4, 5, 7} {
+	events[5].GetEffectEvidenceRecorded().OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
+	for _, n := range []int{4, 5, 6} {
 		st, err := Reduce(events[:n])
 		if err != nil {
 			t.Fatal(err)

@@ -432,8 +432,8 @@ func EventArtifactRefs(e *v1.Event) []string {
 	switch {
 	case e.GetInputAccepted() != nil:
 		return append(refs, ArtifactRefs(e.GetInputAccepted().GetInput())...)
-	case e.GetOutputDelivered() != nil:
-		return append(refs, e.GetOutputDelivered().GetSafetyProjection().GetArtifactRefs()...)
+	case e.GetEffectDispatched().GetOutput() != nil:
+		return append(refs, e.GetEffectDispatched().GetOutput().GetSafetyProjection().GetArtifactRefs()...)
 	}
 	return refs
 }

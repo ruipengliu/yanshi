@@ -458,7 +458,7 @@ export class Client {
     await this.request({ op: { case: "decide", value: { sessionId, effectId, approve } } }, opts);
   }
 
-  /** Submit a JSON response. Pass the version from InteractionOpened for versioned interactions. */
+  /** Submit a JSON response. Pass the version from EffectDispatched.interaction for versioned interactions. */
   async respondInteraction(
     sessionId: string,
     interactionId: string,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
-import { EventSchema, OutcomeKnowledge } from "../src/gen/yanshi/v1/event_pb.js";
+import { EffectKind, EventSchema, OutcomeKnowledge } from "../src/gen/yanshi/v1/event_pb.js";
 import { PendingTracker, type PendingItem } from "../src/view.js";
 
 test("PendingTracker tracks approvals, interactions, and 3-state effect ledger", () => {
@@ -39,22 +39,30 @@ test("PendingTracker tracks approvals, interactions, and 3-state effect ledger",
   assert.equal(tracker.items.length, 1);
   assert.equal(tracker.items[0]?.kind, "approval");
 
-  // Interaction opened.
+  // Interaction opened via EffectDispatched.
   assert.equal(
     tracker.onEvent(
       create(EventSchema, {
         sessionId: "s1",
         seq: 2n,
         payload: {
-          case: "interactionOpened",
+          case: "effectDispatched",
           value: {
-            interactionId: "int-1",
-            execId: "e1",
-            kind: "question",
-            version: 1n,
-            responderScope: ["user"],
-            payloadRef: "blob://1",
-            deadline: { seconds: 200n, nanos: 0 },
+            effectId: "int-1",
+            adapterId: "interaction",
+            capabilityVersion: "v1",
+            kind: EffectKind.INTERACTION,
+            disclosure: {
+              case: "interaction",
+              value: {
+                execId: "e1",
+                kind: "question",
+                version: 1n,
+                responderScope: ["user"],
+                payloadRef: "blob://1",
+                deadline: { seconds: 200n, nanos: 0 },
+              },
+            },
           },
         },
       }),
@@ -91,10 +99,11 @@ test("PendingTracker tracks approvals, interactions, and 3-state effect ledger",
       },
     }),
   );
-  assert.equal(tracker.effects.length, 1);
-  assert.equal(tracker.effects[0]?.outcome, OutcomeKnowledge.UNKNOWN);
-  assert.equal(tracker.effects[0]?.adapterId, "stripe");
-  assert.equal(tracker.effects[0]?.dispatched, true);
+  assert.equal(tracker.effects.length, 2);
+  const eff1 = tracker.effects.find((e) => e.effectId === "eff-1");
+  assert.equal(eff1?.outcome, OutcomeKnowledge.UNKNOWN);
+  assert.equal(eff1?.adapterId, "stripe");
+  assert.equal(eff1?.dispatched, true);
   // Non-pending evidence clears any matching pending approval.
   assert.equal(tracker.items.length, 1);
   assert.equal(tracker.items[0]?.kind, "interaction");
@@ -104,7 +113,16 @@ test("PendingTracker tracks approvals, interactions, and 3-state effect ledger",
     create(EventSchema, {
       sessionId: "s1",
       seq: 5n,
-      payload: { case: "interactionResponded", value: { interactionId: "int-1", version: 1n } },
+      payload: {
+        case: "effectEvidenceRecorded",
+        value: {
+          effectId: "int-1",
+          factId: "resp-1",
+          kind: EffectKind.INTERACTION,
+          interactionVersion: 1n,
+          outcomeKnowledge: OutcomeKnowledge.SUCCEEDED,
+        },
+      },
     }),
   );
   assert.equal(tracker.items.length, 0);

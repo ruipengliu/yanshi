@@ -18,8 +18,11 @@ import (
 func messageBatch(n, size int) []*v1.Event {
 	events := make([]*v1.Event, n)
 	for i := range events {
-		events[i] = &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-			ParamsJson: bytes.Repeat([]byte{byte(i)}, size),
+		events[i] = &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+				ParamsJson: bytes.Repeat([]byte{byte(i)}, size),
+			}},
 		}}}
 	}
 	return events
@@ -44,7 +47,7 @@ func TestReadRetainsEventBytes(t *testing.T) {
 	if err != nil || len(again) != len(want)-1 {
 		t.Fatalf("再次读取日志条数 %d: %v", len(again), err)
 	}
-	again[0].GetOutputDelivered().ParamsJson[0]++
+	again[0].GetEffectDispatched().GetOutput().ParamsJson[0]++
 	for i, e := range got {
 		if !proto.Equal(e, want[i]) {
 			t.Fatalf("第 %d 个事件随读缓冲区变化", i)

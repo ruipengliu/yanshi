@@ -138,7 +138,7 @@ func TestSubmitRechecksAdmissionWhenSteerBecomesRun(t *testing.T) {
 			input := testTextBlocks("later")
 			var result *service.SubmitResult
 			if tc.delegated {
-				result, err = s.SubmitDelegated(ctx, sid, "new", input, nil)
+				result, err = s.SubmitDelegated(ctx, sid, "new", input)
 			} else {
 				result, err = s.SubmitWithID(ctx, sid, "new", input)
 			}
@@ -293,7 +293,7 @@ func TestAdmissionFullRetryAndSteer(t *testing.T) {
 	if res, err := s.SubmitWithID(ctx, other, "later", testTextBlocks("new")); res != nil || !errors.As(err, &busy) || !busy.RetryAt.After(clk.Now()) {
 		t.Fatalf("new = %+v, %v", res, err)
 	}
-	if res, err := s.SubmitDelegated(ctx, other, "later", testTextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
+	if res, err := s.SubmitDelegated(ctx, other, "later", testTextBlocks("child")); err != nil || res.Duplicate || res.Steered {
 		t.Fatalf("child = %+v, %v", res, err)
 	}
 	if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
@@ -351,7 +351,7 @@ func TestUserAdmissionUsesSessionOwner(t *testing.T) {
 	if res, err := submit(create("u2")); err != nil || res.Duplicate || res.Steered {
 		t.Fatalf("different owner: %+v, %v", res, err)
 	}
-	if res, err := s.SubmitDelegated(ctx, other, "first", testTextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
+	if res, err := s.SubmitDelegated(ctx, other, "first", testTextBlocks("child")); err != nil || res.Duplicate || res.Steered {
 		t.Fatalf("delegated: %+v, %v", res, err)
 	}
 }

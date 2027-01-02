@@ -71,11 +71,17 @@ func TestPlanEffectDispatchCancelAndOutput(t *testing.T) {
 		t.Fatalf("unexpected dispatch decision: %v %v", dispDec, err)
 	}
 	cancelDec := PlanEffectCancel(st, exec, row, "denied", true)
-	if !cancelDec.Wake || len(cancelDec.Events) != 2 || cancelDec.Events[1].GetOutputBlocked().GetReason() != "denied" {
+	if !cancelDec.Wake || len(cancelDec.Events) != 1 ||
+		cancelDec.Events[0].GetEffectCancelRequested().GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT ||
+		cancelDec.Events[0].GetEffectCancelRequested().GetReason() != "denied" {
 		t.Fatalf("unexpected cancel decision: %+v", cancelDec)
 	}
 	outDec, err := PlanReviewedOutput(st, exec, row, "fact_1", "output:eff_1", []byte(`{"text":"hi"}`), &v1.SafetyProjection{Texts: []string{"hi"}})
-	if err != nil || len(outDec.Events) != 3 || outDec.Events[2].GetOutputDelivered().GetEffectId() != "eff_1" {
+	if err != nil || len(outDec.Events) != 2 ||
+		outDec.Events[0].GetEffectDispatched().GetEffectId() != "eff_1" ||
+		outDec.Events[0].GetEffectDispatched().GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT ||
+		outDec.Events[0].GetEffectDispatched().GetOutput().GetProposalId() != row.ProposalID ||
+		outDec.Events[1].GetEffectEvidenceRecorded().GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT {
 		t.Fatalf("unexpected reviewed output decision: %+v %v", outDec, err)
 	}
 }
@@ -126,12 +132,22 @@ func TestPlanInteractionOpenAndRespond(t *testing.T) {
 		DeliveryNo:    1,
 		DispatchEpoch: 1,
 	}
-	openDec, err := PlanInteractionOpen(st, exec, row, &v1.InteractionOpened{InteractionId: "eff_i", ExecId: exec.ExecID})
-	if err != nil || len(openDec.Events) != 2 || openDec.Events[1].GetInteractionOpened().GetInteractionId() != "eff_i" {
+	openDec, err := PlanInteractionOpen(st, exec, row, &v1.InteractionDisclosure{ExecId: exec.ExecID, Version: 1})
+	if err != nil || len(openDec.Events) != 1 || openDec.Events[0].GetEffectDispatched().GetInteraction().GetExecId() != exec.ExecID ||
+		openDec.Events[0].GetEffectDispatched().GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION {
 		t.Fatalf("unexpected open decision: %+v %v", openDec, err)
 	}
-	respDec, err := PlanInteractionRespond(st, exec, row, &v1.InteractionResponded{InteractionId: "eff_i", ResponseId: "r1"}, v1.Provenance_PROVENANCE_USER_DIRECT, nil)
-	if err != nil || !respDec.Wake || len(respDec.Events) != 2 || respDec.Events[1].GetEffectEvidenceRecorded().GetReceiverReceiptId() != "r1" {
+	respDec, err := PlanInteractionRespond(st, exec, row, InteractionRespondSpec{
+		Version:    1,
+		ResponseID: "r1",
+		Responder:  "u1",
+		Provenance: v1.Provenance_PROVENANCE_USER_DIRECT,
+	})
+	if err != nil || !respDec.Wake || len(respDec.Events) != 1 ||
+		respDec.Events[0].GetEffectEvidenceRecorded().GetReceiverReceiptId() != "r1" ||
+		respDec.Events[0].GetEffectEvidenceRecorded().GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION ||
+		respDec.Events[0].GetEffectEvidenceRecorded().GetInteractionVersion() != 1 ||
+		respDec.Events[0].GetEffectEvidenceRecorded().GetReportedBy() != "u1" {
 		t.Fatalf("unexpected respond decision: %+v %v", respDec, err)
 	}
 }

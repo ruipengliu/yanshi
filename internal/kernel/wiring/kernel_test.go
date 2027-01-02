@@ -132,7 +132,7 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 }
 
 // TestPureKernelEndToEndRemoteDeciderStreaming 验证纯 L0 wiring.Kernel 能完整驱动远端 v1 Decider
-// （含 NDJSON DraftDelta 流式推送）、OutputDelivered 写前校验以及 EndUser 注销级联。
+// （含 NDJSON DraftDelta 流式推送）、输出派发写前校验以及 EndUser 注销级联。
 func TestPureKernelEndToEndRemoteDeciderStreaming(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))

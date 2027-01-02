@@ -111,8 +111,12 @@ func sessionCreatedEvent(bl, eu string) *v1.Event {
 
 func outputEvent(effectID string) *v1.Event {
 	return &v1.Event{
-		Payload: &v1.Event_OutputDelivered{
-			OutputDelivered: &v1.OutputDelivered{EffectId: effectID},
+		Payload: &v1.Event_EffectDispatched{
+			EffectDispatched: &v1.EffectDispatched{
+				EffectId: effectID, AdapterId: "output", CapabilityVersion: "1",
+				Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "exec", ProposalId: "prop", ParamsJson: []byte(`{}`)}},
+			},
 		},
 	}
 }
@@ -457,7 +461,7 @@ func testSessionTx(t *testing.T, factory Factory) {
 		t.Fatalf("valid tx commit: %v", err)
 	}
 	events, err := core.Log.Read(ctx, sid, 1, 0)
-	if err != nil || len(events) != 1 || events[0].GetOutputDelivered().GetEffectId() != effID {
+	if err != nil || len(events) != 1 || events[0].GetEffectDispatched().GetEffectId() != effID || events[0].GetEffectDispatched().GetOutput() == nil {
 		t.Fatalf("post-commit events = (%d, %v)", len(events), err)
 	}
 

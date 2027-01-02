@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
-import { EventSchema, ExecutionControlKind } from "../src/gen/yanshi/v1/event_pb.js";
+import { EffectKind, EventSchema, ExecutionControlKind } from "../src/gen/yanshi/v1/event_pb.js";
 import { LiveDeltaSchema } from "../src/gen/yanshi/v1/node_pb.js";
 import { Draft, inputText, replyText } from "../src/view.js";
 
@@ -24,7 +24,7 @@ test("Draft accumulates ordinary deltas, replaces on snapshot, and clears on end
   assert.equal(d.active, false);
 });
 
-test("Draft clears on outputDelivered, outputBlocked, executionSuspended, and ignores ended executions", () => {
+test("Draft clears on output effectDispatched, output effectCancelRequested, executionSuspended, and ignores ended executions", () => {
   const d = new Draft();
   d.onDelta(delta({ sessionId: "s", execId: "e1", execEpoch: 1n, afterSeq: 2n, text: "draft" }));
   assert.equal(
@@ -32,7 +32,14 @@ test("Draft clears on outputDelivered, outputBlocked, executionSuspended, and ig
       create(EventSchema, {
         sessionId: "s",
         seq: 3n,
-        payload: { case: "outputDelivered", value: { execId: "e1", paramsJson: new TextEncoder().encode('{"text":"ok"}') } },
+        payload: {
+          case: "effectDispatched",
+          value: {
+            effectId: "eff1",
+            kind: EffectKind.OUTPUT,
+            disclosure: { case: "output", value: { execId: "e1", paramsJson: new TextEncoder().encode('{"text":"ok"}') } },
+          },
+        },
       }),
     ),
     true,
@@ -43,7 +50,13 @@ test("Draft clears on outputDelivered, outputBlocked, executionSuspended, and ig
 
   d.onDelta(delta({ sessionId: "s", execId: "e2", execEpoch: 1n, afterSeq: 3n, text: "wait" }));
   assert.equal(
-    d.onEvent(create(EventSchema, { sessionId: "s", seq: 4n, payload: { case: "outputBlocked", value: { execId: "e2" } } })),
+    d.onEvent(
+      create(EventSchema, {
+        sessionId: "s",
+        seq: 4n,
+        payload: { case: "effectCancelRequested", value: { effectId: "eff2", kind: EffectKind.OUTPUT, execId: "e2" } },
+      }),
+    ),
     true,
   );
   assert.equal(d.active, false);
@@ -85,14 +98,28 @@ test("replyText and inputText extract UTF-8 text from v2 events", () => {
   const out = create(EventSchema, {
     sessionId: "s",
     seq: 1n,
-    payload: { case: "outputDelivered", value: { paramsJson: new TextEncoder().encode('{"text":"hello"}') } },
+    payload: {
+      case: "effectDispatched",
+      value: {
+        effectId: "eff1",
+        kind: EffectKind.OUTPUT,
+        disclosure: { case: "output", value: { paramsJson: new TextEncoder().encode('{"text":"hello"}') } },
+      },
+    },
   });
   assert.equal(replyText(out), "hello");
 
   const bad = create(EventSchema, {
     sessionId: "s",
     seq: 2n,
-    payload: { case: "outputDelivered", value: { paramsJson: new Uint8Array([0xff, 0xfe]) } },
+    payload: {
+      case: "effectDispatched",
+      value: {
+        effectId: "eff2",
+        kind: EffectKind.OUTPUT,
+        disclosure: { case: "output", value: { paramsJson: new Uint8Array([0xff, 0xfe]) } },
+      },
+    },
   });
   assert.equal(replyText(bad), undefined);
 

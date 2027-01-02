@@ -136,7 +136,7 @@ func profileToolResultSize(t *testing.T, size, n int, payload string) toolResult
 				t.Fatalf("追加事件 %d: %v", seq+1, err)
 			}
 			seq = next
-			if e.GetOutputDelivered() != nil {
+			if e.GetEffectDispatched().GetOutput() != nil {
 				latencies = append(latencies, elapsed)
 			}
 		}
@@ -255,13 +255,17 @@ func toolResultSizeEvents(t *testing.T, size, n int, payload string) (string, []
 	rng := rand.New(rand.NewPCG(42, 1))
 	for range n {
 		callID := forSession("call")
-		dispatched := &v1.EffectDispatched{EffectId: callID, AdapterId: "bench", CapabilityVersion: "v1"}
+		dispatched := &v1.EffectDispatched{
+			EffectId: callID, AdapterId: "bench", CapabilityVersion: "v1",
+			Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+				ExecId: runID, ProposalId: "p-" + callID, ParamsJson: []byte(toolResultSizePayload(rng, size, payload)),
+			}},
+		}
 		evidence := &v1.EffectEvidenceRecorded{EffectId: callID, FactId: "fact-" + callID, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED}
-		delivered := &v1.OutputDelivered{ExecId: runID, ProposalId: "p-" + callID, EffectId: callID, ParamsJson: []byte(toolResultSizePayload(rng, size, payload))}
 		events = append(events,
 			&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: dispatched}},
 			&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: evidence}},
-			&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: delivered}},
 		)
 	}
 	now := timestamppb.Now()

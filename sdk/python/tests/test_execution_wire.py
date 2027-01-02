@@ -59,7 +59,7 @@ class ExecutionWireTest(unittest.TestCase):
                     "evidenceMediaType": "application/vnd.yanshi.effect-result+json",
                 },
             },
-            {"sessionId": "s", "seq": "7", "outputDelivered": {"effectId": "f"}},
+            {"sessionId": "s", "seq": "7", "effectDispatched": {"effectId": "f", "kind": "EFFECT_KIND_OUTPUT", "output": {"execId": "r"}}},
         ])
         data["effectResults"] = [{"effectId": "f", "evidenceRef": "artifact://a", "inlineOmitted": True}]
         req = decode(data)

@@ -30,10 +30,16 @@ func TestRedoSupersedesAndSurvivesSnapshot(t *testing.T) {
 	if err != nil || !Equal(st, restored) || !restored.SupersededExecs["r1"] {
 		t.Fatalf("snapshot lost superseded exec: %v", err)
 	}
-	if !restored.EventSuperseded(&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "r1"}}}) {
+	if !restored.EventSuperseded(&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+		Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r1"}},
+	}}}) {
 		t.Fatal("EventSuperseded did not match superseded execution")
 	}
-	if restored.EventSuperseded(&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "r2"}}}) {
+	if restored.EventSuperseded(&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: "e2", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+		Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r2"}},
+	}}}) {
 		t.Fatal("EventSuperseded matched active execution")
 	}
 	if err := restored.Apply(&v1.Event{SessionId: restored.SessionID, Seq: restored.Seq + 1, Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "r2"}}}); err != nil {

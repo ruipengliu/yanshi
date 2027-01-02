@@ -1008,91 +1008,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /v1/sessions/{id}/schedules:
-    get:
-      operationId: listSchedules
-      tags:
-        - Schedules
-      summary: List active schedules for a session
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: Session ID
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ListSchedulesResponse'
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-    post:
-      operationId: createSchedule
-      tags:
-        - Schedules
-      summary: Create a scheduled wake-up input for a session
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: Session ID
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateScheduleRequest'
-      responses:
-        '201':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ScheduleView'
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /v1/sessions/{id}/schedules/{schedule_id}:
-    delete:
-      operationId: cancelSchedule
-      tags:
-        - Schedules
-      summary: Cancel an active schedule
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: Session ID
-          schema:
-            type: string
-        - name: schedule_id
-          in: path
-          required: true
-          description: Schedule ID
-          schema:
-            type: string
-      responses:
-        '204':
-          description: Success
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
   /v1/sessions/{id}/stream:
     get:
       operationId: streamSession
@@ -1246,17 +1161,6 @@ components:
         deadline:
           type: string
           format: date-time
-    ArtifactCopied:
-      type: object
-      properties:
-        effectId:
-          type: string
-        sourceSessionId:
-          type: string
-        sourceArtifactId:
-          type: string
-        artifactId:
-          type: string
     ArtifactMetaView:
       type: object
       properties:
@@ -1318,17 +1222,6 @@ components:
           $ref: '#/components/schemas/Media'
         context:
           $ref: '#/components/schemas/StructuredContext'
-    CreateScheduleRequest:
-      type: object
-      additionalProperties: false
-      properties:
-        scheduleId:
-          type: string
-        input:
-          type: string
-        dueAt:
-          type: string
-          format: date-time
     CreateSessionRequest:
       type: object
       additionalProperties: false
@@ -1462,6 +1355,28 @@ components:
           type: string
         reason:
           type: string
+        kind:
+          type: string
+          enum:
+            - EFFECT_KIND_UNSPECIFIED
+            - EFFECT_KIND_CAPABILITY
+            - EFFECT_KIND_OUTPUT
+            - EFFECT_KIND_INTERACTION
+            - EFFECT_KIND_SCHEDULE
+            - EFFECT_KIND_CHILD_EXECUTION
+            - EFFECT_KIND_CANCEL
+        execId:
+          type: string
+        execEpoch:
+          type: string
+          format: uint64
+          pattern: '^[0-9]{1,20}$'
+        proposalId:
+          type: string
+        labels:
+          type: array
+          items:
+            type: string
     EffectDispatched:
       type: object
       properties:
@@ -1489,6 +1404,22 @@ components:
           type: string
         projectionSha256:
           type: string
+        kind:
+          type: string
+          enum:
+            - EFFECT_KIND_UNSPECIFIED
+            - EFFECT_KIND_CAPABILITY
+            - EFFECT_KIND_OUTPUT
+            - EFFECT_KIND_INTERACTION
+            - EFFECT_KIND_SCHEDULE
+            - EFFECT_KIND_CHILD_EXECUTION
+            - EFFECT_KIND_CANCEL
+        interaction:
+          $ref: '#/components/schemas/InteractionDisclosure'
+        output:
+          $ref: '#/components/schemas/OutputDisclosure'
+        schedule:
+          $ref: '#/components/schemas/ScheduleDisclosure'
     EffectEvidenceRecorded:
       type: object
       properties:
@@ -1525,6 +1456,22 @@ components:
           type: string
         evidenceMediaType:
           type: string
+        reportedBy:
+          type: string
+        kind:
+          type: string
+          enum:
+            - EFFECT_KIND_UNSPECIFIED
+            - EFFECT_KIND_CAPABILITY
+            - EFFECT_KIND_OUTPUT
+            - EFFECT_KIND_INTERACTION
+            - EFFECT_KIND_SCHEDULE
+            - EFFECT_KIND_CHILD_EXECUTION
+            - EFFECT_KIND_CANCEL
+        interactionVersion:
+          type: string
+          format: uint64
+          pattern: '^[0-9]{1,20}$'
     EffectIntent:
       type: object
       properties:
@@ -1650,22 +1597,6 @@ components:
           $ref: '#/components/schemas/ApprovalRequested'
         approvalDecided:
           $ref: '#/components/schemas/ApprovalDecided'
-        outputDelivered:
-          $ref: '#/components/schemas/OutputDelivered'
-        outputBlocked:
-          $ref: '#/components/schemas/OutputBlocked'
-        interactionOpened:
-          $ref: '#/components/schemas/InteractionOpened'
-        interactionResponded:
-          $ref: '#/components/schemas/InteractionResponded'
-        scheduleCreated:
-          $ref: '#/components/schemas/ScheduleCreated'
-        scheduleCancelled:
-          $ref: '#/components/schemas/ScheduleCancelled'
-        scheduleFired:
-          $ref: '#/components/schemas/ScheduleFired'
-        artifactCopied:
-          $ref: '#/components/schemas/ArtifactCopied'
         sessionClosed:
           $ref: '#/components/schemas/SessionClosed'
     EventEnvelope:
@@ -1961,11 +1892,9 @@ components:
         required: [inputId, execId, eventId, acceptedSeq, acceptanceKind, execStatus, execEpoch, calls]
       else:
         maxProperties: 2
-    InteractionOpened:
+    InteractionDisclosure:
       type: object
       properties:
-        interactionId:
-          type: string
         execId:
           type: string
         kind:
@@ -1982,23 +1911,6 @@ components:
           type: string
           format: date-time
         payloadRef:
-          type: string
-    InteractionResponded:
-      type: object
-      properties:
-        interactionId:
-          type: string
-        responseId:
-          type: string
-        version:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        responder:
-          type: string
-        responseSha256:
-          type: string
-        responseRef:
           type: string
     ListArtifactsResponse:
       type: object
@@ -2035,13 +1947,6 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/NodeView'
-    ListSchedulesResponse:
-      type: object
-      properties:
-        schedules:
-          type: array
-          items:
-            $ref: '#/components/schemas/ScheduleView'
     ListSessionsResponse:
       type: object
       properties:
@@ -2191,33 +2096,12 @@ components:
             - OUTBOX_PARTITION_STATUS_UNAVAILABLE
         recoveryToken:
           type: string
-    OutputBlocked:
-      type: object
-      properties:
-        execId:
-          type: string
-        execEpoch:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        proposalId:
-          type: string
-        effectId:
-          type: string
-        reason:
-          type: string
-        labels:
-          type: array
-          items:
-            type: string
-    OutputDelivered:
+    OutputDisclosure:
       type: object
       properties:
         execId:
           type: string
         proposalId:
-          type: string
-        effectId:
           type: string
         paramsJson:
           type: string
@@ -2428,14 +2312,7 @@ components:
           type: string
         payloadSha256:
           type: string
-    ScheduleCancelled:
-      type: object
-      properties:
-        scheduleId:
-          type: string
-        by:
-          type: string
-    ScheduleCreated:
+    ScheduleDisclosure:
       type: object
       properties:
         scheduleId:
@@ -2449,16 +2326,6 @@ components:
           format: date-time
         by:
           type: string
-    ScheduleFired:
-      type: object
-      properties:
-        scheduleId:
-          type: string
-        dueAt:
-          type: string
-          format: date-time
-        execId:
-          type: string
     ScheduleMark:
       type: object
       properties:
@@ -2467,22 +2334,6 @@ components:
         dueAt:
           type: string
           format: date-time
-    ScheduleView:
-      type: object
-      properties:
-        scheduleId:
-          type: string
-        input:
-          type: string
-        dueAt:
-          type: string
-          format: date-time
-        nextDue:
-          description: Pending one-shot wake time, omitted after firing or cancellation. Does not imply recurrence or guarantee delivery.
-          type: string
-          format: date-time
-        by:
-          type: string
     SessionClosed:
       type: object
       properties:

@@ -52,7 +52,7 @@ func TestWireSnapshotRoundTripPreservesAllFields(t *testing.T) {
 		DispatchedEffects: []string{"ef1"},
 		EffectDisclosures: map[string][]byte{"ef1": {1, 2, 3}},
 		SupersededExecs:   []string{"exec0"},
-		Schedules:         []*ScheduleSnapshot{{Created: &ScheduleCreated{ScheduleId: "sch1"}}},
+		Schedules:         []*ScheduleSnapshot{{Disclosure: &ScheduleDisclosure{ScheduleId: "sch1"}}},
 		Inputs:            []*InputSnapshot{{Id: "in1", ExecId: "exec1"}},
 	}
 	raw, err := MarshalSnapshot(snap)

@@ -28,7 +28,7 @@ func cloneFixture(t testing.TB, n int) *State {
 		track.Dispatched = true
 		track.disclosure = []byte(`{"PolicyVersion":"v1","ReceiverID":"peer"}`)
 		st.setEffectTrack(id, track)
-		st.Schedules[id] = &Schedule{Created: &v1.ScheduleCreated{ScheduleId: id}}
+		st.Schedules[id] = &Schedule{Created: &v1.ScheduleDisclosure{ScheduleId: id}}
 	}
 	st.Schedules["id-0"].NextDue = time.Unix(100, 0)
 	return st
@@ -38,8 +38,10 @@ func BenchmarkStateCloneCheck(b *testing.B) {
 	for _, n := range []int{1, 256, 1024} {
 		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
 			st := cloneFixture(b, n)
-			e := &v1.Event{SessionId: st.SessionID, Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-				ExecId: "live", ProposalId: "p", EffectId: "id-0", ParamsJson: []byte(`{}`),
+			e := &v1.Event{SessionId: st.SessionID, Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "id-0", AdapterId: "output", CapabilityVersion: "1",
+				Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "live", ProposalId: "p", ParamsJson: []byte(`{}`)}},
 			}}}
 			b.ReportAllocs()
 			for b.Loop() {
@@ -107,11 +109,20 @@ func TestStateCloneIsolation(t *testing.T) {
 		{"approval_decision", []*v1.Event{{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{
 			ExecId: "live", EffectId: "awaiting", Approved: true,
 		}}}}},
-		{"interaction", []*v1.Event{{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-			InteractionId: "i", ResponseId: "answer",
-		}}}}},
-		{"schedule", []*v1.Event{{Payload: &v1.Event_ScheduleCancelled{ScheduleCancelled: &v1.ScheduleCancelled{
-			ScheduleId: "id-0", By: "service",
+		{"interaction", []*v1.Event{
+			{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: "i", AdapterId: "interaction", CapabilityVersion: "1",
+				Kind:       v1.EffectKind_EFFECT_KIND_INTERACTION,
+				Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: "live", Version: 1}},
+			}}},
+			{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: "i", FactId: "answer", ReceiverReceiptId: "answer",
+				Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: 1,
+				OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			}}},
+		}},
+		{"schedule", []*v1.Event{{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: ScheduleEffectID("id-0"), Reason: "service", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
 		}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

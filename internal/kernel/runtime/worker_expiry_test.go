@@ -182,7 +182,7 @@ func TestWorkerRechecksBeforeSyntheticDecision(t *testing.T) {
 			}
 			want := uint64(3)
 			if mode == "barrier-live" {
-				want = 5
+				want = 4
 			}
 			if err := eventlog.CheckHead(ctx, f.store.Log, f.sid, want); err != nil {
 				t.Errorf("head want=%d: %v", want, err)

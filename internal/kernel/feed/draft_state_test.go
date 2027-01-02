@@ -104,7 +104,10 @@ func TestDraftsReplayThenResume(t *testing.T) {
 	d.Text, d.Generation, d.AfterSeq, d.ExecEpoch = "resumed", 2, 11, 4
 	write(d)
 
-	before(&v1.Event{Seq: 12, Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: run}}})
+	before(&v1.Event{Seq: 12, Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+		Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: run}},
+	}}})
 	d.Text, d.Generation = "settled", 3
 	write(d)
 	d.Text, d.AfterSeq = "next", 12

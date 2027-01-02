@@ -127,10 +127,10 @@ func TestOutputAuthorizationRace(t *testing.T) {
 			requireInteractionError(t, err, nil)
 			delivered, blocked := 0, 0
 			for _, ev := range events {
-				if ev.GetOutputDelivered() != nil {
+				if ev.GetEffectDispatched().GetOutput() != nil {
 					delivered++
 				}
-				if ev.GetOutputBlocked() != nil {
+				if ev.GetEffectCancelRequested().GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
 					blocked++
 				}
 			}

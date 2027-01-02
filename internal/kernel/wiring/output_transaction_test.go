@@ -77,7 +77,10 @@ func TestOutputAppendRollback(t *testing.T) {
 								Now:       now,
 							},
 						}},
-						Events: []*v1.Event{{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{EffectId: key.EffectID}}}},
+						Events: []*v1.Event{{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+							EffectId: key.EffectID, Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+							Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{}},
+						}}}},
 					}, nil
 				})
 				return err
@@ -97,7 +100,7 @@ func TestOutputAppendRollback(t *testing.T) {
 				t.Fatalf("retry failed: %v", err)
 			}
 			events, err := stores.Log.Read(ctx, sid, 1, 0)
-			if err != nil || len(events) != 1 || events[0].GetOutputDelivered().GetEffectId() != key.EffectID {
+			if err != nil || len(events) != 1 || events[0].GetEffectDispatched().GetEffectId() != key.EffectID {
 				t.Fatalf("output events=%d err=%v", len(events), err)
 			}
 		})

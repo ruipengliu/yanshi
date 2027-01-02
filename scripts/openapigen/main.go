@@ -38,7 +38,6 @@ func isOptionalBody(m protoreflect.MessageDescriptor) bool {
 var fieldDescriptions = map[protoreflect.FullName]string{
 	"yanshi.v1.ListEventsResponse.audit_through":    "Fixed audit high-water mark, returned only for audit.v1.",
 	"yanshi.v1.ListEventsResponse.superseded_execs": "Sorted superseded execution IDs. Omitted when empty or auditing.",
-	"yanshi.v1.ScheduleView.next_due":               "Pending one-shot wake time, omitted after firing or cancellation. Does not imply recurrence or guarantee delivery.",
 }
 
 func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) string {

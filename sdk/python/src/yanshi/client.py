@@ -551,48 +551,6 @@ class KernelClient:
     async def acancel_effect(self, session_id: str, effect_id: str) -> None:
         await asyncio.to_thread(self.cancel_effect, session_id, effect_id)
 
-    # --- Schedules (one-shot UTC WakeAt) ---
-
-    def create_schedule(
-        self,
-        session_id: str,
-        *,
-        input_text: str,
-        due_at: str,
-        schedule_id: str = "",
-    ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"input": input_text, "dueAt": due_at}
-        if schedule_id:
-            payload["scheduleId"] = schedule_id
-        doc = self._request_json("POST", f"{_session_path(session_id)}/schedules", body=payload, statuses=(201,))
-        if not isinstance(doc, dict) or not doc.get("scheduleId"):
-            raise KernelTransportError("invalid create_schedule response")
-        return doc
-
-    async def acreate_schedule(self, session_id: str, **kwargs: Any) -> dict[str, Any]:
-        return await asyncio.to_thread(self.create_schedule, session_id, **kwargs)
-
-    def list_schedules(self, session_id: str) -> list[dict[str, Any]]:
-        doc = self._request_json("GET", f"{_session_path(session_id)}/schedules")
-        if not isinstance(doc, dict):
-            raise KernelTransportError("invalid list_schedules response")
-        schedules = doc.get("schedules", [])
-        if not isinstance(schedules, list):
-            raise KernelTransportError("invalid list_schedules response")
-        return schedules
-
-    async def alist_schedules(self, session_id: str) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self.list_schedules, session_id)
-
-    def cancel_schedule(self, session_id: str, schedule_id: str) -> None:
-        if not schedule_id or not schedule_id.strip():
-            raise ValueError("schedule_id is required")
-        path = f"{_session_path(session_id)}/schedules/{urllib.parse.quote(schedule_id, safe='')}"
-        self._request_json("DELETE", path, statuses=(204,), expect_json=False)
-
-    async def acancel_schedule(self, session_id: str, schedule_id: str) -> None:
-        await asyncio.to_thread(self.cancel_schedule, session_id, schedule_id)
-
     # --- Erasure ---
 
     def delete_end_user(self, business_line: str, end_user: str) -> str:

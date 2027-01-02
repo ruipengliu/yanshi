@@ -325,7 +325,7 @@ func (s *Store) readProjection(ctx context.Context, sid string, skipIfDeleted bo
 func (s *Store) putSnapshot(ctx context.Context, st *State) error {
 	snap := st.Snapshot()
 	if snap == nil {
-		return fmt.Errorf("cannot snapshot unpaired ScheduleFired")
+		return fmt.Errorf("cannot snapshot session")
 	}
 	if err := s.Snapshots.Put(ctx, snap); err != nil {
 		return err
@@ -370,9 +370,6 @@ func replay(st *State, events []*v1.Event) error {
 			return err
 		}
 		st.RecordTailEvent(e)
-	}
-	if st.HasPendingSchedule() {
-		return fmt.Errorf("unpaired ScheduleFired")
 	}
 	return nil
 }

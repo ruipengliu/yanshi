@@ -71,12 +71,13 @@ func (bl allowRelayPolicy) Evaluate(_ context.Context, req spipolicy.Request, ba
 }
 
 type env struct {
-	t      *testing.T
-	srv    *httptest.Server
-	log    eventlog.Log
-	writes atomic.Int32
-	diskMu sync.Mutex
-	disk   map[string][]byte
+	t         *testing.T
+	srv       *httptest.Server
+	log       eventlog.Log
+	artifacts artifact.MetaStore
+	writes    atomic.Int32
+	diskMu    sync.Mutex
+	disk      map[string][]byte
 }
 
 // e2e 全程开启鉴权：业务线 "bl" 的开发密钥扮演业务线服务端，为 EndUser "u" 签发令牌。
@@ -263,7 +264,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 
 func setup(t *testing.T) *env {
 	st := memStores()
-	return &env{t: t, srv: instance(t, st, 2, true), log: st.Log}
+	return &env{t: t, srv: instance(t, st, 2, true), log: st.Log, artifacts: st.ArtifactMeta}
 }
 
 func (e *env) readInternalEvents(sid string) []*v1.Event {
@@ -437,7 +438,7 @@ func (e *env) lastAssistantText(sid string) string {
 	for _, raw := range res.Events {
 		ev := &v1.Event{}
 		if err := protojson.Unmarshal(raw, ev); err == nil {
-			if out := ev.GetOutputDelivered(); out != nil {
+			if out := ev.GetEffectDispatched().GetOutput(); out != nil {
 				if t := outputDeliveredText(out); t != "" {
 					text = t
 				}
@@ -511,7 +512,7 @@ func (e *env) hasOutputForExec(sid, execID string) bool {
 	for _, raw := range res.Events {
 		ev := &v1.Event{}
 		if err := protojson.Unmarshal(raw, ev); err == nil {
-			if out := ev.GetOutputDelivered(); out != nil && out.GetExecId() == execID {
+			if out := ev.GetEffectDispatched().GetOutput(); out != nil && out.GetExecId() == execID {
 				return true
 			}
 		}
@@ -618,12 +619,12 @@ func (e *env) lastToolMedia(sid string) string {
 		if err := protojson.Unmarshal(raw, ev); err != nil {
 			e.t.Fatal(err)
 		}
-		for _, ref := range ev.GetOutputDelivered().GetSafetyProjection().GetArtifactRefs() {
+		for _, ref := range ev.GetEffectDispatched().GetOutput().GetSafetyProjection().GetArtifactRefs() {
 			if a, ok := artifact.ParseURI(ref); ok {
 				id = a
 			}
 		}
-		if raw := ev.GetOutputDelivered().GetParamsJson(); len(raw) > 0 {
+		if raw := ev.GetEffectDispatched().GetOutput().GetParamsJson(); len(raw) > 0 {
 			var body struct {
 				Artifacts []string `json:"artifacts"`
 			}

@@ -34,7 +34,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		DelegatedExecID:     "exec-1",
 		Schedules: map[string]*Schedule{
 			"sched-1": {
-				Created:  &v1.ScheduleCreated{ScheduleId: "sched-1"},
+				Created:  &v1.ScheduleDisclosure{ScheduleId: "sched-1"},
 				Envelope: &v1.EventEnvelope{ExecId: "exec-1"},
 				NextDue:  now.Add(time.Hour),
 			},
@@ -80,7 +80,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 	v := reflect.ValueOf(st).Elem()
 	for i := range v.NumField() {
 		name := v.Type().Field(i).Name
-		if name == "pendingSchedule" || name == "ownedMaps" || name == "cachedTaint" || name == "schedulesRev" ||
+		if name == "ownedMaps" || name == "cachedTaint" || name == "schedulesRev" ||
 			name == "tailEvents" {
 			// 以上均为运行期临时状态或缓存/提示字段，不进入持久化快照。
 			continue
@@ -182,33 +182,34 @@ func TestApprovalAndOutputProjectionGuards(t *testing.T) {
 	}}}); err == nil {
 		t.Fatal("ApprovalDecided with mismatched exec_id was accepted")
 	}
-	// OutputDelivered 未派发必须拒绝。
-	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-		ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{"text":"hi"}`),
+	// OutputDisclosure 缺少 kind 或 params_json 或指向未知执行必须拒绝。
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: "e1", AdapterId: "output", CapabilityVersion: "1",
+		Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r1", ProposalId: "p1", ParamsJson: []byte(`{"text":"hi"}`)}},
 	}}}); err == nil {
-		t.Fatal("OutputDelivered for undispatched effect was accepted")
+		t.Fatal("EffectDispatched with OutputDisclosure without kind was accepted")
 	}
-	// OutputDelivered 缺少 params_json 必须拒绝。
-	if err := applyNext(stDispatched.Clone(), &v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-		ExecId: "r1", ProposalId: "p1", EffectId: "e1",
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: "e1", AdapterId: "output", CapabilityVersion: "1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+		Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r1", ProposalId: "p1"}},
 	}}}); err == nil {
-		t.Fatal("OutputDelivered without params_json was accepted")
+		t.Fatal("EffectDispatched output without params_json was accepted")
 	}
-	// OutputBlocked 未知 exec_id 或空 reason 必须拒绝。
-	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-		ExecId: "unknown", Reason: "moderation",
+	// Output EffectCancelRequested 未知 exec_id 或空 reason 必须拒绝。
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "unknown", Reason: "moderation",
 	}}}); err == nil {
-		t.Fatal("OutputBlocked for unknown execution was accepted")
+		t.Fatal("output cancel for unknown execution was accepted")
 	}
-	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-		ExecId: "r1",
+	if err := applyNext(base(), &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "r1",
 	}}}); err == nil {
-		t.Fatal("OutputBlocked without reason was accepted")
+		t.Fatal("output cancel without reason was accepted")
 	}
-	if err := applyNext(stDispatched.Clone(), &v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-		ExecId: "r1", EffectId: "e1", Reason: "moderation",
+	if err := applyNext(stDispatched.Clone(), &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "r1", Reason: "moderation",
 	}}}); err == nil {
-		t.Fatal("OutputBlocked for already-dispatched effect was accepted")
+		t.Fatal("output cancel for already-dispatched effect was accepted")
 	}
 }
 
@@ -262,7 +263,9 @@ func TestCheckDoesNotMutate(t *testing.T) {
 	if !Equal(before, st) {
 		t.Fatal("Check mutated State on valid event")
 	}
-	bad := &v1.Event{SessionId: st.SessionID, Seq: st.Seq + 1, Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{ExecId: "missing"}}}
+	bad := &v1.Event{SessionId: st.SessionID, Seq: st.Seq + 1, Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: "missing", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "missing", Reason: "denied",
+	}}}
 	if err := st.Check(bad); err == nil {
 		t.Fatal("expected Check to reject invalid event")
 	}

@@ -19,15 +19,18 @@ const (
 
 // ArtifactMeta records immutable metadata and purge state for a session artifact.
 type ArtifactMeta struct {
-	ID         string
-	SessionID  string
-	Name       string
-	MimeType   string
-	Size       int64
-	SHA256     string
-	CreatedAt  time.Time
-	BlockedAt  time.Time
-	PurgeState string
+	ID               string
+	SessionID        string
+	Name             string
+	MimeType         string
+	Size             int64
+	SHA256           string
+	CreatedAt        time.Time
+	BlockedAt        time.Time
+	PurgeState       string
+	SourceSessionID  string
+	SourceArtifactID string
+	SourceEffectID   string
 }
 
 // Blocked reports whether the artifact has been read-blocked or purged.

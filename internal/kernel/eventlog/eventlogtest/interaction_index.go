@@ -35,14 +35,14 @@ func RunInteractionIndex(t *testing.T, fresh func(*testing.T) eventlog.Interacti
 			events := []*v1.Event{
 				{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 1}}},
 				{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: exec, BizVersion: "v1", ExecEpoch: 2}}},
-				{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: effectID,
-					ExecId: exec, Kind: kind, Version: math.MaxUint64, Deadline: timestamppb.New(deadline), ResponderScope: scope}}},
-				{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: effect2,
-					ExecId: exec, Kind: kind, Version: 1}}},
+				{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: effectID, AdapterId: "interaction", CapabilityVersion: "1", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+					Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: exec, Kind: kind, Version: math.MaxUint64, Deadline: timestamppb.New(deadline), ResponderScope: scope}}}}},
+				{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: effect2, AdapterId: "interaction", CapabilityVersion: "1", Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+					Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: exec, Kind: kind, Version: 1}}}}},
 				{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "new", RedoOf: exec}}},
-				{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-					InteractionId: effectID, ResponseId: responseID, ResponseSha256: digest, Responder: scope[0], Version: math.MaxUint64,
-				}}},
+				{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+					EffectId: effectID, FactId: responseID, ReceiverReceiptId: responseID, EvidenceSha256: digest, ReportedBy: scope[0],
+					Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, InteractionVersion: math.MaxUint64, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED}}},
 			}
 			for i, e := range events {
 				e.SessionId, e.Seq = sid, uint64(i+1)

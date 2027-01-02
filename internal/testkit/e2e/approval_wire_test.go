@@ -172,7 +172,7 @@ func TestApprovalAcrossConnections(t *testing.T) {
 				if approve && calls.Load() != 1 || !approve && calls.Load() != 0 {
 					t.Fatal("wrong number of deliveries", calls.Load())
 				}
-				for read().GetEvent().GetOutputDelivered() == nil {
+				for read().GetEvent().GetEffectDispatched().GetOutput() == nil {
 				}
 			})
 		}

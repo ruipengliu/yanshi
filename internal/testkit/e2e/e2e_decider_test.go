@@ -169,7 +169,7 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v1.DecideRequest) (
 	var hasEvidence, denied bool
 	var lastEvidence *v1.EffectEvidenceRecorded
 	var lastResult *v1.EffectResultView
-	var responded *v1.InteractionResponded
+	var responded *v1.EffectEvidenceRecorded
 	for _, ev := range req.GetNewFacts() {
 		if sc := ev.GetSessionCreated(); sc != nil && sc.GetEndUser() != "" {
 			endUser = sc.GetEndUser()
@@ -177,15 +177,15 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v1.DecideRequest) (
 		if rec := ev.GetEffectEvidenceRecorded(); rec != nil {
 			hasEvidence = true
 			lastEvidence = rec
+			if rec.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION {
+				responded = rec
+			}
 		}
 		if ev.GetEffectCancelRequested() != nil {
 			denied = true
 		}
 		if ad := ev.GetApprovalDecided(); ad != nil && !ad.GetApproved() {
 			denied = true
-		}
-		if ir := ev.GetInteractionResponded(); ir != nil {
-			responded = ir
 		}
 	}
 	if endUser == "" && d.log != nil && req.GetSessionId() != "" {
@@ -225,7 +225,7 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v1.DecideRequest) (
 		return e2eOutputProposal(prop, endUser, req.GetSessionId(), "done: [error] denied: effect cancelled", nil)
 	}
 	if responded != nil {
-		return e2eOutputProposal(prop, endUser, req.GetSessionId(), "done: answered "+responded.GetResponseId(), nil)
+		return e2eOutputProposal(prop, endUser, req.GetSessionId(), "done: answered "+responded.GetReceiverReceiptId(), nil)
 	}
 
 	if len(callLines) > 0 {
@@ -481,7 +481,7 @@ func e2eOutputProposal(prop *v1.Proposal, endUser, sessionID, text string, media
 	return prop, nil
 }
 
-func outputDeliveredText(out *v1.OutputDelivered) string {
+func outputDeliveredText(out *v1.OutputDisclosure) string {
 	if out == nil {
 		return ""
 	}
@@ -505,7 +505,7 @@ func e2eHistoryText(evs []*v1.Event) string {
 				b.WriteByte('\n')
 			}
 		}
-		if out := ev.GetOutputDelivered(); out != nil {
+		if out := ev.GetEffectDispatched().GetOutput(); out != nil {
 			if t := outputDeliveredText(out); t != "" {
 				b.WriteString(t)
 				b.WriteByte('\n')

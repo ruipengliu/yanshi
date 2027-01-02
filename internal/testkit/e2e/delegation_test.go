@@ -145,19 +145,29 @@ func TestDelegationArtifactHandoff(t *testing.T) {
 	if got := e.lastToolMedia(sid); got != back.ID {
 		t.Fatalf("delegation result media = %s, want %s", got, back.ID)
 	}
-	// 每个方向各一条复制记录，写在副本所在的 Session 中。
-	for _, sessionID := range []string{sid, child} {
+	// 每个方向各一条复制血缘，保存在副本所在 Session 的 ArtifactMeta 中。
+	for _, tc := range []struct {
+		dst, src, srcArt string
+	}{
+		{child, sid, shared.ID},
+		{sid, child, inChild[0].ID},
+	} {
+		metas, err := e.artifacts.List(t.Context(), tc.dst)
+		if err != nil {
+			t.Fatal(err)
+		}
 		copied := 0
-		for _, ev := range e.readInternalEvents(sessionID) {
-			if c := ev.GetArtifactCopied(); c != nil {
-				copied++
-				if c.GetEffectId() != effID {
-					t.Fatalf("copy record %+v, effect %s", c, effID)
-				}
+		for _, m := range metas {
+			if m.SourceSessionID == "" {
+				continue
+			}
+			copied++
+			if m.SourceSessionID != tc.src || m.SourceArtifactID != tc.srcArt || m.SourceEffectID != effID {
+				t.Fatalf("session %s copy lineage = %+v, want src=%s/%s effect=%s", tc.dst, m, tc.src, tc.srcArt, effID)
 			}
 		}
 		if copied != 1 {
-			t.Fatalf("session %s has %d artifact_copied events, want 1", sessionID, copied)
+			t.Fatalf("session %s has %d copied artifact records, want 1", tc.dst, copied)
 		}
 	}
 }
@@ -279,8 +289,8 @@ func TestDelegationOrphanStops(t *testing.T) {
 	deadline = time.Now().Add(15 * time.Second)
 	for interactionID == "" {
 		for _, ev := range e.readInternalEvents(child) {
-			if io := ev.GetInteractionOpened(); io != nil {
-				interactionID = io.GetInteractionId()
+			if d := ev.GetEffectDispatched(); d != nil && d.GetInteraction() != nil {
+				interactionID = d.GetEffectId()
 			}
 		}
 		if interactionID == "" {

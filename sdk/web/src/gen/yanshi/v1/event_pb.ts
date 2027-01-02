@@ -15,7 +15,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file yanshi/v1/event.proto.
  */
 export const file_yanshi_v1_event: GenFile = /*@__PURE__*/
-  fileDesc("ChV5YW5zaGkvdjEvZXZlbnQucHJvdG8SCXlhbnNoaS52MSLfCgoFRXZlbnQSCgoCaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRILCgNzZXEYAyABKAQSKAoEdGltZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKgoIZW52ZWxvcGUYBSABKAsyGC55YW5zaGkudjEuRXZlbnRFbnZlbG9wZRI0Cg9zZXNzaW9uX2NyZWF0ZWQYCiABKAsyGS55YW5zaGkudjEuU2Vzc2lvbkNyZWF0ZWRIABI0Cg90YXJnZXRfc3dpdGNoZWQYCyABKAsyGS55YW5zaGkudjEuVGFyZ2V0U3dpdGNoZWRIABIyCg5pbnB1dF9hY2NlcHRlZBgMIAEoCzIYLnlhbnNoaS52MS5JbnB1dEFjY2VwdGVkSAASOAoRZXhlY3V0aW9uX3N0YXJ0ZWQYDSABKAsyGy55YW5zaGkudjEuRXhlY3V0aW9uU3RhcnRlZEgAEjgKEXByb3Bvc2FsX2FjY2VwdGVkGA4gASgLMhsueWFuc2hpLnYxLlByb3Bvc2FsQWNjZXB0ZWRIABI8ChNleGVjdXRpb25fc3VzcGVuZGVkGA8gASgLMh0ueWFuc2hpLnYxLkV4ZWN1dGlvblN1c3BlbmRlZEgAEkAKFWV4ZWN1dGlvbl9pbnRlcnJ1cHRlZBgQIAEoCzIfLnlhbnNoaS52MS5FeGVjdXRpb25JbnRlcnJ1cHRlZEgAEjgKEWVmZmVjdF9kaXNwYXRjaGVkGBEgASgLMhsueWFuc2hpLnYxLkVmZmVjdERpc3BhdGNoZWRIABJDChdlZmZlY3RfY2FuY2VsX3JlcXVlc3RlZBgSIAEoCzIgLnlhbnNoaS52MS5FZmZlY3RDYW5jZWxSZXF1ZXN0ZWRIABJFChhlZmZlY3RfZXZpZGVuY2VfcmVjb3JkZWQYEyABKAsyIS55YW5zaGkudjEuRWZmZWN0RXZpZGVuY2VSZWNvcmRlZEgAEjoKEmFwcHJvdmFsX3JlcXVlc3RlZBgUIAEoCzIcLnlhbnNoaS52MS5BcHByb3ZhbFJlcXVlc3RlZEgAEjYKEGFwcHJvdmFsX2RlY2lkZWQYFSABKAsyGi55YW5zaGkudjEuQXBwcm92YWxEZWNpZGVkSAASNgoQb3V0cHV0X2RlbGl2ZXJlZBgWIAEoCzIaLnlhbnNoaS52MS5PdXRwdXREZWxpdmVyZWRIABIyCg5vdXRwdXRfYmxvY2tlZBgXIAEoCzIYLnlhbnNoaS52MS5PdXRwdXRCbG9ja2VkSAASOgoSaW50ZXJhY3Rpb25fb3BlbmVkGBggASgLMhwueWFuc2hpLnYxLkludGVyYWN0aW9uT3BlbmVkSAASQAoVaW50ZXJhY3Rpb25fcmVzcG9uZGVkGBkgASgLMh8ueWFuc2hpLnYxLkludGVyYWN0aW9uUmVzcG9uZGVkSAASNgoQc2NoZWR1bGVfY3JlYXRlZBgaIAEoCzIaLnlhbnNoaS52MS5TY2hlZHVsZUNyZWF0ZWRIABI6ChJzY2hlZHVsZV9jYW5jZWxsZWQYGyABKAsyHC55YW5zaGkudjEuU2NoZWR1bGVDYW5jZWxsZWRIABIyCg5zY2hlZHVsZV9maXJlZBgcIAEoCzIYLnlhbnNoaS52MS5TY2hlZHVsZUZpcmVkSAASNAoPYXJ0aWZhY3RfY29waWVkGB0gASgLMhkueWFuc2hpLnYxLkFydGlmYWN0Q29waWVkSAASMgoOc2Vzc2lvbl9jbG9zZWQYHiABKAsyGC55YW5zaGkudjEuU2Vzc2lvbkNsb3NlZEgAQgkKB3BheWxvYWQioQMKDUV2ZW50RW52ZWxvcGUSDwoHZXhlY19pZBgBIAEoCRISCgpleGVjX2Vwb2NoGAIgASgEEhIKCmdlbmVyYXRpb24YAyABKAQSEwoLYml6X3ZlcnNpb24YBCABKAkSFQoNYnVzaW5lc3NfbGluZRgFIAEoCRIQCghlbmRfdXNlchgGIAEoCRIpCgpwcm92ZW5hbmNlGAcgASgOMhUueWFuc2hpLnYxLlByb3ZlbmFuY2USEwoLZGF0YV9sYWJlbHMYCCADKAkSNgoQY2FwYWJpbGl0eV9zY29wZRgJIAMoCzIcLnlhbnNoaS52MS5DYXBhYmlsaXR5VmVyc2lvbhIVCg1hcnRpZmFjdF9yZWZzGAogAygJEi0KCXJldGVudGlvbhgLIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASMQoJbWFuZGF0b3J5GAwgAygLMh4ueWFuc2hpLnYxLk1hbmRhdG9yeUNvbnN0cmFpbnQSDwoHc3ViamVjdBgNIAEoCRIXCg9jYXVzYWxfZXZlbnRfaWQYDiABKAkiRgoRQ2FwYWJpbGl0eVZlcnNpb24SFQoNY2FwYWJpbGl0eV9pZBgBIAEoCRIaChJjYXBhYmlsaXR5X3ZlcnNpb24YAiABKAkiQwoTTWFuZGF0b3J5Q29uc3RyYWludBIMCgRraW5kGAEgASgJEg8KB3ZlcnNpb24YAiABKA0SDQoFdmFsdWUYAyABKAwiLwoJVGFyZ2V0UmVmEhEKCXRhcmdldF9pZBgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJImwKCVBhcmVudFJlZhISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2V4ZWNfaWQYAiABKAkSEQoJZWZmZWN0X2lkGAMgASgJEicKCWFuY2VzdG9ycxgEIAMoCzIULnlhbnNoaS52MS5UYXJnZXRSZWYizgEKDlNlc3Npb25DcmVhdGVkEhUKDWJ1c2luZXNzX2xpbmUYASABKAkSEAoIZW5kX3VzZXIYAiABKAkSJAoGdGFyZ2V0GAMgASgLMhQueWFuc2hpLnYxLlRhcmdldFJlZhIkCgZwYXJlbnQYBCABKAsyFC55YW5zaGkudjEuUGFyZW50UmVmEi0KCWRlbGV0ZV9hdBgFIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASGAoQaGlkZGVuX2Zyb21fbGlzdBgGIAEoCCJmCg5UYXJnZXRTd2l0Y2hlZBIiCgRmcm9tGAEgASgLMhQueWFuc2hpLnYxLlRhcmdldFJlZhIgCgJ0bxgCIAEoCzIULnlhbnNoaS52MS5UYXJnZXRSZWYSDgoGcmVhc29uGAMgASgJIk8KDFNjaGVkdWxlTWFyaxITCgtzY2hlZHVsZV9pZBgBIAEoCRIqCgZkdWVfYXQYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIroBCg1JbnB1dEFjY2VwdGVkEg8KB2V4ZWNfaWQYASABKAkSEAoIaW5wdXRfaWQYAiABKAkSJgoFaW5wdXQYAyADKAsyFy55YW5zaGkudjEuQ29udGVudEJsb2NrEg8KB3N0ZWVyZWQYBCABKAgSEQoJZnJvbV9jYWxsGAUgASgJEikKCHNjaGVkdWxlGAYgASgLMhcueWFuc2hpLnYxLlNjaGVkdWxlTWFyaxIPCgdyZWRvX29mGAcgASgJIkQKE0V4ZWN1dGlvbkNhbGxCdWRnZXQSDwoHdmVyc2lvbhgBIAEoDRISCgVsaW1pdBgCIAEoA0gAiAEBQggKBl9saW1pdCLVAQoQRXhlY3V0aW9uU3RhcnRlZBIPCgdleGVjX2lkGAEgASgJEhIKCmV4ZWNfZXBvY2gYAiABKAQSEwoLYml6X3ZlcnNpb24YAyABKAkSFAoMcm9vdF9leGVjX2lkGAQgASgJEhYKDnBhcmVudF9leGVjX2lkGAUgASgJEhEKCXN0YXJ0X3NlcRgGIAEoBBIzCgtjYWxsX2J1ZGdldBgHIAEoCzIeLnlhbnNoaS52MS5FeGVjdXRpb25DYWxsQnVkZ2V0EhEKCXdvcmtlcl9pZBgIIAEoCSKPAwoQUHJvcG9zYWxBY2NlcHRlZBIPCgdleGVjX2lkGAEgASgJEhMKC3Byb3Bvc2FsX2lkGAIgASgJEhIKCmV4ZWNfZXBvY2gYAyABKAQSEQoJc3RhdGVfcmV2GAQgASgEEhQKDGNvbnN1bWVkX3NlcRgFIAEoBBIWCg5leGFjdF9zbmFwc2hvdBgGIAEoDBIjChtleGFjdF9zbmFwc2hvdF9hcnRpZmFjdF9yZWYYByABKAkSGQoRYml6X3N0YXRlX3ZlcnNpb24YCCABKAkSEgoKZWZmZWN0X2lkcxgJIAMoCRIXCg9wcm9wb3NhbF9zaGEyNTYYCiABKAkSNQoMY29udHJvbF9raW5kGAsgASgOMh8ueWFuc2hpLnYxLkV4ZWN1dGlvbkNvbnRyb2xLaW5kEhcKD3dhaXRfZWZmZWN0X2lkcxgMIAMoCRItCglyZXN1bWVfYXQYDSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhQKDGZhaWx1cmVfY29kZRgOIAEoCSJ0ChJFeGVjdXRpb25TdXNwZW5kZWQSDwoHZXhlY19pZBgBIAEoCRISCgpleGVjX2Vwb2NoGAIgASgEEg4KBnJlYXNvbhgDIAEoCRIpCgV1bnRpbBgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAiMwoURXhlY3V0aW9uSW50ZXJydXB0ZWQSDwoHZXhlY19pZBgBIAEoCRIKCgJieRgCIAEoCSL5AQoQRWZmZWN0RGlzcGF0Y2hlZBIRCgllZmZlY3RfaWQYASABKAkSEgoKYWRhcHRlcl9pZBgCIAEoCRIaChJjYXBhYmlsaXR5X3ZlcnNpb24YAyABKAkSEwoLZGVsaXZlcnlfbm8YBCABKAQSFgoOZGlzcGF0Y2hfZXBvY2gYBSABKAQSFQoNcGFyYW1zX3NoYTI1NhgGIAEoCRIZChFhcHByb3ZhbF9wcm9vZl9pZBgHIAEoCRIRCglyZWNpcGllbnQYCCABKAkSFQoNY2FwYWJpbGl0eV9pZBgJIAEoCRIZChFwcm9qZWN0aW9uX3NoYTI1NhgKIAEoCSI6ChVFZmZlY3RDYW5jZWxSZXF1ZXN0ZWQSEQoJZWZmZWN0X2lkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSKvAgoWRWZmZWN0RXZpZGVuY2VSZWNvcmRlZBIRCgllZmZlY3RfaWQYASABKAkSDwoHZmFjdF9pZBgCIAEoCRIbChNyZWNlaXZlcl9yZWNlaXB0X2lkGAMgASgJEjYKEW91dGNvbWVfa25vd2xlZGdlGAQgASgOMhsueWFuc2hpLnYxLk91dGNvbWVLbm93bGVkZ2USOAoSY2FuY2VsX2Rpc3Bvc2l0aW9uGAUgASgOMhwueWFuc2hpLnYxLkNhbmNlbERpc3Bvc2l0aW9uEhQKDGV2aWRlbmNlX3JlZhgGIAEoCRIWCg5kaXNwYXRjaF9lcG9jaBgHIAEoBBIXCg9ldmlkZW5jZV9zaGEyNTYYCCABKAkSGwoTZXZpZGVuY2VfbWVkaWFfdHlwZRgJIAEoCSKKAQoRQXBwcm92YWxSZXF1ZXN0ZWQSDwoHZXhlY19pZBgBIAEoCRISCgpleGVjX2Vwb2NoGAIgASgEEhEKCWVmZmVjdF9pZBgDIAEoCRIPCgdzdW1tYXJ5GAQgASgJEiwKCGRlYWRsaW5lGAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCJTCg9BcHByb3ZhbERlY2lkZWQSDwoHZXhlY19pZBgBIAEoCRIRCgllZmZlY3RfaWQYAiABKAkSEAoIYXBwcm92ZWQYAyABKAgSCgoCYnkYBCABKAkiegoQU2FmZXR5UHJvamVjdGlvbhINCgV0ZXh0cxgBIAMoCRIVCg1hcnRpZmFjdF9yZWZzGAIgAygJEhUKDWV4dGVybmFsX3VybHMYAyADKAkSEQoJcmVjaXBpZW50GAQgASgJEhYKDnBheWxvYWRfc2hhMjU2GAUgASgJIpcBCg9PdXRwdXREZWxpdmVyZWQSDwoHZXhlY19pZBgBIAEoCRITCgtwcm9wb3NhbF9pZBgCIAEoCRIRCgllZmZlY3RfaWQYAyABKAkSEwoLcGFyYW1zX2pzb24YBCABKAwSNgoRc2FmZXR5X3Byb2plY3Rpb24YBSABKAsyGy55YW5zaGkudjEuU2FmZXR5UHJvamVjdGlvbiJ8Cg1PdXRwdXRCbG9ja2VkEg8KB2V4ZWNfaWQYASABKAkSEgoKZXhlY19lcG9jaBgCIAEoBBITCgtwcm9wb3NhbF9pZBgDIAEoCRIRCgllZmZlY3RfaWQYBCABKAkSDgoGcmVhc29uGAUgASgJEg4KBmxhYmVscxgGIAMoCSK3AQoRSW50ZXJhY3Rpb25PcGVuZWQSFgoOaW50ZXJhY3Rpb25faWQYASABKAkSDwoHZXhlY19pZBgCIAEoCRIMCgRraW5kGAMgASgJEg8KB3ZlcnNpb24YBCABKAQSFwoPcmVzcG9uZGVyX3Njb3BlGAUgAygJEiwKCGRlYWRsaW5lGAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBITCgtwYXlsb2FkX3JlZhgHIAEoCSKWAQoUSW50ZXJhY3Rpb25SZXNwb25kZWQSFgoOaW50ZXJhY3Rpb25faWQYASABKAkSEwoLcmVzcG9uc2VfaWQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIRCglyZXNwb25kZXIYBCABKAkSFwoPcmVzcG9uc2Vfc2hhMjU2GAUgASgJEhQKDHJlc3BvbnNlX3JlZhgGIAEoCSJhCg1Tb3VyY2VCaW5kaW5nEhEKCWV2ZW50X3NlcRgBIAEoBBIQCghzZWxlY3RvchgCIAEoCRIVCg1zb3VyY2Vfc2hhMjU2GAMgASgJEhQKDHJ1bGVfdmVyc2lvbhgEIAEoDSKGAQoPU2NoZWR1bGVDcmVhdGVkEhMKC3NjaGVkdWxlX2lkGAEgASgJEiYKBWlucHV0GAIgAygLMhcueWFuc2hpLnYxLkNvbnRlbnRCbG9jaxIqCgZkdWVfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgoKAmJ5GAQgASgJIjQKEVNjaGVkdWxlQ2FuY2VsbGVkEhMKC3NjaGVkdWxlX2lkGAEgASgJEgoKAmJ5GAIgASgJImEKDVNjaGVkdWxlRmlyZWQSEwoLc2NoZWR1bGVfaWQYASABKAkSKgoGZHVlX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIPCgdleGVjX2lkGAMgASgJIm8KDkFydGlmYWN0Q29waWVkEhEKCWVmZmVjdF9pZBgBIAEoCRIZChFzb3VyY2Vfc2Vzc2lvbl9pZBgCIAEoCRIaChJzb3VyY2VfYXJ0aWZhY3RfaWQYAyABKAkSEwoLYXJ0aWZhY3RfaWQYBCABKAkiKwoNU2Vzc2lvbkNsb3NlZBIKCgJieRgBIAEoCRIOCgZyZWFzb24YAiABKAkiiwEKDENvbnRlbnRCbG9jaxIfCgR0ZXh0GAEgASgLMg8ueWFuc2hpLnYxLlRleHRIABIhCgVtZWRpYRgCIAEoCzIQLnlhbnNoaS52MS5NZWRpYUgAEi8KB2NvbnRleHQYAyABKAsyHC55YW5zaGkudjEuU3RydWN0dXJlZENvbnRleHRIAEIGCgRraW5kIhQKBFRleHQSDAoEdGV4dBgBIAEoCSJRCgVNZWRpYRIRCgltaW1lX3R5cGUYASABKAkSCwoDdXJpGAIgASgJEgwKBGRhdGEYAyABKAwSDAoEbmFtZRgEIAEoCRIMCgRzaXplGAUgASgEIkkKEVN0cnVjdHVyZWRDb250ZXh0EhIKCnNjaGVtYV91cmkYASABKAkSEgoKbWVkaWFfdHlwZRgCIAEoCRIMCgRkYXRhGAMgASgMKuYBCgpQcm92ZW5hbmNlEhoKFlBST1ZFTkFOQ0VfVU5TUEVDSUZJRUQQABIaChZQUk9WRU5BTkNFX1VTRVJfRElSRUNUEAESJQohUFJPVkVOQU5DRV9VU0VSX0FQUFJPVkVEX1NDSEVEVUxFEAISHgoaUFJPVkVOQU5DRV9QTEFURk9STV9TWVNURU0QAxIhCh1QUk9WRU5BTkNFX0VYVEVSTkFMX1VOVFJVU1RFRBAEEhoKFlBST1ZFTkFOQ0VfT1RIRVJfUEFSVFkQBRIaChZQUk9WRU5BTkNFX01PREVMX1JFTEFZEAYq9QEKFEV4ZWN1dGlvbkNvbnRyb2xLaW5kEiYKIkVYRUNVVElPTl9DT05UUk9MX0tJTkRfVU5TUEVDSUZJRUQQABIjCh9FWEVDVVRJT05fQ09OVFJPTF9LSU5EX0NPTlRJTlVFEAESJwojRVhFQ1VUSU9OX0NPTlRST0xfS0lORF9XQUlUX0VGRkVDVFMQAhIlCiFFWEVDVVRJT05fQ09OVFJPTF9LSU5EX1dBSVRfVElNRVIQAxIfChtFWEVDVVRJT05fQ09OVFJPTF9LSU5EX0RPTkUQBBIfChtFWEVDVVRJT05fQ09OVFJPTF9LSU5EX0ZBSUwQBSrlAQoQT3V0Y29tZUtub3dsZWRnZRIhCh1PVVRDT01FX0tOT1dMRURHRV9VTlNQRUNJRklFRBAAEh0KGU9VVENPTUVfS05PV0xFREdFX1BFTkRJTkcQARIfChtPVVRDT01FX0tOT1dMRURHRV9TVUNDRUVERUQQAhImCiJPVVRDT01FX0tOT1dMRURHRV9GQUlMRURfQ09ORklSTUVEEAMSHQoZT1VUQ09NRV9LTk9XTEVER0VfVU5LTk9XThAEEicKI09VVENPTUVfS05PV0xFREdFX0NPTkZMSUNURURfUkVWSUVXEAUq4QEKEUNhbmNlbERpc3Bvc2l0aW9uEiIKHkNBTkNFTF9ESVNQT1NJVElPTl9VTlNQRUNJRklFRBAAEhsKF0NBTkNFTF9ESVNQT1NJVElPTl9OT05FEAESJwojQ0FOQ0VMX0RJU1BPU0lUSU9OX0NBTkNFTF9SRVFVRVNURUQQAhIwCixDQU5DRUxfRElTUE9TSVRJT05fQ0FOQ0VMTEVEX0JFRk9SRV9ESVNQQVRDSBADEjAKLENBTkNFTF9ESVNQT1NJVElPTl9DQU5DRUxMQVRJT05fQUNLTk9XTEVER0VEEARCNVozZ2l0aHViLmNvbS9ydWlwZW5nbGl1L3lhbnNoaS9hcGkveWFuc2hpL3YxO3lhbnNoaXYxYgZwcm90bzM", [file_google_protobuf_timestamp]);
+  fileDesc("ChV5YW5zaGkvdjEvZXZlbnQucHJvdG8SCXlhbnNoaS52MSLbCAoFRXZlbnQSCgoCaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRILCgNzZXEYAyABKAQSKAoEdGltZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASKgoIZW52ZWxvcGUYBSABKAsyGC55YW5zaGkudjEuRXZlbnRFbnZlbG9wZRI0Cg9zZXNzaW9uX2NyZWF0ZWQYCiABKAsyGS55YW5zaGkudjEuU2Vzc2lvbkNyZWF0ZWRIABI0Cg90YXJnZXRfc3dpdGNoZWQYCyABKAsyGS55YW5zaGkudjEuVGFyZ2V0U3dpdGNoZWRIABIyCg5pbnB1dF9hY2NlcHRlZBgMIAEoCzIYLnlhbnNoaS52MS5JbnB1dEFjY2VwdGVkSAASOAoRZXhlY3V0aW9uX3N0YXJ0ZWQYDSABKAsyGy55YW5zaGkudjEuRXhlY3V0aW9uU3RhcnRlZEgAEjgKEXByb3Bvc2FsX2FjY2VwdGVkGA4gASgLMhsueWFuc2hpLnYxLlByb3Bvc2FsQWNjZXB0ZWRIABI8ChNleGVjdXRpb25fc3VzcGVuZGVkGA8gASgLMh0ueWFuc2hpLnYxLkV4ZWN1dGlvblN1c3BlbmRlZEgAEkAKFWV4ZWN1dGlvbl9pbnRlcnJ1cHRlZBgQIAEoCzIfLnlhbnNoaS52MS5FeGVjdXRpb25JbnRlcnJ1cHRlZEgAEjgKEWVmZmVjdF9kaXNwYXRjaGVkGBEgASgLMhsueWFuc2hpLnYxLkVmZmVjdERpc3BhdGNoZWRIABJDChdlZmZlY3RfY2FuY2VsX3JlcXVlc3RlZBgSIAEoCzIgLnlhbnNoaS52MS5FZmZlY3RDYW5jZWxSZXF1ZXN0ZWRIABJFChhlZmZlY3RfZXZpZGVuY2VfcmVjb3JkZWQYEyABKAsyIS55YW5zaGkudjEuRWZmZWN0RXZpZGVuY2VSZWNvcmRlZEgAEjoKEmFwcHJvdmFsX3JlcXVlc3RlZBgUIAEoCzIcLnlhbnNoaS52MS5BcHByb3ZhbFJlcXVlc3RlZEgAEjYKEGFwcHJvdmFsX2RlY2lkZWQYFSABKAsyGi55YW5zaGkudjEuQXBwcm92YWxEZWNpZGVkSAASMgoOc2Vzc2lvbl9jbG9zZWQYHiABKAsyGC55YW5zaGkudjEuU2Vzc2lvbkNsb3NlZEgAQgkKB3BheWxvYWRKBAgWEBdKBAgXEBhKBAgYEBlKBAgZEBpKBAgaEBtKBAgbEBxKBAgcEB1KBAgdEB5SEG91dHB1dF9kZWxpdmVyZWRSDm91dHB1dF9ibG9ja2VkUhJpbnRlcmFjdGlvbl9vcGVuZWRSFWludGVyYWN0aW9uX3Jlc3BvbmRlZFIQc2NoZWR1bGVfY3JlYXRlZFISc2NoZWR1bGVfY2FuY2VsbGVkUg5zY2hlZHVsZV9maXJlZFIPYXJ0aWZhY3RfY29waWVkIqEDCg1FdmVudEVudmVsb3BlEg8KB2V4ZWNfaWQYASABKAkSEgoKZXhlY19lcG9jaBgCIAEoBBISCgpnZW5lcmF0aW9uGAMgASgEEhMKC2Jpel92ZXJzaW9uGAQgASgJEhUKDWJ1c2luZXNzX2xpbmUYBSABKAkSEAoIZW5kX3VzZXIYBiABKAkSKQoKcHJvdmVuYW5jZRgHIAEoDjIVLnlhbnNoaS52MS5Qcm92ZW5hbmNlEhMKC2RhdGFfbGFiZWxzGAggAygJEjYKEGNhcGFiaWxpdHlfc2NvcGUYCSADKAsyHC55YW5zaGkudjEuQ2FwYWJpbGl0eVZlcnNpb24SFQoNYXJ0aWZhY3RfcmVmcxgKIAMoCRItCglyZXRlbnRpb24YCyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjEKCW1hbmRhdG9yeRgMIAMoCzIeLnlhbnNoaS52MS5NYW5kYXRvcnlDb25zdHJhaW50Eg8KB3N1YmplY3QYDSABKAkSFwoPY2F1c2FsX2V2ZW50X2lkGA4gASgJIkYKEUNhcGFiaWxpdHlWZXJzaW9uEhUKDWNhcGFiaWxpdHlfaWQYASABKAkSGgoSY2FwYWJpbGl0eV92ZXJzaW9uGAIgASgJIkMKE01hbmRhdG9yeUNvbnN0cmFpbnQSDAoEa2luZBgBIAEoCRIPCgd2ZXJzaW9uGAIgASgNEg0KBXZhbHVlGAMgASgMIi8KCVRhcmdldFJlZhIRCgl0YXJnZXRfaWQYASABKAkSDwoHdmVyc2lvbhgCIAEoCSJsCglQYXJlbnRSZWYSEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdleGVjX2lkGAIgASgJEhEKCWVmZmVjdF9pZBgDIAEoCRInCglhbmNlc3RvcnMYBCADKAsyFC55YW5zaGkudjEuVGFyZ2V0UmVmIs4BCg5TZXNzaW9uQ3JlYXRlZBIVCg1idXNpbmVzc19saW5lGAEgASgJEhAKCGVuZF91c2VyGAIgASgJEiQKBnRhcmdldBgDIAEoCzIULnlhbnNoaS52MS5UYXJnZXRSZWYSJAoGcGFyZW50GAQgASgLMhQueWFuc2hpLnYxLlBhcmVudFJlZhItCglkZWxldGVfYXQYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhgKEGhpZGRlbl9mcm9tX2xpc3QYBiABKAgiZgoOVGFyZ2V0U3dpdGNoZWQSIgoEZnJvbRgBIAEoCzIULnlhbnNoaS52MS5UYXJnZXRSZWYSIAoCdG8YAiABKAsyFC55YW5zaGkudjEuVGFyZ2V0UmVmEg4KBnJlYXNvbhgDIAEoCSJPCgxTY2hlZHVsZU1hcmsSEwoLc2NoZWR1bGVfaWQYASABKAkSKgoGZHVlX2F0GAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCK6AQoNSW5wdXRBY2NlcHRlZBIPCgdleGVjX2lkGAEgASgJEhAKCGlucHV0X2lkGAIgASgJEiYKBWlucHV0GAMgAygLMhcueWFuc2hpLnYxLkNvbnRlbnRCbG9jaxIPCgdzdGVlcmVkGAQgASgIEhEKCWZyb21fY2FsbBgFIAEoCRIpCghzY2hlZHVsZRgGIAEoCzIXLnlhbnNoaS52MS5TY2hlZHVsZU1hcmsSDwoHcmVkb19vZhgHIAEoCSJEChNFeGVjdXRpb25DYWxsQnVkZ2V0Eg8KB3ZlcnNpb24YASABKA0SEgoFbGltaXQYAiABKANIAIgBAUIICgZfbGltaXQi1QEKEEV4ZWN1dGlvblN0YXJ0ZWQSDwoHZXhlY19pZBgBIAEoCRISCgpleGVjX2Vwb2NoGAIgASgEEhMKC2Jpel92ZXJzaW9uGAMgASgJEhQKDHJvb3RfZXhlY19pZBgEIAEoCRIWCg5wYXJlbnRfZXhlY19pZBgFIAEoCRIRCglzdGFydF9zZXEYBiABKAQSMwoLY2FsbF9idWRnZXQYByABKAsyHi55YW5zaGkudjEuRXhlY3V0aW9uQ2FsbEJ1ZGdldBIRCgl3b3JrZXJfaWQYCCABKAkijwMKEFByb3Bvc2FsQWNjZXB0ZWQSDwoHZXhlY19pZBgBIAEoCRITCgtwcm9wb3NhbF9pZBgCIAEoCRISCgpleGVjX2Vwb2NoGAMgASgEEhEKCXN0YXRlX3JldhgEIAEoBBIUCgxjb25zdW1lZF9zZXEYBSABKAQSFgoOZXhhY3Rfc25hcHNob3QYBiABKAwSIwobZXhhY3Rfc25hcHNob3RfYXJ0aWZhY3RfcmVmGAcgASgJEhkKEWJpel9zdGF0ZV92ZXJzaW9uGAggASgJEhIKCmVmZmVjdF9pZHMYCSADKAkSFwoPcHJvcG9zYWxfc2hhMjU2GAogASgJEjUKDGNvbnRyb2xfa2luZBgLIAEoDjIfLnlhbnNoaS52MS5FeGVjdXRpb25Db250cm9sS2luZBIXCg93YWl0X2VmZmVjdF9pZHMYDCADKAkSLQoJcmVzdW1lX2F0GA0gASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIUCgxmYWlsdXJlX2NvZGUYDiABKAkidAoSRXhlY3V0aW9uU3VzcGVuZGVkEg8KB2V4ZWNfaWQYASABKAkSEgoKZXhlY19lcG9jaBgCIAEoBBIOCgZyZWFzb24YAyABKAkSKQoFdW50aWwYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIjMKFEV4ZWN1dGlvbkludGVycnVwdGVkEg8KB2V4ZWNfaWQYASABKAkSCgoCYnkYAiABKAkiowEKFUludGVyYWN0aW9uRGlzY2xvc3VyZRIPCgdleGVjX2lkGAEgASgJEgwKBGtpbmQYAiABKAkSDwoHdmVyc2lvbhgDIAEoBBIXCg9yZXNwb25kZXJfc2NvcGUYBCADKAkSLAoIZGVhZGxpbmUYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhMKC3BheWxvYWRfcmVmGAYgASgJIoUBChBPdXRwdXREaXNjbG9zdXJlEg8KB2V4ZWNfaWQYASABKAkSEwoLcHJvcG9zYWxfaWQYAiABKAkSEwoLcGFyYW1zX2pzb24YAyABKAwSNgoRc2FmZXR5X3Byb2plY3Rpb24YBCABKAsyGy55YW5zaGkudjEuU2FmZXR5UHJvamVjdGlvbiKJAQoSU2NoZWR1bGVEaXNjbG9zdXJlEhMKC3NjaGVkdWxlX2lkGAEgASgJEiYKBWlucHV0GAIgAygLMhcueWFuc2hpLnYxLkNvbnRlbnRCbG9jaxIqCgZkdWVfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgoKAmJ5GAQgASgJIscDChBFZmZlY3REaXNwYXRjaGVkEhEKCWVmZmVjdF9pZBgBIAEoCRISCgphZGFwdGVyX2lkGAIgASgJEhoKEmNhcGFiaWxpdHlfdmVyc2lvbhgDIAEoCRITCgtkZWxpdmVyeV9ubxgEIAEoBBIWCg5kaXNwYXRjaF9lcG9jaBgFIAEoBBIVCg1wYXJhbXNfc2hhMjU2GAYgASgJEhkKEWFwcHJvdmFsX3Byb29mX2lkGAcgASgJEhEKCXJlY2lwaWVudBgIIAEoCRIVCg1jYXBhYmlsaXR5X2lkGAkgASgJEhkKEXByb2plY3Rpb25fc2hhMjU2GAogASgJEiMKBGtpbmQYCyABKA4yFS55YW5zaGkudjEuRWZmZWN0S2luZBI3CgtpbnRlcmFjdGlvbhgMIAEoCzIgLnlhbnNoaS52MS5JbnRlcmFjdGlvbkRpc2Nsb3N1cmVIABItCgZvdXRwdXQYDSABKAsyGy55YW5zaGkudjEuT3V0cHV0RGlzY2xvc3VyZUgAEjEKCHNjaGVkdWxlGA4gASgLMh0ueWFuc2hpLnYxLlNjaGVkdWxlRGlzY2xvc3VyZUgAQgwKCmRpc2Nsb3N1cmUiqQEKFUVmZmVjdENhbmNlbFJlcXVlc3RlZBIRCgllZmZlY3RfaWQYASABKAkSDgoGcmVhc29uGAIgASgJEiMKBGtpbmQYAyABKA4yFS55YW5zaGkudjEuRWZmZWN0S2luZBIPCgdleGVjX2lkGAQgASgJEhIKCmV4ZWNfZXBvY2gYBSABKAQSEwoLcHJvcG9zYWxfaWQYBiABKAkSDgoGbGFiZWxzGAcgAygJIoYDChZFZmZlY3RFdmlkZW5jZVJlY29yZGVkEhEKCWVmZmVjdF9pZBgBIAEoCRIPCgdmYWN0X2lkGAIgASgJEhsKE3JlY2VpdmVyX3JlY2VpcHRfaWQYAyABKAkSNgoRb3V0Y29tZV9rbm93bGVkZ2UYBCABKA4yGy55YW5zaGkudjEuT3V0Y29tZUtub3dsZWRnZRI4ChJjYW5jZWxfZGlzcG9zaXRpb24YBSABKA4yHC55YW5zaGkudjEuQ2FuY2VsRGlzcG9zaXRpb24SFAoMZXZpZGVuY2VfcmVmGAYgASgJEhYKDmRpc3BhdGNoX2Vwb2NoGAcgASgEEhcKD2V2aWRlbmNlX3NoYTI1NhgIIAEoCRIbChNldmlkZW5jZV9tZWRpYV90eXBlGAkgASgJEhMKC3JlcG9ydGVkX2J5GAogASgJEiMKBGtpbmQYCyABKA4yFS55YW5zaGkudjEuRWZmZWN0S2luZBIbChNpbnRlcmFjdGlvbl92ZXJzaW9uGAwgASgEIooBChFBcHByb3ZhbFJlcXVlc3RlZBIPCgdleGVjX2lkGAEgASgJEhIKCmV4ZWNfZXBvY2gYAiABKAQSEQoJZWZmZWN0X2lkGAMgASgJEg8KB3N1bW1hcnkYBCABKAkSLAoIZGVhZGxpbmUYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIlMKD0FwcHJvdmFsRGVjaWRlZBIPCgdleGVjX2lkGAEgASgJEhEKCWVmZmVjdF9pZBgCIAEoCRIQCghhcHByb3ZlZBgDIAEoCBIKCgJieRgEIAEoCSJ6ChBTYWZldHlQcm9qZWN0aW9uEg0KBXRleHRzGAEgAygJEhUKDWFydGlmYWN0X3JlZnMYAiADKAkSFQoNZXh0ZXJuYWxfdXJscxgDIAMoCRIRCglyZWNpcGllbnQYBCABKAkSFgoOcGF5bG9hZF9zaGEyNTYYBSABKAkiYQoNU291cmNlQmluZGluZxIRCglldmVudF9zZXEYASABKAQSEAoIc2VsZWN0b3IYAiABKAkSFQoNc291cmNlX3NoYTI1NhgDIAEoCRIUCgxydWxlX3ZlcnNpb24YBCABKA0iKwoNU2Vzc2lvbkNsb3NlZBIKCgJieRgBIAEoCRIOCgZyZWFzb24YAiABKAkiiwEKDENvbnRlbnRCbG9jaxIfCgR0ZXh0GAEgASgLMg8ueWFuc2hpLnYxLlRleHRIABIhCgVtZWRpYRgCIAEoCzIQLnlhbnNoaS52MS5NZWRpYUgAEi8KB2NvbnRleHQYAyABKAsyHC55YW5zaGkudjEuU3RydWN0dXJlZENvbnRleHRIAEIGCgRraW5kIhQKBFRleHQSDAoEdGV4dBgBIAEoCSJRCgVNZWRpYRIRCgltaW1lX3R5cGUYASABKAkSCwoDdXJpGAIgASgJEgwKBGRhdGEYAyABKAwSDAoEbmFtZRgEIAEoCRIMCgRzaXplGAUgASgEIkkKEVN0cnVjdHVyZWRDb250ZXh0EhIKCnNjaGVtYV91cmkYASABKAkSEgoKbWVkaWFfdHlwZRgCIAEoCRIMCgRkYXRhGAMgASgMKuYBCgpQcm92ZW5hbmNlEhoKFlBST1ZFTkFOQ0VfVU5TUEVDSUZJRUQQABIaChZQUk9WRU5BTkNFX1VTRVJfRElSRUNUEAESJQohUFJPVkVOQU5DRV9VU0VSX0FQUFJPVkVEX1NDSEVEVUxFEAISHgoaUFJPVkVOQU5DRV9QTEFURk9STV9TWVNURU0QAxIhCh1QUk9WRU5BTkNFX0VYVEVSTkFMX1VOVFJVU1RFRBAEEhoKFlBST1ZFTkFOQ0VfT1RIRVJfUEFSVFkQBRIaChZQUk9WRU5BTkNFX01PREVMX1JFTEFZEAYq9QEKFEV4ZWN1dGlvbkNvbnRyb2xLaW5kEiYKIkVYRUNVVElPTl9DT05UUk9MX0tJTkRfVU5TUEVDSUZJRUQQABIjCh9FWEVDVVRJT05fQ09OVFJPTF9LSU5EX0NPTlRJTlVFEAESJwojRVhFQ1VUSU9OX0NPTlRST0xfS0lORF9XQUlUX0VGRkVDVFMQAhIlCiFFWEVDVVRJT05fQ09OVFJPTF9LSU5EX1dBSVRfVElNRVIQAxIfChtFWEVDVVRJT05fQ09OVFJPTF9LSU5EX0RPTkUQBBIfChtFWEVDVVRJT05fQ09OVFJPTF9LSU5EX0ZBSUwQBSrNAQoKRWZmZWN0S2luZBIbChdFRkZFQ1RfS0lORF9VTlNQRUNJRklFRBAAEhoKFkVGRkVDVF9LSU5EX0NBUEFCSUxJVFkQARIWChJFRkZFQ1RfS0lORF9PVVRQVVQQAhIbChdFRkZFQ1RfS0lORF9JTlRFUkFDVElPThADEhgKFEVGRkVDVF9LSU5EX1NDSEVEVUxFEAQSHwobRUZGRUNUX0tJTkRfQ0hJTERfRVhFQ1VUSU9OEAUSFgoSRUZGRUNUX0tJTkRfQ0FOQ0VMEAYq5QEKEE91dGNvbWVLbm93bGVkZ2USIQodT1VUQ09NRV9LTk9XTEVER0VfVU5TUEVDSUZJRUQQABIdChlPVVRDT01FX0tOT1dMRURHRV9QRU5ESU5HEAESHwobT1VUQ09NRV9LTk9XTEVER0VfU1VDQ0VFREVEEAISJgoiT1VUQ09NRV9LTk9XTEVER0VfRkFJTEVEX0NPTkZJUk1FRBADEh0KGU9VVENPTUVfS05PV0xFREdFX1VOS05PV04QBBInCiNPVVRDT01FX0tOT1dMRURHRV9DT05GTElDVEVEX1JFVklFVxAFKuEBChFDYW5jZWxEaXNwb3NpdGlvbhIiCh5DQU5DRUxfRElTUE9TSVRJT05fVU5TUEVDSUZJRUQQABIbChdDQU5DRUxfRElTUE9TSVRJT05fTk9ORRABEicKI0NBTkNFTF9ESVNQT1NJVElPTl9DQU5DRUxfUkVRVUVTVEVEEAISMAosQ0FOQ0VMX0RJU1BPU0lUSU9OX0NBTkNFTExFRF9CRUZPUkVfRElTUEFUQ0gQAxIwCixDQU5DRUxfRElTUE9TSVRJT05fQ0FOQ0VMTEFUSU9OX0FDS05PV0xFREdFRBAEQjVaM2dpdGh1Yi5jb20vcnVpcGVuZ2xpdS95YW5zaGkvYXBpL3lhbnNoaS92MTt5YW5zaGl2MWIGcHJvdG8z", [file_google_protobuf_timestamp]);
 
 /**
  * Event 是 Session 日志中只追加、不可修改的一条记录。
@@ -123,54 +123,6 @@ export type Event = Message<"yanshi.v1.Event"> & {
      */
     value: ApprovalDecided;
     case: "approvalDecided";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.OutputDelivered output_delivered = 22;
-     */
-    value: OutputDelivered;
-    case: "outputDelivered";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.OutputBlocked output_blocked = 23;
-     */
-    value: OutputBlocked;
-    case: "outputBlocked";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.InteractionOpened interaction_opened = 24;
-     */
-    value: InteractionOpened;
-    case: "interactionOpened";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.InteractionResponded interaction_responded = 25;
-     */
-    value: InteractionResponded;
-    case: "interactionResponded";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.ScheduleCreated schedule_created = 26;
-     */
-    value: ScheduleCreated;
-    case: "scheduleCreated";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.ScheduleCancelled schedule_cancelled = 27;
-     */
-    value: ScheduleCancelled;
-    case: "scheduleCancelled";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.ScheduleFired schedule_fired = 28;
-     */
-    value: ScheduleFired;
-    case: "scheduleFired";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.ArtifactCopied artifact_copied = 29;
-     */
-    value: ArtifactCopied;
-    case: "artifactCopied";
   } | {
     /**
      * @generated from field: yanshi.v1.SessionClosed session_closed = 30;
@@ -727,6 +679,112 @@ export const ExecutionInterruptedSchema: GenMessage<ExecutionInterrupted> = /*@_
   messageDesc(file_yanshi_v1_event, 14);
 
 /**
+ * @generated from message yanshi.v1.InteractionDisclosure
+ */
+export type InteractionDisclosure = Message<"yanshi.v1.InteractionDisclosure"> & {
+  /**
+   * @generated from field: string exec_id = 1;
+   */
+  execId: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: uint64 version = 3;
+   */
+  version: bigint;
+
+  /**
+   * @generated from field: repeated string responder_scope = 4;
+   */
+  responderScope: string[];
+
+  /**
+   * @generated from field: google.protobuf.Timestamp deadline = 5;
+   */
+  deadline?: Timestamp | undefined;
+
+  /**
+   * @generated from field: string payload_ref = 6;
+   */
+  payloadRef: string;
+};
+
+/**
+ * Describes the message yanshi.v1.InteractionDisclosure.
+ * Use `create(InteractionDisclosureSchema)` to create a new message.
+ */
+export const InteractionDisclosureSchema: GenMessage<InteractionDisclosure> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_event, 15);
+
+/**
+ * @generated from message yanshi.v1.OutputDisclosure
+ */
+export type OutputDisclosure = Message<"yanshi.v1.OutputDisclosure"> & {
+  /**
+   * @generated from field: string exec_id = 1;
+   */
+  execId: string;
+
+  /**
+   * @generated from field: string proposal_id = 2;
+   */
+  proposalId: string;
+
+  /**
+   * @generated from field: bytes params_json = 3;
+   */
+  paramsJson: Uint8Array;
+
+  /**
+   * @generated from field: yanshi.v1.SafetyProjection safety_projection = 4;
+   */
+  safetyProjection?: SafetyProjection | undefined;
+};
+
+/**
+ * Describes the message yanshi.v1.OutputDisclosure.
+ * Use `create(OutputDisclosureSchema)` to create a new message.
+ */
+export const OutputDisclosureSchema: GenMessage<OutputDisclosure> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_event, 16);
+
+/**
+ * @generated from message yanshi.v1.ScheduleDisclosure
+ */
+export type ScheduleDisclosure = Message<"yanshi.v1.ScheduleDisclosure"> & {
+  /**
+   * @generated from field: string schedule_id = 1;
+   */
+  scheduleId: string;
+
+  /**
+   * @generated from field: repeated yanshi.v1.ContentBlock input = 2;
+   */
+  input: ContentBlock[];
+
+  /**
+   * @generated from field: google.protobuf.Timestamp due_at = 3;
+   */
+  dueAt?: Timestamp | undefined;
+
+  /**
+   * @generated from field: string by = 4;
+   */
+  by: string;
+};
+
+/**
+ * Describes the message yanshi.v1.ScheduleDisclosure.
+ * Use `create(ScheduleDisclosureSchema)` to create a new message.
+ */
+export const ScheduleDisclosureSchema: GenMessage<ScheduleDisclosure> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_event, 17);
+
+/**
  * @generated from message yanshi.v1.EffectDispatched
  */
 export type EffectDispatched = Message<"yanshi.v1.EffectDispatched"> & {
@@ -779,6 +837,34 @@ export type EffectDispatched = Message<"yanshi.v1.EffectDispatched"> & {
    * @generated from field: string projection_sha256 = 10;
    */
   projectionSha256: string;
+
+  /**
+   * @generated from field: yanshi.v1.EffectKind kind = 11;
+   */
+  kind: EffectKind;
+
+  /**
+   * @generated from oneof yanshi.v1.EffectDispatched.disclosure
+   */
+  disclosure: {
+    /**
+     * @generated from field: yanshi.v1.InteractionDisclosure interaction = 12;
+     */
+    value: InteractionDisclosure;
+    case: "interaction";
+  } | {
+    /**
+     * @generated from field: yanshi.v1.OutputDisclosure output = 13;
+     */
+    value: OutputDisclosure;
+    case: "output";
+  } | {
+    /**
+     * @generated from field: yanshi.v1.ScheduleDisclosure schedule = 14;
+     */
+    value: ScheduleDisclosure;
+    case: "schedule";
+  } | { case: undefined; value?: undefined };
 };
 
 /**
@@ -786,7 +872,7 @@ export type EffectDispatched = Message<"yanshi.v1.EffectDispatched"> & {
  * Use `create(EffectDispatchedSchema)` to create a new message.
  */
 export const EffectDispatchedSchema: GenMessage<EffectDispatched> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 15);
+  messageDesc(file_yanshi_v1_event, 18);
 
 /**
  * @generated from message yanshi.v1.EffectCancelRequested
@@ -801,6 +887,31 @@ export type EffectCancelRequested = Message<"yanshi.v1.EffectCancelRequested"> &
    * @generated from field: string reason = 2;
    */
   reason: string;
+
+  /**
+   * @generated from field: yanshi.v1.EffectKind kind = 3;
+   */
+  kind: EffectKind;
+
+  /**
+   * @generated from field: string exec_id = 4;
+   */
+  execId: string;
+
+  /**
+   * @generated from field: uint64 exec_epoch = 5;
+   */
+  execEpoch: bigint;
+
+  /**
+   * @generated from field: string proposal_id = 6;
+   */
+  proposalId: string;
+
+  /**
+   * @generated from field: repeated string labels = 7;
+   */
+  labels: string[];
 };
 
 /**
@@ -808,7 +919,7 @@ export type EffectCancelRequested = Message<"yanshi.v1.EffectCancelRequested"> &
  * Use `create(EffectCancelRequestedSchema)` to create a new message.
  */
 export const EffectCancelRequestedSchema: GenMessage<EffectCancelRequested> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 16);
+  messageDesc(file_yanshi_v1_event, 19);
 
 /**
  * @generated from message yanshi.v1.EffectEvidenceRecorded
@@ -858,6 +969,21 @@ export type EffectEvidenceRecorded = Message<"yanshi.v1.EffectEvidenceRecorded">
    * @generated from field: string evidence_media_type = 9;
    */
   evidenceMediaType: string;
+
+  /**
+   * @generated from field: string reported_by = 10;
+   */
+  reportedBy: string;
+
+  /**
+   * @generated from field: yanshi.v1.EffectKind kind = 11;
+   */
+  kind: EffectKind;
+
+  /**
+   * @generated from field: uint64 interaction_version = 12;
+   */
+  interactionVersion: bigint;
 };
 
 /**
@@ -865,7 +991,7 @@ export type EffectEvidenceRecorded = Message<"yanshi.v1.EffectEvidenceRecorded">
  * Use `create(EffectEvidenceRecordedSchema)` to create a new message.
  */
 export const EffectEvidenceRecordedSchema: GenMessage<EffectEvidenceRecorded> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 17);
+  messageDesc(file_yanshi_v1_event, 20);
 
 /**
  * @generated from message yanshi.v1.ApprovalRequested
@@ -902,7 +1028,7 @@ export type ApprovalRequested = Message<"yanshi.v1.ApprovalRequested"> & {
  * Use `create(ApprovalRequestedSchema)` to create a new message.
  */
 export const ApprovalRequestedSchema: GenMessage<ApprovalRequested> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 18);
+  messageDesc(file_yanshi_v1_event, 21);
 
 /**
  * @generated from message yanshi.v1.ApprovalDecided
@@ -934,7 +1060,7 @@ export type ApprovalDecided = Message<"yanshi.v1.ApprovalDecided"> & {
  * Use `create(ApprovalDecidedSchema)` to create a new message.
  */
 export const ApprovalDecidedSchema: GenMessage<ApprovalDecided> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 19);
+  messageDesc(file_yanshi_v1_event, 22);
 
 /**
  * @generated from message yanshi.v1.SafetyProjection
@@ -971,177 +1097,7 @@ export type SafetyProjection = Message<"yanshi.v1.SafetyProjection"> & {
  * Use `create(SafetyProjectionSchema)` to create a new message.
  */
 export const SafetyProjectionSchema: GenMessage<SafetyProjection> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 20);
-
-/**
- * OutputDelivered 携带经 L0 策略检查的 SafetyProjection。
- *
- * @generated from message yanshi.v1.OutputDelivered
- */
-export type OutputDelivered = Message<"yanshi.v1.OutputDelivered"> & {
-  /**
-   * @generated from field: string exec_id = 1;
-   */
-  execId: string;
-
-  /**
-   * @generated from field: string proposal_id = 2;
-   */
-  proposalId: string;
-
-  /**
-   * @generated from field: string effect_id = 3;
-   */
-  effectId: string;
-
-  /**
-   * @generated from field: bytes params_json = 4;
-   */
-  paramsJson: Uint8Array;
-
-  /**
-   * @generated from field: yanshi.v1.SafetyProjection safety_projection = 5;
-   */
-  safetyProjection?: SafetyProjection | undefined;
-};
-
-/**
- * Describes the message yanshi.v1.OutputDelivered.
- * Use `create(OutputDeliveredSchema)` to create a new message.
- */
-export const OutputDeliveredSchema: GenMessage<OutputDelivered> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 21);
-
-/**
- * @generated from message yanshi.v1.OutputBlocked
- */
-export type OutputBlocked = Message<"yanshi.v1.OutputBlocked"> & {
-  /**
-   * @generated from field: string exec_id = 1;
-   */
-  execId: string;
-
-  /**
-   * @generated from field: uint64 exec_epoch = 2;
-   */
-  execEpoch: bigint;
-
-  /**
-   * @generated from field: string proposal_id = 3;
-   */
-  proposalId: string;
-
-  /**
-   * @generated from field: string effect_id = 4;
-   */
-  effectId: string;
-
-  /**
-   * @generated from field: string reason = 5;
-   */
-  reason: string;
-
-  /**
-   * @generated from field: repeated string labels = 6;
-   */
-  labels: string[];
-};
-
-/**
- * Describes the message yanshi.v1.OutputBlocked.
- * Use `create(OutputBlockedSchema)` to create a new message.
- */
-export const OutputBlockedSchema: GenMessage<OutputBlocked> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 22);
-
-/**
- * @generated from message yanshi.v1.InteractionOpened
- */
-export type InteractionOpened = Message<"yanshi.v1.InteractionOpened"> & {
-  /**
-   * @generated from field: string interaction_id = 1;
-   */
-  interactionId: string;
-
-  /**
-   * @generated from field: string exec_id = 2;
-   */
-  execId: string;
-
-  /**
-   * @generated from field: string kind = 3;
-   */
-  kind: string;
-
-  /**
-   * @generated from field: uint64 version = 4;
-   */
-  version: bigint;
-
-  /**
-   * @generated from field: repeated string responder_scope = 5;
-   */
-  responderScope: string[];
-
-  /**
-   * @generated from field: google.protobuf.Timestamp deadline = 6;
-   */
-  deadline?: Timestamp | undefined;
-
-  /**
-   * @generated from field: string payload_ref = 7;
-   */
-  payloadRef: string;
-};
-
-/**
- * Describes the message yanshi.v1.InteractionOpened.
- * Use `create(InteractionOpenedSchema)` to create a new message.
- */
-export const InteractionOpenedSchema: GenMessage<InteractionOpened> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_event, 23);
-
-/**
- * @generated from message yanshi.v1.InteractionResponded
- */
-export type InteractionResponded = Message<"yanshi.v1.InteractionResponded"> & {
-  /**
-   * @generated from field: string interaction_id = 1;
-   */
-  interactionId: string;
-
-  /**
-   * @generated from field: string response_id = 2;
-   */
-  responseId: string;
-
-  /**
-   * @generated from field: uint64 version = 3;
-   */
-  version: bigint;
-
-  /**
-   * @generated from field: string responder = 4;
-   */
-  responder: string;
-
-  /**
-   * @generated from field: string response_sha256 = 5;
-   */
-  responseSha256: string;
-
-  /**
-   * @generated from field: string response_ref = 6;
-   */
-  responseRef: string;
-};
-
-/**
- * Describes the message yanshi.v1.InteractionResponded.
- * Use `create(InteractionRespondedSchema)` to create a new message.
- */
-export const InteractionRespondedSchema: GenMessage<InteractionResponded> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 24);
 
 /**
  * @generated from message yanshi.v1.SourceBinding
@@ -1173,122 +1129,7 @@ export type SourceBinding = Message<"yanshi.v1.SourceBinding"> & {
  * Use `create(SourceBindingSchema)` to create a new message.
  */
 export const SourceBindingSchema: GenMessage<SourceBinding> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 25);
-
-/**
- * ScheduleCreated 表示单次延时唤醒（WakeAt）。复杂周期日历由上层或外部调度器在到期时投递输入。
- *
- * @generated from message yanshi.v1.ScheduleCreated
- */
-export type ScheduleCreated = Message<"yanshi.v1.ScheduleCreated"> & {
-  /**
-   * @generated from field: string schedule_id = 1;
-   */
-  scheduleId: string;
-
-  /**
-   * @generated from field: repeated yanshi.v1.ContentBlock input = 2;
-   */
-  input: ContentBlock[];
-
-  /**
-   * @generated from field: google.protobuf.Timestamp due_at = 3;
-   */
-  dueAt?: Timestamp | undefined;
-
-  /**
-   * @generated from field: string by = 4;
-   */
-  by: string;
-};
-
-/**
- * Describes the message yanshi.v1.ScheduleCreated.
- * Use `create(ScheduleCreatedSchema)` to create a new message.
- */
-export const ScheduleCreatedSchema: GenMessage<ScheduleCreated> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 26);
-
-/**
- * @generated from message yanshi.v1.ScheduleCancelled
- */
-export type ScheduleCancelled = Message<"yanshi.v1.ScheduleCancelled"> & {
-  /**
-   * @generated from field: string schedule_id = 1;
-   */
-  scheduleId: string;
-
-  /**
-   * @generated from field: string by = 2;
-   */
-  by: string;
-};
-
-/**
- * Describes the message yanshi.v1.ScheduleCancelled.
- * Use `create(ScheduleCancelledSchema)` to create a new message.
- */
-export const ScheduleCancelledSchema: GenMessage<ScheduleCancelled> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 27);
-
-/**
- * @generated from message yanshi.v1.ScheduleFired
- */
-export type ScheduleFired = Message<"yanshi.v1.ScheduleFired"> & {
-  /**
-   * @generated from field: string schedule_id = 1;
-   */
-  scheduleId: string;
-
-  /**
-   * @generated from field: google.protobuf.Timestamp due_at = 2;
-   */
-  dueAt?: Timestamp | undefined;
-
-  /**
-   * @generated from field: string exec_id = 3;
-   */
-  execId: string;
-};
-
-/**
- * Describes the message yanshi.v1.ScheduleFired.
- * Use `create(ScheduleFiredSchema)` to create a new message.
- */
-export const ScheduleFiredSchema: GenMessage<ScheduleFired> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 28);
-
-/**
- * @generated from message yanshi.v1.ArtifactCopied
- */
-export type ArtifactCopied = Message<"yanshi.v1.ArtifactCopied"> & {
-  /**
-   * @generated from field: string effect_id = 1;
-   */
-  effectId: string;
-
-  /**
-   * @generated from field: string source_session_id = 2;
-   */
-  sourceSessionId: string;
-
-  /**
-   * @generated from field: string source_artifact_id = 3;
-   */
-  sourceArtifactId: string;
-
-  /**
-   * @generated from field: string artifact_id = 4;
-   */
-  artifactId: string;
-};
-
-/**
- * Describes the message yanshi.v1.ArtifactCopied.
- * Use `create(ArtifactCopiedSchema)` to create a new message.
- */
-export const ArtifactCopiedSchema: GenMessage<ArtifactCopied> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 29);
+  messageDesc(file_yanshi_v1_event, 24);
 
 /**
  * @generated from message yanshi.v1.SessionClosed
@@ -1310,7 +1151,7 @@ export type SessionClosed = Message<"yanshi.v1.SessionClosed"> & {
  * Use `create(SessionClosedSchema)` to create a new message.
  */
 export const SessionClosedSchema: GenMessage<SessionClosed> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 30);
+  messageDesc(file_yanshi_v1_event, 25);
 
 /**
  * ContentBlock 是领域中立的多模态内容块。
@@ -1347,7 +1188,7 @@ export type ContentBlock = Message<"yanshi.v1.ContentBlock"> & {
  * Use `create(ContentBlockSchema)` to create a new message.
  */
 export const ContentBlockSchema: GenMessage<ContentBlock> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 31);
+  messageDesc(file_yanshi_v1_event, 26);
 
 /**
  * @generated from message yanshi.v1.Text
@@ -1364,7 +1205,7 @@ export type Text = Message<"yanshi.v1.Text"> & {
  * Use `create(TextSchema)` to create a new message.
  */
 export const TextSchema: GenMessage<Text> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 32);
+  messageDesc(file_yanshi_v1_event, 27);
 
 /**
  * @generated from message yanshi.v1.Media
@@ -1401,7 +1242,7 @@ export type Media = Message<"yanshi.v1.Media"> & {
  * Use `create(MediaSchema)` to create a new message.
  */
 export const MediaSchema: GenMessage<Media> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 33);
+  messageDesc(file_yanshi_v1_event, 28);
 
 /**
  * StructuredContext 是领域中立的结构化上下文块，由 schema_uri 与 media_type 自描述，
@@ -1431,7 +1272,7 @@ export type StructuredContext = Message<"yanshi.v1.StructuredContext"> & {
  * Use `create(StructuredContextSchema)` to create a new message.
  */
 export const StructuredContextSchema: GenMessage<StructuredContext> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_event, 34);
+  messageDesc(file_yanshi_v1_event, 29);
 
 /**
  * @generated from enum yanshi.v1.Provenance
@@ -1521,6 +1362,52 @@ export const ExecutionControlKindSchema: GenEnum<ExecutionControlKind> = /*@__PU
   enumDesc(file_yanshi_v1_event, 1);
 
 /**
+ * @generated from enum yanshi.v1.EffectKind
+ */
+export enum EffectKind {
+  /**
+   * @generated from enum value: EFFECT_KIND_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * @generated from enum value: EFFECT_KIND_CAPABILITY = 1;
+   */
+  CAPABILITY = 1,
+
+  /**
+   * @generated from enum value: EFFECT_KIND_OUTPUT = 2;
+   */
+  OUTPUT = 2,
+
+  /**
+   * @generated from enum value: EFFECT_KIND_INTERACTION = 3;
+   */
+  INTERACTION = 3,
+
+  /**
+   * @generated from enum value: EFFECT_KIND_SCHEDULE = 4;
+   */
+  SCHEDULE = 4,
+
+  /**
+   * @generated from enum value: EFFECT_KIND_CHILD_EXECUTION = 5;
+   */
+  CHILD_EXECUTION = 5,
+
+  /**
+   * @generated from enum value: EFFECT_KIND_CANCEL = 6;
+   */
+  CANCEL = 6,
+}
+
+/**
+ * Describes the enum yanshi.v1.EffectKind.
+ */
+export const EffectKindSchema: GenEnum<EffectKind> = /*@__PURE__*/
+  enumDesc(file_yanshi_v1_event, 2);
+
+/**
  * @generated from enum yanshi.v1.OutcomeKnowledge
  */
 export enum OutcomeKnowledge {
@@ -1559,7 +1446,7 @@ export enum OutcomeKnowledge {
  * Describes the enum yanshi.v1.OutcomeKnowledge.
  */
 export const OutcomeKnowledgeSchema: GenEnum<OutcomeKnowledge> = /*@__PURE__*/
-  enumDesc(file_yanshi_v1_event, 2);
+  enumDesc(file_yanshi_v1_event, 3);
 
 /**
  * @generated from enum yanshi.v1.CancelDisposition
@@ -1595,5 +1482,5 @@ export enum CancelDisposition {
  * Describes the enum yanshi.v1.CancelDisposition.
  */
 export const CancelDispositionSchema: GenEnum<CancelDisposition> = /*@__PURE__*/
-  enumDesc(file_yanshi_v1_event, 3);
+  enumDesc(file_yanshi_v1_event, 4);
 

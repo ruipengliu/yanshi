@@ -1,7 +1,6 @@
 package core
 
 import (
-	"regexp"
 	"strings"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -50,37 +49,9 @@ func ExecutionEnvelope(st *State, exec *Execution) *v1.EventEnvelope {
 	return e
 }
 
-const (
-	ArtifactURIScheme    = "artifact://"
-	CapSeparator         = "__"
-	AgentLabel           = "agent"
-	SandboxLabel         = "sandbox"
-	MCPToolPrefix        = "mcp_"
-	ScheduleInputPrefix  = "schedule_"
-	SandboxNodePrefix    = "sbx_"
-	platformNodePrefix   = "@"
-	DelegationNodePrefix = platformNodePrefix + "agent/"
-	UserNodeID           = platformNodePrefix + "user"
-)
-
-var mcpToolName = regexp.MustCompile(`^` + MCPToolPrefix + `[a-z0-9][a-z0-9-]{0,23}` + CapSeparator + `[a-zA-Z0-9_-]+$`)
+const ArtifactURIScheme = "artifact://"
 
 func ParseArtifactURI(uri string) (string, bool) {
 	id, ok := strings.CutPrefix(uri, ArtifactURIScheme)
 	return id, ok && id != ""
-}
-
-func RoutedCap(label, name string) string      { return label + CapSeparator + name }
-func IsRoutedCap(name string) bool             { return strings.Contains(name, CapSeparator) }
-func IsDelegationCap(name string) bool         { return strings.HasPrefix(name, AgentLabel+CapSeparator) }
-func IsReservedLabel(label string) bool        { return label == SandboxLabel || label == AgentLabel }
-func IsMCPCap(name string) bool                { return mcpToolName.MatchString(name) }
-func IsScheduleInput(id string) bool           { return strings.HasPrefix(id, ScheduleInputPrefix) }
-func SandboxNodeID(sessionID string) string    { return SandboxNodePrefix + sessionID }
-func IsSandboxNode(id string) bool             { return strings.HasPrefix(id, SandboxNodePrefix) }
-func DelegationNodeID(sessionID string) string { return DelegationNodePrefix + sessionID }
-func IsDelegationNode(id string) bool          { return strings.HasPrefix(id, DelegationNodePrefix) }
-func DelegationSession(id string) string       { return strings.TrimPrefix(id, DelegationNodePrefix) }
-func IsReservedNode(id string) bool {
-	return IsSandboxNode(id) || strings.HasPrefix(id, platformNodePrefix)
 }

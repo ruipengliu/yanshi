@@ -23,7 +23,6 @@ const (
 	RouteGroupSessionsApprovals  = "sessions.approvals"
 	RouteGroupSessionsAnswers    = "sessions.answers"
 	RouteGroupSessionsBackground = "sessions.background"
-	RouteGroupSchedules          = "schedules"
 	RouteGroupArtifacts          = "artifacts"
 	RouteGroupNodes              = "nodes"
 )
@@ -40,7 +39,6 @@ var validClientRouteGroups = map[string]bool{
 	RouteGroupSessionsApprovals:  true,
 	RouteGroupSessionsAnswers:    true,
 	RouteGroupSessionsBackground: true,
-	RouteGroupSchedules:          true,
 	RouteGroupArtifacts:          true,
 	RouteGroupNodes:              true,
 }

@@ -184,7 +184,7 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 		t.Fatalf("unexpected execution projection: %+v (run start seq=%d)", exec, r.StartSeq)
 	}
 
-	// 验证 GET /events 与 GET /stream 均能收到带完整 params_json、proposal_id、effect_id 的 OutputDelivered 及同批 RunCompleted。
+	// 验证 GET /events 与 GET /stream 均能收到带完整 params_json、proposal_id、effect_id 的输出 EffectDispatched 及同批 ExecutionStarted。
 	api := (&httpapi.Server{Auth: auth.Insecure{}, Service: core.Service, Live: bus, Feeds: core.FeedSource().Hub}).Handler()
 	eventsReq := httptest.NewRequest(http.MethodGet, "/v1/sessions/"+sid+"/events", nil)
 	eventsRec := httptest.NewRecorder()
@@ -200,11 +200,12 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 	for _, raw := range eventsBody.Events {
 		ev := &v1.Event{}
 		executionMust(t, protojson.Unmarshal(raw, ev))
-		if d := ev.GetOutputDelivered(); d != nil {
+		if disp := ev.GetEffectDispatched(); disp != nil && disp.GetOutput() != nil {
+			d := disp.GetOutput()
 			sawDelivered = true
 			if d.GetExecId() != sub.ExecID || d.GetProposalId() != "prop-"+sub.ExecID ||
-				d.GetEffectId() != exec.EffectIDs[0] || !strings.Contains(string(d.GetParamsJson()), "echo: ping-v1") {
-				t.Fatalf("unexpected OutputDelivered in /events: %+v", d)
+				disp.GetEffectId() != exec.EffectIDs[0] || !strings.Contains(string(d.GetParamsJson()), "echo: ping-v1") {
+				t.Fatalf("unexpected output EffectDispatched in /events: %+v", disp)
 			}
 		}
 		if s := ev.GetExecutionStarted(); s != nil && s.GetExecId() == sub.ExecID {
@@ -212,7 +213,7 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 		}
 	}
 	if !sawDelivered || !sawStarted {
-		t.Fatalf("expected both OutputDelivered and ExecutionStarted in /events: delivered=%v started=%v", sawDelivered, sawStarted)
+		t.Fatalf("expected both output EffectDispatched and ExecutionStarted in /events: delivered=%v started=%v", sawDelivered, sawStarted)
 	}
 
 	streamCtx, cancelStream := context.WithTimeout(t.Context(), 5*time.Second)
@@ -222,8 +223,8 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 	streamRec := &streamCancelRecorder{ResponseRecorder: httptest.NewRecorder(), onSecondFlush: cancelStream}
 	api.ServeHTTP(streamRec, streamReq)
 	body := streamRec.Body.String()
-	if !strings.Contains(body, `"outputDelivered"`) || !strings.Contains(body, "prop-"+sub.ExecID) || !strings.Contains(body, `"executionStarted"`) {
-		t.Fatalf("expected OutputDelivered and ExecutionStarted in SSE /stream, got:\n%s", body)
+	if !strings.Contains(body, `"effectDispatched"`) || !strings.Contains(body, `"EFFECT_KIND_OUTPUT"`) || !strings.Contains(body, "prop-"+sub.ExecID) || !strings.Contains(body, `"executionStarted"`) {
+		t.Fatalf("expected output EffectDispatched and ExecutionStarted in SSE /stream, got:\n%s", body)
 	}
 }
 
@@ -236,7 +237,7 @@ type streamCancelRecorder struct {
 func (r *streamCancelRecorder) Flush() {
 	r.ResponseRecorder.Flush()
 	r.flushes++
-	if r.flushes >= 1 && strings.Contains(r.Body.String(), `"outputDelivered"`) && r.onSecondFlush != nil {
+	if r.flushes >= 1 && strings.Contains(r.Body.String(), `"EFFECT_KIND_OUTPUT"`) && r.onSecondFlush != nil {
 		r.onSecondFlush()
 	}
 }
@@ -676,7 +677,7 @@ func TestExecutionV2InterruptCancelsPendingEffects(t *testing.T) {
 	events, err := stores.Log.Read(t.Context(), sid, 0, 100)
 	executionMust(t, err)
 	for _, ev := range events {
-		if ev.GetOutputDelivered() != nil {
+		if ev.GetEffectDispatched().GetOutput() != nil {
 			t.Fatalf("interrupted run must not deliver output: %v", ev)
 		}
 	}
@@ -1010,13 +1011,13 @@ func TestExecutionV2OutputPolicyBlockAndUnavailableRetry(t *testing.T) {
 		executionMust(t, err)
 		var sawBlocked bool
 		for _, ev := range events {
-			if ev.GetOutputDelivered() != nil {
+			if ev.GetEffectDispatched().GetOutput() != nil {
 				t.Fatalf("blocked output leaked delivered/assistant event: %v", ev)
 			}
-			if b := ev.GetOutputBlocked(); b != nil {
+			if b := ev.GetEffectCancelRequested(); b != nil && b.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
 				sawBlocked = true
 				if b.GetReason() != "policy_denied" {
-					t.Fatalf("unexpected OutputBlocked: %+v", b)
+					t.Fatalf("unexpected output cancel: %+v", b)
 				}
 			}
 			if pub := feed.Public(ev); pub != nil {

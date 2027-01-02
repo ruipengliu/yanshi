@@ -191,7 +191,11 @@ func checkConcurrentRedo(t *testing.T, core *wiring.Kernel, sid string) {
 	interactionID := "int-card-1"
 	executionMust(t, core.Store.Commit(ctx, st,
 		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: r, ExecEpoch: 1, BizVersion: "v1"}}},
-		&v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: interactionID, ExecId: r, Kind: "confirm", Version: 1}}},
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: interactionID, AdapterId: "interaction", CapabilityVersion: "1",
+			Kind:       v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: r, Kind: "confirm", Version: 1}},
+		}}},
 		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: r, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq + 2, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 		}}},
@@ -379,7 +383,7 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	}
 	executionMust(t, core.Store.Sync(ctx, st))
 	row, err := stores.Interactions.Lookup(ctx, sid, id, st.Seq)
-	if err != nil || row.RespondedSeq != st.Seq-1 || row.ResponseID != a.response.ResponseID || row.ResponseDigest != a.response.ResponseSHA256 {
+	if err != nil || row.RespondedSeq != st.Seq || row.ResponseID != a.response.ResponseID || row.ResponseDigest != a.response.ResponseSHA256 {
 		t.Fatalf("committed response: %+v, %v", row, err)
 	}
 	executionMust(t, s.CancelEffect(ctx, sid, id))
@@ -490,8 +494,12 @@ func checkLongKeysColdBackfill(t *testing.T, stores wiring.Stores, sid string, c
 		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: execID, ExecEpoch: 1, BizVersion: "v1",
 		}}},
-		&v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-			InteractionId: interactionID, ExecId: execID, Kind: "confirm", Version: 1,
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: interactionID, AdapterId: "interaction", CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+				ExecId: execID, Kind: "confirm", Version: 1,
+			}},
 		}}},
 		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 			ExecId: execID, ExecEpoch: 1, ProposalId: "p-done", StateRev: 1, ConsumedSeq: st.Seq + 4, ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
@@ -581,14 +589,14 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 		prepared, err := txStore.PrepareCommit(projection, session.Decision{
 			Wake: true,
 			Events: []*v1.Event{
-				{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-					InteractionId: id, Version: input.Version, ResponseId: input.ResponseID,
-					Responder: input.Responder, ResponseSha256: input.ResponseSHA256,
-				}}},
 				{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 					EffectId: id, FactId: input.ResponseID, ReceiverReceiptId: input.ResponseID, DispatchEpoch: uint64(row.DispatchEpoch),
-					OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-					CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
+					OutcomeKnowledge:   v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+					CancelDisposition:  v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
+					EvidenceSha256:     input.ResponseSHA256,
+					ReportedBy:         input.Responder,
+					Kind:               v1.EffectKind_EFFECT_KIND_INTERACTION,
+					InteractionVersion: input.Version,
 				}}},
 			},
 		})
@@ -619,7 +627,7 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 	executionMust(t, txErr)
 	before, err := s.Load(ctx, sid)
 	executionMust(t, err)
-	if before.Seq != redoSeq+2 || wakes != 1 {
+	if before.Seq != redoSeq+1 || wakes != 1 {
 		t.Fatalf("legacy append: seq=%d wakes=%d", before.Seq, wakes)
 	}
 	executionMust(t, stores.Interactions.DeleteSession(ctx, sid))

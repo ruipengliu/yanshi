@@ -52,7 +52,10 @@ func TestAdvanceWatermarkInAppendTransaction(t *testing.T) {
 	counter := &countedTx{Tx: tx}
 	ctx := pg.WithTx(t.Context(), pool, counter)
 	events := []*v1.Event{
-		{Time: start, Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{ExecId: "run"}}},
+		{Time: start, Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "run"}},
+		}}},
 		{Time: end, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: "tool"}}},
 	}
 	if err := s.IndexAppend(ctx, sid, 1, events); err != nil {

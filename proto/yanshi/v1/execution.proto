@@ -97,16 +97,6 @@ enum CommitBarrier {
   COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS = 3;
 }
 
-enum EffectKind {
-  EFFECT_KIND_UNSPECIFIED = 0;
-  EFFECT_KIND_CAPABILITY = 1;
-  EFFECT_KIND_OUTPUT = 2;
-  EFFECT_KIND_INTERACTION = 3;
-  EFFECT_KIND_SCHEDULE = 4;
-  EFFECT_KIND_CHILD_EXECUTION = 5;
-  EFFECT_KIND_CANCEL = 6;
-}
-
 message EffectIntent {
   string intent_id = 1;
   EffectKind kind = 2;

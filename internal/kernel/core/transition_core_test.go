@@ -27,11 +27,15 @@ func TestPlanInterruptAndClose(t *testing.T) {
 	// Idle retention must not close while an active schedule exists.
 	if err := st.Apply(&v1.Event{
 		Id: "ev4", SessionId: "ses_1", Seq: 4, Time: timestamppb.New(now),
-		Payload: &v1.Event_ScheduleCreated{ScheduleCreated: &v1.ScheduleCreated{
-			ScheduleId: "s1",
-			DueAt:      timestamppb.New(now.Add(time.Hour)),
-			By:         "end_user",
-			Input:      []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "wake"}}}},
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: core.ScheduleEffectID("s1"), AdapterId: "schedule", CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+			Disclosure: &v1.EffectDispatched_Schedule{Schedule: &v1.ScheduleDisclosure{
+				ScheduleId: "s1",
+				DueAt:      timestamppb.New(now.Add(time.Hour)),
+				By:         "end_user",
+				Input:      []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "wake"}}}},
+			}},
 		}},
 	}); err != nil {
 		t.Fatalf("Apply schedule: %v", err)

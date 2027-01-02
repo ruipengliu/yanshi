@@ -311,9 +311,7 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 	case *v1.Event_SessionCreated, *v1.Event_TargetSwitched, *v1.Event_InputAccepted,
 		*v1.Event_ExecutionStarted, *v1.Event_ExecutionSuspended, *v1.Event_ExecutionInterrupted,
 		*v1.Event_ApprovalRequested, *v1.Event_ApprovalDecided, *v1.Event_SessionClosed,
-		*v1.Event_ScheduleCreated, *v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired,
-		*v1.Event_ArtifactCopied,
-		*v1.Event_OutputDelivered, *v1.Event_OutputBlocked, *v1.Event_ProposalAccepted:
+		*v1.Event_EffectDispatched, *v1.Event_EffectCancelRequested, *v1.Event_ProposalAccepted:
 	default:
 		return nil, false
 	}
@@ -333,28 +331,31 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 			Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: m.GetExecId(), ControlKind: m.GetControlKind(),
 			}}}, true
-	case *v1.Event_OutputDelivered:
-		if p.OutputDelivered == nil {
+	case *v1.Event_EffectDispatched:
+		m := p.EffectDispatched
+		if m == nil || m.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT || m.GetOutput() == nil {
 			return nil, false
 		}
-		m := p.OutputDelivered
+		out := m.GetOutput()
 		return &v1.Event{
 			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
-			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
-				ExecId: m.GetExecId(), ProposalId: m.GetProposalId(), EffectId: m.GetEffectId(),
-				ParamsJson: slices.Clone(m.GetParamsJson()),
+			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: m.GetEffectId(), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+					ExecId: out.GetExecId(), ProposalId: out.GetProposalId(), ParamsJson: slices.Clone(out.GetParamsJson()),
+				}},
 			}},
 		}, true
-	case *v1.Event_OutputBlocked:
-		if p.OutputBlocked == nil {
+	case *v1.Event_EffectCancelRequested:
+		m := p.EffectCancelRequested
+		if m == nil || m.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT {
 			return nil, false
 		}
-		m := p.OutputBlocked
 		return &v1.Event{
-			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
-			Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-				ExecId: m.GetExecId(), ExecEpoch: m.GetExecEpoch(), ProposalId: m.GetProposalId(),
-				EffectId: m.GetEffectId(), Reason: m.GetReason(), Labels: slices.Clone(m.GetLabels()),
+			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
+			Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+				EffectId: m.GetEffectId(), Reason: m.GetReason(), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+				ExecId: m.GetExecId(), ExecEpoch: m.GetExecEpoch(), ProposalId: m.GetProposalId(), Labels: slices.Clone(m.GetLabels()),
 			}},
 		}, true
 	}
@@ -379,28 +380,29 @@ func publicTime(stamped *timestamppb.Timestamp) *timestamppb.Timestamp {
 // publicInteraction 只披露经 L0 提交的交互状态控制字段。作用域、业务类型、响应主体和受控载荷均由权威路径持有。
 func publicInteraction(e *v1.Event) *v1.Event {
 	at := publicTime(e.GetTime())
-	if p, ok := e.GetPayload().(*v1.Event_InteractionOpened); ok && p != nil {
-		m := p.InteractionOpened
-		if m.GetInteractionId() == "" || m.GetVersion() == 0 {
+	if p, ok := e.GetPayload().(*v1.Event_EffectDispatched); ok && p != nil {
+		m := p.EffectDispatched
+		inter := m.GetInteraction()
+		if m.GetEffectId() == "" || m.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION || inter == nil || inter.GetVersion() == 0 {
 			return nil
 		}
-		var deadline *timestamppb.Timestamp
-		if d := m.GetDeadline(); d != nil && d.IsValid() {
-			deadline = timestamppb.New(d.AsTime())
-		}
 		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
-			Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
-				InteractionId: m.GetInteractionId(), Version: m.GetVersion(), Deadline: deadline,
+			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: m.GetEffectId(), Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+				Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{
+					Version: inter.GetVersion(), Deadline: publicTime(inter.GetDeadline()),
+				}},
 			}}}
 	}
-	if p, ok := e.GetPayload().(*v1.Event_InteractionResponded); ok && p != nil {
-		m := p.InteractionResponded
-		if m.GetInteractionId() == "" || m.GetVersion() == 0 {
+	if p, ok := e.GetPayload().(*v1.Event_EffectEvidenceRecorded); ok && p != nil {
+		m := p.EffectEvidenceRecorded
+		if m.GetEffectId() == "" || m.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION || m.GetInteractionVersion() == 0 {
 			return nil
 		}
 		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
-			Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
-				InteractionId: m.GetInteractionId(), Version: m.GetVersion(),
+			Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: m.GetEffectId(), Kind: v1.EffectKind_EFFECT_KIND_INTERACTION,
+				InteractionVersion: m.GetInteractionVersion(), OutcomeKnowledge: m.GetOutcomeKnowledge(),
 			}}}
 	}
 	return nil

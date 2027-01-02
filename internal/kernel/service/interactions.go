@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -199,7 +198,7 @@ func (s *Service) SubmitInteractionResponse(ctx context.Context, sid string, act
 			if err != nil {
 				return nil, err
 			}
-			req.ResponseRef = prior.GetInteractionResponded().GetResponseRef()
+			req.ResponseRef = prior.GetEffectEvidenceRecorded().GetEvidenceRef()
 			if req.ResponseRef == "" {
 				return nil, ErrConflict
 			}
@@ -323,8 +322,8 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if err := effect.ApplyDispatchStarted(&preview, effect.Dispatch{Proof: verified, ReconcileAt: reconcileAt}, now); err != nil {
 			return txPlan{}, err
 		}
-		dec, err := core.PlanInteractionOpen(st, exec, effectRecord(preview), &v1.InteractionOpened{
-			InteractionId: key.EffectID, ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
+		dec, err := core.PlanInteractionOpen(st, exec, effectRecord(preview), &v1.InteractionDisclosure{
+			ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
 			ResponderScope: slices.Clone(req.ResponderScope), Deadline: deadline, PayloadRef: req.PayloadRef,
 		})
 		if err != nil {
@@ -403,8 +402,6 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		}
 		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
-		response := &v1.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
-			ResponseId: resp.ResponseID, Responder: resp.Responder, ResponseSha256: resp.ResponseSHA256, ResponseRef: resp.ResponseRef}
 		if indexed.OpenedSeq == 0 || indexed.ExecID != row.ExecID {
 			return txPlan{}, ErrConflict
 		}
@@ -412,7 +409,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			return txPlan{}, policy.ErrDenied
 		}
 		if indexed.RespondedSeq != 0 {
-			if indexed.ResponseDigest != resp.ResponseSHA256 || indexed.ResponseID != resp.ResponseID {
+			if indexed.Version != resp.Version || indexed.ResponseDigest != resp.ResponseSHA256 || indexed.ResponseID != resp.ResponseID {
 				return txPlan{}, ErrConflict
 			}
 			events, err := s.Store.ReadHistoryPageInTx(ctx, sid, view, indexed.RespondedSeq-1, 1)
@@ -423,8 +420,11 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 				return txPlan{}, eventlog.ErrInteractionIndexNotReady
 			}
 			prior := events[0]
-			if !proto.Equal(prior.GetInteractionResponded(), response) ||
-				!core.InteractionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
+			priorEv := prior.GetEffectEvidenceRecorded()
+			if priorEv.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION || priorEv.GetEffectId() != key.EffectID ||
+				priorEv.GetInteractionVersion() != resp.Version || priorEv.GetReceiverReceiptId() != resp.ResponseID ||
+				priorEv.GetReportedBy() != resp.Responder || priorEv.GetEvidenceSha256() != resp.ResponseSHA256 ||
+				priorEv.GetEvidenceRef() != resp.ResponseRef || !core.InteractionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
 				return txPlan{}, ErrConflict
 			}
 			return txPlan{}, nil
@@ -470,7 +470,10 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if !inserted || preview.OutcomeKnowledge != effect.Succeeded || preview.CancelDisposition != effect.CancelNone {
 			return txPlan{}, ErrConflict
 		}
-		dec, err := core.PlanInteractionRespond(st, exec, effectRecord(preview), response, provenance, labels)
+		dec, err := core.PlanInteractionRespond(st, exec, effectRecord(preview), core.InteractionRespondSpec{
+			Version: resp.Version, ResponseID: resp.ResponseID, Responder: resp.Responder,
+			ResponseSHA256: resp.ResponseSHA256, Ref: resp.ResponseRef, Provenance: provenance, Labels: labels,
+		})
 		if err != nil {
 			if errors.Is(err, core.ErrInvalid) {
 				return txPlan{}, effect.ErrInvalid

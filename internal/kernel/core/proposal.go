@@ -119,11 +119,13 @@ func EvaluateBarrier(st *State, exec *Execution, p *v1.Proposal, unconsumed []*v
 
 // IsControlFact 判定一条事实是否属于控制面事件（会阻断 NO_UNCONSUMED_CONTROL_FACTS 屏障）。
 func IsControlFact(e *v1.Event) bool {
-	switch e.GetPayload().(type) {
+	switch p := e.GetPayload().(type) {
 	case *v1.Event_InputAccepted, *v1.Event_ExecutionInterrupted, *v1.Event_SessionClosed,
-		*v1.Event_EffectCancelRequested, *v1.Event_InteractionResponded, *v1.Event_ApprovalDecided,
-		*v1.Event_TargetSwitched, *v1.Event_ScheduleCancelled:
+		*v1.Event_EffectCancelRequested, *v1.Event_ApprovalDecided,
+		*v1.Event_TargetSwitched:
 		return true
+	case *v1.Event_EffectEvidenceRecorded:
+		return p.EffectEvidenceRecorded.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION
 	default:
 		return false
 	}
@@ -282,8 +284,8 @@ type BarrierExhaustionInput struct {
 }
 
 // PlanBarrierExhaustion 生成屏障重试耗尽时应原子提交的系统事件批：
-// 失败当前执行（barrier_exhausted）、记录 OutputBlocked，并在存在待处理 steer 输入时
-// 为新执行重排 InputAccepted。当状态已推进（StateRev 不匹配）时返回 (nil, false)。
+// 失败当前执行（barrier_exhausted），并在存在待处理 steer 输入时为新执行重排 InputAccepted。
+// 当状态已推进（StateRev 不匹配）时返回 (nil, false)。
 func PlanBarrierExhaustion(in BarrierExhaustionInput) ([]*v1.Event, bool) {
 	if in.State == nil || in.Exec == nil || in.Exec.StateRev != in.ExpectedStateRev {
 		return nil, false
@@ -309,14 +311,6 @@ func PlanBarrierExhaustion(in BarrierExhaustionInput) ([]*v1.Event, bool) {
 				ConsumedSeq: in.Exec.ConsumedSeq,
 				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
 				FailureCode: "barrier_exhausted",
-			}},
-		},
-		{
-			Envelope: env,
-			Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-				ExecId:    in.Exec.ExecID,
-				ExecEpoch: in.Exec.ExecEpoch,
-				Reason:    "barrier_exhausted",
 			}},
 		},
 	}

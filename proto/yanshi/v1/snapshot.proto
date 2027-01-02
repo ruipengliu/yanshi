@@ -73,7 +73,9 @@ message InputSnapshot {
 }
 
 message ScheduleSnapshot {
-  ScheduleCreated created = 1;
+  reserved 1;
+  reserved "created";
   EventEnvelope envelope = 2;
   google.protobuf.Timestamp next_due = 3;
+  ScheduleDisclosure disclosure = 4;
 }

@@ -122,7 +122,7 @@ func New(config Config) orchestrator.Decider {
 		Step("single_answer", consumeAnswer).
 		Step("timer_fact", func(s *orchestrator.StepContext) error {
 			for _, fact := range s.Request.GetNewFacts() {
-				if fired := fact.GetScheduleFired(); fired.GetScheduleId() == config.ScheduleID {
+				if sched := fact.GetInputAccepted().GetSchedule(); sched.GetScheduleId() == config.ScheduleID {
 					return s.Set("schedule_seq", fact.GetSeq())
 				}
 			}
@@ -256,8 +256,8 @@ func consumeAnswer(s *orchestrator.StepContext) error {
 		return err
 	}
 	for _, fact := range s.Request.GetNewFacts() {
-		if response := fact.GetInteractionResponded(); response.GetInteractionId() == id {
-			return s.Set("answer", response.GetResponseId())
+		if response := fact.GetEffectEvidenceRecorded(); response.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION && response.GetEffectId() == id {
+			return s.Set("answer", response.GetReceiverReceiptId())
 		}
 	}
 	return errors.New("缺少胜出的交互响应")
