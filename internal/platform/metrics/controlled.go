@@ -19,7 +19,7 @@ func boundedLabel(value, fallback string, allowed ...string) string {
 }
 
 func RecordControlledDispatch(kind, outcome string) {
-	kind = boundedLabel(kind, "custom", "node", "sandbox", "mcp", "a2a")
+	kind = boundedLabel(kind, "custom", "node", "mcp", "a2a")
 	outcome = boundedLabel(outcome, "error", "dispatched", "rejected")
 	controlledDispatch.WithLabelValues(kind, outcome).Inc()
 }
@@ -45,7 +45,7 @@ func RecordInboxPayload(version int16) {
 
 func RecordControlledRejection(kind, reason string) {
 	// 未登记的接收端没有对应的拦截计数，避免误归因。
-	if boundedLabel(kind, "", "node", "sandbox", "mcp", "a2a") == "" {
+	if boundedLabel(kind, "", "node", "mcp", "a2a") == "" {
 		return
 	}
 	reason = boundedLabel(reason, "denied", "invalid_proof", "binding_mismatch", "expired", "replay", "uncontrolled_blocked", "config")

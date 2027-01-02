@@ -100,7 +100,7 @@ func (w *World) deleteSession() error {
 	if w.chance(0.3) {
 		reason = lifecycle.ReasonRetention
 	} else if w.chance(0.3) {
-		reason = lifecycle.ReasonErasure
+		reason = "service"
 	}
 	w.CollectStats()
 	if err := w.svc.Delete(context.Background(), sid, reason, ""); err != nil {

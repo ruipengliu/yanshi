@@ -40,7 +40,7 @@ type ExecutionLoops interface {
 
 // ExecutionService 是 Worker 驱动执行所需的 L0 服务子集。
 type ExecutionService interface {
-	ExecutionRoot(context.Context, *session.State, string) (string, *v1.ExecutionCallBudget, error)
+	ExecutionRoot(context.Context, *session.State, string) (string, error)
 	// 调用 check 裁决披露，再以权威存储核对会话版本与删除屏障。
 	BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v1.DecideRequest) error) (*v1.DecideRequest, error)
 	// 两条写路径都接收当前投影并显式返回最新投影。返回本次提交的新事件，回执重放不得再次返回原事件。
@@ -257,9 +257,9 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		if !deciderCalled || disclosureFailed {
 			return err
 		}
-		w.modelErrors++
-		w.backoffExecution(ctx, w.modelErrors)
-		if w.modelErrors >= w.cfg.MaxModelErrors {
+		w.deciderErrors++
+		w.backoffExecution(ctx, w.deciderErrors)
+		if w.deciderErrors >= w.cfg.MaxDeciderErrors {
 			return w.failExecution(ctx, exec, "decider_failed")
 		}
 		return sanitizeV2Error(err)
@@ -269,7 +269,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 	}
 
 	endDraft()
-	w.modelErrors = 0
+	w.deciderErrors = 0
 	return w.commitDecision(ctx, exec, proposal, loop.MaxBarrierRetries())
 }
 
@@ -303,7 +303,7 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 	if resp.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED {
 		return w.failExecution(ctx, exec, "proposal_rejected")
 	}
-	w.modelErrors = 0
+	w.deciderErrors = 0
 	w.barrier = core.BarrierTracker{}
 	if err := w.afterExecutionWrite(ctx, committed.Events()); err != nil {
 		return err

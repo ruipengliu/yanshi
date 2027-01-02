@@ -31,6 +31,9 @@ func cloneFixture(t testing.TB, n int) *State {
 		st.Schedules[id] = &Schedule{Created: &v1.ScheduleDisclosure{ScheduleId: id}}
 	}
 	st.Schedules["id-0"].NextDue = time.Unix(100, 0)
+	schedTrack := pendingEffect
+	schedTrack.Dispatched = true
+	st.setEffectTrack(ScheduleEffectID("id-0"), schedTrack)
 	return st
 }
 
@@ -122,7 +125,7 @@ func TestStateCloneIsolation(t *testing.T) {
 			}}},
 		}},
 		{"schedule", []*v1.Event{{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
-			EffectId: ScheduleEffectID("id-0"), Reason: "service", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+			EffectId: ScheduleEffectID("id-0"), By: "service", Reason: "cancelled", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
 		}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

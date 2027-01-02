@@ -598,7 +598,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		})
 		executionMust(t, err)
 
-		// 提案被内核连续拒绝会累加 modelErrors 直到达到 MaxModelErrors 结束 Run。
+		// 提案被内核连续拒绝会累加错误计数直到达到 MaxDeciderErrors 结束 Run。
 		loopsRej := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			rec := httptest.NewRecorder()
 			v2DecideMux(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
@@ -618,7 +618,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		subRej, err := coreRej.Service.Submit(t.Context(), sidRej, textBlocks("hi"))
 		executionMust(t, err)
 		cfgRej := coreRej.WorkerConfig("w1", workqueue.Pool{}, nil)
-		cfgRej.MaxModelErrors = 2
+		cfgRej.MaxDeciderErrors = 2
 		wRej := runtime.New(cfgRej)
 		for range 10 {
 			_, _ = wRej.Step(t.Context())
@@ -652,7 +652,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		_, err = coreMal.Service.Submit(t.Context(), sidMal, textBlocks("hi"))
 		executionMust(t, err)
 		cfgMal := coreMal.WorkerConfig("w2", workqueue.Pool{}, nil)
-		cfgMal.MaxModelErrors = 1
+		cfgMal.MaxDeciderErrors = 1
 		wMal := runtime.New(cfgMal)
 		for range 5 {
 			did, _ := wMal.Step(t.Context())

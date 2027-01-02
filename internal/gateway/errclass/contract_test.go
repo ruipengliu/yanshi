@@ -22,7 +22,6 @@ type errorCodeContract struct {
 		Key        string `json:"key"`
 		HTTPStatus int    `json:"http_status"`
 		HTTPCode   string `json:"http_code"`
-		WSCode     string `json:"ws_code"`
 		Retryable  bool   `json:"retryable"`
 	} `json:"codes"`
 }
@@ -57,9 +56,9 @@ func TestErrorCodesGoldenContract(t *testing.T) {
 			t.Fatalf("missing sample error for golden key %q", tc.Key)
 		}
 		got := errclass.Classify(sample)
-		if got.HTTPStatus != tc.HTTPStatus || got.HTTPCode != tc.HTTPCode || got.WSCode != tc.WSCode {
-			t.Fatalf("key=%s: got=(status=%d http=%q ws=%q), want=(status=%d http=%q ws=%q)",
-				tc.Key, got.HTTPStatus, got.HTTPCode, got.WSCode, tc.HTTPStatus, tc.HTTPCode, tc.WSCode)
+		if got.HTTPStatus != tc.HTTPStatus || got.HTTPCode != tc.HTTPCode {
+			t.Fatalf("key=%s: got=(status=%d http=%q), want=(status=%d http=%q)",
+				tc.Key, got.HTTPStatus, got.HTTPCode, tc.HTTPStatus, tc.HTTPCode)
 		}
 	}
 }

@@ -59,7 +59,7 @@ func visitEventPieces(e *v1.Event, delegated string, emit func(Piece)) {
 		blocks := m.GetInput()
 		if text := blockText(blocks); text != "" {
 			from := FromUser
-			if m.GetFromCall() != "" || (delegated != "" && m.GetInputId() == delegated) {
+			if delegated != "" && m.GetInputId() == delegated {
 				from = FromRelay
 			}
 			switch e.GetEnvelope().GetProvenance() {

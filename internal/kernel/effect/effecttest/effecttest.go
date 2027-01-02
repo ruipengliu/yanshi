@@ -311,7 +311,7 @@ func tombstone(t *testing.T, s Stores, c *clock.Fake) {
 	_, _, err = s.Effects.RecordEvidence(ctx, evidence(started, "pending", effect.Pending))
 	must(t, err)
 
-	_, err = s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: session, BusinessLine: "bl", Reason: lifecycle.ReasonErasure, RequestedAt: c.Now()})
+	_, err = s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: session, BusinessLine: "bl", Reason: "end_user", RequestedAt: c.Now()})
 	must(t, err)
 	_, _, err = s.Effects.RecordEvidence(ctx, evidence(started, "late", effect.Succeeded))
 	wantError(t, err, effect.ErrDeleted)

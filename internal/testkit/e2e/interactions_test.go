@@ -333,7 +333,7 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 			forSession = append(forSession, ev)
 		}
 	}
-	if len(forSession) != 1 || forSession[0].CallID != id || forSession[0].Seq != st.Seq {
+	if len(forSession) != 1 || forSession[0].EffectID != id || forSession[0].Seq != st.Seq {
 		t.Fatalf("pending envelope: got %+v (all %+v)", forSession, page)
 	}
 	newResponse := func(responseID, responder string) service.InteractionResponse {
@@ -463,7 +463,7 @@ func checkOpenWithNULSourceRun(t *testing.T, stores wiring.Stores, sid string, c
 	executionMust(t, err)
 	envelopes = slices.DeleteFunc(envelopes, func(e outbox.Envelope) bool { return e.SessionID != sid })
 	if len(envelopes) != 1 || envelopes[0].Kind != outbox.InteractionPending ||
-		envelopes[0].Seq != row.OpenedSeq || envelopes[0].CallID != id {
+		envelopes[0].Seq != row.OpenedSeq || envelopes[0].EffectID != id {
 		t.Fatalf("unexpected envelopes: %+v", envelopes)
 	}
 }

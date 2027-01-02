@@ -100,12 +100,18 @@ func testTargetEntrances(t *testing.T, core *wiring.Kernel, line, own, foreign s
 		t.Fatal(err)
 	}
 	for _, name := range []string{own, "shared", foreign} {
-		inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec_parent", CallId: "call_" + name, Capability: name, ParamsJson: []byte(`{"task":"你好"}`)}
-		child, err := delegation.ChildSessionID(parent, inv.CallId, "u")
+		req := delegation.Request{
+			ParentSessionID: parent,
+			ParentExecID:    "exec_parent",
+			EffectID:        "call_" + name,
+			TargetID:        name,
+			ParamsJSON:      `{"task":"你好"}`,
+		}
+		child, err := delegation.ChildSessionID(parent, req.EffectID, "u")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := core.Delegator.Dispatch(ctx, delegation.NodeID(child), inv); err != nil {
+		if err := core.Delegator.Dispatch(ctx, child, req); err != nil {
 			t.Fatal(err)
 		}
 		st, err := core.Store.Load(ctx, child)
@@ -186,14 +192,20 @@ func TestDelegationReplayAfterTargetRemoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec_parent", CallId: "call_child", Capability: "a-private", ParamsJson: []byte(`{"task":"继续"}`)}
-	child, err := delegation.ChildSessionID(parent, inv.CallId, "u")
+	req := delegation.Request{
+		ParentSessionID: parent,
+		ParentExecID:    "exec_parent",
+		EffectID:        "call_child",
+		TargetID:        "a-private",
+		ParamsJSON:      `{"task":"继续"}`,
+	}
+	child, err := delegation.ChildSessionID(parent, req.EffectID, "u")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = core.Service.Create(ctx, service.CreateRequest{
 		SessionID: child, BusinessLine: "a", EndUser: "u", TargetID: "a-private",
-		Parent: &v1.ParentRef{SessionId: parent, ExecId: inv.ExecId, EffectId: inv.CallId, Ancestors: []*v1.TargetRef{{TargetId: "shared", Version: "1"}}},
+		Parent: &v1.ParentRef{SessionId: parent, ExecId: req.ParentExecID, EffectId: req.EffectID, Ancestors: []*v1.TargetRef{{TargetId: "shared", Version: "1"}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +219,7 @@ func TestDelegationReplayAfterTargetRemoved(t *testing.T) {
 	}
 	opts.Targets = onlyShared
 	core = wiring.New(stores, opts)
-	if err := core.Delegator.Dispatch(ctx, delegation.NodeID(child), inv); err != nil {
+	if err := core.Delegator.Dispatch(ctx, child, req); err != nil {
 		t.Fatal(err)
 	}
 	st, err := core.Store.Load(ctx, child)

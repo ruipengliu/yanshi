@@ -261,7 +261,6 @@ CREATE TABLE outbox (
     kind                text      NOT NULL,
     end_user            text,
     exec_id             text,
-    call_id             text,
     target_id           text,
     target_version      text,
     reason              text,
@@ -271,20 +270,23 @@ CREATE TABLE outbox (
     UNIQUE (session_id, seq, kind),
     CHECK (
         (kind = 'session_deleted' AND reason IS NOT NULL AND seq IS NULL AND end_user IS NULL
-         AND exec_id IS NULL AND call_id IS NULL AND target_id IS NULL AND target_version IS NULL
+         AND exec_id IS NULL AND target_id IS NULL AND target_version IS NULL
          AND proposal_id IS NULL AND effect_id IS NULL)
-        OR (kind IN ('execution_completed', 'execution_failed', 'approval_requested',
-                     'session_closed', 'effect_unknown', 'effect_reconciled',
-                     'effect_reconciled_after_close', 'interaction_pending')
+        OR (kind IN ('execution_completed', 'execution_failed', 'session_closed')
             AND seq IS NOT NULL AND seq > 0 AND end_user IS NOT NULL
             AND reason IS NULL AND deletion_request_id IS NULL
             AND proposal_id IS NULL AND effect_id IS NULL)
+        OR (kind IN ('approval_requested', 'effect_unknown', 'effect_reconciled',
+                     'effect_reconciled_after_close', 'interaction_pending')
+            AND seq IS NOT NULL AND seq > 0 AND end_user IS NOT NULL
+            AND effect_id IS NOT NULL AND reason IS NULL AND deletion_request_id IS NULL
+            AND proposal_id IS NULL)
         OR (kind = 'output_delivered' AND seq IS NOT NULL AND seq > 0 AND end_user IS NOT NULL
             AND exec_id IS NOT NULL AND proposal_id IS NOT NULL AND effect_id IS NOT NULL
-            AND call_id IS NULL AND reason IS NULL AND deletion_request_id IS NULL)
+            AND reason IS NULL AND deletion_request_id IS NULL)
         OR (kind = 'output_blocked' AND seq IS NOT NULL AND seq > 0 AND end_user IS NOT NULL
             AND exec_id IS NOT NULL AND reason IS NOT NULL
-            AND call_id IS NULL AND deletion_request_id IS NULL)
+            AND deletion_request_id IS NULL)
     )
 );
 CREATE INDEX outbox_business_line_order ON outbox (business_line, id);
@@ -321,15 +323,14 @@ CREATE TABLE proposal_receipts (
 );
 
 CREATE TABLE input_acceptances (
-    session_id       text        NOT NULL,
-    input_id         text        NOT NULL,
-    accepted_seq     bigint      NOT NULL,
-    event_id         text        NOT NULL,
-    exec_id          text        NOT NULL,
-    kind             text        NOT NULL,
-    answered_call_id text        NOT NULL DEFAULT '',
-    causal_root_seq  bigint      NOT NULL,
-    created_at       timestamptz NOT NULL,
+    session_id      text        NOT NULL,
+    input_id        text        NOT NULL,
+    accepted_seq    bigint      NOT NULL,
+    event_id        text        NOT NULL,
+    exec_id         text        NOT NULL,
+    kind            text        NOT NULL,
+    causal_root_seq bigint      NOT NULL,
+    created_at      timestamptz NOT NULL,
     PRIMARY KEY (session_id, input_id, accepted_seq)
 );
 

@@ -144,10 +144,10 @@ func (j *Janitor) queues() [2]namedQueue {
 func (j *Janitor) sampleDepths(ctx context.Context) {
 	if j.Outbox != nil {
 		if st, err := j.Outbox.Stats(ctx); err == nil {
-			metrics.OutboxWatermarkLag.WithLabelValues("0").Set(float64(st.WatermarkLag))
-			metrics.OutboxOldestTransaction.WithLabelValues("0").Set(st.OldestTransaction.Seconds())
-			metrics.OutboxRows.WithLabelValues("0").Set(float64(st.Rows))
-			metrics.OutboxBytes.WithLabelValues("0").Set(float64(st.Bytes))
+			metrics.OutboxWatermarkLag.Set(float64(st.WatermarkLag))
+			metrics.OutboxOldestTransaction.Set(st.OldestTransaction.Seconds())
+			metrics.OutboxRows.Set(float64(st.Rows))
+			metrics.OutboxBytes.Set(float64(st.Bytes))
 		} else {
 			j.Logger.Warn("outbox stats unavailable")
 		}
@@ -281,7 +281,7 @@ func (j *Janitor) process(ctx context.Context, sid string) error {
 	return nil
 }
 
-// delete 清除 Session 的数据；retention 与 erasure 保留登记为 KeepOnRetention 的既有 Memory。
+// delete 清除 Session 的全部数据。
 func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, reason string) error {
 	if j.Artifacts != nil {
 		if err := j.Artifacts.BlockSession(ctx, sid); err != nil {
@@ -336,14 +336,14 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.deleteChildren(ctx, children, reason); err != nil {
 		return err
 	}
-	// 3～5. 撤回待投递调用、移出队列、销毁沙箱、删除工件。
+	// 3～5. 撤回待投递调用、移出队列、删除工件等所有会话数据。
 	if err := j.stage(ctx, "withdraw"); err != nil {
 		return err
 	}
 	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
-	if err := j.sweep(ctx, sid, reason, endUser); err != nil {
+	if err := j.sweep(ctx, sid, endUser); err != nil {
 		return err
 	}
 	// 6. 删除日志与快照；索引保留到第二遍清扫结束，供 Inbox 取得真实 EndUser。
@@ -371,7 +371,7 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
-	if err := j.sweep(ctx, sid, reason, endUser); err != nil {
+	if err := j.sweep(ctx, sid, endUser); err != nil {
 		return err
 	}
 	if err := j.Store.PurgeArchive(ctx, sid); err != nil {
@@ -406,21 +406,15 @@ func (j *Janitor) scanDeleteTargets(ctx context.Context, sid string, st *session
 			switch d.GetAdapterId() {
 			case effect.NodeAdapterID:
 				if needNodes {
-					if id := d.GetRecipient(); id != "" && !delegation.IsNode(id) && id != node.UserNodeID && !seenNode[id] {
+					if id := d.GetRecipient(); id != "" && id != node.UserNodeID && !seenNode[id] {
 						seenNode[id] = true
 						nodes = append(nodes, id)
 					}
 				}
 			case effect.ChildExecutionAdapterID:
-				var child string
-				if id := d.GetRecipient(); delegation.IsNode(id) {
-					child = delegation.ChildSession(id)
-				} else if cid, cerr := delegation.ChildSessionID(sid, d.GetEffectId(), endUser); cerr == nil {
-					child = cid
-				}
-				if child != "" && !seenChild[child] {
-					seenChild[child] = true
-					children = append(children, child)
+				if cid, cerr := delegation.ChildSessionID(sid, d.GetEffectId(), endUser); cerr == nil && !seenChild[cid] {
+					seenChild[cid] = true
+					children = append(children, cid)
 				}
 			}
 		}
@@ -486,7 +480,7 @@ func (j *Janitor) deleteChildren(ctx context.Context, children []string, reason 
 		return nil
 	}
 	childReason := "parent_deleted"
-	if lifecycle.KeepsMemory(reason) {
+	if reason == lifecycle.ReasonRetention {
 		childReason = reason
 	}
 	for _, child := range children {
@@ -505,12 +499,9 @@ func ForgetItem(sessionID string) *v1.InboxItem {
 	}}}
 }
 
-// sweep 按登记顺序清除除日志与索引之外的全部数据；幂等，可重复执行。retention 与 erasure 都跳过 KeepOnRetention 的数据。
-func (j *Janitor) sweep(ctx context.Context, sid, reason, endUser string) error {
+// sweep 按登记顺序清除除日志与索引之外的全部数据；幂等，可重复执行。
+func (j *Janitor) sweep(ctx context.Context, sid, endUser string) error {
 	for _, h := range j.Data {
-		if h.KeepOnRetention && lifecycle.KeepsMemory(reason) {
-			continue
-		}
 		var err error
 		if endUser != "" && h.DeleteSessionForEndUser != nil {
 			err = h.DeleteSessionForEndUser(ctx, endUser, sid)

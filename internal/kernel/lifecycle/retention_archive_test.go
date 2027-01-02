@@ -29,7 +29,7 @@ func TestRetentionArchiveValidation(t *testing.T) {
 		{"negative archive_hot_tail", Retention{ArchiveHotTail: -1}},
 		{"archive_after_close >= delete_after_close", Retention{ArchiveAfterClose: time.Hour, DeleteAfterClose: time.Hour}},
 		{"archive_after_idle >= close_after_idle", Retention{ArchiveAfterIdle: time.Hour, CloseAfterIdle: time.Hour}},
-		{"agent override invalid", Retention{Agents: map[string]Retention{"fast": {ArchiveAfterClose: 2 * time.Hour, DeleteAfterClose: time.Hour}}}},
+		{"target override invalid", Retention{Targets: map[string]Retention{"fast": {ArchiveAfterClose: 2 * time.Hour, DeleteAfterClose: time.Hour}}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

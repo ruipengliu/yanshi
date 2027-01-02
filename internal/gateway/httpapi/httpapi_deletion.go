@@ -13,18 +13,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 )
 
-// delete 的 reason 仅允许显式指定 erasure，且只有服务令牌可以请求。
+// delete 异步请求删除指定会话；按 Fail-Closed 拒绝不再支持的 reason 查询参数。
 func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
-	reasons, explicit := r.URL.Query()["reason"]
-	if explicit {
-		if len(reasons) != 1 || reasons[0] != lifecycle.ReasonErasure {
-			s.fail(w, fmt.Errorf("%w: unsupported deletion reason", service.ErrInvalid))
-			return
-		}
-		if p := principal(r); !p.Service() && !p.Unrestricted {
-			s.fail(w, fmt.Errorf("%w: erasure requires a service token", errForbidden))
-			return
-		}
+	if r.URL.Query().Has("reason") {
+		s.fail(w, fmt.Errorf("%w: unsupported deletion parameter", service.ErrInvalid))
+		return
 	}
 
 	st, ok := s.session(w, r)
@@ -34,9 +27,6 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
 	reason := "end_user"
 	if principal(r).Service() {
 		reason = "service"
-	}
-	if explicit {
-		reason = lifecycle.ReasonErasure
 	}
 	if err := s.Service.Delete(r.Context(), st.SessionID, reason, ""); err != nil {
 		s.fail(w, err)

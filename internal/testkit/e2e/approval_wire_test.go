@@ -11,9 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-	"google.golang.org/protobuf/proto"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/gateway"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -32,6 +29,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
 // 只替换外部决策器和接收方。Worker 未收到任何测试预置的执行、审批或唤醒事件。
@@ -84,9 +82,11 @@ func TestApprovalAcrossConnections(t *testing.T) {
 					Security:      wiring.SecurityOptions{KernelKeys: keys, Auth: approvalUser{}, NodeAuth: node.TokenAuth{Verifier: approvalUser{}}},
 					Observability: wiring.ObservabilityOptions{Live: bus},
 				})
-				routes := gateway.New(core, gateway.Options{}).Handler()
+				rt := gateway.New(core, gateway.Options{})
+				routes := rt.Handler()
 				srv := httptest.NewServer(routes)
-				defer srv.Close()
+				t.Cleanup(srv.Close)
+				t.Cleanup(rt.Shutdown)
 				sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "assistant"})
 				executionMust(t, err)
 				sub, err := core.Service.Submit(ctx, sid, textBlocks("send"))
@@ -99,30 +99,20 @@ func TestApprovalAcrossConnections(t *testing.T) {
 						break
 					}
 				}
-				ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/connect", nil)
-				executionMust(t, err)
-				defer ws.CloseNow()
-				send := func(m *v1.NodeMessage) {
-					data, err := proto.Marshal(m)
-					executionMust(t, err)
-					executionMust(t, ws.Write(ctx, websocket.MessageBinary, data))
-				}
-				read := func() *v1.GatewayMessage {
-					_, data, err := ws.Read(ctx)
-					executionMust(t, err)
-					m := new(v1.GatewayMessage)
-					executionMust(t, proto.Unmarshal(data, m))
-					return m
-				}
-				send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{NodeId: "phone", Token: "test", ClientOnly: true}}})
-				if read().GetWelcome() == nil {
-					t.Fatal("missing welcome")
-				}
-				send(&v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: sid}}})
+				client := &sdkkernel.Client{BaseURL: srv.URL, Token: "test", HTTP: srv.Client()}
+				var rec recorder
+				startStream(t, client, sid, 0, &rec)
 				var pending *v1.ApprovalRequested
-				for pending == nil {
-					pending = read().GetEvent().GetApprovalRequested()
-				}
+				eventually(t, "approval requested on SSE", 5*time.Second, func() bool {
+					events, _, _ := rec.snapshot()
+					for _, ev := range events {
+						if a := ev.GetApprovalRequested(); a != nil {
+							pending = a
+							return true
+						}
+					}
+					return false
+				})
 				checkHTTP := func(want bool) {
 					req := httptest.NewRequest("GET", "/v1/sessions/"+sid, nil)
 					req.Header.Set("Authorization", "Bearer test")
@@ -144,23 +134,19 @@ func TestApprovalAcrossConnections(t *testing.T) {
 					strings.Contains(pending.Summary, "omit-this") || calls.Load() != 0 {
 					t.Fatal("invalid pending command")
 				}
-				send(&v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{RequestId: "decision", Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, EffectId: pending.EffectId, Approve: approve}}}}})
-				var replied, decided bool
-				for !replied || !decided {
-					m := read()
-					if r := m.GetResponse(); r != nil {
-						if r.GetError() != nil || r.RequestId != "decision" {
-							t.Fatal("decision rejected", r)
+				executionMust(t, client.DecideApproval(ctx, sid, pending.EffectId, approve))
+				eventually(t, "approval decided on SSE", 5*time.Second, func() bool {
+					events, _, _ := rec.snapshot()
+					for _, ev := range events {
+						if a := ev.GetApprovalDecided(); a != nil {
+							if a.EffectId != pending.EffectId || a.Approved != approve || a.By != "end_user:user" {
+								t.Fatalf("decision mismatch: %v", a)
+							}
+							return true
 						}
-						replied = true
 					}
-					if a := m.GetEvent().GetApprovalDecided(); a != nil {
-						if a.EffectId != pending.EffectId || a.Approved != approve || a.By != "end_user:user" {
-							t.Fatal("decision mismatch", a)
-						}
-						decided = true
-					}
-				}
+					return false
+				})
 				checkHTTP(false)
 				worker = runtime.New(core.WorkerConfig("b", workqueue.Pool{}, nil))
 				runWorkerSteps(t, worker, 16, func() bool {
@@ -172,8 +158,15 @@ func TestApprovalAcrossConnections(t *testing.T) {
 				if approve && calls.Load() != 1 || !approve && calls.Load() != 0 {
 					t.Fatal("wrong number of deliveries", calls.Load())
 				}
-				for read().GetEvent().GetEffectDispatched().GetOutput() == nil {
-				}
+				eventually(t, "output event on SSE", 5*time.Second, func() bool {
+					events, _, _ := rec.snapshot()
+					for _, ev := range events {
+						if ev.GetEffectDispatched().GetOutput() != nil {
+							return true
+						}
+					}
+					return false
+				})
 			})
 		}
 	}

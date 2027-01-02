@@ -32,7 +32,7 @@ yanshi doctor -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gat
 - 通过 `spi/config` 动态源，`sources.targets` 与 `sources.businesslines` 支持原子快照热重载（包括 Kubernetes ConfigMap `..data` 软链轮询与 `SIGHUP` 立即触发）；校验失败时保留当前配置并累加 `yanshi_release_reload_errors_total`。已移除的 Target 版本保留为退役状态供在途会话收尾。`businesslines` 热重载会同步原子更新 `janitor` 持有的保留策略（`retention`），无需为此滚动重启 `janitor` 进程。
 - 外部策略评估通过统一的 `strategies.policy`（内置 `none` / `http`）接入，采用 Fail-Closed 语义：外部策略服务不可用时，执行与派发会挂起退避重试，绝不降级放行。
 
-内核统一采集进程指标。内置 Profile 显式选择 `prometheus-http`，在启用 `runtime.metrics_addr` 时暴露 `/metrics`。自定义导出器可通过 `MetricsOptions.Source` 在进程内抓取指标。若 `Handler()` 返回 `nil`，指标监听地址只提供健康与就绪探针。生产级 Prometheus 告警规则与 Grafana 看板模板见 [deploy/observability/](../deploy/observability/README.md)（其中引用的全部 `yanshi_*` 指标名与标签均受 `go test` 防漂移校验）。
+内核统一采集进程指标。内置 Profile 显式选择 `prometheus-http`，在启用 `runtime.metrics_addr` 时暴露 `/metrics`。自定义导出器可通过 `MetricsOptions.Source` 在进程内抓取指标。若 `Handler()` 返回 `nil`，指标监听地址仅提供存活与就绪探针（`/livez`、`/readyz`）。生产级 Prometheus 告警规则与 Grafana 看板模板见 [deploy/observability/](../deploy/observability/README.md)（其中引用的全部 `yanshi_*` 指标名与标签均受 `go test` 防漂移校验）。
 
 ## 审计与证据范围
 

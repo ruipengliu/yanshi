@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -186,15 +184,13 @@ func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.S
 					Outcome:           effect.FailedConfirmed,
 				}, nil
 			}
-			inv := &v1.DispatchInvoke{
-				SessionId:  dispatchSt.SessionID,
-				ExecId:     row.ExecID,
-				CallId:     sent.EffectID,
-				Capability: targetID,
-				ParamsJson: argsBytes,
-				Deadline:   timestamppb.New(sent.ReconcileUntil),
-			}
-			if err := k.Delegator.Dispatch(callCtx, delegation.NodeID(childID), inv); err != nil {
+			if err := k.Delegator.Dispatch(callCtx, childID, delegation.Request{
+				ParentSessionID: dispatchSt.SessionID,
+				ParentExecID:    row.ExecID,
+				EffectID:        sent.EffectID,
+				TargetID:        targetID,
+				ParamsJSON:      string(argsBytes),
+			}); err != nil {
 				return nil, err
 			}
 			return nil, nil

@@ -54,15 +54,15 @@ type Config struct {
 	Heartbeat       time.Duration
 	HeartbeatTicker func(time.Duration) (<-chan time.Time, func())
 	// MaxTakeovers 限制可推进执行的连续无进展接管，不含首次启动和正常恢复。
-	MaxTakeovers    int
-	ApprovalTimeout time.Duration
-	MaxModelErrors  int
-	StepErrorBudget time.Duration
-	IdleWait        time.Duration
-	Idle            *workqueue.IdleGate
-	Pool            workqueue.Pool
-	DrainTimeout    time.Duration
-	PolicyRetry     time.Duration
+	MaxTakeovers     int
+	ApprovalTimeout  time.Duration
+	MaxDeciderErrors int
+	StepErrorBudget  time.Duration
+	IdleWait         time.Duration
+	Idle             *workqueue.IdleGate
+	Pool             workqueue.Pool
+	DrainTimeout     time.Duration
+	PolicyRetry      time.Duration
 }
 
 func (c *Config) defaults() {
@@ -81,8 +81,8 @@ func (c *Config) defaults() {
 	if c.ApprovalTimeout == 0 {
 		c.ApprovalTimeout = time.Hour
 	}
-	if c.MaxModelErrors == 0 {
-		c.MaxModelErrors = 3
+	if c.MaxDeciderErrors == 0 {
+		c.MaxDeciderErrors = 3
 	}
 	if c.IdleWait == 0 {
 		c.IdleWait = 100 * time.Millisecond
@@ -115,7 +115,7 @@ type Worker struct {
 	generationSeq uint32
 	attemptActive bool
 	attemptSpan   *tracing.Span
-	modelErrors   int
+	deciderErrors int
 	pending       *pendingCommit
 	failingSince  time.Time
 	readDeadline  time.Time

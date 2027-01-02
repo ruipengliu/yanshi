@@ -33,7 +33,7 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 		inEvent("e1", "dup", false),
 		inEvent("e1", "steer", true),
 		inEvent("e1", "steer2", true),
-		{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", InputId: "background", Steered: true, FromCall: "remote"}}},
+		{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Steered: true}}},
 		inEvent("e2", "dup", false),
 		inEvent("e2", "later", true),
 	}
@@ -65,7 +65,7 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 		appendPage(0, events[:3]...)
 		appendPage(3, events[3:4]...)
 		check(4, "e1", 1)
-		appendPage(4, &v1.Event{Time: at, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e2", FromCall: "voice"}}})
+		appendPage(4, &v1.Event{Time: at, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e2"}}})
 		check(5, "e2", 5)
 		appendPage(5, events[5])
 		rows, err := s.Lookup(ctx, sid, "later", 6)
@@ -98,8 +98,8 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 		if err != nil || len(rows) != 2 || rows[0].AcceptedSeq != 1 || rows[1].AcceptedSeq != 5 {
 			t.Fatalf("dup rows = %+v, err = %v", rows, err)
 		}
-		if rows, err := s.Lookup(ctx, sid, "background", uint64(len(events))); err != nil || len(rows) != 0 {
-			t.Fatalf("from_call input should not be indexed: %+v, %v", rows, err)
+		if rows, err := s.Lookup(ctx, sid, "missing", uint64(len(events))); err != nil || len(rows) != 0 {
+			t.Fatalf("unknown input should not be indexed: %+v, %v", rows, err)
 		}
 		if _, err := s.Lookup(ctx, sid, "dup", math.MaxUint64); !errors.Is(err, eventlog.ErrInputIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
 			t.Fatalf("watermark ahead should return ErrInputIndexNotReady, got %v", err)

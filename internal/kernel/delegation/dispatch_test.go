@@ -78,9 +78,9 @@ func TestDispatchUsesParentEndUserAndRetriesSameChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		d := &delegation.Delegator{Service: svc}
-		inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec", CallId: "external", Capability: "a", ParamsJson: []byte(`{"task":"work"}`)}
+		dreq := delegation.Request{ParentSessionID: parent, ParentExecID: "exec", EffectID: "external", TargetID: "a", ParamsJSON: `{"task":"work","context":"background notes"}`}
 		for range 2 {
-			if err := d.Dispatch(ctx, delegation.NodeID(child), inv); err != nil {
+			if err := d.Dispatch(ctx, child, dreq); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -93,20 +93,28 @@ func TestDispatchUsesParentEndUserAndRetriesSameChild(t *testing.T) {
 			t.Fatal(err)
 		}
 		creates, inputs := 0, 0
+		var blocks []*v1.ContentBlock
 		for _, e := range events {
 			if e.GetSessionCreated() != nil {
 				creates++
 			}
-			if e.GetInputAccepted() != nil {
+			if in := e.GetInputAccepted(); in != nil {
 				inputs++
+				blocks = in.GetInput()
 			}
 		}
 		if creates != 1 || inputs != 1 {
 			t.Fatalf("retry created %d sessions and %d inputs", creates, inputs)
 		}
+		if len(blocks) != 2 || blocks[0].GetText().GetText() != "work" ||
+			blocks[1].GetContext().GetSchemaUri() != delegation.ContextSchemaURI ||
+			blocks[1].GetContext().GetMediaType() != "text/plain; charset=utf-8" ||
+			string(blocks[1].GetContext().GetData()) != "background notes" {
+			t.Fatalf("delegated input blocks = %+v", blocks)
+		}
 		// 伪造的路由目标不能改掉从父投影读取的归属，即使目标是语法合法的新 ID。
 		foreign, _ := ids.SessionID("foreign", "other-user")
-		if err := d.Dispatch(ctx, delegation.NodeID(foreign), inv); !errors.Is(err, service.ErrInvalid) {
+		if err := d.Dispatch(ctx, foreign, dreq); !errors.Is(err, service.ErrInvalid) {
 			t.Fatalf("foreign target accepted: %v", err)
 		}
 		if st, err := store.Load(ctx, foreign); err != nil || st.Created != nil {
@@ -139,9 +147,9 @@ func TestDispatchRejectsForeignArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := &delegation.Delegator{Service: svc, Artifacts: arts}
-	inv := &v1.DispatchInvoke{SessionId: parent, ExecId: "exec", CallId: "call", Capability: "a",
-		ParamsJson: []byte(`{"task":"work","artifacts":["artifact://` + foreign.ID + `"]}`)}
-	if err := d.Dispatch(ctx, delegation.NodeID(child), inv); err != nil {
+	dreq := delegation.Request{ParentSessionID: parent, ParentExecID: "exec", EffectID: "call", TargetID: "a",
+		ParamsJSON: `{"task":"work","artifacts":["artifact://` + foreign.ID + `"]}`}
+	if err := d.Dispatch(ctx, child, dreq); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := store.Load(ctx, child); err != nil || st.Created != nil {

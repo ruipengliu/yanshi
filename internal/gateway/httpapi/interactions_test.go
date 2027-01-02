@@ -14,7 +14,6 @@ import (
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -39,12 +38,10 @@ func (p *toggleInputPolicy) Evaluate(_ context.Context, req spipolicy.Request, b
 }
 
 func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
-	for _, first := range []string{"HTTP", "WS"} {
-		t.Run(first, func(t *testing.T) { checkInteractionResponse(t, first) })
-	}
+	checkInteractionResponse(t)
 }
 
-func checkInteractionResponse(t *testing.T, first string) {
+func checkInteractionResponse(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	k, err := auth.GenerateDevKey("demo", "k1")
 	if err != nil {
@@ -160,18 +157,8 @@ func checkInteractionResponse(t *testing.T, first string) {
 	}
 
 	respPath := "/v1/sessions/" + sid1 + "/interactions/" + intID + "/responses"
-	ws := &channel.Handler{Service: krn.Service}
 	const payload = `{"approved":true,"note":"confirm"}`
-	answer := func(version uint64, body string) string {
-		resp := ws.Request(t.Context(), channel.Identity{BusinessLine: "demo", EndUser: "u1"}, &v1.ClientRequest{Op: &v1.ClientRequest_RespondInteraction{RespondInteraction: &v1.RespondInteraction{
-			SessionId: sid1, InteractionId: intID, ResponseId: "resp-1", Version: version, PayloadJson: []byte(body),
-		}}})
-		return resp.GetError().GetCode()
-	}
 	pol.allow = false
-	if got := answer(7, payload); got != "forbidden" {
-		t.Fatalf("WS denied: %q", got)
-	}
 	code, _ := postJSON(respPath, userTok, map[string]any{
 		"version": "7", "responseId": "resp-denied", "response": []byte(`{"text":"denied"}`),
 	})
@@ -186,23 +173,26 @@ func checkInteractionResponse(t *testing.T, first string) {
 		t.Fatalf("policy-denied response leaked artifact: %+v", artsAfterDenied)
 	}
 	pol.allow = true
-	code, _ = postJSON(respPath, userTok, map[string]any{"version": "1", "responseId": "resp-1", "response": []byte(payload)})
-	if code != http.StatusConflict || answer(1, payload) != "conflict" || answer(0, payload) != "conflict" {
-		t.Fatal("stale interaction version accepted")
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{
+		{"1", http.StatusConflict},
+		{"0", http.StatusBadRequest},
+	} {
+		code, _ = postJSON(respPath, userTok, map[string]any{"version": tc.version, "responseId": "resp-1", "response": []byte(payload)})
+		if code != tc.want {
+			t.Fatalf("stale/invalid interaction version %s = %d, want %d", tc.version, code, tc.want)
+		}
 	}
 	if all, err := krn.Artifacts.List(t.Context(), sid1); err != nil || len(all) != 0 {
 		t.Fatal("stale response wrote an artifact")
 	}
-	if first == "HTTP" {
-		if status, _ := postJSON(respPath, userTok, map[string]any{"version": "7", "responseId": "resp-1", "response": []byte(payload)}); status != 200 {
-			t.Fatalf("HTTP acceptance: %d", status)
-		}
+	if status, _ := postJSON(respPath, userTok, map[string]any{"version": "7", "responseId": "resp-1", "response": []byte(payload)}); status != 200 {
+		t.Fatalf("HTTP acceptance: %d", status)
 	}
-	if got := answer(7, payload); got != "" {
-		t.Fatalf("WS acceptance: %s", got)
-	}
-	if got := answer(7, `{"approved":false}`); got != "conflict" {
-		t.Fatal("WS replay mismatch")
+	if status, _ := postJSON(respPath, userTok, map[string]any{"version": "7", "responseId": "resp-1", "response": []byte(`{"approved":false}`)}); status != http.StatusConflict {
+		t.Fatalf("HTTP replay mismatch: %d", status)
 	}
 	loaded, err := krn.Service.Load(t.Context(), sid1)
 	if err != nil {

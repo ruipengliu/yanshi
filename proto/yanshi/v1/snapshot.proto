@@ -30,6 +30,8 @@ message SessionSnapshot {
 }
 
 message ExecutionSnapshot {
+  reserved 18;
+  reserved "call_budget";
   string exec_id = 1;
   string biz_version = 2;
   uint64 exec_epoch = 3;
@@ -47,7 +49,6 @@ message ExecutionSnapshot {
   string failure_code = 15;
   uint64 start_seq = 16;
   repeated string effect_ids = 17;
-  ExecutionCallBudget call_budget = 18;
   google.protobuf.Timestamp requested_at = 19;
   string suspend_reason = 20;
   google.protobuf.Timestamp suspended_until = 21;

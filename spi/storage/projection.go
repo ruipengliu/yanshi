@@ -71,7 +71,7 @@ func ExtractInputAcceptance(st InputIndexState, sid string, seq uint64, e *v1.Ev
 	if !m.GetSteered() {
 		st.CurrentExecID, st.CurrentExecSeq = m.GetExecId(), seq
 	}
-	if m.GetFromCall() != "" || m.GetInputId() == "" {
+	if m.GetInputId() == "" {
 		return st, nil
 	}
 	kind := "requested"

@@ -28,40 +28,39 @@ func digest(s string) string {
 }
 
 var allowedAuditCodes = map[string]bool{
-	"barrier_exhausted":         true,
-	"target_error":              true,
-	"decider_timeout":           true,
-	"decider_unreachable":       true,
-	"invalid_proposal":          true,
-	"mandatory_rejected":        true,
-	"policy_denied":             true,
-	"moderation_blocked":        true,
-	"data_label_blocked":        true,
-	"budget_exceeded":           true,
-	"approval_denied":           true,
-	"approval_expired":          true,
-	"execution_interrupted":     true,
-	"interrupted":               true,
-	"session_closed":            true,
-	"effect_failed":             true,
-	"effect_unknown":            true,
-	"cancelled":                 true,
-	"max_takeovers_exceeded":    true,
-	"max_model_errors_exceeded": true,
-	"call_budget_exceeded":      true,
-	"waiting_effects":           true,
-	"waiting_timer":             true,
-	"timer":                     true,
-	"effects":                   true,
-	"revoked":                   true,
-	"not_found":                 true,
-	"deleted":                   true,
-	"closed":                    true,
-	"expired":                   true,
-	"replayed":                  true,
-	"mismatch":                  true,
-	"invalid":                   true,
-	"business_error":            true,
+	"barrier_exhausted":           true,
+	"target_error":                true,
+	"decider_timeout":             true,
+	"decider_unreachable":         true,
+	"invalid_proposal":            true,
+	"mandatory_rejected":          true,
+	"policy_denied":               true,
+	"moderation_blocked":          true,
+	"data_label_blocked":          true,
+	"budget_exceeded":             true,
+	"approval_denied":             true,
+	"approval_expired":            true,
+	"execution_interrupted":       true,
+	"interrupted":                 true,
+	"session_closed":              true,
+	"effect_failed":               true,
+	"effect_unknown":              true,
+	"cancelled":                   true,
+	"max_takeovers_exceeded":      true,
+	"max_decider_errors_exceeded": true,
+	"waiting_effects":             true,
+	"waiting_timer":               true,
+	"timer":                       true,
+	"effects":                     true,
+	"revoked":                     true,
+	"not_found":                   true,
+	"deleted":                     true,
+	"closed":                      true,
+	"expired":                     true,
+	"replayed":                    true,
+	"mismatch":                    true,
+	"invalid":                     true,
+	"business_error":              true,
 }
 
 // AuditCode 仅放行受控闭集中的内核错误/阻断/原因代码；未知值一律脱敏为 "custom_redacted"，
@@ -147,9 +146,9 @@ func Audit(e *v1.Event) *v1.Event {
 		}}
 	case *v1.Event_EffectCancelRequested:
 		m := p.EffectCancelRequested
-		cr := &v1.EffectCancelRequested{EffectId: AuditID(m.GetEffectId()), Kind: m.GetKind()}
+		cr := &v1.EffectCancelRequested{EffectId: AuditID(m.GetEffectId()), Kind: m.GetKind(), Reason: AuditCode(m.GetReason())}
 		if m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
-			cr.ExecId, cr.ExecEpoch, cr.ProposalId, cr.Reason = AuditID(m.GetExecId()), m.GetExecEpoch(), AuditID(m.GetProposalId()), AuditCode(m.GetReason())
+			cr.ExecId, cr.ExecEpoch, cr.ProposalId = AuditID(m.GetExecId()), m.GetExecEpoch(), AuditID(m.GetProposalId())
 			for _, lbl := range m.GetLabels() {
 				cr.Labels = append(cr.Labels, AuditID(lbl))
 			}

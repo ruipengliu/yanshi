@@ -12,7 +12,6 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 )
@@ -224,7 +223,7 @@ func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	if err := w.drainOutbox(ctx); err != nil {
 		return err
 	}
-	if err := w.effectSim.svc.Delete(ctx, key.SessionID, lifecycle.ReasonErasure, ""); err != nil {
+	if err := w.effectSim.svc.Delete(ctx, key.SessionID, "service", ""); err != nil {
 		return err
 	}
 	w.deleted = append(w.deleted, key.SessionID)

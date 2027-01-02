@@ -31,9 +31,8 @@ func TestJSONSpan(t *testing.T) {
 	parent := tracer.Start(ExecAttempt, Session("s"), ExecEpoch(2), Worker("w"))
 	parent.Set(Exec("r"))
 	span := parent.Child(LoopStep)
-	span.FirstToken()
 	span.FirstDelta()
-	span.Set(Call("c"), Count(Retries, 1), LinkRun("r2"), Kind(Node), Count(Turn, 2), Count(Deltas, 3))
+	span.Set(EffectID("eff_1"), Count(Retries, 1), LinkRun("r2"), Kind(Node), Count(Turn, 2), Count(Deltas, 3))
 	span.Set(Kind(ToolKind(255)), Count(CountName(255), 42))
 	span.End(OK)
 	span.End(Error)
@@ -53,7 +52,7 @@ func TestJSONSpan(t *testing.T) {
 	want := map[string]any{
 		"msg": "span", "level": "INFO", FieldTraceID: TraceID("r"), FieldParentSpanID: attempt[FieldSpanID],
 		FieldName: "loop.step", FieldOutcome: "ok", FieldSession: "s", FieldExec: "r", FieldExecEpoch: float64(2),
-		FieldCall: "c", FieldWorker: "w", FieldRetries: float64(1), FieldLinkTraceID: TraceID("r2"),
+		FieldEffectID: "eff_1", FieldWorker: "w", FieldRetries: float64(1), FieldLinkTraceID: TraceID("r2"),
 		FieldKind: "node", FieldTurn: float64(2), FieldDeltas: float64(3),
 	}
 	spanID := regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -75,7 +74,7 @@ func TestJSONSpan(t *testing.T) {
 			t.Errorf("%s: %v", key, err)
 		}
 	}
-	for _, key := range []string{FieldDuration, FieldFirstToken, FieldFirstDelta} {
+	for _, key := range []string{FieldDuration, FieldFirstDelta} {
 		if v, ok := child[key].(float64); !ok || v < 0 {
 			t.Errorf("%s = %v, expected a nonnegative number", key, child[key])
 		}
@@ -85,7 +84,7 @@ func TestJSONSpan(t *testing.T) {
 			t.Errorf("%s = %v (%T), want %v (%T)", key, got, got, v, v)
 		}
 	}
-	if len(child) != len(want)+6 {
+	if len(child) != len(want)+5 {
 		t.Errorf("unexpected fields in %v", child)
 	}
 }
@@ -98,7 +97,6 @@ func TestDisabledTracer(t *testing.T) {
 			t.Fatal("disabled tracing returned an active span or changed the context")
 		}
 		span.Set(Count(Retries, 1))
-		span.FirstToken()
 		span.FirstDelta()
 		span.ExtendStart(time.Time{})
 		span.End(OK)
@@ -121,10 +119,10 @@ func BenchmarkDisabledTracer(b *testing.B) {
 				span := tc.tracer.Start(ExecAttempt, Session("s"), Exec("r"), ExecEpoch(1), Worker("w"))
 				child := span.Child(LoopStep)
 				_ = child.Context(ctx)
-				child.FirstToken()
+				child.FirstDelta()
 				child.End(OK)
 				tool := span.Child(ToolCall)
-				tool.Set(Call("c"), Kind(Node), Count(Turn, 2))
+				tool.Set(EffectID("eff_1"), Kind(Node), Count(Turn, 2))
 				tool.FirstDelta()
 				tool.End(Dispatched)
 				tc.tracer.StartAt(EffectDispatch, time.Time{}, Kind(Node)).End(Done)

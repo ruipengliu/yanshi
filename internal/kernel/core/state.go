@@ -398,7 +398,7 @@ func (s *State) checkRedo(m *v1.InputAccepted) error {
 	if reason := s.RedoBlocker(m.GetRedoOf()); reason != "" {
 		return fmt.Errorf("redo: %s", reason)
 	}
-	if m.GetSchedule() != nil || m.GetFromCall() != "" || s.delegatedInput(m.GetInputId()) {
+	if m.GetSchedule() != nil || s.delegatedInput(m.GetInputId()) {
 		return fmt.Errorf("redo: platform_input")
 	}
 	var want []*v1.ContentBlock

@@ -25,7 +25,7 @@ func TestDeadlineAuthorizationAndValidation(t *testing.T) {
 	}
 }
 
-func TestErasureProgress(t *testing.T) {
+func TestSessionDeletionProgress(t *testing.T) {
 	e := newAuthzEnv(t)
 	token := e.token(t, "demo/", time.Hour)
 	path := "/v1/sessions/" + e.sid
@@ -33,18 +33,19 @@ func TestErasureProgress(t *testing.T) {
 		who, suffix string
 		want        int
 	}{
-		{"demo/u1", "?reason=erasure", 403}, {"other/", "?reason=erasure", 404},
-		{"demo/", "?reason=retention", 400}, {"demo/", "?reason=", 400}, {"demo/", "?reason=erasure&reason=erasure", 400},
+		{"demo/u1", "?reason=erasure", 400}, {"other/", "?reason=erasure", 400},
+		{"demo/", "?reason=erasure", 400}, {"demo/", "?reason=retention", 400},
+		{"demo/", "?reason=", 400}, {"demo/", "?reason=service", 400},
 	} {
 		code, body := e.do(t, "DELETE", path+tc.suffix, e.token(t, tc.who, time.Hour), nil)
 		if code != tc.want {
-			t.Fatalf("delete: %d %s", code, body)
+			t.Fatalf("delete %s%s as %s: %d %s, want %d", path, tc.suffix, tc.who, code, body, tc.want)
 		}
 	}
 	if code, _ := e.do(t, "GET", path+"/deletion", token, nil); code != 404 {
 		t.Fatalf("no tombstone = %d", code)
 	}
-	if code, body := e.do(t, "DELETE", path+"?reason=erasure", token, nil); code != 202 {
+	if code, body := e.do(t, "DELETE", path, token, nil); code != 202 {
 		t.Fatalf("delete: %d %s", code, body)
 	}
 	if code, _ := e.do(t, "GET", path, token, nil); code != 404 {
@@ -64,7 +65,7 @@ func TestErasureProgress(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &progress); err != nil {
 			t.Fatal(err)
 		}
-		if code != 200 || progress["reason"] != "erasure" || progress["requestedAt"] == nil || (progress["completedAt"] != nil) != completed {
+		if code != 200 || progress["reason"] != "service" || progress["requestedAt"] == nil || (progress["completedAt"] != nil) != completed {
 			t.Fatalf("progress: %d %s", code, body)
 		}
 	}

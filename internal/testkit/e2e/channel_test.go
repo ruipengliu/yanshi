@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -17,39 +16,42 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
 	nodesdk "github.com/ruipengliu/yanshi/sdk/go/node"
 )
 
-// recorder 记录一个订阅收到的消息。
+// recorder 记录一个 SSE 订阅收到的事件与实时增量。
 type recorder struct {
 	mu     sync.Mutex
 	events []*v1.Event
 	deltas []*v1.LiveDelta
-	ended  string
+	err    error
 }
 
-func (r *recorder) OnEvent(e *v1.Event) {
+func (r *recorder) onEvent(e *v1.Event) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
+	return nil
 }
 
-func (r *recorder) OnDelta(d *v1.LiveDelta) {
+func (r *recorder) onDelta(d *v1.LiveDelta) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deltas = append(r.deltas, d)
+	return nil
 }
 
-func (r *recorder) OnEnded(reason string) {
+func (r *recorder) setErr(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ended = reason
+	r.err = err
 }
 
-func (r *recorder) snapshot() ([]*v1.Event, []*v1.LiveDelta, string) {
+func (r *recorder) snapshot() ([]*v1.Event, []*v1.LiveDelta, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]*v1.Event(nil), r.events...), append([]*v1.LiveDelta(nil), r.deltas...), r.ended
+	return append([]*v1.Event(nil), r.events...), append([]*v1.LiveDelta(nil), r.deltas...), r.err
 }
 
 // completed 报告是否已收到 n 个执行输出终态事件（feed.Public 不暴露 ProposalAccepted）。
@@ -66,54 +68,71 @@ func (r *recorder) completed(n int) bool {
 
 func (e *env) connURL() string { return "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/connect" }
 
-// startClient 启动一个只作会话客户端的连接（不登记为 Node）。
-func (e *env) startClient(id string, tokens nodesdk.TokenSource, onConnected func()) *nodesdk.Client {
-	e.t.Helper()
-	connected := make(chan struct{}, 8)
-	c := nodesdk.NewClient(nodesdk.Config{URL: e.connURL(), NodeID: id, TokenSource: tokens, Label: id, Kind: "phone",
-		OnConnected: func(string) {
-			if onConnected != nil {
-				onConnected()
-			}
-			connected <- struct{}{}
-		}})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = c.Run(ctx); close(done) }()
-	e.t.Cleanup(func() { cancel(); <-done })
-	select {
-	case <-connected:
-	case <-time.After(5 * time.Second):
-		e.t.Fatal("client did not connect")
+func (e *env) httpClient(tokens func(context.Context) (string, error)) *sdkkernel.Client {
+	return &sdkkernel.Client{
+		BaseURL:     e.srv.URL,
+		TokenSource: tokens,
+		HTTP:        e.srv.Client(),
 	}
-	return c
 }
 
-// TestDuplexChannelStreamsToEveryDevice：两台设备经各自的连接订阅同一 Session。一台创建 Session 并提交输入，
-// 两台都收到已提交事件；生成中途才订阅的设备先收到一条 Snapshot（到目前为止的全文），再接着收到增量。
-func TestDuplexChannelStreamsToEveryDevice(t *testing.T) {
+// startStream 在后台打开一条 SSE 会话流，等待服务端返回 200 Ready 后返回，并在测试结束时干净退出。
+func startStream(t *testing.T, c *sdkkernel.Client, sid string, after uint64, rec *recorder) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{}, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err := c.StreamSession(ctx, sid, after, sdkkernel.StreamHandler{
+			Ready: func() {
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
+			},
+			Event: rec.onEvent,
+			Delta: rec.onDelta,
+		})
+		rec.setErr(err)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	select {
+	case <-ready:
+	case <-done:
+		_, _, err := rec.snapshot()
+		t.Fatalf("stream ended before ready: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream did not become ready")
+	}
+}
+
+// TestStreamSessionToEveryDevice：两路并发 HTTP+SSE 客户端订阅同一 Session。一路创建并提交输入，
+// 两路都收到已提交事件；生成中途才加入的客户端先收到一条 Snapshot（到目前为止的全文），再接着收到增量。
+func TestStreamSessionToEveryDevice(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
-	phone := e.startClient("phone", userToken, nil)
-	sid, err := phone.CreateSession(ctx, "dev", "")
+	phone := e.httpClient(userToken)
+	sid, err := phone.CreateSession(ctx, sdkkernel.CreateSessionRequest{TargetID: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var onPhone recorder
-	phone.Subscribe(sid, 0, &onPhone)
-	runID, steered, err := phone.SubmitText(ctx, sid, "stream 40")
-	if err != nil || steered || runID == "" {
-		t.Fatalf("submit: run=%q steered=%v err=%v", runID, steered, err)
+	startStream(t, phone, sid, 0, &onPhone)
+
+	sub, err := phone.SubmitInput(ctx, sid, sdkkernel.SubmitInputRequest{Text: "stream 40"})
+	if err != nil || sub.Steered || sub.ExecID == "" {
+		t.Fatalf("submit: %+v err=%v", sub, err)
 	}
 	eventually(t, "phone sees deltas", 5*time.Second, func() bool {
 		_, deltas, _ := onPhone.snapshot()
 		return len(deltas) >= 5
 	})
 
-	pc := e.startClient("pc", userToken, nil)
+	pc := e.httpClient(userToken)
 	var onPC recorder
-	pc.Subscribe(sid, 0, &onPC)
+	startStream(t, pc, sid, 0, &onPC)
 	eventually(t, "both devices see the run complete and stream end", 10*time.Second, func() bool {
 		if !onPhone.completed(1) || !onPC.completed(1) {
 			return false
@@ -156,9 +175,9 @@ func TestDuplexChannelStreamsToEveryDevice(t *testing.T) {
 	}
 }
 
-// TestNodeAndClientShareOneConnection：同一条连接既是 Node（提供高风险 Capability），又是会话客户端：
-// 它看到审批请求、经同一连接批准，然后执行调用。
-func TestNodeAndClientShareOneConnection(t *testing.T) {
+// TestNodeExecutionWithHTTPApproval：Device Node 经 /v1/connect 反向接入提供高风险 Capability，
+// 端侧通过 HTTP+SSE 控制面看到审批请求、提交批准，并观察 Node 执行完成。
+func TestNodeExecutionWithHTTPApproval(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
@@ -170,75 +189,104 @@ func TestNodeAndClientShareOneConnection(t *testing.T) {
 		},
 	})
 	connected := make(chan struct{}, 1)
-	c := nodesdk.NewClient(nodesdk.Config{URL: e.connURL(), NodeID: "mac", TokenSource: userToken, Label: "MacBook",
-		Kind: "desktop", Executor: exec, Controlled: e.controlledNode("mac"), OnConnected: func(string) { connected <- struct{}{} }})
-	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() { _ = c.Run(cctx) }()
-	<-connected
+	nodeClient := nodesdk.NewClient(nodesdk.Config{
+		URL:         e.connURL(),
+		NodeID:      "mac",
+		TokenSource: userToken,
+		Label:       "MacBook",
+		Kind:        "desktop",
+		Executor:    exec,
+		Controlled:  e.controlledNode("mac"),
+		OnConnected: func(string) {
+			select {
+			case connected <- struct{}{}:
+			default:
+			}
+		},
+	})
+	nctx, ncancel := context.WithCancel(ctx)
+	nodeDone := make(chan struct{})
+	go func() { defer close(nodeDone); _ = nodeClient.Run(nctx) }()
+	t.Cleanup(func() { ncancel(); <-nodeDone })
+	select {
+	case <-connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("device node did not connect")
+	}
 
-	sid, err := c.CreateSession(ctx, "dev", "")
+	client := e.httpClient(userToken)
+	sid, err := client.CreateSession(ctx, sdkkernel.CreateSessionRequest{TargetID: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var rec recorder
-	c.Subscribe(sid, 0, &rec)
-	if _, _, err := c.SubmitText(ctx, sid, "call macbook__write_file"); err != nil {
+	startStream(t, client, sid, 0, &rec)
+	if _, err := client.SubmitText(ctx, sid, "call macbook__write_file"); err != nil {
 		t.Fatal(err)
 	}
-	var callID string
+	var effectID string
 	eventually(t, "approval requested", 5*time.Second, func() bool {
 		events, _, _ := rec.snapshot()
 		for _, ev := range events {
 			if a := ev.GetApprovalRequested(); a != nil {
-				callID = a.GetEffectId()
+				effectID = a.GetEffectId()
 			}
 		}
-		return callID != ""
+		return effectID != ""
 	})
-	if err := c.Decide(ctx, sid, callID, true); err != nil {
+	if err := client.DecideApproval(ctx, sid, effectID, true); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "run completes after approval", 5*time.Second, func() bool { return rec.completed(1) })
 	if e.writes.Load() != 1 {
 		t.Fatalf("write_file ran %d times", e.writes.Load())
 	}
-	// 再次决定同一调用：冲突，错误码与 HTTP 409 对应。
-	err = c.Decide(ctx, sid, callID, true)
-	var re *nodesdk.RequestError
-	if !errors.As(err, &re) || re.Code != "not_found" && re.Code != "conflict" {
+	// 再次决定同一调用：返回 conflict（或 not_found）。
+	err = client.DecideApproval(ctx, sid, effectID, true)
+	if !sdkkernel.IsStatus(err, "conflict", "") && !sdkkernel.IsStatus(err, "not_found", "") {
 		t.Fatalf("deciding a finished call: %v", err)
 	}
 }
 
-// TestChannelOnlyReachesOwnSessions：会话客户端只能访问自己的 Session，其余一律视为不存在。
-func TestChannelOnlyReachesOwnSessions(t *testing.T) {
+// TestControlPlaneOnlyReachesOwnSessions：HTTP+SSE 控制面只能访问自己的 Session（他人一律 404），
+// 且未鉴权/无效令牌返回结构化 401 unauthenticated。
+func TestControlPlaneOnlyReachesOwnSessions(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	other := func(context.Context) (string, error) {
 		return blKey.Sign("yanshi", "someone-else", time.Hour, time.Now())
 	}
-	mine := e.startClient("mine", userToken, nil)
-	theirs := e.startClient("theirs", other, nil)
-	sid, err := mine.CreateSession(ctx, "dev", "")
+	mine := e.httpClient(userToken)
+	theirs := e.httpClient(other)
+	sid, err := mine.CreateSession(ctx, sdkkernel.CreateSessionRequest{TargetID: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rec recorder
-	theirs.Subscribe(sid, 0, &rec)
-	eventually(t, "foreign subscription ends", 5*time.Second, func() bool {
-		_, _, ended := rec.snapshot()
-		return ended == "not_found"
-	})
+	_, streamErr := theirs.StreamSession(ctx, sid, 0, sdkkernel.StreamHandler{Event: func(*v1.Event) error { return nil }})
+	if !sdkkernel.IsStatus(streamErr, "not_found", "") {
+		t.Fatalf("foreign stream err = %v, want not_found", streamErr)
+	}
 	for name, err := range map[string]error{
-		"submit":    func() error { _, _, err := theirs.SubmitText(ctx, sid, "hi"); return err }(),
+		"get":       func() error { _, err := theirs.GetSession(ctx, sid); return err }(),
+		"submit":    func() error { _, err := theirs.SubmitText(ctx, sid, "hi"); return err }(),
 		"close":     theirs.CloseSession(ctx, sid, ""),
-		"interrupt": theirs.Interrupt(ctx, sid, "run_x"),
+		"interrupt": theirs.InterruptExecution(ctx, sid, "run_x"),
 	} {
-		var re *nodesdk.RequestError
-		if !errors.As(err, &re) || re.Code != "not_found" {
-			t.Errorf("%s on a foreign session: %v", name, err)
+		if !sdkkernel.IsStatus(err, "not_found", "") {
+			t.Errorf("%s on a foreign session: %v, want not_found", name, err)
+		}
+	}
+	// 无效与缺失 Bearer 令牌均必须返回 401 unauthenticated JSON。
+	for name, c := range map[string]*sdkkernel.Client{
+		"missing": {BaseURL: e.srv.URL, HTTP: e.srv.Client()},
+		"invalid": {BaseURL: e.srv.URL, Token: "not-a-valid-jwt", HTTP: e.srv.Client()},
+	} {
+		if _, err := c.GetSession(ctx, sid); !sdkkernel.IsStatus(err, "unauthenticated", "") {
+			t.Errorf("%s token GetSession = %v, want unauthenticated", name, err)
+		}
+		if _, err := c.StreamSession(ctx, sid, 0, sdkkernel.StreamHandler{Event: func(*v1.Event) error { return nil }}); !sdkkernel.IsStatus(err, "unauthenticated", "") {
+			t.Errorf("%s token StreamSession = %v, want unauthenticated", name, err)
 		}
 	}
 }
@@ -251,8 +299,8 @@ func mustSign(user string) string {
 	return tok
 }
 
-// TestChannelTextFrames：以文本帧发 Hello 的连接按 protojson 收发，网页无需 protobuf 运行时也能接入。
-func TestChannelTextFrames(t *testing.T) {
+// TestNodeWebSocketTextFrames：以文本帧发 Hello 的 Device Node 连接按 protojson 收发并登记为在线 Node。
+func TestNodeWebSocketTextFrames(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -285,56 +333,75 @@ func TestChannelTextFrames(t *testing.T) {
 		}
 		return m
 	}
-	send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{NodeId: "web-1", Token: mustSign("u"), ClientOnly: true}}})
-	if read().GetWelcome() == nil {
-		t.Fatal("expected welcome")
+	send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{
+		NodeId: "text-node-1", Token: mustSign("u"), Label: "TextNode",
+	}}})
+	if w := read().GetWelcome(); w == nil || w.GetNodeId() != "text-node-1" {
+		t.Fatalf("expected welcome for text-node-1, got %v", w)
 	}
-	send(&v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{RequestId: "a",
-		Op: &v1.ClientRequest_CreateSession{CreateSession: &v1.CreateSession{TargetId: "dev"}}}}})
-	resp := read().GetResponse()
-	if resp.GetRequestId() != "a" || resp.GetSessionId() == "" || resp.GetError() != nil {
-		t.Fatalf("create session response = %v", resp)
-	}
-	send(&v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: resp.GetSessionId()}}})
-	var ev *v1.Event
-	for ev == nil {
-		m := read()
-		ev = m.GetEvent()
-	}
-	if ev.GetSessionCreated() == nil {
-		t.Fatalf("first event should be SessionCreated, got %v", ev)
-	}
-	// 客户端连接没有登记为 Node。
 	var nodes struct{ Nodes []map[string]any }
 	e.doAs(mustSign("u"), "GET", "/v1/nodes", nil, &nodes)
-	if len(nodes.Nodes) != 0 {
-		t.Fatalf("a client-only connection was registered as a node: %v", nodes.Nodes)
+	if len(nodes.Nodes) != 1 || nodes.Nodes[0]["nodeId"] != "text-node-1" {
+		t.Fatalf("expected text-frame node registered in /v1/nodes, got %v", nodes.Nodes)
 	}
 }
 
-// TestChannelResumesAfterReconnect：令牌到期断开后，SDK 重连并按最后收到的 seq 续订，事件不漏、不重。
-func TestChannelResumesAfterReconnect(t *testing.T) {
+// TestStreamResumesAfterTokenExpiry：SSE 流在令牌到期收到 ErrTokenExpired 后，
+// 用刷新后的令牌带返回的 lastSeq 无缝续传，事件不漏、不重。
+func TestStreamResumesAfterTokenExpiry(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	short := func(context.Context) (string, error) { return blKey.Sign("yanshi", "u", 2*time.Second, time.Now()) }
-	var connects atomic.Int32
-	c := e.startClient("phone", short, func() { connects.Add(1) })
-	sid, err := c.CreateSession(ctx, "dev", "")
+	c := e.httpClient(short)
+	sid, err := c.CreateSession(ctx, sdkkernel.CreateSessionRequest{TargetID: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	var rec recorder
-	c.Subscribe(sid, 0, &rec)
-	if _, _, err := c.SubmitText(ctx, sid, "hello"); err != nil {
+	var connects atomic.Int32
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	firstReady := make(chan struct{}, 1)
+	streamDone := make(chan struct{})
+	go func() {
+		defer close(streamDone)
+		var after uint64
+		for {
+			last, err := c.StreamSession(streamCtx, sid, after, sdkkernel.StreamHandler{
+				Ready: func() {
+					if connects.Add(1) == 1 {
+						firstReady <- struct{}{}
+					}
+				},
+				Event: rec.onEvent,
+				Delta: rec.onDelta,
+			})
+			after = last
+			if errors.Is(err, sdkkernel.ErrTokenExpired) {
+				continue
+			}
+			rec.setErr(err)
+			return
+		}
+	}()
+	t.Cleanup(func() { cancelStream(); <-streamDone })
+	select {
+	case <-firstReady:
+	case <-time.After(5 * time.Second):
+		t.Fatal("initial SSE stream not ready")
+	}
+
+	if _, err := c.SubmitText(ctx, sid, "hello"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "first run completes", 5*time.Second, func() bool { return rec.completed(1) })
-	eventually(t, "reconnect after the token expires", 8*time.Second, func() bool { return connects.Load() >= 2 })
-	if _, _, err := c.SubmitText(ctx, sid, "again"); err != nil {
+	eventually(t, "reconnect after token expires", 8*time.Second, func() bool { return connects.Load() >= 2 })
+	if _, err := c.SubmitText(ctx, sid, "again"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "second run completes", 5*time.Second, func() bool { return rec.completed(2) })
+
 	events, _, _ := rec.snapshot()
 	var gotSeqs []uint64
 	var prevSeq uint64
@@ -345,18 +412,12 @@ func TestChannelResumesAfterReconnect(t *testing.T) {
 		prevSeq = ev.GetSeq()
 		gotSeqs = append(gotSeqs, ev.GetSeq())
 	}
-	var res struct {
-		Events []json.RawMessage `json:"events"`
-	}
-	if code := e.do(http.MethodGet, "/v1/sessions/"+sid+"/events", nil, &res); code != http.StatusOK {
-		t.Fatalf("GET events status = %d", code)
+	page, err := c.ListEvents(ctx, sid, sdkkernel.ListEventsOptions{Limit: 256})
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
 	}
 	var wantSeqs []uint64
-	for _, raw := range res.Events {
-		ev := &v1.Event{}
-		if err := protojson.Unmarshal(raw, ev); err != nil {
-			t.Fatal(err)
-		}
+	for _, ev := range page.Events {
 		wantSeqs = append(wantSeqs, ev.GetSeq())
 	}
 	if !slices.Equal(gotSeqs, wantSeqs) {
@@ -364,97 +425,112 @@ func TestChannelResumesAfterReconnect(t *testing.T) {
 	}
 }
 
-func pendingInteractionID(events []*v1.Event) string {
+func pendingInteraction(events []*v1.Event) (string, uint64) {
 	id := ""
+	var ver uint64
 	for _, ev := range events {
 		if d := ev.GetEffectDispatched(); d != nil && d.GetInteraction() != nil {
 			id = d.GetEffectId()
+			ver = d.GetInteraction().GetVersion()
 		}
 		if ir := ev.GetEffectEvidenceRecorded(); ir != nil && ir.GetKind() == v1.EffectKind_EFFECT_KIND_INTERACTION && ir.GetEffectId() == id {
 			id = ""
+			ver = 0
 		}
 	}
-	return id
+	return id, ver
 }
 
-// TestAskUserAcrossDevices：执行发起交互后挂起；手机和电脑同时看到开启事件，电脑响应后
-// 双方看到执行完成；再次响应同一交互返回 conflict。
+// TestAskUserAcrossDevices：执行发起交互后挂起；手机和电脑同时经 interactions.v1 SSE 看到开启事件，
+// 电脑经 HTTP 响应后双方看到执行完成；再次响应同一交互返回 conflict。
 func TestAskUserAcrossDevices(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
-	phone, pc := e.startClient("phone", userToken, nil), e.startClient("pc", userToken, nil)
-	sid, err := phone.CreateSession(ctx, "dev", "")
+	withInteractionsView := func() *sdkkernel.Client {
+		base := e.srv.Client().Transport
+		return &sdkkernel.Client{
+			BaseURL:     e.srv.URL,
+			TokenSource: userToken,
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/stream") {
+					clone := r.Clone(r.Context())
+					q := clone.URL.Query()
+					q.Set("event_view", "interactions.v1")
+					clone.URL.RawQuery = q.Encode()
+					return base.RoundTrip(clone)
+				}
+				return base.RoundTrip(r)
+			})},
+		}
+	}
+	phone, pc := withInteractionsView(), withInteractionsView()
+	sid, err := phone.CreateSession(ctx, sdkkernel.CreateSessionRequest{TargetID: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var onPhone, onPC recorder
-	phone.Subscribe(sid, 0, &onPhone)
-	pc.Subscribe(sid, 0, &onPC)
-	if _, _, err := phone.SubmitText(ctx, sid, "ask 订哪个会议室？"); err != nil {
+	startStream(t, phone, sid, 0, &onPhone)
+	startStream(t, pc, sid, 0, &onPC)
+
+	if _, err := phone.SubmitText(ctx, sid, "ask 订哪个会议室？"); err != nil {
 		t.Fatal(err)
 	}
 	var interactionID string
+	var interactionVer uint64
 	eventually(t, "interaction reaches the pc", 5*time.Second, func() bool {
 		events, _, _ := onPC.snapshot()
-		interactionID = pendingInteractionID(events)
+		interactionID, interactionVer = pendingInteraction(events)
 		return interactionID != ""
 	})
-	if err := pc.RespondInteraction(ctx, sid, interactionID, "r1", []byte(`{"choice":"b"}`)); err != nil {
+	if _, err := pc.RespondInteraction(ctx, sid, interactionID, sdkkernel.InteractionResponseRequest{
+		Version:    interactionVer,
+		ResponseID: "r1",
+		Response:   []byte(`{"choice":"b"}`),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "both see the execution complete", 5*time.Second, func() bool { return onPhone.completed(1) && onPC.completed(1) })
-	err = phone.RespondInteraction(ctx, sid, interactionID, "r2", []byte(`{"choice":"a"}`))
-	var re *nodesdk.RequestError
-	if !errors.As(err, &re) || re.Code != "conflict" {
-		t.Fatalf("responding twice: %v", err)
+	_, err = phone.RespondInteraction(ctx, sid, interactionID, sdkkernel.InteractionResponseRequest{
+		Version:    interactionVer,
+		ResponseID: "r2",
+		Response:   []byte(`{"choice":"a"}`),
+	})
+	if !sdkkernel.IsStatus(err, "conflict", "") {
+		t.Fatalf("responding twice: %v, want conflict", err)
 	}
 }
 
-// TestRetryAfterLostResponseAppliesOnce：提交后连接立即断开（结果未知），另一条连接以同一输入 ID 重试：
-// 输入恰好生效一次；再重试一次得到首次的结果（duplicate）。
+// TestRetryAfterLostResponseAppliesOnce：以同一幂等 InputID 重复提交：
+// 输入恰好生效一次；重试得到首次的 ExecID 且 Duplicate=true。
 func TestRetryAfterLostResponseAppliesOnce(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	c := e.startClient("phone", userToken, nil)
-	sid, err := c.CreateSession(ctx, "dev", "")
+	c := e.httpClient(userToken)
+	sid, err := c.CreateSession(ctx, sdkkernel.CreateSessionRequest{TargetID: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := &v1.SubmitInput{SessionId: sid, Input: textBlocks("hello"), InputId: nodesdk.NewInputID()}
+	inputID := sdkkernel.NewInputID()
+	req := sdkkernel.SubmitInputRequest{Text: "hello", InputID: inputID}
 
-	ws, _, err := websocket.Dial(ctx, e.connURL(), nil)
+	first, err := c.SubmitInput(ctx, sid, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []*v1.NodeMessage{
-		{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{NodeId: "flaky", Token: mustSign("u"), ClientOnly: true}}},
-		{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{RequestId: "r", Op: &v1.ClientRequest_Submit{Submit: in}}}},
-	} {
-		b, _ := protojson.Marshal(m)
-		if err := ws.Write(ctx, websocket.MessageText, b); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ws.CloseNow() // 不等响应
-
-	first, err := c.SubmitInput(ctx, in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := c.SubmitInput(ctx, in)
-	if err != nil || !again.GetDuplicate() || again.GetExecId() != first.GetExecId() {
-		t.Fatalf("second retry: %v %v (first %v)", again, err, first)
+	again, err := c.SubmitInput(ctx, sid, req)
+	if err != nil || !again.Duplicate || again.ExecID != first.ExecID {
+		t.Fatalf("second retry: %+v err=%v (first %+v)", again, err, first)
 	}
 	var rec recorder
-	c.Subscribe(sid, 0, &rec)
+	startStream(t, c, sid, 0, &rec)
 	eventually(t, "execution completes", 5*time.Second, func() bool { return rec.completed(1) })
 	events, _, _ := rec.snapshot()
 	n := 0
 	for _, ev := range events {
-		if ev.GetInputAccepted().GetInputId() == in.GetInputId() {
+		if ev.GetInputAccepted().GetInputId() == inputID {
 			n++
 		}
 	}

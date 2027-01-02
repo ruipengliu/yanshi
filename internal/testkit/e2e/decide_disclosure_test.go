@@ -9,11 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/gateway"
+	"github.com/ruipengliu/yanshi/internal/gateway/errclass"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
@@ -102,7 +101,6 @@ func TestDecideDisclosureParity(t *testing.T) {
 				Blobs: artifact.NewMemBlobs(), HTTPClient: client, Security: wiring.SecurityOptions{
 					ExternalPolicy: extPol,
 				}})
-			handler := gateway.New(k, gateway.Options{}).Handler()
 			gen := ids.Sequential("disclosure")
 			sid, err := gen.Session("user")
 			executionMust(t, err)
@@ -166,10 +164,15 @@ func TestDecideDisclosureParity(t *testing.T) {
 			worker := runtime.New(cfg)
 			_, err = worker.Step(ctx)
 			executionMust(t, err)
-			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/"+sid+"/executions/exec/decide", nil))
-			if rec.Code != tc.want {
-				t.Fatalf("HTTP = %d, want %d: %s", rec.Code, tc.want, rec.Body)
+			stNow, err := k.Service.Load(ctx, sid)
+			executionMust(t, err)
+			pulled, pullErr := k.DecideRequest(ctx, stNow, "exec")
+			gotStatus := http.StatusOK
+			if pullErr != nil {
+				gotStatus = errclass.Classify(pullErr).HTTPStatus
+			}
+			if gotStatus != tc.want {
+				t.Fatalf("DecideRequest status = %d (err=%v), want %d", gotStatus, pullErr, tc.want)
 			}
 			_, err = worker.Step(ctx)
 			if tc.want == http.StatusServiceUnavailable {
@@ -193,10 +196,8 @@ func TestDecideDisclosureParity(t *testing.T) {
 				}
 				return
 			}
-			var pulled v1.DecideRequest
-			executionMust(t, protojson.Unmarshal(rec.Body.Bytes(), &pulled))
-			if !proto.Equal(&pulled, sent) || pulled.ExactSnapshotArtifactRef != snapshot {
-				t.Fatalf("decision views differ: HTTP=%v worker=%v", &pulled, sent)
+			if !proto.Equal(pulled, sent) || pulled.GetExactSnapshotArtifactRef() != snapshot {
+				t.Fatalf("decision views differ: kernel=%v worker=%v", pulled, sent)
 			}
 			if tc.name == "evidence" || tc.name == "evidence_blocked" {
 				wantItems := 4
@@ -269,5 +270,52 @@ func TestDecideDisclosureInterruptions(t *testing.T) {
 				t.Fatalf("err=%v, want %v without omission, view=%v", err, tc.want, view)
 			}
 		})
+	}
+}
+
+func TestProposalConflictDisclosure(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.Real{}
+	k := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, IDs: ids.Sequential})
+	sid, err := ids.SessionID("proposal", "u")
+	executionMust(t, err)
+	st := &session.State{SessionID: sid}
+	const marker = "private-conflict-text"
+	executionMust(t, k.Store.Commit(ctx, st,
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "u", Target: &v1.TargetRef{TargetId: "t", Version: "1"}}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", Steered: true, Input: textBlocks(marker)}}},
+	))
+	prop := &v1.Proposal{
+		ProposalId: "test", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: st.Seq - 1,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("fixture"),
+		Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
+	}
+
+	// 允许披露时：冲突返回 ErrConflict 并附带未消费事实。
+	res, err := k.Service.SubmitProposal(ctx, sid, prop, nil)
+	if !errors.Is(err, service.ErrConflict) || res == nil {
+		t.Fatalf("allowed conflict: res=%v err=%v, want ErrConflict with result", res, err)
+	}
+	foundMarker := false
+	for _, ev := range res.GetNewFacts() {
+		if blocksText(ev.GetInputAccepted().GetInput()) == marker {
+			foundMarker = true
+		}
+	}
+	if !foundMarker {
+		t.Fatalf("allowed conflict result omitted unconsumed fact: %v", res)
+	}
+
+	// 拒绝外部披露时：返回 policy.ErrDenied 且绝不返回未消费事实。
+	k.Service.Policy.External = extPolicyFunc(func(_ context.Context, req spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+		if req.ExitKind == policy.ExitExternalLoop.String() {
+			return spipolicy.Decision{Allow: false, Reason: "denied"}, nil
+		}
+		return base, nil
+	})
+	res, err = k.Service.SubmitProposal(ctx, sid, prop, nil)
+	if !errors.Is(err, policy.ErrDenied) || res != nil {
+		t.Fatalf("denied conflict: res=%v err=%v, want policy.ErrDenied with nil result", res, err)
 	}
 }

@@ -175,10 +175,19 @@ func TestScheduleSnapshotPreservesCancellation(t *testing.T) {
 	if err := store.Commit(ctx, st, scheduleEvent(m)); err != nil {
 		t.Fatal(err)
 	}
+	if tr, ok := st.EffectStates.Lookup(core.ScheduleEffectID("one")); !ok || !tr.Dispatched || tr.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+		t.Fatalf("schedule dispatch track = %+v, ok=%v", tr, ok)
+	}
 	if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
-		EffectId: core.ScheduleEffectID("one"), Reason: "end_user", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+		EffectId: core.ScheduleEffectID("one"), By: "end_user", Reason: "cancelled", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
 	}}}); err != nil {
 		t.Fatal(err)
+	}
+	if tr, ok := st.EffectStates.Lookup(core.ScheduleEffectID("one")); !ok ||
+		tr.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED ||
+		tr.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED ||
+		tr.OutcomeSeq != st.Seq {
+		t.Fatalf("schedule cancel track = %+v, ok=%v", tr, ok)
 	}
 	restored, err := session.FromSnapshot(st.Snapshot())
 	if err != nil || !session.Equal(st, restored) {
@@ -208,5 +217,10 @@ func TestScheduleReplayUsesPersistedUTC(t *testing.T) {
 	replayed, err := session.Reduce(events)
 	if err != nil || replayed.Active() == nil {
 		t.Fatalf("replay: %v", err)
+	}
+	if tr, ok := replayed.EffectStates.Lookup(core.ScheduleEffectID("one")); !ok ||
+		tr.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED ||
+		tr.OutcomeSeq != replayed.Seq {
+		t.Fatalf("fired schedule track = %+v, ok=%v", tr, ok)
 	}
 }

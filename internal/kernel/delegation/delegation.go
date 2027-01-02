@@ -13,22 +13,21 @@ import (
 	"strings"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
-// Prefix 是委托目标的保留 Node ID 前缀：完整 ID 为 "@agent/<子 Session ID>"（node.Reserved 拒绝设备以它接入）。
-const Prefix = node.DelegationNodePrefix
+// ContextSchemaURI 是委托背景上下文块的标准 Schema URI。
+const ContextSchemaURI = "yanshi://delegation/context/v1"
 
-// NodeID 返回子 Session 对应的路由目标。
-func NodeID(childSession string) string { return node.DelegationNodeID(childSession) }
-
-// IsNode 报告 id 是否是委托目标。
-func IsNode(id string) bool { return node.IsDelegationNode(id) }
-
-// ChildSession 返回委托目标对应的子 Session ID。
-func ChildSession(nodeID string) string { return node.DelegationSession(nodeID) }
+// Request 描述一次从父执行派发到子 Session 的委托请求。
+type Request struct {
+	ParentSessionID string
+	ParentExecID    string
+	EffectID        string
+	TargetID        string
+	ParamsJSON      string
+}
 
 // ChildSessionID 由父 Session 与调用 ID 推导子 Session ID：重复派发（重新投递、Worker 崩溃后接管）命中同一个
 // 子 Session，派发因此幂等。子 Session 自身独立选槽，不继承父 Session 的数据槽。
@@ -100,12 +99,4 @@ var artifactRef = regexp.MustCompile(`art_v1_[A-Za-z0-9_-]{1,64}`)
 func CopyID(dstSession, callID, srcID string) (string, error) {
 	h := sha256.Sum256([]byte(dstSession + "\x00" + callID + "\x00" + srcID))
 	return ids.WithSession("art", hex.EncodeToString(h[:16]), dstSession)
-}
-
-// Input 是交给子 Run 的输入文字。
-func (a Args) Input() string {
-	if strings.TrimSpace(a.Context) == "" {
-		return a.Task
-	}
-	return a.Task + "\n\n背景：\n" + a.Context
 }

@@ -96,7 +96,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	svc := k.Service
 	ctx := context.Background()
 
-	if _, err := svc.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: "ses_v1_000_000_deleted-session", BusinessLine: "demo", Reason: lifecycle.ReasonErasure, RequestedAt: clk.Now()}); err != nil {
+	if _, err := svc.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: "ses_v1_000_000_deleted-session", BusinessLine: "demo", Reason: "service", RequestedAt: clk.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	e.sid, err = svc.Create(ctx, service.CreateRequest{BusinessLine: "demo", EndUser: "u1", TargetID: "echo"})
@@ -212,12 +212,32 @@ func (e *authzEnv) do(t *testing.T, method, path, token string, body any) (int, 
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if strings.HasSuffix(path, "/stream") {
+	if strings.HasSuffix(path, "/stream") && resp.StatusCode == http.StatusOK {
 		return resp.StatusCode, ""
 	}
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(resp.Body)
 	return resp.StatusCode, buf.String()
+}
+
+func assertUnauthenticatedJSON(t *testing.T, status int, contentType, body string) {
+	t.Helper()
+	if status != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401: %s", status, body)
+	}
+	if contentType != "" && !strings.HasPrefix(contentType, "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", contentType)
+	}
+	var errResp struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(body), &errResp); err != nil {
+		t.Fatalf("401 body is not JSON (%v): %q", err, body)
+	}
+	if errResp.Code != "unauthenticated" || errResp.Error == "" {
+		t.Fatalf("401 body = %+v, want code=unauthenticated with message", errResp)
+	}
 }
 
 func TestKeyedCreateHTTP(t *testing.T) {
@@ -341,9 +361,7 @@ func TestAuthorizationMatrix(t *testing.T) {
 				allowed := principal == "demo/u1" || principal == "demo/"
 				switch {
 				case principal == "":
-					if code != http.StatusUnauthorized {
-						t.Fatalf("anonymous got %d, want 401", code)
-					}
+					assertUnauthenticatedJSON(t, code, "", body)
 				case strings.HasPrefix(route, "GET /v1/outbox/"):
 					want := http.StatusForbidden
 					if principal == "demo/" {
@@ -430,11 +448,31 @@ func TestCreateTakesIdentityFromToken(t *testing.T) {
 	if code, _ := e.do(t, "POST", "/v1/sessions", e.token(t, "demo/", time.Hour), map[string]string{"targetId": "echo"}); code != http.StatusBadRequest {
 		t.Fatalf("service token without end_user: %d, want 400", code)
 	}
-	if code, _ := e.do(t, "GET", "/v1/sessions/"+e.sid, "not-a-token", nil); code != http.StatusUnauthorized {
-		t.Fatalf("bad token: %d, want 401", code)
+	for _, tc := range []struct{ name, authHeader string }{
+		{"missing bearer", ""},
+		{"invalid bearer", "Bearer not-a-token"},
+	} {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, e.srv.URL+"/v1/sessions/"+e.sid, nil)
+		if tc.authHeader != "" {
+			req.Header.Set("Authorization", tc.authHeader)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		_ = resp.Body.Close()
+		assertUnauthenticatedJSON(t, resp.StatusCode, resp.Header.Get("Content-Type"), buf.String())
 	}
-	if code, _ := e.do(t, "GET", "/healthz", "", nil); code != http.StatusOK {
-		t.Fatalf("healthz: %d", code)
+	if code, _ := e.do(t, "GET", "/livez", "", nil); code != http.StatusOK {
+		t.Fatalf("livez: %d", code)
+	}
+	if code, _ := e.do(t, "GET", "/readyz", "", nil); code != http.StatusOK {
+		t.Fatalf("readyz: %d", code)
+	}
+	if code, _ := e.do(t, "GET", "/healthz", "", nil); code != http.StatusNotFound {
+		t.Fatalf("healthz: %d, want 404", code)
 	}
 }
 

@@ -31,19 +31,21 @@ type InputStatus struct {
 	AcceptanceKind  string
 	ExecStatus      session.ExecutionStatus
 	ExecEpoch       uint64
-	Calls           InputCallEvidence
+	Effects         InputEffectEvidence
 	SinceAcceptance *InputAcceptanceEvidence
 }
 
-type InputCallEvidence struct {
-	WritesWithoutResult      int `json:"writes_without_result"`
-	WritesWithError          int `json:"writes_with_error"`
-	ResumesWithPendingWrites int `json:"resumes_with_pending_writes"`
+type InputEffectEvidence struct {
+	DispatchedPending         int `json:"dispatched_pending"`
+	Succeeded                 int `json:"succeeded"`
+	FailedConfirmed           int `json:"failed_confirmed"`
+	OutcomeUnknown            int `json:"outcome_unknown"`
+	ResumesWithPendingEffects int `json:"resumes_with_pending_effects"`
 }
 
 type InputAcceptanceEvidence struct {
-	AttemptsWithoutPriorSuspend uint32            `json:"attempts_without_prior_suspend"`
-	Calls                       InputCallEvidence `json:"calls"`
+	AttemptsWithoutPriorSuspend uint32              `json:"attempts_without_prior_suspend"`
+	Effects                     InputEffectEvidence `json:"effects"`
 }
 
 // InputStatus 以授权时的投影序号固定读取范围，使命中和未命中都对应同一份日志。
@@ -218,7 +220,7 @@ scan:
 	out := InputStatus{
 		Found: true, AsOfSeq: st.Seq, InputID: hit.InputID, ExecID: hit.ExecID, EventID: hit.EventID,
 		AcceptedSeq: hit.AcceptedSeq, AcceptanceKind: hit.Kind,
-		ExecStatus: exec.Status, ExecEpoch: exec.ExecEpoch, Calls: matched.facts.Calls,
+		ExecStatus: exec.Status, ExecEpoch: exec.ExecEpoch, Effects: matched.facts.Effects,
 	}
 	if hit.Kind == "steered" {
 		out.SinceAcceptance = &since.facts
@@ -228,7 +230,7 @@ scan:
 
 type inputEvidenceScan struct {
 	facts     InputAcceptanceEvidence
-	pending   map[string]struct{}
+	states    map[string]v1.OutcomeKnowledge
 	epoch     uint64
 	execID    string
 	suspended bool
@@ -253,30 +255,78 @@ func (s *inputEvidenceScan) observe(e *v1.Event) {
 			if !s.suspended {
 				s.facts.AttemptsWithoutPriorSuspend++
 			}
-			if len(s.pending) > 0 {
-				s.facts.Calls.ResumesWithPendingWrites++
+			for _, k := range s.states {
+				if k == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+					s.facts.Effects.ResumesWithPendingEffects++
+					break
+				}
 			}
 		}
 		if ep > s.epoch {
 			s.epoch, s.suspended = ep, false
 		}
 	case *v1.Event_EffectDispatched:
-		if s.pending == nil {
-			s.pending = map[string]struct{}{}
+		m := p.EffectDispatched
+		if m.GetSchedule() != nil {
+			return
 		}
-		s.pending[p.EffectDispatched.GetEffectId()] = struct{}{}
-		s.facts.Calls.WritesWithoutResult = len(s.pending)
+		id := m.GetEffectId()
+		if id == "" {
+			return
+		}
+		if s.states == nil {
+			s.states = map[string]v1.OutcomeKnowledge{}
+		}
+		if _, seen := s.states[id]; !seen {
+			s.states[id] = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
+			s.recount()
+		}
+	case *v1.Event_EffectCancelRequested:
+		m := p.EffectCancelRequested
+		if m.GetKind() == v1.EffectKind_EFFECT_KIND_SCHEDULE {
+			return
+		}
+		id := m.GetEffectId()
+		if id == "" {
+			return
+		}
+		if s.states == nil {
+			s.states = map[string]v1.OutcomeKnowledge{}
+		}
+		if _, seen := s.states[id]; !seen && m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
+			s.states[id] = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+			s.recount()
+		}
 	case *v1.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
-		if _, ok := s.pending[m.GetEffectId()]; ok {
-			switch m.GetOutcomeKnowledge() {
-			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
-				delete(s.pending, m.GetEffectId())
-			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
-				delete(s.pending, m.GetEffectId())
-				s.facts.Calls.WritesWithError++
-			}
-			s.facts.Calls.WritesWithoutResult = len(s.pending)
+		k := m.GetOutcomeKnowledge()
+		if k == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED {
+			return
+		}
+		if _, ok := s.states[m.GetEffectId()]; ok {
+			s.states[m.GetEffectId()] = k
+			s.recount()
 		}
 	}
+}
+
+func (s *inputEvidenceScan) recount() {
+	var pending, succeeded, failed, unknown int
+	for _, k := range s.states {
+		switch k {
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
+			pending++
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+			succeeded++
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+			failed++
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+			unknown++
+		}
+	}
+	s.facts.Effects.DispatchedPending = pending
+	s.facts.Effects.Succeeded = succeeded
+	s.facts.Effects.FailedConfirmed = failed
+	s.facts.Effects.OutcomeUnknown = unknown
 }

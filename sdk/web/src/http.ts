@@ -1,3 +1,14 @@
+import { fromJson } from "@bufbuild/protobuf";
+import { ErrorResponseSchema } from "./gen/yanshi/v1/control_pb.js";
+import { canonicalizeJSON } from "./jcs.js";
+import { RequestError } from "./types.js";
+
+export const DEFAULT_MAX_BODY_BYTES = 8 * 1024 * 1024;
+export const MAX_ERROR_BODY_BYTES = 4096;
+
+const CLASSIFICATION_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const RETRY_AFTER_SECONDS_RE = /^\d+$/;
+
 export async function readBoundedBytes(body: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array> {
   const reader = body?.getReader();
   if (!reader) return new Uint8Array(0);
@@ -35,4 +46,57 @@ export async function readBoundedText(body: ReadableStream<Uint8Array> | null, l
 export async function readBody(response: Response, limit: number): Promise<string> {
   if (!response.body) throw new Error("empty HTTP response");
   return readBoundedText(response.body, limit);
+}
+
+/** Validates an HTTP(S) base URL (forbidding userinfo) and appends an API path and optional query parameters. */
+export function buildEndpointUrl(baseUrl: string, path: string, query?: URLSearchParams): string {
+  const url = new URL(baseUrl);
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password || !url.hostname) {
+    throw new Error("invalid gateway baseUrl");
+  }
+  const prefix = url.pathname.replace(/\/+$/, "");
+  url.pathname = prefix + path;
+  url.hash = "";
+  url.search = query && query.size > 0 ? query.toString() : "";
+  return url.href;
+}
+
+/** Validates a non-empty path segment and returns its URL-encoded form. */
+export function encodePathSegment(name: string, value: string): string {
+  if (!value.trim() || value === "." || value === "..") {
+    throw new Error(`${name} is required`);
+  }
+  return encodeURIComponent(value);
+}
+
+/** Parses Retry-After header (integer seconds or HTTP-date) into a Date if valid. */
+export function parseRetryAfter(header: string | null | undefined, nowMs = Date.now()): Date | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (!trimmed) return undefined;
+  if (RETRY_AFTER_SECONDS_RE.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isSafeInteger(seconds) && seconds >= 0) {
+      return new Date(nowMs + seconds * 1000);
+    }
+    return undefined;
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isNaN(parsed)) return new Date(parsed);
+  return undefined;
+}
+
+/** Builds a Zero-PII RequestError from a non-2xx gateway HTTP response. */
+export function parseHttpRejection(status: number, raw: string, retryAfterHeader?: string | null): RequestError {
+  const message = `kernel HTTP status ${status}`;
+  const retryAt = parseRetryAfter(retryAfterHeader);
+  try {
+    const { code, reason } = fromJson(ErrorResponseSchema, JSON.parse(canonicalizeJSON(raw)));
+    if (CLASSIFICATION_RE.test(code)) {
+      return new RequestError(code, message, retryAt, CLASSIFICATION_RE.test(reason) ? reason : "", status);
+    }
+  } catch {
+    // 无法验证的错误体只保留 HTTP 状态与 Retry-After，不泄露原始文本。
+  }
+  return new RequestError("", message, retryAt, "", status);
 }

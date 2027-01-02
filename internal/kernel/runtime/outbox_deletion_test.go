@@ -55,7 +55,7 @@ func TestExecutionFailureAfterDeletionDropsWorker(t *testing.T) {
 	if did, err := w.Step(ctx); err != nil || !did {
 		t.Fatalf("deleted session step: did=%v err=%v", did, err)
 	}
-	if w.lease != nil || w.st != nil || w.execID != "" || w.execEpoch != 0 || w.modelErrors != 0 || !w.failingSince.IsZero() {
+	if w.lease != nil || w.st != nil || w.execID != "" || w.execEpoch != 0 || w.deciderErrors != 0 || !w.failingSince.IsZero() {
 		t.Fatal("deleted session retained worker state")
 	}
 	rows, err := o.List(ctx, "bl")

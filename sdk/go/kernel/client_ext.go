@@ -163,26 +163,31 @@ func validInputStatus(out *v1.InputStatusResponse, inputID string) bool {
 	if !*out.Found {
 		return out.InputId == nil && out.ExecId == nil && out.EventId == nil &&
 			out.AcceptedSeq == nil && out.AcceptanceKind == nil && out.ExecStatus == nil &&
-			out.ExecEpoch == nil && out.Calls == nil && out.SinceAcceptance == nil
+			out.ExecEpoch == nil && out.Effects == nil && out.SinceAcceptance == nil
 	}
 	if out.InputId == nil || *out.InputId != inputID ||
 		out.ExecId == nil || *out.ExecId == "" ||
 		out.EventId == nil || *out.EventId == "" ||
 		out.AcceptedSeq == nil || *out.AcceptedSeq == 0 || *out.AcceptedSeq > *out.AsOfSeq ||
 		out.AcceptanceKind == nil || out.ExecStatus == nil || out.ExecEpoch == nil ||
-		!validCallEvidence(out.Calls) {
+		!validEffectEvidence(out.Effects) {
 		return false
 	}
 	if sa := out.SinceAcceptance; sa != nil {
-		if sa.AttemptsWithoutPriorSuspend == nil || !validCallEvidence(sa.Calls) {
+		if sa.AttemptsWithoutPriorSuspend == nil || !validEffectEvidence(sa.Effects) {
 			return false
 		}
 	}
 	return true
 }
 
-func validCallEvidence(c *v1.InputCallEvidence) bool {
-	return c != nil && c.WritesWithoutResult != nil && c.WritesWithError != nil && c.ResumesWithPendingWrites != nil
+func validEffectEvidence(e *v1.InputEffectEvidence) bool {
+	return e != nil &&
+		e.DispatchedPending != nil &&
+		e.Succeeded != nil &&
+		e.FailedConfirmed != nil &&
+		e.OutcomeUnknown != nil &&
+		e.ResumesWithPendingEffects != nil
 }
 
 // ListSessions fetches a page of sessions from GET /v1/sessions.
@@ -230,16 +235,11 @@ func (c *Client) CloseSession(ctx context.Context, sessionID, reason string) err
 }
 
 // DeleteSession requests asynchronous session deletion via DELETE /v1/sessions/{id}.
-// When erasure is true, ?reason=erasure is appended (requires a service token).
-func (c *Client) DeleteSession(ctx context.Context, sessionID string, erasure bool) error {
+func (c *Client) DeleteSession(ctx context.Context, sessionID string) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return ErrInvalidRequest
 	}
-	path := sessionPath(sessionID)
-	if erasure {
-		path += "?reason=erasure"
-	}
-	return c.doJSON(ctx, http.MethodDelete, path, nil, nil, http.StatusAccepted)
+	return c.doJSON(ctx, http.MethodDelete, sessionPath(sessionID), nil, nil, http.StatusAccepted)
 }
 
 // GetSessionDeletion fetches tombstone deletion status from GET /v1/sessions/{id}/deletion.

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"math"
-	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -137,7 +136,7 @@ func TestControlRouteTableParity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{ExecutionNegotiation: http.NotFoundHandler(), Targets: reg}
+	srv := &Server{Targets: reg}
 	mounted := map[string]bool{executionCheckRoute: true}
 	for _, r := range srv.Routes() {
 		mounted[r] = true

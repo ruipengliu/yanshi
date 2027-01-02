@@ -86,7 +86,7 @@ func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
 			if !reflect.DeepEqual(envs, session.SelectEnvelopes(restored, e)) {
 				t.Fatalf("snapshot changed selection for %s", outcome)
 			}
-			if want == "" && len(envs) != 0 || want != "" && (len(envs) != 1 || envs[0].Kind != want || envs[0].CallID != "effect") {
+			if want == "" && len(envs) != 0 || want != "" && (len(envs) != 1 || envs[0].Kind != want || envs[0].EffectID != "effect") {
 				t.Fatalf("closed=%v outcome=%s envelopes=%+v want %s", closed, outcome, envs, want)
 			}
 		}

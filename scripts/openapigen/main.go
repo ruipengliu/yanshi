@@ -66,7 +66,7 @@ func (c *schemaCollector) collectMessage(m protoreflect.MessageDescriptor) strin
 				} else if f.Name() != "since_acceptance" {
 					foundOnly = append(foundOnly, propName)
 				}
-			case "yanshi.v1.InputCallEvidence", "yanshi.v1.InputAcceptanceEvidence":
+			case "yanshi.v1.InputEffectEvidence", "yanshi.v1.InputAcceptanceEvidence":
 				required = append(required, propName)
 			}
 			fmt.Fprintf(&b, "        %s:\n", yamlKey(propName))

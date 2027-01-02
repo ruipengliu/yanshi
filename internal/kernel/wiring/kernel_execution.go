@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"google.golang.org/protobuf/proto"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
@@ -78,34 +76,26 @@ type kernelExecutionAdapter struct {
 	kernel *Kernel
 }
 
-func (a kernelExecutionAdapter) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, *v1.ExecutionCallBudget, error) {
-	budget := &v1.ExecutionCallBudget{Version: 1}
-	if t, err := a.kernel.targets.Resolve(st.Created.GetBusinessLine(), st.Target); err == nil && t.CallBudgetLimit != nil {
-		lim := *t.CallBudgetLimit
-		budget.Limit = &lim
-	}
+func (a kernelExecutionAdapter) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, error) {
 	parent := st.Created.GetParent()
 	if parent == nil {
-		return id, budget, nil
+		return id, nil
 	}
 	p, err := a.kernel.Service.Load(ctx, parent.SessionId)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	expected, err := delegation.ChildSessionID(p.SessionID, parent.EffectId, p.Created.EndUser)
 	if err != nil || expected != st.SessionID || p.Created.EndUser != st.Created.EndUser || p.Created.BusinessLine != st.Created.BusinessLine || p.Closed != nil {
-		return "", nil, service.ErrConflict
+		return "", service.ErrConflict
 	}
 	if ex := p.Executions.Get(parent.ExecId); ex != nil {
 		if !p.EffectStates.Get(parent.EffectId).Dispatched || !slices.Contains(ex.EffectIDs, parent.EffectId) {
-			return "", nil, service.ErrConflict
+			return "", service.ErrConflict
 		}
-		return ex.RootExecID, proto.CloneOf(ex.CallBudget), nil
+		return ex.RootExecID, nil
 	}
-	if budget.Limit != nil {
-		return "", nil, service.ErrExecutionConfiguration
-	}
-	return id, budget, nil
+	return id, nil
 }
 
 func (a kernelExecutionAdapter) BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v1.DecideRequest) error) (*v1.DecideRequest, error) {

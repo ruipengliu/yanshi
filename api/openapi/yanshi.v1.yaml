@@ -25,16 +25,6 @@ paths:
             application/jwk-set+json:
               schema:
                 type: object
-  /healthz:
-    get:
-      operationId: healthz
-      tags:
-        - Infrastructure
-      summary: Liveness probe
-      security: []
-      responses:
-        '200':
-          description: Success
   /livez:
     get:
       operationId: livez
@@ -167,37 +157,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeleteEndUserResponse'
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /v1/executions/negotiate:
-    post:
-      operationId: negotiateExecution
-      tags:
-        - ExecutionProtocol
-      summary: Negotiate execution protocol capabilities and mandatory extensions
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NegotiateRequest'
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/NegotiateResponse'
-        '422':
-          description: Incompatible execution protocol negotiation
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/NegotiateResponse'
         default:
           description: Error response
           content:
@@ -492,17 +451,12 @@ paths:
       operationId: deleteSession
       tags:
         - Lifecycle
-      summary: Request asynchronous session deletion or erasure
+      summary: Request asynchronous session deletion
       parameters:
         - name: id
           in: path
           required: true
           description: Session ID
-          schema:
-            type: string
-        - name: reason
-          in: query
-          description: Optional explicit reason (erasure requires service token)
           schema:
             type: string
       responses:
@@ -771,70 +725,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /v1/sessions/{id}/executions/{exec_id}:
-    get:
-      operationId: getExecutionStatus
-      tags:
-        - ExecutionProtocol
-      summary: Inspect execution state for a business-line service
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: Session ID
-          schema:
-            type: string
-        - name: exec_id
-          in: path
-          required: true
-          description: Execution ID
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ExecutionStatusResponse'
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /v1/sessions/{id}/executions/{exec_id}/decide:
-    post:
-      operationId: decideExecution
-      tags:
-        - ExecutionProtocol
-      summary: Fetch the current execution decision request
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: Session ID
-          schema:
-            type: string
-        - name: exec_id
-          in: path
-          required: true
-          description: Execution ID
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DecideRequest'
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
   /v1/sessions/{id}/executions/{exec_id}/interrupt:
     post:
       operationId: interruptExecution
@@ -857,50 +747,6 @@ paths:
       responses:
         '204':
           description: Success
-        default:
-          description: Error response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /v1/sessions/{id}/executions/{exec_id}/proposals:
-    post:
-      operationId: submitExecutionProposal
-      tags:
-        - ExecutionProtocol
-      summary: Submit an atomic execution proposal
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: Session ID
-          schema:
-            type: string
-        - name: exec_id
-          in: path
-          required: true
-          description: Execution ID
-          schema:
-            type: string
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Proposal'
-      responses:
-        '200':
-          description: Success
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SubmitProposalResponse'
-        '409':
-          description: Proposal state_rev or barrier conflict with fresh facts
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SubmitProposalResponse'
         default:
           description: Error response
           content:
@@ -1182,24 +1028,6 @@ components:
         createdAt:
           type: string
           format: date-time
-    CapabilitySummary:
-      type: object
-      properties:
-        capabilityId:
-          type: string
-        capabilityVersion:
-          type: string
-        requiresPrepare:
-          type: boolean
-        allowedDataLabels:
-          type: array
-          items:
-            type: string
-        description:
-          type: string
-        paramsSchemaJson:
-          type: string
-          format: byte
     CapabilityVersion:
       type: object
       properties:
@@ -1254,66 +1082,6 @@ components:
           type: boolean
         by:
           type: string
-    DecideRequest:
-      type: object
-      properties:
-        sessionId:
-          type: string
-        execId:
-          type: string
-        target:
-          $ref: '#/components/schemas/TargetRef'
-        bizVersion:
-          type: string
-        execEpoch:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        stateRev:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        exactSnapshot:
-          type: string
-          format: byte
-        exactSnapshotArtifactRef:
-          type: string
-        bizStateVersion:
-          type: string
-        factsThrough:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        consumedSeq:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        newFacts:
-          type: array
-          items:
-            $ref: '#/components/schemas/Event'
-        capabilities:
-          type: array
-          items:
-            $ref: '#/components/schemas/CapabilitySummary'
-        stepToken:
-          type: string
-        activeDataLabels:
-          type: array
-          items:
-            type: string
-        optionalMeta:
-          type: object
-          additionalProperties:
-            type: string
-        effectResults:
-          type: array
-          items:
-            $ref: '#/components/schemas/EffectResultView'
-        supersededFacts:
-          type: array
-          items:
-            $ref: '#/components/schemas/SupersededFactRange'
     DeleteEndUserResponse:
       type: object
       properties:
@@ -1377,6 +1145,8 @@ components:
           type: array
           items:
             type: string
+        by:
+          type: string
     EffectDispatched:
       type: object
       properties:
@@ -1472,82 +1242,6 @@ components:
           type: string
           format: uint64
           pattern: '^[0-9]{1,20}$'
-    EffectIntent:
-      type: object
-      properties:
-        intentId:
-          type: string
-        kind:
-          type: string
-          enum:
-            - EFFECT_KIND_UNSPECIFIED
-            - EFFECT_KIND_CAPABILITY
-            - EFFECT_KIND_OUTPUT
-            - EFFECT_KIND_INTERACTION
-            - EFFECT_KIND_SCHEDULE
-            - EFFECT_KIND_CHILD_EXECUTION
-            - EFFECT_KIND_CANCEL
-        capabilityId:
-          type: string
-        capabilityVersion:
-          type: string
-        recipient:
-          type: string
-        resource:
-          type: string
-        paramsJson:
-          type: string
-          format: byte
-        safetyProjection:
-          $ref: '#/components/schemas/SafetyProjection'
-        compensationOf:
-          type: string
-        mandatory:
-          type: array
-          items:
-            $ref: '#/components/schemas/MandatoryConstraint'
-        optionalMeta:
-          type: object
-          additionalProperties:
-            type: string
-        targetEffectId:
-          type: string
-        artifactRefs:
-          type: array
-          items:
-            type: string
-        dataLabels:
-          type: array
-          items:
-            type: string
-        sourceBinding:
-          $ref: '#/components/schemas/SourceBinding'
-    EffectResultBody:
-      type: object
-      properties:
-        content:
-          type: array
-          items:
-            $ref: '#/components/schemas/ContentBlock'
-        isError:
-          type: boolean
-        truncated:
-          type: boolean
-    EffectResultView:
-      type: object
-      properties:
-        effectId:
-          type: string
-        evidenceRef:
-          type: string
-        evidenceSha256:
-          type: string
-        evidenceMediaType:
-          type: string
-        inlineBody:
-          $ref: '#/components/schemas/EffectResultBody'
-        inlineOmitted:
-          type: boolean
     ErrorResponse:
       type: object
       properties:
@@ -1651,16 +1345,6 @@ components:
           type: string
         causalEventId:
           type: string
-    ExecutionCallBudget:
-      type: object
-      properties:
-        version:
-          type: integer
-          minimum: 0
-          maximum: 4294967295
-        limit:
-          type: string
-          format: int64
     ExecutionCheckRequest:
       type: object
       properties:
@@ -1722,31 +1406,7 @@ components:
           type: string
           format: uint64
           pattern: '^[0-9]{1,20}$'
-        callBudget:
-          $ref: '#/components/schemas/ExecutionCallBudget'
         workerId:
-          type: string
-    ExecutionStatusResponse:
-      type: object
-      properties:
-        execId:
-          type: string
-        status:
-          type: string
-        stateRev:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        execEpoch:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        readyToResume:
-          type: boolean
-        parkUntil:
-          type: string
-          format: date-time
-        failureCode:
           type: string
     ExecutionSuspended:
       type: object
@@ -1815,9 +1475,9 @@ components:
           type: integer
           minimum: 0
           maximum: 4294967295
-        calls:
-          $ref: '#/components/schemas/InputCallEvidence'
-      required: [attemptsWithoutPriorSuspend, calls]
+        effects:
+          $ref: '#/components/schemas/InputEffectEvidence'
+      required: [attemptsWithoutPriorSuspend, effects]
     InputAccepted:
       type: object
       properties:
@@ -1831,28 +1491,34 @@ components:
             $ref: '#/components/schemas/ContentBlock'
         steered:
           type: boolean
-        fromCall:
-          type: string
         schedule:
           $ref: '#/components/schemas/ScheduleMark'
         redoOf:
           type: string
-    InputCallEvidence:
+    InputEffectEvidence:
       type: object
       properties:
-        writesWithoutResult:
+        dispatchedPending:
           type: integer
           minimum: 0
           maximum: 4294967295
-        writesWithError:
+        succeeded:
           type: integer
           minimum: 0
           maximum: 4294967295
-        resumesWithPendingWrites:
+        failedConfirmed:
           type: integer
           minimum: 0
           maximum: 4294967295
-      required: [writesWithoutResult, writesWithError, resumesWithPendingWrites]
+        outcomeUnknown:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+        resumesWithPendingEffects:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+      required: [dispatchedPending, succeeded, failedConfirmed, outcomeUnknown, resumesWithPendingEffects]
     InputStatusResponse:
       type: object
       properties:
@@ -1880,16 +1546,16 @@ components:
           type: string
           format: uint64
           pattern: '^[0-9]{1,20}$'
-        calls:
-          $ref: '#/components/schemas/InputCallEvidence'
         sinceAcceptance:
           $ref: '#/components/schemas/InputAcceptanceEvidence'
+        effects:
+          $ref: '#/components/schemas/InputEffectEvidence'
       required: [found, asOfSeq]
       if:
         properties:
           found: {const: true}
       then:
-        required: [inputId, execId, eventId, acceptedSeq, acceptanceKind, execStatus, execEpoch, calls]
+        required: [inputId, execId, eventId, acceptedSeq, acceptanceKind, execStatus, execEpoch, effects]
       else:
         maxProperties: 2
     InteractionDisclosure:
@@ -1991,50 +1657,6 @@ components:
           type: string
           format: uint64
           pattern: '^[0-9]{1,20}$'
-    NegotiateRequest:
-      type: object
-      properties:
-        protocolMajor:
-          type: integer
-          minimum: 0
-          maximum: 4294967295
-        protocolMinor:
-          type: integer
-          minimum: 0
-          maximum: 4294967295
-        supportedMandatoryKinds:
-          type: array
-          items:
-            type: string
-        guaranteeTier:
-          type: string
-        requiredSemantics:
-          type: array
-          items:
-            type: string
-    NegotiateResponse:
-      type: object
-      properties:
-        protocolMajor:
-          type: integer
-          minimum: 0
-          maximum: 4294967295
-        protocolMinor:
-          type: integer
-          minimum: 0
-          maximum: 4294967295
-        supportedMandatoryKinds:
-          type: array
-          items:
-            type: string
-        guaranteeTier:
-          type: string
-        requiredSemantics:
-          type: array
-          items:
-            type: string
-        rejectionCode:
-          type: string
     NodeView:
       type: object
       properties:
@@ -2130,53 +1752,6 @@ components:
           type: string
         effectId:
           type: string
-    Proposal:
-      type: object
-      properties:
-        proposalId:
-          type: string
-        execId:
-          type: string
-        execEpoch:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        expectedStateRev:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        consumedSeq:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        barrier:
-          type: string
-          enum:
-            - COMMIT_BARRIER_UNSPECIFIED
-            - COMMIT_BARRIER_STATE_ONLY
-            - COMMIT_BARRIER_NO_UNCONSUMED_FACTS
-            - COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS
-        newExactSnapshot:
-          type: string
-          format: byte
-        newExactSnapshotArtifactRef:
-          type: string
-        bizStateVersion:
-          type: string
-        intents:
-          type: array
-          items:
-            $ref: '#/components/schemas/EffectIntent'
-        control:
-          $ref: '#/components/schemas/WaitOrDone'
-        mandatory:
-          type: array
-          items:
-            $ref: '#/components/schemas/MandatoryConstraint'
-        optionalMeta:
-          type: object
-          additionalProperties:
-            type: string
     ProposalAccepted:
       type: object
       properties:
@@ -2393,21 +1968,6 @@ components:
           type: string
         version:
           type: string
-    SourceBinding:
-      type: object
-      properties:
-        eventSeq:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        selector:
-          type: string
-        sourceSha256:
-          type: string
-        ruleVersion:
-          type: integer
-          minimum: 0
-          maximum: 4294967295
     StructuredContext:
       type: object
       properties:
@@ -2443,53 +2003,6 @@ components:
           type: boolean
         duplicate:
           type: boolean
-    SubmitProposalResponse:
-      type: object
-      properties:
-        status:
-          type: string
-          enum:
-            - SUBMIT_PROPOSAL_STATUS_UNSPECIFIED
-            - SUBMIT_PROPOSAL_STATUS_ACCEPTED
-            - SUBMIT_PROPOSAL_STATUS_CONFLICT
-            - SUBMIT_PROPOSAL_STATUS_REJECTED
-        acceptedSeq:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        stateRev:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        effectIdsByIntent:
-          type: object
-          additionalProperties:
-            type: string
-        factsThrough:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        newFacts:
-          type: array
-          items:
-            $ref: '#/components/schemas/Event'
-        rejectionCode:
-          type: string
-        supersededFacts:
-          type: array
-          items:
-            $ref: '#/components/schemas/SupersededFactRange'
-    SupersededFactRange:
-      type: object
-      properties:
-        fromSeq:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
-        throughSeq:
-          type: string
-          format: uint64
-          pattern: '^[0-9]{1,20}$'
     TargetRef:
       type: object
       properties:
@@ -2529,27 +2042,6 @@ components:
       type: object
       properties:
         text:
-          type: string
-    WaitOrDone:
-      type: object
-      properties:
-        kind:
-          type: string
-          enum:
-            - EXECUTION_CONTROL_KIND_UNSPECIFIED
-            - EXECUTION_CONTROL_KIND_CONTINUE
-            - EXECUTION_CONTROL_KIND_WAIT_EFFECTS
-            - EXECUTION_CONTROL_KIND_WAIT_TIMER
-            - EXECUTION_CONTROL_KIND_DONE
-            - EXECUTION_CONTROL_KIND_FAIL
-        effectIds:
-          type: array
-          items:
-            type: string
-        resumeAt:
-          type: string
-          format: date-time
-        failureCode:
           type: string
     WaitingView:
       type: object

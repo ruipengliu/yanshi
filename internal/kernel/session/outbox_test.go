@@ -25,37 +25,37 @@ func TestSelectEnvelope(t *testing.T) {
 		}}}
 	}
 	cases := []struct {
-		name                             string
-		prefix                           []*v1.Event
-		event                            *v1.Event
-		kind                             outbox.Kind
-		run, call, proposal, effect, rsn string
+		name                       string
+		prefix                     []*v1.Event
+		event                      *v1.Event
+		kind                       outbox.Kind
+		run, proposal, effect, rsn string
 	}{
-		{"completed", base(), completed("r1", 1), outbox.ExecutionCompleted, "r1", "", "", "", ""},
-		{"failed", base(), failed("r1", 1), outbox.ExecutionFailed, "r1", "", "", "", ""},
-		{"approval", base(proposalAccept(1, "c")), &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{ExecId: "r1", ExecEpoch: 1, EffectId: "c", Deadline: timestamppb.New(time.Unix(1_700_000_000, 0))}}}, outbox.ApprovalRequested, "r1", "c", "", "", ""},
+		{"completed", base(), completed("r1", 1), outbox.ExecutionCompleted, "r1", "", "", ""},
+		{"failed", base(), failed("r1", 1), outbox.ExecutionFailed, "r1", "", "", ""},
+		{"approval", base(proposalAccept(1, "c")), &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{ExecId: "r1", ExecEpoch: 1, EffectId: "c", Deadline: timestamppb.New(time.Unix(1_700_000_000, 0))}}}, outbox.ApprovalRequested, "r1", "", "c", ""},
 		{"interaction", base(), &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 			EffectId: "i1", AdapterId: "interaction", CapabilityVersion: "v1",
 			Kind:       v1.EffectKind_EFFECT_KIND_INTERACTION,
 			Disclosure: &v1.EffectDispatched_Interaction{Interaction: &v1.InteractionDisclosure{ExecId: "r1", Version: 1}},
-		}}}, outbox.InteractionPending, "r1", "i1", "", "", ""},
-		{"closed", base(completed("r1", 1)), closed(), outbox.SessionClosed, "", "", "", "", ""},
-		{"proposal accepted does not emit output", base(), proposalAccept(1, "e1"), "", "", "", "", "", ""},
+		}}}, outbox.InteractionPending, "r1", "", "i1", ""},
+		{"closed", base(completed("r1", 1)), closed(), outbox.SessionClosed, "", "", "", ""},
+		{"proposal accepted does not emit output", base(), proposalAccept(1, "e1"), "", "", "", "", ""},
 		{"output delivered", base(proposalAccept(1, "e1")), &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 			EffectId: "e1", AdapterId: "output", CapabilityVersion: "v1",
 			Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
 			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: "r1", ProposalId: "p1", ParamsJson: []byte(`{"text":"hello"}`)}},
-		}}}, outbox.OutputDelivered, "r1", "", "p1", "e1", ""},
+		}}}, outbox.OutputDelivered, "r1", "p1", "e1", ""},
 		{"output blocked moderation", base(proposalAccept(1, "e1")), &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
 			EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", Reason: "moderation_blocked",
-		}}}, outbox.OutputBlocked, "r1", "", "p1", "e1", "moderation_blocked"},
+		}}}, outbox.OutputBlocked, "r1", "p1", "e1", "moderation_blocked"},
 		{"output blocked after interrupt", base(proposalAccept(1, "e1"), interrupted("r1")), &v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
 			EffectId: "e1", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", Reason: "interrupted",
-		}}}, outbox.OutputBlocked, "r1", "", "p1", "e1", "interrupted"},
-		{"ordinary input", base(completed("r1", 1)), requested("r2"), "", "", "", "", "", ""},
-		{"ordinary steering", base(), steered("r1"), "", "", "", "", "", ""},
-		{"interrupted", base(), interrupted("r1"), "", "", "", "", "", ""},
-		{"suspended", base(), suspended("r1", 1), "", "", "", "", "", ""},
+		}}}, outbox.OutputBlocked, "r1", "p1", "e1", "interrupted"},
+		{"ordinary input", base(completed("r1", 1)), requested("r2"), "", "", "", "", ""},
+		{"ordinary steering", base(), steered("r1"), "", "", "", "", ""},
+		{"interrupted", base(), interrupted("r1"), "", "", "", "", ""},
+		{"suspended", base(), suspended("r1", 1), "", "", "", "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,7 +79,7 @@ func TestSelectEnvelope(t *testing.T) {
 				return
 			}
 			want := []outbox.Envelope{{EnvelopeID: outbox.ID("ses_v1_000_000_s", tc.event.Seq, tc.kind), BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s",
-				Seq: tc.event.Seq, Kind: tc.kind, ExecID: tc.run, CallID: tc.call, TargetID: st.Target.GetTargetId(), TargetVersion: st.Target.GetVersion(),
+				Seq: tc.event.Seq, Kind: tc.kind, ExecID: tc.run, TargetID: st.Target.GetTargetId(), TargetVersion: st.Target.GetVersion(),
 				ProposalID: tc.proposal, EffectID: tc.effect, Reason: tc.rsn}}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("envelopes=%+v want=%+v", got, want)

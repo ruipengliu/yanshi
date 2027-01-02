@@ -54,7 +54,7 @@ func TestInputStatusHTTP(t *testing.T) {
 				t.Fatalf("acceptedSeq is not a decimal string: %v", body)
 			}
 			if body["found"] != true || body["inputId"] != "lookup" || body["execId"] != res.ExecID ||
-				body["eventId"] == "" || body["acceptanceKind"] != "steered" || body["calls"] == nil {
+				body["eventId"] == "" || body["acceptanceKind"] != "steered" || body["effects"] == nil {
 				t.Fatalf("hit: %v", body)
 			}
 		} else if body["code"] != "not_found" {

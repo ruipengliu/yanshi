@@ -578,7 +578,7 @@ func (g *goldenPath) assertEvidenceWithCancel(p goldenPayment, receipt string, k
 	rows, err := g.stores.Outbox.List(g.ctx, goldenLine)
 	goldenMust(g.t, err)
 	rows = slices.DeleteFunc(rows, func(e outbox.Envelope) bool { return e.Kind != kind })
-	if len(rows) != 1 || rows[0].SessionID != g.sid || rows[0].CallID != p.command.EffectID || rows[0].Seq != seq {
+	if len(rows) != 1 || rows[0].SessionID != g.sid || rows[0].EffectID != p.command.EffectID || rows[0].Seq != seq {
 		g.t.Fatalf("wrong %s envelope at evidence seq %d, count=%d", kind, seq, len(rows))
 	}
 	req := outbox.Request{BusinessLine: goldenLine, Kinds: []outbox.Kind{kind}}

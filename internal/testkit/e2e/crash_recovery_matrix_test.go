@@ -1174,6 +1174,15 @@ func (p *plugpullRun) checkSessionTruth(sid string) ([]*v1.Event, *session.State
 		p.t.Fatalf("Session %s 的日志归约与持久快照终态不同", sid)
 	}
 	for id, track := range reduced.EffectStates.All {
+		if schedID, ok := strings.CutPrefix(id, "sched:"); ok {
+			item := reduced.Schedules[schedID]
+			if item == nil || !track.Dispatched || !item.NextDue.IsZero() ||
+				(track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED &&
+					track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED) {
+				p.t.Errorf("定时效果 %s 的终态与定时投影不一致: track=%+v schedule=%+v", id, track, item)
+			}
+			continue
+		}
 		row, err := p.stores.Effects.Get(p.ctx, effect.Key{SessionID: sid, EffectID: id})
 		goldenMust(p.t, err)
 		wantOutcome := effect.OutcomeKnowledge(strings.ToLower(strings.TrimPrefix(track.OutcomeKnowledge.String(), "OUTCOME_KNOWLEDGE_")))
@@ -1374,11 +1383,28 @@ func TestPlugPull20StepCmdRole(t *testing.T) {
 		case <-ticker.C:
 		}
 	}
-	remote := decider.Client{URL: base, HTTP: client, Profile: decider.StandardProfile(decider.TierL0Mediated),
-		NegotiatePath: "/v1/executions/negotiate"}
-	out, err := remote.Negotiate(ctx)
+	liveReq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/livez", nil)
 	goldenMust(t, err)
-	if out.GetGuaranteeTier() != decider.TierL0Mediated {
-		t.Fatal("命令行 API 协商降级")
+	liveResp, err := client.Do(liveReq)
+	goldenMust(t, err)
+	goldenMust(t, liveResp.Body.Close())
+	if liveResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /livez = %d, want 200", liveResp.StatusCode)
+	}
+	listReq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/sessions?business_line=default&end_user=probe", nil)
+	goldenMust(t, err)
+	listResp, err := client.Do(listReq)
+	goldenMust(t, err)
+	goldenMust(t, listResp.Body.Close())
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/sessions = %d, want 200", listResp.StatusCode)
+	}
+	negReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/executions/negotiate", nil)
+	goldenMust(t, err)
+	negResp, err := client.Do(negReq)
+	goldenMust(t, err)
+	goldenMust(t, negResp.Body.Close())
+	if negResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST /v1/executions/negotiate = %d, want 404", negResp.StatusCode)
 	}
 }

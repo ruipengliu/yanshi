@@ -23,7 +23,7 @@ import (
 func TestControlledWebSocket(t *testing.T) {
 	for _, typ := range []websocket.MessageType{websocket.MessageBinary, websocket.MessageText} {
 		for _, tc := range []struct{ name, code string }{
-			{"allow", ""}, {"deny", "policy_denied"}, {"client", "check_unavailable"}, {"nil", "check_unavailable"}, {"error", "check_unavailable"}, {"unknown", "invalid_request"},
+			{"allow", ""}, {"deny", "policy_denied"}, {"nil", "check_unavailable"}, {"error", "check_unavailable"}, {"unknown", "invalid_request"},
 		} {
 			t.Run(typ.String()+"/"+tc.name, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -33,7 +33,7 @@ func TestControlledWebSocket(t *testing.T) {
 				g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: inbox, Auth: node.InsecureDevAuth{}}}
 				if tc.name != "nil" {
 					g.CheckExecution = func(_ context.Context, nc *node.Conn, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
-						if nc.BusinessLine != "biz" || nc.EndUser != "user" || nc.NodeID != "pc" || req.ExecutionProof != "proof" || tc.name == "client" || tc.name == "unknown" {
+						if nc.BusinessLine != "biz" || nc.EndUser != "user" || nc.NodeID != "pc" || req.ExecutionProof != "proof" || tc.name == "unknown" {
 							t.Error("复核请求或身份错误")
 						}
 						if tc.name == "error" {
@@ -80,7 +80,7 @@ func TestControlledWebSocket(t *testing.T) {
 					}
 					return out
 				}
-				hello := &v1.Hello{NodeId: "pc", BusinessLine: "biz", EndUser: "user", ClientOnly: tc.name == "client"}
+				hello := &v1.Hello{NodeId: "pc", BusinessLine: "biz", EndUser: "user"}
 				if exchange(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: hello}}).GetWelcome() == nil {
 					t.Fatal("握手失败")
 				}

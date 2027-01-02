@@ -738,7 +738,7 @@ class NodeClient:
 
             assert self._controlled is not None
             audience = self._controlled.audience or "node"
-            adapter_id = "sandbox" if audience == "sandbox" else "node"
+            adapter_id = "node"
             receiver_id = self._controlled.node_id or self._node_id
             domain = self._controlled.domain or self._business_line
 

@@ -1,96 +1,83 @@
 {
   "version": 1,
-  "description": "SSOT golden contract for public Yanshi gateway HTTP and WebSocket error classification codes.",
+  "description": "SSOT golden contract for public Yanshi gateway HTTP error classification codes.",
   "codes": [
     {
       "key": "invalid_argument",
       "http_status": 400,
       "http_code": "invalid_argument",
-      "ws_code": "invalid",
       "retryable": false
     },
     {
       "key": "forbidden",
       "http_status": 403,
       "http_code": "forbidden",
-      "ws_code": "forbidden",
       "retryable": false
     },
     {
       "key": "not_found",
       "http_status": 404,
       "http_code": "not_found",
-      "ws_code": "not_found",
       "retryable": false
     },
     {
       "key": "gone_as_not_found",
       "http_status": 404,
       "http_code": "not_found",
-      "ws_code": "not_found",
       "retryable": false
     },
     {
       "key": "conflict",
       "http_status": 409,
       "http_code": "conflict",
-      "ws_code": "conflict",
       "retryable": false
     },
     {
       "key": "source_erased",
       "http_status": 410,
       "http_code": "source_erased",
-      "ws_code": "conflict",
       "retryable": false
     },
     {
       "key": "too_large",
       "http_status": 413,
       "http_code": "too_large",
-      "ws_code": "too_large",
       "retryable": false
     },
     {
       "key": "unavailable",
       "http_status": 503,
       "http_code": "unavailable",
-      "ws_code": "unavailable",
       "retryable": true
     },
     {
       "key": "overloaded",
       "http_status": 503,
       "http_code": "overloaded",
-      "ws_code": "unavailable",
       "retryable": true
     },
     {
       "key": "interaction_index_not_ready",
       "http_status": 503,
       "http_code": "interaction_index_not_ready",
-      "ws_code": "unavailable",
       "retryable": true
     },
     {
       "key": "input_index_not_ready",
       "http_status": 503,
       "http_code": "input_index_not_ready",
-      "ws_code": "unavailable",
       "retryable": true
     },
     {
       "key": "timeout",
       "http_status": 504,
       "http_code": "timeout",
-      "ws_code": "unavailable",
       "retryable": true
     },
     {
       "key": "internal",
       "http_status": 500,
       "http_code": "internal",
-      "ws_code": "internal",
       "retryable": false
     }
   ]

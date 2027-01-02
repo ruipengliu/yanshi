@@ -167,14 +167,14 @@ func TestGatewayAssemblyEndToEnd(t *testing.T) {
 		t.Fatalf("GET /v1/snapshots status=%d body=%q", getResp.StatusCode, string(gotBytes))
 	}
 
-	// 3. WebSocket /v1/connect handshake
+	// 3. WebSocket /v1/connect handshake (Device Node)
 	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/v1/connect", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ws.CloseNow()
 	hello, err := proto.Marshal(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{
-		NodeId: "dev1", BusinessLine: "acme", EndUser: "u1", ClientOnly: true,
+		NodeId: "dev1", BusinessLine: "acme", EndUser: "u1",
 	}}})
 	if err != nil {
 		t.Fatal(err)

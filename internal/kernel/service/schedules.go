@@ -88,12 +88,12 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 			return session.Decision{}, nil
 		}
 		if st.Closed != nil {
-			return session.DecisionFromCore(core.DropDueSchedule(scheduleID)), nil
+			return session.DecisionFromCore(core.DropDueSchedule(scheduleID, "session_closed")), nil
 		}
 		envelope, err := s.scheduleDisclosure(ctx, st, item, "")
 		if errors.Is(err, policy.ErrDenied) {
 			denied = err
-			return session.DecisionFromCore(core.DropDueSchedule(scheduleID)), nil
+			return session.DecisionFromCore(core.DropDueSchedule(scheduleID, "policy_denied")), nil
 		}
 		if err != nil {
 			return session.Decision{}, err

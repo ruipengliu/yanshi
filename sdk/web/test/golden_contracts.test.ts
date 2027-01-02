@@ -152,7 +152,7 @@ describe("SSOT golden contracts", () => {
 
   it("verifies testdata/errors/codes.json canonical schema", () => {
     const doc = loadTestdata<{
-      codes: Array<{ key: string; http_status: number; http_code: string; ws_code: string; retryable: boolean }>;
+      codes: Array<{ key: string; http_status: number; http_code: string; retryable: boolean }>;
     }>("errors", "codes.json");
     assert.ok(doc.codes.length >= 10);
     const seen = new Set<string>();
@@ -160,7 +160,8 @@ describe("SSOT golden contracts", () => {
       assert.ok(!seen.has(row.key), `duplicate error key ${row.key}`);
       seen.add(row.key);
       assert.ok(row.http_status >= 400 && row.http_status <= 599);
-      assert.ok(row.http_code.length > 0 && row.ws_code.length > 0);
+      assert.ok(row.http_code.length > 0);
+      assert.equal("ws_code" in row, false);
     }
   });
 });

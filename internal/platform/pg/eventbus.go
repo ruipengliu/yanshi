@@ -30,12 +30,8 @@ func mapEventBusTopic(t eventbus.Topic) (Topic, bool) {
 		return TopicOutbox, true
 	case eventbus.TopicWork:
 		return TopicWork, true
-	case eventbus.TopicPresence:
-		return TopicPresence, true
 	case eventbus.TopicDeletions:
 		return TopicDeletions, true
-	case eventbus.TopicModelStreams:
-		return TopicModelStreams, true
 	case eventbus.TopicAuthority:
 		return TopicAuthority, true
 	default:

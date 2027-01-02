@@ -75,9 +75,7 @@ type Conn struct {
 	AuthzVersion uint64
 	// Claims 保存外部认证器核验的不可变声明，用于会话通道目录鉴权。
 	Claims *auth.ExternalClaims
-	// ClientOnly 表示只作会话客户端，未登记为 Node。
-	ClientOnly bool
-	gen        uint64
+	gen    uint64
 }
 
 func (h *Hub) log() *slog.Logger {
@@ -87,31 +85,13 @@ func (h *Hub) log() *slog.Logger {
 	return h.Logger
 }
 
-// Connect 认证并注册 Node。Hello.client_only 时只认证、不登记为 Node，返回的 Conn
-// 不能用于 Disconnect。
+// Connect 认证并注册 Node。
 func (h *Hub) Connect(ctx context.Context, hello *v1.Hello) (*Conn, error) {
 	if hello.GetNodeId() == "" {
 		return nil, errors.New("hello: node_id is required")
 	}
 	if Reserved(hello.GetNodeId()) {
 		return nil, fmt.Errorf("hello: node_id %q is reserved", hello.GetNodeId())
-	}
-	if hello.GetClientOnly() {
-		if len(hello.GetCapabilities()) > 0 {
-			return nil, errors.New("hello: a client-only connection cannot declare capabilities")
-		}
-		id, err := h.Auth.Authenticate(ctx, hello)
-		if err != nil {
-			return nil, fmt.Errorf("authenticate: %w", err)
-		}
-		if gone, err := lifecycle.EndUserDeleted(ctx, h.Deletions, id.BusinessLine, id.EndUser); err != nil {
-			return nil, err
-		} else if gone {
-			return nil, ErrNotFound
-		}
-		label := SanitizeLabel(hello.GetLabel())
-		return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine,
-			EndUser: id.EndUser, Expires: id.Expires, AuthzVersion: id.AuthzVersion, Claims: id.Claims, ClientOnly: true}, nil
 	}
 	id, err := h.Auth.Authenticate(ctx, hello)
 	if err != nil {
@@ -338,7 +318,7 @@ func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, 
 	var span *tracing.Span
 	if h.Tracer.Enabled() {
 		span = h.Tracer.Start(tracing.ToolResult, tracing.Session(sid), tracing.Exec(execID),
-			tracing.Call(id), tracing.Kind(tracing.Node))
+			tracing.EffectID(id), tracing.Kind(tracing.Node))
 		ctx = span.Context(ctx)
 		defer span.End(tracing.Error)
 	}

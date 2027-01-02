@@ -1,248 +1,904 @@
-// Session client for the Yanshi v1 WebSocket connection protocol (/v1/connect).
+// Canonical HTTP/JSON + SSE session control-plane client for the Yanshi v1 gateway.
 
-import { create, toBinary } from "@bufbuild/protobuf";
+import { create, toJsonString, type DescMessage, type MessageShape } from "@bufbuild/protobuf";
+import {
+  CloseSessionRequestSchema,
+  CreateSessionRequestSchema,
+  CreateSessionResponseSchema,
+  DecideApprovalRequestSchema,
+  DeleteEndUserResponseSchema,
+  DeletionRequestResponseSchema,
+  GetSessionResponseSchema,
+  ListEventsResponseSchema,
+  ListNodesResponseSchema,
+  ListSessionsResponseSchema,
+  ListTargetsResponseSchema,
+  RespondInteractionRequestSchema,
+  RespondInteractionResponseSchema,
+  SessionDeletionResponseSchema,
+  SubmitInputRequestSchema,
+  SubmitInputResponseSchema,
+  type DeletionRequestResponse,
+  type GetSessionResponse,
+  type InputStatusResponse,
+  type ListEventsResponse,
+  type NodeView,
+  type RespondInteractionResponse,
+  type SessionDeletionResponse,
+  type TargetView,
+  type ListSessionsResponse,
+} from "./gen/yanshi/v1/control_pb.js";
+import { EventSchema } from "./gen/yanshi/v1/event_pb.js";
+import { LiveDeltaSchema, StreamCancelledSchema } from "./gen/yanshi/v1/node_pb.js";
+import {
+  buildEndpointUrl,
+  DEFAULT_MAX_BODY_BYTES,
+  encodePathSegment,
+  MAX_ERROR_BODY_BYTES,
+  parseHttpRejection,
+  readBoundedBytes,
+  readBoundedText,
+} from "./http.js";
 import { queryInputStatus } from "./input-status.js";
-import type { InputStatusResponse } from "./gen/yanshi/v1/control_pb.js";
-import { timestampDate } from "@bufbuild/protobuf/wkt";
-import { NodeMessageSchema, type ClientResponse, type GatewayMessage, type NodeMessage } from "./gen/yanshi/v1/node_pb.js";
-
+import { parseJsonRejectingDuplicateKeys } from "./jcs.js";
 import {
-  abortable,
-  decode,
-  encode,
-  members,
-  minAfter,
-  subscribeMsg,
-  type Pending,
-  type Subscriber,
-  type Subscription,
-} from "./transport.js";
-import {
-  DisconnectedError,
   newInputId,
   RequestError,
   StoppedError,
+  StreamClosedError,
+  StreamTokenExpiredError,
   text,
-  uiContext,
-  VERSION,
   type ClientConfig,
-  type ClientRequestInit,
   type ContentBlockInit,
   type RequestOptions,
   type SessionHandler,
   type SubmitResult,
-  type UIContextInit,
-  type WebSocketLike,
 } from "./types.js";
+import { strictFromJsonString } from "./wire-json.js";
 
 export * from "./types.js";
 
+const UINT64_RE = /^[1-9]\d*$/;
+const MAX_UINT64 = 0xffffffffffffffffn;
+const utf8Encoder = new TextEncoder();
+
+interface SseFrame {
+  kind: string;
+  id?: bigint;
+  dataLines: string[];
+}
+
+function concatBytes(parts: readonly Uint8Array[], tail: Uint8Array, total: number): Uint8Array {
+  if (parts.length === 0) return tail;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  out.set(tail, offset);
+  return out;
+}
+
+function parseMediaType(header: string | null): string {
+  if (!header) return "";
+  const idx = header.indexOf(";");
+  return (idx >= 0 ? header.slice(0, idx) : header).trim().toLowerCase();
+}
+
+function addSseLine(frame: SseFrame, line: string): void {
+  if (line.startsWith(":")) return;
+  const idx = line.indexOf(":");
+  if (idx < 0) throw new Error("invalid SSE frame");
+  const key = line.slice(0, idx);
+  let val = line.slice(idx + 1);
+  if (val.startsWith(" ")) val = val.slice(1);
+  switch (key) {
+    case "id": {
+      if (frame.id !== undefined || !UINT64_RE.test(val)) throw new Error("invalid SSE frame");
+      const id = BigInt(val);
+      if (id === 0n || id > MAX_UINT64) throw new Error("invalid SSE frame");
+      frame.id = id;
+      return;
+    }
+    case "event": {
+      if (frame.kind !== "" || !val) throw new Error("invalid SSE frame");
+      frame.kind = val;
+      return;
+    }
+    case "data": {
+      frame.dataLines.push(val);
+      return;
+    }
+    default:
+      throw new Error("invalid SSE frame");
+  }
+}
+
+function assertJsonObject(raw: string): void {
+  const parsed = parseJsonRejectingDuplicateKeys(raw.trim());
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("invalid SSE frame");
+  }
+}
+
 export class Client {
   readonly #cfg: ClientConfig;
-  readonly #subs = new Map<string, Subscription>();
-  readonly #pending = new Map<string, Pending>();
-  readonly #waiters = new Set<{ resolve(): void; reject(e: unknown): void }>();
-  #ws: WebSocketLike | null = null;
-  #ready = false;
-  #started = false;
+  readonly #inflight = new Set<AbortController>();
+  readonly #timers = new Set<() => void>();
   #stopped = false;
-  #nextId = 0;
-  #wake: (() => void) | null = null;
-  #abortConnection: (() => void) | null = null;
 
   constructor(cfg: ClientConfig) {
     this.#cfg = cfg;
   }
 
-  /** Starts connecting and reconnects automatically until `stop()` is called. */
-  start(): void {
-    if (this.#started) return;
-    this.#started = true;
-    void this.#loop();
-  }
-
-  /** Closes the connection and halts reconnects; pending requests reject with `StoppedError`. */
+  /** Aborts all active requests and SSE subscriptions; subsequent calls fail with `StoppedError`. */
   stop(): void {
     if (this.#stopped) return;
     this.#stopped = true;
-    this.#wake?.();
-    this.#abortConnection?.();
-    this.#failPending(new StoppedError());
-    for (const w of this.#waiters) w.reject(new StoppedError());
-    this.#waiters.clear();
-    const ws = this.#ws;
-    if (ws) {
-      this.#detach(ws);
-      ws.close(1000, "client stopped");
+    const err = new StoppedError();
+    for (const wake of [...this.#timers]) wake();
+    this.#timers.clear();
+    for (const ac of [...this.#inflight]) ac.abort(err);
+    this.#inflight.clear();
+  }
+
+  // --- Targets & Nodes ---
+
+  async listTargets(businessLine?: string, opts?: RequestOptions): Promise<TargetView[]> {
+    const query = new URLSearchParams();
+    const bl = businessLine ?? this.#cfg.businessLine;
+    if (bl) query.set("business_line", bl);
+    const res = await this.#doJson("GET", "/v1/targets", ListTargetsResponseSchema, {
+      query,
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    return res.targets;
+  }
+
+  async listNodes(filter?: { businessLine?: string; endUser?: string }, opts?: RequestOptions): Promise<NodeView[]> {
+    const query = new URLSearchParams();
+    const bl = filter?.businessLine ?? this.#cfg.businessLine;
+    const eu = filter?.endUser ?? this.#cfg.endUser;
+    if (bl) query.set("business_line", bl);
+    if (eu) query.set("end_user", eu);
+    const res = await this.#doJson("GET", "/v1/nodes", ListNodesResponseSchema, {
+      query,
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    return res.nodes;
+  }
+
+  // --- Sessions & Lifecycle ---
+
+  async createSession(
+    targetId: string,
+    targetVersion = "",
+    opts?: RequestOptions & { idempotencyKey?: string; businessLine?: string; endUser?: string; hiddenFromList?: boolean },
+  ): Promise<string> {
+    if (!targetId.trim()) throw new Error("targetId is required");
+    if (opts?.idempotencyKey === "") throw new Error("idempotencyKey must not be empty");
+    const idempotencyKey = opts?.idempotencyKey ?? newInputId();
+    const body = toJsonString(
+      CreateSessionRequestSchema,
+      create(CreateSessionRequestSchema, {
+        businessLine: opts?.businessLine ?? this.#cfg.businessLine ?? "",
+        endUser: opts?.endUser ?? this.#cfg.endUser ?? "",
+        targetId,
+        targetVersion,
+        idempotencyKey,
+        hiddenFromList: opts?.hiddenFromList ?? false,
+      }),
+    );
+    const res = await this.#doJson("POST", "/v1/sessions", CreateSessionResponseSchema, {
+      body,
+      expectedStatuses: [200, 201],
+      signal: opts?.signal,
+    });
+    if (!res.sessionId.trim()) throw new Error("invalid kernel response");
+    return res.sessionId;
+  }
+
+  async getSession(sessionId: string, opts?: RequestOptions): Promise<GetSessionResponse> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const res = await this.#doJson("GET", `/v1/sessions/${sid}`, GetSessionResponseSchema, {
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    if (!res.sessionId) throw new Error("invalid kernel response");
+    return res;
+  }
+
+  async listSessions(
+    filter?: { businessLine?: string; endUser?: string; cursor?: string; limit?: number; order?: string },
+    opts?: RequestOptions,
+  ): Promise<ListSessionsResponse> {
+    const query = new URLSearchParams();
+    const bl = filter?.businessLine ?? this.#cfg.businessLine;
+    const eu = filter?.endUser ?? this.#cfg.endUser;
+    if (bl) query.set("business_line", bl);
+    if (eu) query.set("end_user", eu);
+    if (filter?.cursor) query.set("cursor", filter.cursor);
+    if (filter?.limit !== undefined && filter.limit > 0) query.set("limit", String(filter.limit));
+    if (filter?.order) query.set("order", filter.order);
+    return this.#doJson("GET", "/v1/sessions", ListSessionsResponseSchema, {
+      query,
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+  }
+
+  async closeSession(sessionId: string, reason = "", opts?: RequestOptions): Promise<void> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const body = reason ? toJsonString(CloseSessionRequestSchema, create(CloseSessionRequestSchema, { reason })) : undefined;
+    await this.#doEmpty("POST", `/v1/sessions/${sid}/close`, {
+      body,
+      expectedStatuses: [204],
+      signal: opts?.signal,
+    });
+  }
+
+  async deleteSession(sessionId: string, opts?: RequestOptions): Promise<void> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    await this.#doEmpty("DELETE", `/v1/sessions/${sid}`, {
+      expectedStatuses: [202],
+      signal: opts?.signal,
+    });
+  }
+
+  async getSessionDeletion(sessionId: string, opts?: RequestOptions & { businessLine?: string }): Promise<SessionDeletionResponse> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const query = new URLSearchParams();
+    const bl = opts?.businessLine ?? this.#cfg.businessLine;
+    if (bl) query.set("business_line", bl);
+    const res = await this.#doJson("GET", `/v1/sessions/${sid}/deletion`, SessionDeletionResponseSchema, {
+      query,
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    if (!res.requestedAt) throw new Error("invalid kernel response");
+    return res;
+  }
+
+  async deleteEndUser(endUser: string, opts?: RequestOptions & { businessLine?: string }): Promise<string> {
+    const eu = encodePathSegment("endUser", endUser);
+    const query = new URLSearchParams();
+    const bl = opts?.businessLine ?? this.#cfg.businessLine;
+    if (bl) query.set("business_line", bl);
+    const res = await this.#doJson("DELETE", `/v1/end_users/${eu}`, DeleteEndUserResponseSchema, {
+      query,
+      expectedStatuses: [202],
+      signal: opts?.signal,
+    });
+    if (!res.requestId) throw new Error("invalid kernel response");
+    return res.requestId;
+  }
+
+  async getDeletion(requestId: string, opts?: RequestOptions & { businessLine?: string }): Promise<DeletionRequestResponse> {
+    const rid = encodePathSegment("requestId", requestId);
+    const query = new URLSearchParams();
+    const bl = opts?.businessLine ?? this.#cfg.businessLine;
+    if (bl) query.set("business_line", bl);
+    const res = await this.#doJson("GET", `/v1/deletions/${rid}`, DeletionRequestResponseSchema, {
+      query,
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    if (!res.requestId) throw new Error("invalid kernel response");
+    return res;
+  }
+
+  // --- Inputs & Execution Control ---
+
+  async submitInput(
+    sessionId: string,
+    input: ContentBlockInit[],
+    inputId: string,
+    opts?: RequestOptions & { text?: string; redo?: boolean; expectedExecId?: string },
+  ): Promise<SubmitResult> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const body = toJsonString(
+      SubmitInputRequestSchema,
+      create(SubmitInputRequestSchema, {
+        text: opts?.text ?? "",
+        content: input,
+        inputId,
+        redo: opts?.redo ?? false,
+        expectedExecId: opts?.expectedExecId ?? "",
+      }),
+    );
+    const res = await this.#doJson("POST", `/v1/sessions/${sid}/inputs`, SubmitInputResponseSchema, {
+      body,
+      expectedStatuses: [202],
+      signal: opts?.signal,
+    });
+    if (!res.execId.trim()) throw new Error("invalid kernel response");
+    return { execId: res.execId, steered: res.steered, duplicate: res.duplicate };
+  }
+
+  /** Pass a saved inputId to recover across retries. Omitting inputId generates one per call. */
+  submit(sessionId: string, input: ContentBlockInit[], opts?: RequestOptions & { inputId?: string }): Promise<SubmitResult> {
+    if (opts?.inputId === "") return Promise.reject(new Error("inputId is required"));
+    return this.submitInput(sessionId, input, opts?.inputId ?? newInputId(), opts);
+  }
+
+  submitText(sessionId: string, s: string, opts?: RequestOptions & { inputId?: string }): Promise<SubmitResult> {
+    return this.submit(sessionId, [text(s)], opts);
+  }
+
+  redo(sessionId: string, expectedExecId = "", opts?: RequestOptions & { inputId?: string }): Promise<SubmitResult> {
+    if (opts?.inputId === "") return Promise.reject(new Error("inputId is required"));
+    return this.submitInput(sessionId, [], opts?.inputId ?? newInputId(), {
+      ...opts,
+      redo: true,
+      expectedExecId,
+    });
+  }
+
+  /** Queries acceptance and effect evidence at the returned session watermark. A miss is scoped to `asOfSeq`. */
+  async getInputStatus(sessionId: string, inputId: string, opts?: RequestOptions): Promise<InputStatusResponse> {
+    const { ac, cleanup } = this.#linkAbort(opts?.signal);
+    try {
+      const token = await this.#token();
+      this.#assertActive(opts?.signal);
+      return await queryInputStatus(this.#cfg, sessionId, inputId, token, ac.signal);
+    } catch (err) {
+      if (this.#stopped) throw new StoppedError();
+      if (opts?.signal?.aborted) throw opts.signal.reason;
+      throw err;
+    } finally {
+      cleanup();
     }
   }
 
-  get connected(): boolean {
-    return this.#ready;
+  async interrupt(sessionId: string, execId: string, opts?: RequestOptions): Promise<void> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const eid = encodePathSegment("execId", execId);
+    await this.#doEmpty("POST", `/v1/sessions/${sid}/executions/${eid}/interrupt`, {
+      expectedStatuses: [204],
+      signal: opts?.signal,
+    });
   }
 
-  async #loop(): Promise<void> {
+  // --- Approvals, Interactions & Effect Cancellation ---
+
+  async decide(sessionId: string, effectId: string, approve: boolean, opts?: RequestOptions & { by?: string }): Promise<void> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const eid = encodePathSegment("effectId", effectId);
+    const body = toJsonString(
+      DecideApprovalRequestSchema,
+      create(DecideApprovalRequestSchema, {
+        approve,
+        by: opts?.by ?? "",
+      }),
+    );
+    await this.#doEmpty("POST", `/v1/sessions/${sid}/approvals/${eid}`, {
+      body,
+      expectedStatuses: [204],
+      signal: opts?.signal,
+    });
+  }
+
+  /** Alias for `decide` aligned with the Go and Python control-plane SDKs. */
+  decideApproval(sessionId: string, effectId: string, approve: boolean, opts?: RequestOptions & { by?: string }): Promise<void> {
+    return this.decide(sessionId, effectId, approve, opts);
+  }
+
+  /** Submits a JSON response to a pending interaction. Pass the version from EffectDispatched.interaction. */
+  async respondInteraction(
+    sessionId: string,
+    interactionId: string,
+    responseId: string,
+    payloadJson?: Uint8Array | string,
+    opts?: RequestOptions & { version?: bigint; dataLabels?: string[]; responseRef?: string; responseSha256?: string },
+  ): Promise<RespondInteractionResponse> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const iid = encodePathSegment("interactionId", interactionId);
+    const rawPayload = payloadJson === undefined ? (opts?.responseRef ? new Uint8Array(0) : "null") : payloadJson;
+    const bytes = typeof rawPayload === "string" ? utf8Encoder.encode(rawPayload) : rawPayload;
+    const body = toJsonString(
+      RespondInteractionRequestSchema,
+      create(RespondInteractionRequestSchema, {
+        version: opts?.version ?? 1n,
+        responseId,
+        response: bytes,
+        responseRef: opts?.responseRef ?? "",
+        responseSha256: opts?.responseSha256 ?? "",
+        dataLabels: opts?.dataLabels ?? [],
+      }),
+    );
+    const res = await this.#doJson("POST", `/v1/sessions/${sid}/interactions/${iid}/responses`, RespondInteractionResponseSchema, {
+      body,
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+    if (!res.interactionId || !res.responseId) throw new Error("invalid kernel response");
+    return res;
+  }
+
+  async cancelEffect(sessionId: string, effectId: string, opts?: RequestOptions): Promise<void> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const eid = encodePathSegment("effectId", effectId);
+    await this.#doEmpty("POST", `/v1/sessions/${sid}/effects/${eid}/cancel`, {
+      expectedStatuses: [204],
+      signal: opts?.signal,
+    });
+  }
+
+  // --- Events & SSE Streaming ---
+
+  async listEvents(
+    sessionId: string,
+    filter?: { after?: bigint; limit?: number; excludeSuperseded?: boolean; eventView?: string; auditThrough?: bigint },
+    opts?: RequestOptions,
+  ): Promise<ListEventsResponse> {
+    const sid = encodePathSegment("sessionId", sessionId);
+    const query = new URLSearchParams();
+    if (filter?.after !== undefined && filter.after > 0n) query.set("after", filter.after.toString());
+    if (filter?.limit !== undefined && filter.limit > 0) query.set("limit", String(filter.limit));
+    if (filter?.excludeSuperseded) query.set("exclude_superseded", "true");
+    if (filter?.eventView) query.set("event_view", filter.eventView);
+    if (filter?.auditThrough !== undefined && filter.auditThrough > 0n) query.set("audit_through", filter.auditThrough.toString());
+    return this.#doJson("GET", `/v1/sessions/${sid}/events`, ListEventsResponseSchema, {
+      query,
+      expectedStatuses: [200],
+      signal: opts?.signal,
+    });
+  }
+
+  /**
+   * Opens one gateway SSE stream (`GET /v1/sessions/{id}/stream`) starting after `after`
+   * and returns the last delivered durable event sequence when `session_deleted` ends the stream.
+   * Throws `StreamTokenExpiredError` on `token_expired` and `StreamClosedError` on unannounced EOF.
+   */
+  async streamSession(
+    sessionId: string,
+    after: bigint,
+    handler: SessionHandler & { onReady?: () => void },
+    opts?: RequestOptions & { eventView?: string },
+  ): Promise<bigint> {
+    if (after < 0n) throw new Error("after must be non-negative");
+    const sid = encodePathSegment("sessionId", sessionId);
+    const query = new URLSearchParams();
+    if (opts?.eventView) query.set("event_view", opts.eventView);
+    const extraHeaders: Record<string, string> = {};
+    if (after > 0n) extraHeaders["Last-Event-ID"] = after.toString();
+
+    const { ac, cleanup } = this.#linkAbort(opts?.signal);
+    let lastSeq = after;
+    try {
+      const response = await this.#fetchResponse("GET", `/v1/sessions/${sid}/stream`, {
+        query,
+        accept: "text/event-stream",
+        extraHeaders,
+        expectedStatuses: [200],
+        ac,
+        callerSignal: opts?.signal,
+      });
+      if (parseMediaType(response.headers.get("Content-Type")) !== "text/event-stream" || !response.body) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error("invalid kernel response");
+      }
+      this.#call(() => handler.onReady?.());
+
+      const maxBytes = this.#cfg.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+      const reader = response.body.getReader();
+      const utf8 = new TextDecoder("utf-8", { fatal: true });
+      let lineChunks: Uint8Array[] = [];
+      let lineBytes = 0;
+      let frameBytes = 0;
+      let frame: SseFrame = { kind: "", dataLines: [] };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+
+          let start = 0;
+          while (start < value.byteLength) {
+            const nl = value.indexOf(0x0a, start);
+            if (nl === -1) {
+              const tail = value.subarray(start);
+              frameBytes += tail.byteLength;
+              lineBytes += tail.byteLength;
+              if (frameBytes > maxBytes) throw new Error("SSE frame too large");
+              lineChunks.push(tail);
+              break;
+            }
+            const segLen = nl - start + 1;
+            frameBytes += segLen;
+            if (frameBytes > maxBytes) throw new Error("SSE frame too large");
+
+            const seg = value.subarray(start, nl);
+            let lineBuf = concatBytes(lineChunks, seg, lineBytes + seg.byteLength);
+            lineChunks = [];
+            lineBytes = 0;
+            if (lineBuf.byteLength > 0 && lineBuf[lineBuf.byteLength - 1] === 0x0d) {
+              lineBuf = lineBuf.subarray(0, lineBuf.byteLength - 1);
+            }
+            const line = utf8.decode(lineBuf);
+            start = nl + 1;
+
+            if (line.length > 0) {
+              addSseLine(frame, line);
+              continue;
+            }
+            if (frame.kind === "" && frame.id === undefined && frame.dataLines.length === 0) {
+              frameBytes = 0;
+              continue;
+            }
+
+            const outcome = this.#deliverSseFrame(sessionId, frame, lastSeq, handler);
+            if (outcome === "deleted") {
+              void reader.cancel().catch(() => {});
+              this.#call(() => handler.onEnded?.("deleted"));
+              return lastSeq;
+            }
+            if (outcome === "token_expired") {
+              void reader.cancel().catch(() => {});
+              throw new StreamTokenExpiredError(lastSeq);
+            }
+            if (typeof outcome === "bigint") {
+              lastSeq = outcome;
+            }
+            frame = { kind: "", dataLines: [] };
+            frameBytes = 0;
+          }
+        }
+      } catch (err) {
+        void reader.cancel().catch(() => {});
+        if (this.#stopped) throw new StoppedError();
+        if (opts?.signal?.aborted) throw opts.signal.reason;
+        if (
+          err instanceof StreamTokenExpiredError ||
+          err instanceof StreamClosedError ||
+          (err instanceof Error && (err.message === "SSE frame too large" || err.message === "invalid SSE frame"))
+        ) {
+          throw err;
+        }
+        throw new StreamClosedError(lastSeq, "session stream transport failed");
+      } finally {
+        reader.releaseLock();
+      }
+      if (this.#stopped) throw new StoppedError();
+      if (opts?.signal?.aborted) throw opts.signal.reason;
+      throw new StreamClosedError(lastSeq);
+    } finally {
+      cleanup();
+    }
+  }
+
+  /**
+   * Opens a long-lived auto-reconnecting SSE subscription for `sessionId` starting after `after`.
+   * Defaults `eventView` to `"interactions.v1"` so interaction disclosures and evidence flow automatically;
+   * pass `{ eventView: "" }` to request the base public stream.
+   */
+  subscribe(sessionId: string, after: bigint, handler: SessionHandler, opts?: { eventView?: string }): () => void {
+    if (this.#stopped) return () => {};
+    const eventView = opts?.eventView ?? "interactions.v1";
+    const subAc = new AbortController();
+    this.#inflight.add(subAc);
+    void this.#subscribeLoop(sessionId, after, handler, eventView, subAc).finally(() => {
+      this.#inflight.delete(subAc);
+    });
+    return () => {
+      subAc.abort();
+      this.#inflight.delete(subAc);
+    };
+  }
+
+  async #subscribeLoop(
+    sessionId: string,
+    after: bigint,
+    handler: SessionHandler,
+    eventView: string,
+    subAc: AbortController,
+  ): Promise<void> {
     const min = this.#cfg.minBackoffMs ?? 500;
     const max = this.#cfg.maxBackoffMs ?? 30_000;
     let backoff = min;
-    while (!this.#stopped) {
-      let reason: unknown;
+    let cursor = after;
+    let retried401 = false;
+
+    const wrapped: SessionHandler = {
+      onReady: () => {
+        backoff = min;
+        retried401 = false;
+        handler.onReady?.();
+      },
+      onEvent: (e) => {
+        if (e.seq > cursor) cursor = e.seq;
+        handler.onEvent(e);
+      },
+      onDelta: handler.onDelta ? (d) => handler.onDelta!(d) : undefined,
+      onStreamCancelled: handler.onStreamCancelled ? (c) => handler.onStreamCancelled!(c) : undefined,
+      onEnded: handler.onEnded ? (r) => handler.onEnded!(r) : undefined,
+    };
+
+    while (!this.#stopped && !subAc.signal.aborted) {
+      let retryDelayMs: number | undefined;
       try {
-        if (await this.#connection()) backoff = min;
-      } catch (e) {
-        reason = e;
+        await this.streamSession(sessionId, cursor, wrapped, { signal: subAc.signal, eventView });
+        return;
+      } catch (err) {
+        if (this.#stopped || subAc.signal.aborted || err instanceof StoppedError) {
+          return;
+        }
+        if (err instanceof StreamTokenExpiredError) {
+          if (err.lastSeq > cursor) cursor = err.lastSeq;
+          backoff = min;
+          retried401 = false;
+          continue;
+        }
+        if (err instanceof StreamClosedError) {
+          if (err.lastSeq > cursor) cursor = err.lastSeq;
+        } else if (err instanceof RequestError) {
+          if (err.status === 404 || err.code === "not_found") {
+            this.#call(() => handler.onEnded?.("not_found"));
+            return;
+          }
+          if (err.status === 403 || err.code === "forbidden") {
+            this.#call(() => handler.onEnded?.("forbidden"));
+            return;
+          }
+          if (err.status === 401 || err.code === "unauthenticated") {
+            if (this.#cfg.tokenSource && !retried401) {
+              retried401 = true;
+              continue;
+            }
+            this.#call(() => handler.onEnded?.("unauthenticated"));
+            return;
+          }
+          if (err.retryAt) {
+            const until = err.retryAt.getTime() - Date.now();
+            if (until > 0) retryDelayMs = until;
+          }
+        }
       }
-      if (this.#stopped) return;
-      this.#call(() => this.#cfg.onDisconnected?.(reason));
-      if (this.#stopped) return;
-      const delay = backoff + Math.random() * (backoff / 2);
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, delay);
-        this.#wake = () => {
-          clearTimeout(t);
-          resolve();
-        };
-      });
-      this.#wake = null;
+      if (this.#stopped || subAc.signal.aborted) return;
+      const delay = retryDelayMs ?? backoff + Math.random() * (backoff / 2);
+      await this.#sleep(delay, subAc.signal);
       backoff = Math.min(backoff * 2, max);
     }
   }
 
+  #deliverSseFrame(
+    sessionId: string,
+    frame: SseFrame,
+    lastSeq: bigint,
+    handler: SessionHandler,
+  ): bigint | "deleted" | "token_expired" | void {
+    if (frame.dataLines.length === 0 || (frame.kind !== "event" && frame.id !== undefined)) {
+      throw new Error("invalid SSE frame");
+    }
+    const payload = frame.dataLines.join("\n");
+    switch (frame.kind) {
+      case "event": {
+        if (frame.id === undefined || frame.id <= lastSeq) throw new Error("invalid SSE frame");
+        let ev;
+        try {
+          ev = strictFromJsonString(EventSchema, payload);
+        } catch {
+          throw new Error("invalid SSE frame");
+        }
+        if (ev.sessionId !== sessionId || ev.seq !== frame.id || ev.payload.case === undefined) {
+          throw new Error("invalid SSE frame");
+        }
+        this.#call(() => handler.onEvent(ev));
+        return frame.id;
+      }
+      case "delta": {
+        let delta;
+        try {
+          delta = strictFromJsonString(LiveDeltaSchema, payload);
+        } catch {
+          throw new Error("invalid SSE frame");
+        }
+        if (delta.sessionId !== sessionId || !delta.execId) {
+          throw new Error("invalid SSE frame");
+        }
+        if (handler.onDelta) this.#call(() => handler.onDelta!(delta));
+        return;
+      }
+      case "stream_cancelled": {
+        let cancel;
+        try {
+          cancel = strictFromJsonString(StreamCancelledSchema, payload);
+        } catch {
+          throw new Error("invalid SSE frame");
+        }
+        if (!cancel.streamId || !cancel.cancelId) {
+          throw new Error("invalid SSE frame");
+        }
+        if (handler.onStreamCancelled) this.#call(() => handler.onStreamCancelled!(cancel));
+        return;
+      }
+      case "token_expired": {
+        try {
+          assertJsonObject(payload);
+        } catch {
+          throw new Error("invalid SSE frame");
+        }
+        return "token_expired";
+      }
+      case "session_deleted": {
+        try {
+          assertJsonObject(payload);
+        } catch {
+          throw new Error("invalid SSE frame");
+        }
+        return "deleted";
+      }
+      default:
+        throw new Error("invalid SSE frame");
+    }
+  }
+
+  // --- Internal HTTP Helpers ---
+
   async #token(): Promise<string> {
     const cfg = this.#cfg;
-    let token = cfg.token ?? "";
-    try {
-      if (cfg.tokenSource) {
-        token = await cfg.tokenSource();
-        if (!token.trim()) throw new Error("missing credentials");
+    if (cfg.tokenSource) {
+      try {
+        const token = await cfg.tokenSource();
+        if (!token.trim()) throw new Error("empty token");
+        return token;
+      } catch {
+        throw new Error("kernel credentials unavailable");
       }
-    } catch {
-      throw new Error("connection credentials unavailable");
     }
-    return token;
+    return cfg.token ?? "";
   }
 
-  async #connection(): Promise<boolean> {
-    const cfg = this.#cfg;
-    const token = await this.#token();
-    if (this.#stopped) return false;
-    const factory = cfg.webSocket ?? ((url: string) => new WebSocket(url) as unknown as WebSocketLike);
-    const ws = factory(cfg.url);
-    ws.binaryType = "arraybuffer";
-    this.#ws = ws;
-    let welcomed = false;
-    const handshakeTimeoutMs = cfg.handshakeTimeoutMs ?? 10_000;
-    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
-    const clearHandshakeTimer = () => {
-      if (handshakeTimer !== undefined) {
-        clearTimeout(handshakeTimer);
-        handshakeTimer = undefined;
-      }
+  #assertActive(signal?: AbortSignal): void {
+    if (this.#stopped) throw new StoppedError();
+    signal?.throwIfAborted();
+  }
+
+  #linkAbort(signal?: AbortSignal): { ac: AbortController; cleanup: () => void } {
+    this.#assertActive(signal);
+    const ac = new AbortController();
+    this.#inflight.add(ac);
+    let onAbort: (() => void) | undefined;
+    if (signal) {
+      onAbort = () => ac.abort(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    return {
+      ac,
+      cleanup: () => {
+        this.#inflight.delete(ac);
+        if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      },
     };
+  }
+
+  async #fetchResponse(
+    method: string,
+    path: string,
+    opts: {
+      query?: URLSearchParams;
+      body?: string;
+      accept: string;
+      extraHeaders?: Record<string, string>;
+      expectedStatuses: number[];
+      ac: AbortController;
+      callerSignal?: AbortSignal;
+    },
+  ): Promise<Response> {
+    const endpoint = buildEndpointUrl(this.#cfg.baseUrl, path, opts.query);
+    const token = await this.#token();
+    this.#assertActive(opts.callerSignal);
+
+    const headers: Record<string, string> = { Accept: opts.accept, ...opts.extraHeaders };
+    if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (this.#cfg.businessLine) headers["X-Business-Line"] = this.#cfg.businessLine;
+    if (this.#cfg.endUser) headers["X-End-User"] = this.#cfg.endUser;
+
+    const fetchFn = this.#cfg.fetch ?? globalThis.fetch;
+    let response: Response;
     try {
-      await new Promise<void>((_, reject) => {
-        this.#abortConnection = () => reject(new StoppedError());
-        const fail = (err: unknown) => {
-          clearHandshakeTimer();
-          reject(err);
-          this.#detach(ws);
-          ws.close(4002, "connection failed");
-        };
-        if (handshakeTimeoutMs > 0) {
-          handshakeTimer = setTimeout(() => fail(new Error("handshake timeout")), handshakeTimeoutMs);
-        }
-        ws.onopen = () => {
-          const hello = create(NodeMessageSchema, {
-            msg: {
-              case: "hello",
-              value: {
-                nodeId: cfg.deviceId,
-                token,
-                businessLine: cfg.businessLine ?? "",
-                endUser: cfg.endUser ?? "",
-                label: cfg.label ?? "",
-                kind: cfg.kind ?? "",
-                hostApp: cfg.hostApp ?? "",
-                sdkVersion: `web/${VERSION}`,
-                clientOnly: true,
-              },
-            },
-          });
-          try {
-            ws.send(toBinary(NodeMessageSchema, hello));
-          } catch (e) {
-            fail(e);
-          }
-        };
-        ws.onmessage = (ev) => {
-          let m: GatewayMessage;
-          try {
-            m = decode(ev.data);
-          } catch {
-            fail(new Error("invalid gateway frame"));
-            return;
-          }
-          if (!welcomed) {
-            clearHandshakeTimer();
-            if (m.msg.case !== "welcome") {
-              fail(new Error("expected welcome"));
-              return;
-            }
-            welcomed = true;
-            try {
-              this.#attach(ws);
-            } catch (e) {
-              fail(e);
-              return;
-            }
-            const label = m.msg.value.label;
-            this.#call(() => cfg.onConnected?.(label));
-            return;
-          }
-          this.#handle(m);
-        };
-        ws.onerror = () => {};
-        ws.onclose = (ev) => {
-          clearHandshakeTimer();
-          const code = (ev as { code?: number } | undefined)?.code;
-          reject(new Error(`connection closed${code ? ` (${code})` : ""}`));
-        };
+      response = await fetchFn(endpoint, {
+        method,
+        headers,
+        body: opts.body,
+        redirect: "error",
+        credentials: "omit",
+        cache: "no-store",
+        signal: opts.ac.signal,
       });
-    } catch (e) {
-      if (!welcomed) throw e;
+    } catch {
+      if (this.#stopped) throw new StoppedError();
+      if (opts.callerSignal?.aborted) throw opts.callerSignal.reason;
+      throw new Error("kernel transport failed");
+    }
+
+    if (!opts.expectedStatuses.includes(response.status)) {
+      if (response.status >= 200 && response.status < 300) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error("invalid kernel response");
+      }
+      let raw = "";
+      try {
+        raw = await readBoundedText(response.body, MAX_ERROR_BODY_BYTES);
+      } catch {
+        if (this.#stopped) throw new StoppedError();
+        if (opts.callerSignal?.aborted) throw opts.callerSignal.reason;
+      }
+      throw parseHttpRejection(response.status, raw, response.headers.get("Retry-After"));
+    }
+    return response;
+  }
+
+  async #doJson<T extends DescMessage>(
+    method: string,
+    path: string,
+    schema: T,
+    opts: { query?: URLSearchParams; body?: string; expectedStatuses: number[]; signal?: AbortSignal },
+  ): Promise<MessageShape<T>> {
+    const { ac, cleanup } = this.#linkAbort(opts.signal);
+    try {
+      const response = await this.#fetchResponse(method, path, {
+        query: opts.query,
+        body: opts.body,
+        accept: "application/json",
+        expectedStatuses: opts.expectedStatuses,
+        ac,
+        callerSignal: opts.signal,
+      });
+      const limit = this.#cfg.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+      let raw: string;
+      try {
+        raw = await readBoundedText(response.body, limit);
+      } catch (err) {
+        if (this.#stopped) throw new StoppedError();
+        if (opts.signal?.aborted) throw opts.signal.reason;
+        if (err instanceof Error && err.message === "HTTP response too large") throw err;
+        throw new Error("kernel transport failed");
+      }
+      try {
+        return strictFromJsonString(schema, raw);
+      } catch {
+        throw new Error("invalid kernel response");
+      }
     } finally {
-      clearHandshakeTimer();
-      this.#abortConnection = null;
-      this.#detach(ws);
+      cleanup();
     }
-    return welcomed;
   }
 
-  #attach(ws: WebSocketLike): void {
-    for (const [sid, sub] of this.#subs) {
-      ws.send(encode(subscribeMsg(sid, minAfter(sub))));
+  async #doEmpty(
+    method: string,
+    path: string,
+    opts: { query?: URLSearchParams; body?: string; expectedStatuses: number[]; signal?: AbortSignal },
+  ): Promise<void> {
+    const { ac, cleanup } = this.#linkAbort(opts.signal);
+    try {
+      const response = await this.#fetchResponse(method, path, {
+        query: opts.query,
+        body: opts.body,
+        accept: "application/json",
+        expectedStatuses: opts.expectedStatuses,
+        ac,
+        callerSignal: opts.signal,
+      });
+      let bytes: Uint8Array;
+      try {
+        bytes = await readBoundedBytes(response.body, MAX_ERROR_BODY_BYTES);
+      } catch {
+        if (this.#stopped) throw new StoppedError();
+        if (opts.signal?.aborted) throw opts.signal.reason;
+        throw new Error("kernel transport failed");
+      }
+      if (bytes.byteLength !== 0) {
+        throw new Error("invalid kernel response");
+      }
+    } finally {
+      cleanup();
     }
-    this.#ready = true;
-    for (const w of this.#waiters) w.resolve();
-    this.#waiters.clear();
-  }
-
-  #detach(ws: WebSocketLike): void {
-    if (this.#ws !== ws) return;
-    ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
-    this.#ws = null;
-    this.#ready = false;
-    this.#failPending(new DisconnectedError());
-  }
-
-  #failPending(e: unknown): void {
-    const pending = [...this.#pending.values()];
-    this.#pending.clear();
-    for (const p of pending) p.reject(e);
-  }
-
-  #send(m: NodeMessage): void {
-    if (this.#ready && this.#ws) this.#ws.send(encode(m));
   }
 
   #call(fn: () => void): void {
@@ -258,231 +914,18 @@ export class Client {
     }
   }
 
-  #handle(m: GatewayMessage): void {
-    switch (m.msg.case) {
-      case "event": {
-        const e = m.msg.value;
-        for (const s of this.#members(e.sessionId)) {
-          if (e.seq <= s.after || !this.#has(e.sessionId, s)) continue;
-          s.after = e.seq;
-          this.#call(() => s.handler.onEvent(e));
-        }
-        return;
-      }
-      case "delta": {
-        const d = m.msg.value;
-        for (const s of this.#members(d.sessionId)) {
-          if (s.handler.onDelta && this.#has(d.sessionId, s)) this.#call(() => s.handler.onDelta!(d));
-        }
-        return;
-      }
-      case "streamCancelled": {
-        const cancel = m.msg.value;
-        if (!cancel.streamId || cancel.generation === 0n) return;
-        for (const [id, sub] of [...this.#subs]) {
-          for (const s of members(sub)) {
-            if (this.#has(id, s)) this.#call(() => s.handler.onStreamCancelled?.(cancel));
-          }
-        }
-        return;
-      }
-      case "subscriptionEnded": {
-        const { sessionId, reason } = m.msg.value;
-        const ended = this.#members(sessionId);
-        this.#subs.delete(sessionId);
-        for (const s of ended) if (s.handler.onEnded) this.#call(() => s.handler.onEnded!(reason));
-        return;
-      }
-      case "response": {
-        const r = m.msg.value;
-        const p = this.#pending.get(r.requestId);
-        this.#pending.delete(r.requestId);
-        if (!p) return;
-        if (r.error) {
-          const at = r.error.retryAt ? timestampDate(r.error.retryAt) : undefined;
-          p.reject(new RequestError(r.error.code, "gateway rejected request", at));
-        } else {
-          p.resolve(r);
-        }
-        return;
-      }
-      default:
-    }
-  }
-
-  /**
-   * Subscribes to events with `seq > after` and subsequent live deltas for `sessionId`.
-   * Automatically attaches once connected; calling again replaces the previous primary handler.
-   */
-  subscribe(sessionId: string, after: bigint, handler: SessionHandler): () => void {
-    const s: Subscriber = { after, handler };
-    const sub = this.#subscription(sessionId);
-    sub.primary = s;
-    this.#send(subscribeMsg(sessionId, minAfter(sub)));
-    return () => {
-      const cur = this.#subs.get(sessionId);
-      if (cur?.primary !== s) return;
-      cur.primary = undefined;
-      this.#release(sessionId, cur);
-    };
-  }
-
-  /** @internal Registers an auxiliary observer subscription that coexists with the primary `subscribe` handler. */
-  _observe(sessionId: string, after: bigint, handler: SessionHandler): () => void {
-    const s: Subscriber = { after, handler };
-    const sub = this.#subscription(sessionId);
-    sub.observers.add(s);
-    this.#send(subscribeMsg(sessionId, minAfter(sub)));
-    return () => {
-      const cur = this.#subs.get(sessionId);
-      if (!cur?.observers.delete(s)) return;
-      this.#release(sessionId, cur);
-    };
-  }
-
-  #subscription(sessionId: string): Subscription {
-    let sub = this.#subs.get(sessionId);
-    if (!sub) {
-      sub = { observers: new Set() };
-      this.#subs.set(sessionId, sub);
-    }
-    return sub;
-  }
-
-  #members(sessionId: string): Subscriber[] {
-    const sub = this.#subs.get(sessionId);
-    return sub ? members(sub) : [];
-  }
-
-  #has(sessionId: string, s: Subscriber): boolean {
-    const sub = this.#subs.get(sessionId);
-    return !!sub && (sub.primary === s || sub.observers.has(s));
-  }
-
-  #release(sessionId: string, sub: Subscription): void {
-    if (!sub.primary && sub.observers.size === 0) {
-      this.#subs.delete(sessionId);
-      this.#send(create(NodeMessageSchema, { msg: { case: "unsubscribe", value: { sessionId } } }));
-    }
-  }
-
-  #waitForConnection(signal?: AbortSignal): Promise<void> {
-    if (this.#stopped) throw new StoppedError();
-    signal?.throwIfAborted();
-    return new Promise<void>((resolve, reject) => {
-      const abort = () => {
-        this.#waiters.delete(waiter);
-        reject(signal?.reason);
+  #sleep(ms: number, signal: AbortSignal): Promise<void> {
+    if (this.#stopped || signal.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        this.#timers.delete(done);
+        signal.removeEventListener("abort", done);
+        resolve();
       };
-      const waiter = {
-        resolve: () => {
-          signal?.removeEventListener("abort", abort);
-          resolve();
-        },
-        reject: (err: unknown) => {
-          signal?.removeEventListener("abort", abort);
-          reject(err);
-        },
-      };
-      this.#waiters.add(waiter);
-      signal?.addEventListener("abort", abort, { once: true });
+      const t = setTimeout(done, ms);
+      this.#timers.add(done);
+      signal.addEventListener("abort", done, { once: true });
     });
-  }
-
-  /** Sends a client request and awaits its response, waiting for connection readiness if needed. */
-  async request(req: ClientRequestInit, opts: RequestOptions = {}): Promise<ClientResponse> {
-    const { signal } = opts;
-    while (!this.#ready) await this.#waitForConnection(signal);
-    signal?.throwIfAborted();
-    const requestId = `r${++this.#nextId}`;
-    const msg = create(NodeMessageSchema, { msg: { case: "request", value: { ...req, requestId } } });
-    const p = new Promise<ClientResponse>((resolve, reject) => this.#pending.set(requestId, { resolve, reject }));
-    try {
-      this.#ws!.send(encode(msg));
-    } catch (e) {
-      this.#pending.delete(requestId);
-      throw e;
-    }
-    return abortable(p, signal, () => this.#pending.delete(requestId));
-  }
-
-  async createSession(targetId: string, targetVersion = "", opts?: RequestOptions & { idempotencyKey?: string }): Promise<string> {
-    const idempotencyKey = opts?.idempotencyKey ?? newInputId();
-    const r = await this.#requestWithRetry(
-      { op: { case: "createSession", value: { targetId, targetVersion, idempotencyKey } } },
-      idempotencyKey !== "",
-      opts,
-    );
-    return r.sessionId;
-  }
-
-  /** Query HTTP acceptance evidence even while the socket is disconnected. A miss is scoped to asOfSeq. */
-  async getInputStatus(sessionId: string, inputId: string, opts?: RequestOptions): Promise<InputStatusResponse> {
-    opts?.signal?.throwIfAborted();
-    return queryInputStatus(this.#cfg, sessionId, inputId, await this.#token(), opts?.signal);
-  }
-
-  /** Pass a saved inputId to recover across separate calls. Automatic retries reuse one key. */
-  submit(sessionId: string, input: ContentBlockInit[], opts?: RequestOptions & { inputId?: string }): Promise<SubmitResult> {
-    if (opts?.inputId === "") return Promise.reject(new Error("inputId is required"));
-    return this.submitInput(sessionId, input, opts?.inputId ?? newInputId(), opts);
-  }
-
-  submitText(sessionId: string, s: string, opts?: RequestOptions & { uiContext?: UIContextInit; inputId?: string }): Promise<SubmitResult> {
-    const input: ContentBlockInit[] = [text(s)];
-    if (opts?.uiContext) input.push(uiContext(opts.uiContext));
-    return this.submit(sessionId, input, opts);
-  }
-
-  async submitInput(sessionId: string, input: ContentBlockInit[], inputId: string, opts?: RequestOptions): Promise<SubmitResult> {
-    const r = await this.#requestWithRetry({ op: { case: "submit", value: { sessionId, input, inputId } } }, inputId !== "", opts);
-    return { execId: r.execId, steered: r.steered, duplicate: r.duplicate };
-  }
-
-  async #requestWithRetry(req: ClientRequestInit, idempotent: boolean, opts?: RequestOptions): Promise<ClientResponse> {
-    for (;;) {
-      try {
-        return await this.request(req, opts);
-      } catch (e) {
-        if (e instanceof DisconnectedError && idempotent) continue;
-        throw e;
-      }
-    }
-  }
-
-  async interrupt(sessionId: string, execId: string, opts?: RequestOptions): Promise<void> {
-    await this.request({ op: { case: "interrupt", value: { sessionId, execId } } }, opts);
-  }
-
-  async decide(sessionId: string, effectId: string, approve: boolean, opts?: RequestOptions): Promise<void> {
-    await this.request({ op: { case: "decide", value: { sessionId, effectId, approve } } }, opts);
-  }
-
-  /** Submit a JSON response. Pass the version from EffectDispatched.interaction for versioned interactions. */
-  async respondInteraction(
-    sessionId: string,
-    interactionId: string,
-    responseId: string,
-    payloadJson: Uint8Array | string = "null",
-    opts?: RequestOptions & { version?: bigint; dataLabels?: string[] },
-  ): Promise<void> {
-    const bytes = typeof payloadJson === "string" ? new TextEncoder().encode(payloadJson) : payloadJson;
-    const value = {
-      sessionId,
-      interactionId,
-      responseId,
-      payloadJson: bytes,
-      version: opts?.version ?? 1n,
-      dataLabels: opts?.dataLabels ?? [],
-    };
-    await this.request({ op: { case: "respondInteraction", value } }, opts);
-  }
-
-  async cancelEffect(sessionId: string, effectId: string, opts?: RequestOptions): Promise<void> {
-    await this.request({ op: { case: "cancelEffect", value: { sessionId, effectId } } }, opts);
-  }
-
-  async closeSession(sessionId: string, reason = "", opts?: RequestOptions): Promise<void> {
-    await this.request({ op: { case: "close", value: { sessionId, reason } } }, opts);
   }
 }

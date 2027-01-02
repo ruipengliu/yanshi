@@ -511,7 +511,7 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"\x1fCONTROL_ROUTE_AUTH_BUSINESS_JWT\x10\x01\x12!\n" +
 	"\x1dCONTROL_ROUTE_AUTH_STEP_TOKEN\x10\x02\x12\x1d\n" +
 	"\x19CONTROL_ROUTE_AUTH_PUBLIC\x10\x03:d\n" +
-	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\x86L\x8a\xb5\x18\xfc\x01\n" +
+	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\x97B\x8a\xb5\x18\xfc\x01\n" +
 	"\x04POST\x12\f/v1/sessions\x1a\rcreateSession\"\bSessions*BCreate a new session (idempotent when idempotency_key is provided)0\x01:\x0fsessions.createR\x14CreateSessionRequestb\x03201j\x15CreateSessionResponse\x82\x01C\n" +
 	"\x03200\x12%Idempotent replay of existing session\x1a\x15CreateSessionResponse\x8a\xb5\x18\x9a\x03\n" +
 	"\x03GET\x12\f/v1/sessions\x1a\flistSessions\"\bSessions*)List sessions for the authenticated scope0\x01:\rsessions.readJJ\n" +
@@ -526,11 +526,10 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"Session IDb\x03200j\x12GetSessionResponse\x8a\xb5\x18\x96\x01\n" +
 	"\x04POST\x12\x17/v1/sessions/{id}/close\x1a\fcloseSession\"\bSessions*\x0fClose a session0\x01:\x0esessions.closeJ \n" +
 	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDR\x13CloseSessionRequestb\x03204\x8a\xb5\x18\xf5\x01\n" +
-	"\x06DELETE\x12\x11/v1/sessions/{id}\x1a\rdeleteSession\"\tLifecycle*0Request asynchronous session deletion or erasure0\x01:\x0fsessions.deleteJ \n" +
+	"Session IDR\x13CloseSessionRequestb\x03204\x8a\xb5\x18\x96\x01\n" +
+	"\x06DELETE\x12\x11/v1/sessions/{id}\x1a\rdeleteSession\"\tLifecycle*%Request asynchronous session deletion0\x01:\x0fsessions.deleteJ \n" +
 	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDJR\n" +
-	"\x06reason\x12\x05query\"\x06string*9Optional explicit reason (erasure requires service token)b\x03202\x8a\xb5\x18\xc6\x01\n" +
+	"Session IDb\x03202\x8a\xb5\x18\xc6\x01\n" +
 	"\x03GET\x12\x1a/v1/sessions/{id}/deletion\x1a\x12getSessionDeletion\"\tLifecycle*@Inspect session deletion tombstone progress (service token only)0\x01@\x01J \n" +
 	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
 	"Session IDb\x03200j\x17SessionDeletionResponse\x8a\xb5\x18\xca\x01\n" +
@@ -620,28 +619,12 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"session_id\x12\x05query\"\x06string*\x13Session recovery IDJ4\n" +
 	"\tafter_seq\x12\x05query\"\ainteger*\x17Session recovery cursorJI\n" +
 	"\fsnapshot_seq\x12\x05query\"\ainteger*)Pinned session recovery snapshot sequenceJ:\n" +
-	"\x05limit\x12\x05query\"\ainteger*!Maximum entries per recovery pageb\x03200j\x15RecoverOutboxResponse\x8a\xb5\x18\x81\x02\n" +
-	"\x04POST\x12\x18/v1/executions/negotiate\x1a\x12negotiateExecution\"\x11ExecutionProtocol*BNegotiate execution protocol capabilities and mandatory extensions0\x01@\x01R\x10NegotiateRequestb\x03200j\x11NegotiateResponse\x82\x01E\n" +
-	"\x03422\x12+Incompatible execution protocol negotiation\x1a\x11NegotiateResponse\x8a\xb5\x18\xf6\x01\n" +
-	"\x03GET\x12&/v1/sessions/{id}/executions/{exec_id}\x1a\x12getExecutionStatus\"\x11ExecutionProtocol*3Inspect execution state for a business-line service0\x01@\x01J \n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDJ'\n" +
-	"\aexec_id\x12\x04path\x18\x01\"\x06string*\fExecution IDb\x03200j\x17ExecutionStatusResponse\x8a\xb5\x18\xea\x01\n" +
-	"\x04POST\x12-/v1/sessions/{id}/executions/{exec_id}/decide\x1a\x0fdecideExecution\"\x11ExecutionProtocol*,Fetch the current execution decision request0\x01@\x01J \n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDJ'\n" +
-	"\aexec_id\x12\x04path\x18\x01\"\x06string*\fExecution IDb\x03200j\rDecideRequest\x8a\xb5\x18\xd8\x02\n" +
-	"\x04POST\x120/v1/sessions/{id}/executions/{exec_id}/proposals\x1a\x17submitExecutionProposal\"\x11ExecutionProtocol*#Submit an atomic execution proposal0\x01@\x01J \n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDJ'\n" +
-	"\aexec_id\x12\x04path\x18\x01\"\x06string*\fExecution IDR\bProposalb\x03200j\x16SubmitProposalResponse\x82\x01V\n" +
-	"\x03409\x127Proposal state_rev or barrier conflict with fresh facts\x1a\x16SubmitProposalResponse\x8a\xb5\x18\xea\x01\n" +
+	"\x05limit\x12\x05query\"\ainteger*!Maximum entries per recovery pageb\x03200j\x15RecoverOutboxResponse\x8a\xb5\x18\xea\x01\n" +
 	"\x04POST\x12$/v1/internal/effects/check-execution\x1a\x18checkControlledExecution\"\x11ExecutionProtocol*WOnline single-shot execution proof verification and consumption for controlled adapters0\x01@\x01R\x15ExecutionCheckRequestb\x03200j\x16ExecutionCheckResponse\x8a\xb5\x18\xb7\x01\n" +
 	"\x04POST\x12\r/v1/snapshots\x1a\x13uploadExactSnapshot\"\x11ExecutionProtocol*EUpload an exact snapshot spillover blob authenticated by a step_token0\x02Z\x18application/octet-streamb\x03201r\x10application/json\x8a\xb5\x18\xd9\x01\n" +
 	"\x03GET\x12\x12/v1/snapshots/{id}\x1a\x15downloadExactSnapshot\"\x11ExecutionProtocol*GDownload an exact snapshot spillover blob authenticated by a step_token0\x02J*\n" +
 	"\x02id\x12\x04path\x18\x01\"\x06string*\x14Snapshot artifact IDb\x03200r\x18application/octet-stream\x8a\xb5\x18\xa7\x01\n" +
-	"\x03GET\x12\x1d/.well-known/yanshi-jwks.json\x1a\rgetKernelJWKS\"\x0eInfrastructure*AFetch kernel public JWKS for verifying controlled dispatch proofs0\x03b\x03200r\x18application/jwk-set+json\x8a\xb5\x18?\n" +
-	"\x03GET\x12\b/healthz\x1a\ahealthz\"\x0eInfrastructure*\x0eLiveness probe0\x03b\x03200\x8a\xb5\x18C\n" +
+	"\x03GET\x12\x1d/.well-known/yanshi-jwks.json\x1a\rgetKernelJWKS\"\x0eInfrastructure*AFetch kernel public JWKS for verifying controlled dispatch proofs0\x03b\x03200r\x18application/jwk-set+json\x8a\xb5\x18C\n" +
 	"\x03GET\x12\x06/livez\x1a\x05livez\"\x0eInfrastructure*\x16Gateway liveness probe0\x03b\x03200\x8a\xb5\x18F\n" +
 	"\x03GET\x12\a/readyz\x1a\x06readyz\"\x0eInfrastructure*\x17Gateway readiness probe0\x03b\x03200Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 

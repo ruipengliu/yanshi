@@ -165,7 +165,14 @@ func (s *State) applyInputAccepted(e *v1.Event, m *v1.InputAccepted) error {
 	}
 	scheduled := m.GetSchedule() != nil
 	if scheduled {
-		s.consumeSchedule(m.GetSchedule().GetScheduleId())
+		schedID := m.GetSchedule().GetScheduleId()
+		s.consumeSchedule(schedID)
+		effID := ScheduleEffectID(schedID)
+		if track, ok := s.EffectStates.Lookup(effID); ok {
+			track.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
+			track.OutcomeSeq = e.GetSeq()
+			s.setEffectTrack(effID, track)
+		}
 	}
 	if !m.GetSteered() {
 		if m.GetRedoOf() != "" {

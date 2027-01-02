@@ -14,7 +14,7 @@ func TestControlledMetricsBounded(t *testing.T) {
 		RecordControlledCheck(untrusted, untrusted, untrusted, 0.1)
 		RecordInboxPayload(int16(i))
 		RecordControlledRejection(untrusted, untrusted)
-		RecordControlledRejection("sandbox", untrusted)
+		RecordControlledRejection("node", untrusted)
 	}
 	RecordControlledDispatch("a2a", "dispatched")
 	RecordControlledCheck("node", "denied", "replayed", 0.2)
@@ -27,7 +27,7 @@ func TestControlledMetricsBounded(t *testing.T) {
 		"yanshi_controlled_execution_check_total":            {"caller=adapter,outcome=error,reason=error", "caller=node,outcome=denied,reason=replayed"},
 		"yanshi_controlled_execution_check_duration_seconds": {"caller=adapter,outcome=error", "caller=node,outcome=denied"},
 		"yanshi_controlled_inbox_payload_total":              {"version=unknown", "version=v0_direct", "version=v1_controlled"},
-		"yanshi_controlled_dispatch_rejected_total":          {"reason=denied,receiver_kind=sandbox", "reason=invalid_proof,receiver_kind=mcp", "reason=uncontrolled_blocked,receiver_kind=mcp", "reason=binding_mismatch,receiver_kind=mcp"},
+		"yanshi_controlled_dispatch_rejected_total":          {"reason=denied,receiver_kind=node", "reason=invalid_proof,receiver_kind=mcp", "reason=uncontrolled_blocked,receiver_kind=mcp", "reason=binding_mismatch,receiver_kind=mcp"},
 	}
 	families, err := Registry.Gather()
 	if err != nil {

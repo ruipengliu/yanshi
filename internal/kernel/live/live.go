@@ -21,7 +21,6 @@ type (
 	Delta        = livebus.Delta
 	CancelTarget = livebus.CancelTarget
 	Bus          = livebus.Bus
-	Follower     = livebus.Follower
 )
 
 // Gate 是单个流的发送水位。调用方持有对应的锁或独占写口。
@@ -115,7 +114,7 @@ type stream struct {
 }
 
 type memSession struct {
-	subs    map[livebus.Sink]struct{}
+	subs    map[*Queue]struct{}
 	streams map[string]*stream
 }
 
@@ -127,7 +126,7 @@ type MemBus struct {
 	shards [shardCount]busShard
 }
 
-var _ livebus.LocalBus = (*MemBus)(nil)
+var _ livebus.Bus = (*MemBus)(nil)
 
 func (b *MemBus) shard(id string) *busShard {
 	return &b.shards[maphash.String(b.seed, id)%shardCount]
@@ -166,7 +165,7 @@ func NewMemBusWithDeletions(ctx context.Context, d lifecycle.Deletions) *MemBus 
 func (b *busShard) session(id string) *memSession {
 	s := b.sessions[id]
 	if s == nil {
-		s = &memSession{subs: map[livebus.Sink]struct{}{}, streams: map[string]*stream{}}
+		s = &memSession{subs: map[*Queue]struct{}{}, streams: map[string]*stream{}}
 		b.sessions[id] = s
 		b.retainWatch(id)
 	}
@@ -249,15 +248,10 @@ func (b *busShard) publish(d Delta) {
 
 // SubscribeQueue 将已有队列直接挂到本进程 Session 扇出上；调用方负责在取消订阅后关闭 q（会话被删除或控制消息溢出时 MemBus 会提前关闭 q）。
 func (b *MemBus) SubscribeQueue(sessionID string, q *Queue) func() {
-	return b.SubscribeSink(sessionID, q)
+	return b.shard(sessionID).subscribeQueue(sessionID, q)
 }
 
-// SubscribeSink 将已有 Sink（如 *Queue）直接挂到本进程 Session 扇出上，实现 livebus.LocalBus。
-func (b *MemBus) SubscribeSink(sessionID string, q livebus.Sink) func() {
-	return b.shard(sessionID).subscribeSink(sessionID, q)
-}
-
-func (b *busShard) subscribeSink(sessionID string, q livebus.Sink) func() {
+func (b *busShard) subscribeQueue(sessionID string, q *Queue) func() {
 	if !b.lockSession(sessionID) {
 		q.Close()
 		return func() {}

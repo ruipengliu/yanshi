@@ -39,8 +39,8 @@ func TestClientExtendedControlPlane(t *testing.T) {
 		case "POST /v1/sessions/s1/close":
 			w.WriteHeader(http.StatusNoContent)
 		case "DELETE /v1/sessions/s1":
-			if r.URL.Query().Get("reason") != "erasure" {
-				t.Errorf("expected reason=erasure, got %q", r.URL.Query().Get("reason"))
+			if r.URL.RawQuery != "" {
+				t.Errorf("expected empty query, got %q", r.URL.RawQuery)
 			}
 			w.WriteHeader(http.StatusAccepted)
 		case "GET /v1/sessions/s1/deletion":
@@ -73,7 +73,7 @@ func TestClientExtendedControlPlane(t *testing.T) {
 	if err := c.CloseSession(ctx, "s1", "done"); err != nil {
 		t.Fatalf("CloseSession: %v", err)
 	}
-	if err := c.DeleteSession(ctx, "s1", true); err != nil {
+	if err := c.DeleteSession(ctx, "s1"); err != nil {
 		t.Fatalf("DeleteSession: %v", err)
 	}
 	del, err := c.GetSessionDeletion(ctx, "acme", "s1")

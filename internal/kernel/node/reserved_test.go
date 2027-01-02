@@ -14,7 +14,7 @@ import (
 )
 
 func TestPlatformNodeIDsAreReserved(t *testing.T) {
-	for _, id := range []string{node.DelegationNodeID("ses_v1_victim"), node.UserNodeID} {
+	for _, id := range []string{"@other", node.UserNodeID} {
 		if !node.Reserved(id) {
 			t.Errorf("%q is not reserved", id)
 		}
@@ -27,16 +27,14 @@ func TestPlatformNodeIDsAreReserved(t *testing.T) {
 func TestConnectRejectsReservedNodeIDs(t *testing.T) {
 	cores := memstore.New(memstore.Options{Now: clock.NewFake(time.Unix(0, 0)).Now}).CoreStores()
 	h := &node.Hub{Dir: cores.Nodes, Inbox: cores.Inbox, Auth: node.InsecureDevAuth{}}
-	for _, clientOnly := range []bool{false, true} {
-		for _, id := range []string{node.DelegationNodeID("ses_v1_victim"), node.UserNodeID} {
-			_, err := h.Connect(context.Background(), &v1.Hello{NodeId: id, BusinessLine: "bl", EndUser: "mallory", ClientOnly: clientOnly,
-				Capabilities: map[bool][]*v1.CapabilitySpec{false: {{Name: "read_file", Risk: v1.Risk_RISK_LOW}}}[clientOnly]})
-			if err == nil || !strings.Contains(err.Error(), "reserved") {
-				t.Errorf("connect as %q (client only %v): err %v, want reserved", id, clientOnly, err)
-			}
+	for _, id := range []string{"@other", node.UserNodeID} {
+		_, err := h.Connect(context.Background(), &v1.Hello{NodeId: id, BusinessLine: "bl", EndUser: "mallory",
+			Capabilities: []*v1.CapabilitySpec{{Name: "read_file", Risk: v1.Risk_RISK_LOW}}})
+		if err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("connect as %q: err %v, want reserved", id, err)
 		}
 	}
-	if _, err := h.Dir.Get(context.Background(), "mallory", node.DelegationNodeID("ses_v1_victim")); !errors.Is(err, node.ErrNotFound) {
+	if _, err := h.Dir.Get(context.Background(), "mallory", "@other"); !errors.Is(err, node.ErrNotFound) {
 		t.Fatalf("reserved id registered: %v", err)
 	}
 }

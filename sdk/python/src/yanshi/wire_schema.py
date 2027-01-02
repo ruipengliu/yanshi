@@ -72,10 +72,6 @@ MESSAGES = {
     "Cancel": {
         "callId": ("string", ""),
     },
-    "CancelEffect": {
-        "sessionId": ("string", ""),
-        "effectId": ("string", ""),
-    },
     "CancelEffectRequest": {
         "effectId": ("string", ""),
         "capabilityId": ("string", ""),
@@ -110,33 +106,6 @@ MESSAGES = {
         "capabilityId": ("string", ""),
         "capabilityVersion": ("string", ""),
     },
-    "ClientError": {
-        "code": ("string", ""),
-        "message": ("string", ""),
-        "retryAt": ("Timestamp", ""),
-    },
-    "ClientRequest": {
-        "requestId": ("string", ""),
-        "createSession": ("CreateSession", "op"),
-        "submit": ("SubmitInput", "op"),
-        "interrupt": ("InterruptExecution", "op"),
-        "decide": ("DecideApproval", "op"),
-        "close": ("CloseSession", "op"),
-        "respondInteraction": ("RespondInteraction", "op"),
-        "cancelEffect": ("CancelEffect", "op"),
-    },
-    "ClientResponse": {
-        "requestId": ("string", ""),
-        "error": ("ClientError", ""),
-        "sessionId": ("string", ""),
-        "execId": ("string", ""),
-        "steered": ("bool", ""),
-        "duplicate": ("bool", ""),
-    },
-    "CloseSession": {
-        "sessionId": ("string", ""),
-        "reason": ("string", ""),
-    },
     "CloseSessionRequest": {
         "reason": ("string", ""),
     },
@@ -151,11 +120,6 @@ MESSAGES = {
         "command": ("BoundCommand", ""),
         "authorization": ("Authorization", ""),
     },
-    "CreateSession": {
-        "targetId": ("string", ""),
-        "targetVersion": ("string", ""),
-        "idempotencyKey": ("string", ""),
-    },
     "CreateSessionRequest": {
         "businessLine": ("string", ""),
         "endUser": ("string", ""),
@@ -167,11 +131,6 @@ MESSAGES = {
     },
     "CreateSessionResponse": {
         "sessionId": ("string", ""),
-    },
-    "DecideApproval": {
-        "sessionId": ("string", ""),
-        "effectId": ("string", ""),
-        "approve": ("bool", ""),
     },
     "DecideApprovalRequest": {
         "approve": ("bool", ""),
@@ -270,6 +229,7 @@ MESSAGES = {
         "execEpoch": ("uint64", ""),
         "proposalId": ("string", ""),
         "labels": ("[]string", ""),
+        "by": ("string", ""),
     },
     "EffectDispatched": {
         "effectId": ("string", ""),
@@ -372,10 +332,6 @@ MESSAGES = {
         "subject": ("string", ""),
         "causalEventId": ("string", ""),
     },
-    "ExecutionCallBudget": {
-        "version": ("uint32", ""),
-        "limit": ("int64", ""),
-    },
     "ExecutionCheckRequest": {
         "sessionId": ("string", ""),
         "effectId": ("string", ""),
@@ -402,17 +358,7 @@ MESSAGES = {
         "rootExecId": ("string", ""),
         "parentExecId": ("string", ""),
         "startSeq": ("uint64", ""),
-        "callBudget": ("ExecutionCallBudget", ""),
         "workerId": ("string", ""),
-    },
-    "ExecutionStatusResponse": {
-        "execId": ("string", ""),
-        "status": ("string", ""),
-        "stateRev": ("uint64", ""),
-        "execEpoch": ("uint64", ""),
-        "readyToResume": ("bool", ""),
-        "parkUntil": ("Timestamp", ""),
-        "failureCode": ("string", ""),
     },
     "ExecutionSuspended": {
         "execId": ("string", ""),
@@ -443,11 +389,6 @@ MESSAGES = {
         "invoke": ("DispatchInvoke", "msg"),
         "cancel": ("Cancel", "msg"),
         "resultAck": ("ResultAck", "msg"),
-        "event": ("Event", "msg"),
-        "delta": ("LiveDelta", "msg"),
-        "response": ("ClientResponse", "msg"),
-        "subscriptionEnded": ("SubscriptionEnded", "msg"),
-        "streamCancelled": ("StreamCancelled", "msg"),
         "executionChecked": ("ExecutionCheckResponse", "msg"),
         "forgetSession": ("ForgetSession", "msg"),
     },
@@ -471,7 +412,6 @@ MESSAGES = {
         "hostApp": ("string", ""),
         "sdkVersion": ("string", ""),
         "capabilities": ("[]CapabilitySpec", ""),
-        "clientOnly": ("bool", ""),
         "dispatchFeatures": ("DispatchFeatures", ""),
     },
     "InboxItem": {
@@ -480,21 +420,22 @@ MESSAGES = {
     },
     "InputAcceptanceEvidence": {
         "attemptsWithoutPriorSuspend": ("uint32", ""),
-        "calls": ("InputCallEvidence", ""),
+        "effects": ("InputEffectEvidence", ""),
     },
     "InputAccepted": {
         "execId": ("string", ""),
         "inputId": ("string", ""),
         "input": ("[]ContentBlock", ""),
         "steered": ("bool", ""),
-        "fromCall": ("string", ""),
         "schedule": ("ScheduleMark", ""),
         "redoOf": ("string", ""),
     },
-    "InputCallEvidence": {
-        "writesWithoutResult": ("uint32", ""),
-        "writesWithError": ("uint32", ""),
-        "resumesWithPendingWrites": ("uint32", ""),
+    "InputEffectEvidence": {
+        "dispatchedPending": ("uint32", ""),
+        "succeeded": ("uint32", ""),
+        "failedConfirmed": ("uint32", ""),
+        "outcomeUnknown": ("uint32", ""),
+        "resumesWithPendingEffects": ("uint32", ""),
     },
     "InputStatusResponse": {
         "found": ("bool", ""),
@@ -506,8 +447,8 @@ MESSAGES = {
         "acceptanceKind": ("string", ""),
         "execStatus": ("string", ""),
         "execEpoch": ("uint64", ""),
-        "calls": ("InputCallEvidence", ""),
         "sinceAcceptance": ("InputAcceptanceEvidence", ""),
+        "effects": ("InputEffectEvidence", ""),
     },
     "InteractionDisclosure": {
         "execId": ("string", ""),
@@ -516,10 +457,6 @@ MESSAGES = {
         "responderScope": ("[]string", ""),
         "deadline": ("Timestamp", ""),
         "payloadRef": ("string", ""),
-    },
-    "InterruptExecution": {
-        "sessionId": ("string", ""),
-        "execId": ("string", ""),
     },
     "InvokeResult": {
         "callId": ("string", ""),
@@ -551,19 +488,6 @@ MESSAGES = {
     "ListTargetsResponse": {
         "targets": ("[]TargetView", ""),
     },
-    "LiveDelta": {
-        "sessionId": ("string", ""),
-        "execId": ("string", ""),
-        "execEpoch": ("uint64", ""),
-        "afterSeq": ("uint64", ""),
-        "text": ("string", ""),
-        "snapshot": ("bool", ""),
-        "end": ("bool", ""),
-        "reasoning": ("string", ""),
-        "generation": ("uint64", ""),
-        "chunkSeq": ("uint64", ""),
-        "streamId": ("string", ""),
-    },
     "MandatoryConstraint": {
         "kind": ("string", ""),
         "version": ("uint32", ""),
@@ -594,9 +518,6 @@ MESSAGES = {
     "NodeMessage": {
         "hello": ("Hello", "msg"),
         "result": ("InvokeResult", "msg"),
-        "subscribe": ("Subscribe", "msg"),
-        "unsubscribe": ("Unsubscribe", "msg"),
-        "request": ("ClientRequest", "msg"),
         "executionCheck": ("ExecutionCheckRequest", "msg"),
         "forgetAck": ("ForgetSessionAck", "msg"),
     },
@@ -713,14 +634,6 @@ MESSAGES = {
         "outOfPartition": ("bool", ""),
         "snapshotSeq": ("uint64", ""),
     },
-    "RespondInteraction": {
-        "sessionId": ("string", ""),
-        "interactionId": ("string", ""),
-        "responseId": ("string", ""),
-        "payloadJson": ("bytes", ""),
-        "version": ("uint64", ""),
-        "dataLabels": ("[]string", ""),
-    },
     "RespondInteractionRequest": {
         "version": ("uint64", ""),
         "responseId": ("string", ""),
@@ -790,21 +703,10 @@ MESSAGES = {
         "sourceSha256": ("string", ""),
         "ruleVersion": ("uint32", ""),
     },
-    "StreamCancelled": {
-        "streamId": ("string", ""),
-        "generation": ("uint64", ""),
-        "cancelId": ("string", ""),
-        "reason": ("string", ""),
-    },
     "StructuredContext": {
         "schemaUri": ("string", ""),
         "mediaType": ("string", ""),
         "data": ("bytes", ""),
-    },
-    "SubmitInput": {
-        "sessionId": ("string", ""),
-        "input": ("[]ContentBlock", ""),
-        "inputId": ("string", ""),
     },
     "SubmitInputRequest": {
         "text": ("string", ""),
@@ -827,14 +729,6 @@ MESSAGES = {
         "newFacts": ("[]Event", ""),
         "rejectionCode": ("string", ""),
         "supersededFacts": ("[]SupersededFactRange", ""),
-    },
-    "Subscribe": {
-        "sessionId": ("string", ""),
-        "afterSeq": ("uint64", ""),
-    },
-    "SubscriptionEnded": {
-        "sessionId": ("string", ""),
-        "reason": ("string", ""),
     },
     "SupersededFactRange": {
         "fromSeq": ("uint64", ""),
@@ -859,9 +753,6 @@ MESSAGES = {
     },
     "Text": {
         "text": ("string", ""),
-    },
-    "Unsubscribe": {
-        "sessionId": ("string", ""),
     },
     "WaitOrDone": {
         "kind": ("ExecutionControlKind", ""),
@@ -945,10 +836,6 @@ WIRE_FIELDS = {
     "Cancel": {
         1: ("callId", "string", False, False),
     },
-    "CancelEffect": {
-        1: ("sessionId", "string", False, False),
-        2: ("effectId", "string", False, False),
-    },
     "CancelEffectRequest": {
         1: ("effectId", "string", False, False),
         2: ("capabilityId", "string", False, False),
@@ -983,33 +870,6 @@ WIRE_FIELDS = {
         1: ("capabilityId", "string", False, False),
         2: ("capabilityVersion", "string", False, False),
     },
-    "ClientError": {
-        1: ("code", "string", False, False),
-        2: ("message", "string", False, False),
-        3: ("retryAt", "Timestamp", False, True),
-    },
-    "ClientRequest": {
-        1: ("requestId", "string", False, False),
-        2: ("createSession", "CreateSession", False, True),
-        3: ("submit", "SubmitInput", False, True),
-        4: ("interrupt", "InterruptExecution", False, True),
-        5: ("decide", "DecideApproval", False, True),
-        6: ("close", "CloseSession", False, True),
-        7: ("respondInteraction", "RespondInteraction", False, True),
-        8: ("cancelEffect", "CancelEffect", False, True),
-    },
-    "ClientResponse": {
-        1: ("requestId", "string", False, False),
-        2: ("error", "ClientError", False, True),
-        3: ("sessionId", "string", False, False),
-        4: ("execId", "string", False, False),
-        5: ("steered", "bool", False, False),
-        6: ("duplicate", "bool", False, False),
-    },
-    "CloseSession": {
-        1: ("sessionId", "string", False, False),
-        2: ("reason", "string", False, False),
-    },
     "ContentBlock": {
         1: ("text", "Text", False, True),
         2: ("media", "Media", False, True),
@@ -1020,16 +880,6 @@ WIRE_FIELDS = {
         2: ("request", "DispatchRequest", False, True),
         3: ("command", "BoundCommand", False, True),
         4: ("authorization", "Authorization", False, True),
-    },
-    "CreateSession": {
-        1: ("targetId", "string", False, False),
-        2: ("targetVersion", "string", False, False),
-        3: ("idempotencyKey", "string", False, False),
-    },
-    "DecideApproval": {
-        1: ("sessionId", "string", False, False),
-        2: ("effectId", "string", False, False),
-        3: ("approve", "bool", False, False),
     },
     "DecideRequest": {
         1: ("sessionId", "string", False, False),
@@ -1114,6 +964,7 @@ WIRE_FIELDS = {
         5: ("execEpoch", "uint64", False, False),
         6: ("proposalId", "string", False, False),
         7: ("labels", "string", True, False),
+        8: ("by", "string", False, False),
     },
     "EffectDispatched": {
         1: ("effectId", "string", False, False),
@@ -1211,10 +1062,6 @@ WIRE_FIELDS = {
         13: ("subject", "string", False, False),
         14: ("causalEventId", "string", False, False),
     },
-    "ExecutionCallBudget": {
-        1: ("version", "uint32", False, False),
-        2: ("limit", "int64", False, True),
-    },
     "ExecutionCheckRequest": {
         1: ("sessionId", "string", False, False),
         2: ("effectId", "string", False, False),
@@ -1241,7 +1088,6 @@ WIRE_FIELDS = {
         4: ("rootExecId", "string", False, False),
         5: ("parentExecId", "string", False, False),
         6: ("startSeq", "uint64", False, False),
-        7: ("callBudget", "ExecutionCallBudget", False, True),
         8: ("workerId", "string", False, False),
     },
     "ExecutionSuspended": {
@@ -1264,11 +1110,6 @@ WIRE_FIELDS = {
         2: ("invoke", "DispatchInvoke", False, True),
         3: ("cancel", "Cancel", False, True),
         4: ("resultAck", "ResultAck", False, True),
-        5: ("event", "Event", False, True),
-        6: ("delta", "LiveDelta", False, True),
-        7: ("response", "ClientResponse", False, True),
-        8: ("subscriptionEnded", "SubscriptionEnded", False, True),
-        9: ("streamCancelled", "StreamCancelled", False, True),
         10: ("executionChecked", "ExecutionCheckResponse", False, True),
         11: ("forgetSession", "ForgetSession", False, True),
     },
@@ -1282,7 +1123,6 @@ WIRE_FIELDS = {
         7: ("hostApp", "string", False, False),
         8: ("sdkVersion", "string", False, False),
         9: ("capabilities", "CapabilitySpec", True, False),
-        10: ("clientOnly", "bool", False, False),
         11: ("dispatchFeatures", "DispatchFeatures", False, True),
     },
     "InboxItem": {
@@ -1294,7 +1134,6 @@ WIRE_FIELDS = {
         2: ("inputId", "string", False, False),
         3: ("input", "ContentBlock", True, False),
         4: ("steered", "bool", False, False),
-        5: ("fromCall", "string", False, False),
         6: ("schedule", "ScheduleMark", False, True),
         7: ("redoOf", "string", False, False),
     },
@@ -1306,10 +1145,6 @@ WIRE_FIELDS = {
         5: ("deadline", "Timestamp", False, True),
         6: ("payloadRef", "string", False, False),
     },
-    "InterruptExecution": {
-        1: ("sessionId", "string", False, False),
-        2: ("execId", "string", False, False),
-    },
     "InvokeResult": {
         1: ("callId", "string", False, False),
         2: ("content", "ContentBlock", True, False),
@@ -1320,19 +1155,6 @@ WIRE_FIELDS = {
     "JsonCommand": {
         1: ("paramsJson", "bytes", False, False),
         2: ("safetyProjection", "SafetyProjection", False, True),
-    },
-    "LiveDelta": {
-        1: ("sessionId", "string", False, False),
-        2: ("execId", "string", False, False),
-        3: ("execEpoch", "uint64", False, False),
-        4: ("afterSeq", "uint64", False, False),
-        5: ("text", "string", False, False),
-        6: ("snapshot", "bool", False, False),
-        7: ("end", "bool", False, False),
-        8: ("reasoning", "string", False, False),
-        9: ("generation", "uint64", False, False),
-        10: ("chunkSeq", "uint64", False, False),
-        11: ("streamId", "string", False, False),
     },
     "MandatoryConstraint": {
         1: ("kind", "string", False, False),
@@ -1364,9 +1186,6 @@ WIRE_FIELDS = {
     "NodeMessage": {
         1: ("hello", "Hello", False, True),
         2: ("result", "InvokeResult", False, True),
-        3: ("subscribe", "Subscribe", False, True),
-        4: ("unsubscribe", "Unsubscribe", False, True),
-        5: ("request", "ClientRequest", False, True),
         6: ("executionCheck", "ExecutionCheckRequest", False, True),
         7: ("forgetAck", "ForgetSessionAck", False, True),
     },
@@ -1470,14 +1289,6 @@ WIRE_FIELDS = {
         6: ("outOfPartition", "bool", False, False),
         7: ("snapshotSeq", "uint64", False, False),
     },
-    "RespondInteraction": {
-        1: ("sessionId", "string", False, False),
-        2: ("interactionId", "string", False, False),
-        3: ("responseId", "string", False, False),
-        4: ("payloadJson", "bytes", False, False),
-        5: ("version", "uint64", False, False),
-        6: ("dataLabels", "string", True, False),
-    },
     "ResultAck": {
         1: ("callId", "string", False, False),
     },
@@ -1516,21 +1327,10 @@ WIRE_FIELDS = {
         3: ("sourceSha256", "string", False, False),
         4: ("ruleVersion", "uint32", False, False),
     },
-    "StreamCancelled": {
-        1: ("streamId", "string", False, False),
-        2: ("generation", "uint64", False, False),
-        3: ("cancelId", "string", False, False),
-        4: ("reason", "string", False, False),
-    },
     "StructuredContext": {
         1: ("schemaUri", "string", False, False),
         2: ("mediaType", "string", False, False),
         3: ("data", "bytes", False, False),
-    },
-    "SubmitInput": {
-        1: ("sessionId", "string", False, False),
-        2: ("input", "ContentBlock", True, False),
-        3: ("inputId", "string", False, False),
     },
     "SubmitProposalResponse": {
         1: ("status", "SubmitProposalStatus", False, False),
@@ -1541,14 +1341,6 @@ WIRE_FIELDS = {
         6: ("newFacts", "Event", True, False),
         7: ("rejectionCode", "string", False, False),
         8: ("supersededFacts", "SupersededFactRange", True, False),
-    },
-    "Subscribe": {
-        1: ("sessionId", "string", False, False),
-        2: ("afterSeq", "uint64", False, False),
-    },
-    "SubscriptionEnded": {
-        1: ("sessionId", "string", False, False),
-        2: ("reason", "string", False, False),
     },
     "SupersededFactRange": {
         1: ("fromSeq", "uint64", False, False),
@@ -1565,9 +1357,6 @@ WIRE_FIELDS = {
     },
     "Text": {
         1: ("text", "string", False, False),
-    },
-    "Unsubscribe": {
-        1: ("sessionId", "string", False, False),
     },
     "WaitOrDone": {
         1: ("kind", "ExecutionControlKind", False, False),

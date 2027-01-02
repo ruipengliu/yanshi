@@ -126,11 +126,10 @@ option (control_routes) = {
   path: "/v1/sessions/{id}"
   operation_id: "deleteSession"
   tag: "Lifecycle"
-  summary: "Request asynchronous session deletion or erasure"
+  summary: "Request asynchronous session deletion"
   auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
   client_route_group: "sessions.delete"
   params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
-  params: {name: "reason" in: "query" schema_type: "string" description: "Optional explicit reason (erasure requires service token)"}
   response_code: "202"
 };
 option (control_routes) = {
@@ -421,68 +420,6 @@ option (control_routes) = {
 // Execution Engine Protocol (service token only)
 option (control_routes) = {
   method: "POST"
-  path: "/v1/executions/negotiate"
-  operation_id: "negotiateExecution"
-  tag: "ExecutionProtocol"
-  summary: "Negotiate execution protocol capabilities and mandatory extensions"
-  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
-  service_only: true
-  request_message: "NegotiateRequest"
-  response_code: "200"
-  response_message: "NegotiateResponse"
-  extra_responses: {
-    code: "422"
-    description: "Incompatible execution protocol negotiation"
-    response_message: "NegotiateResponse"
-  }
-};
-option (control_routes) = {
-  method: "GET"
-  path: "/v1/sessions/{id}/executions/{exec_id}"
-  operation_id: "getExecutionStatus"
-  tag: "ExecutionProtocol"
-  summary: "Inspect execution state for a business-line service"
-  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
-  service_only: true
-  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
-  params: {name: "exec_id" in: "path" required: true schema_type: "string" description: "Execution ID"}
-  response_code: "200"
-  response_message: "ExecutionStatusResponse"
-};
-option (control_routes) = {
-  method: "POST"
-  path: "/v1/sessions/{id}/executions/{exec_id}/decide"
-  operation_id: "decideExecution"
-  tag: "ExecutionProtocol"
-  summary: "Fetch the current execution decision request"
-  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
-  service_only: true
-  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
-  params: {name: "exec_id" in: "path" required: true schema_type: "string" description: "Execution ID"}
-  response_code: "200"
-  response_message: "DecideRequest"
-};
-option (control_routes) = {
-  method: "POST"
-  path: "/v1/sessions/{id}/executions/{exec_id}/proposals"
-  operation_id: "submitExecutionProposal"
-  tag: "ExecutionProtocol"
-  summary: "Submit an atomic execution proposal"
-  auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
-  service_only: true
-  params: {name: "id" in: "path" required: true schema_type: "string" description: "Session ID"}
-  params: {name: "exec_id" in: "path" required: true schema_type: "string" description: "Execution ID"}
-  request_message: "Proposal"
-  response_code: "200"
-  response_message: "SubmitProposalResponse"
-  extra_responses: {
-    code: "409"
-    description: "Proposal state_rev or barrier conflict with fresh facts"
-    response_message: "SubmitProposalResponse"
-  }
-};
-option (control_routes) = {
-  method: "POST"
   path: "/v1/internal/effects/check-execution"
   operation_id: "checkControlledExecution"
   tag: "ExecutionProtocol"
@@ -526,15 +463,6 @@ option (control_routes) = {
   auth: CONTROL_ROUTE_AUTH_PUBLIC
   response_code: "200"
   response_mime: "application/jwk-set+json"
-};
-option (control_routes) = {
-  method: "GET"
-  path: "/healthz"
-  operation_id: "healthz"
-  tag: "Infrastructure"
-  summary: "Liveness probe"
-  auth: CONTROL_ROUTE_AUTH_PUBLIC
-  response_code: "200"
 };
 option (control_routes) = {
   method: "GET"

@@ -1,7 +1,7 @@
 // Package pglive 提供基于 PostgreSQL 原生 LISTEN/NOTIFY 的跨进程易失实时流总线（spi/livebus.Bus）。
 //
 // 增量帧仅通过 pg_notify 内存通道广播，不写入 event_notifications 表，避免表膨胀与额外 WAL 放大；
-// 超过单条 NOTIFY 字节上限的帧会自动分片并在接收端重组后喂入本地 livebus.LocalBus，由 Gate 保证单调性。
+// 超过单条 NOTIFY 字节上限的帧会自动分片并在接收端重组后喂入本地 livebus.Bus，由 Gate 保证单调性。
 package pglive
 
 import (
@@ -44,7 +44,7 @@ const (
 type Config struct {
 	Pool       *pgxpool.Pool
 	ListenPool *pgxpool.Pool
-	Local      livebus.LocalBus
+	Local      livebus.Bus
 	Shards     int
 	Origin     string
 	Logger     *slog.Logger
@@ -56,7 +56,7 @@ type Config struct {
 type Bus struct {
 	pool       *pgxpool.Pool
 	listenPool *pgxpool.Pool
-	local      livebus.LocalBus
+	local      livebus.Bus
 	shards     uint32
 	origin     string
 	logger     *slog.Logger
@@ -200,8 +200,6 @@ type wireEnvelope struct {
 }
 
 func encodeFrames(origin string, msgID uint64, d livebus.Delta) ([]string, error) {
-	// 剥离本进程内部来源字段，跨进程按远端来源处理。
-	d.Source = ""
 	single, err := json.Marshal(wireEnvelope{Origin: origin, Delta: &d})
 	if err != nil {
 		return nil, err
@@ -268,9 +266,7 @@ func (r *reassembler) accept(selfOrigin, payload string, now time.Time) (livebus
 		if env.Delta == nil || env.Delta.SessionID == "" {
 			return livebus.Delta{}, false
 		}
-		d := *env.Delta
-		d.Source = "pglive:" + env.Origin
-		return d, true
+		return *env.Delta, true
 	}
 	if env.Total < 1 || env.Total > maxParts || env.Part < 0 || env.Part >= env.Total || env.MsgID == 0 {
 		return livebus.Delta{}, false
@@ -317,7 +313,6 @@ func (r *reassembler) accept(selfOrigin, payload string, now time.Time) (livebus
 	if err := json.Unmarshal(buf, &d); err != nil || d.SessionID == "" {
 		return livebus.Delta{}, false
 	}
-	d.Source = "pglive:" + env.Origin
 	return d, true
 }
 

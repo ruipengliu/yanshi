@@ -30,12 +30,8 @@ const (
 	TopicOutbox Topic = "yanshi_outbox"
 	// TopicWork 的负载是队列表名：有新工作入队（workqueue.Signaler）。
 	TopicWork Topic = "yanshi_work"
-	// TopicPresence 的负载是 Session ID：其在场内容有变化。
-	TopicPresence Topic = "yanshi_presence"
 	// TopicDeletions 的负载是 Session ID：它有了删除记录，订阅它的事件流随之结束。
 	TopicDeletions Topic = "yanshi_deletions"
-	// TopicModelStreams 的负载是 Session ID，提示 owner 复查流的租约与取消。
-	TopicModelStreams Topic = "yanshi_model_streams"
 	// TopicAuthority 的负载是 "eu:<EndUser>" 或 "ses:<SessionID>"，提示撤回、同意变更或工件封禁。
 	TopicAuthority Topic = "yanshi_authority"
 )

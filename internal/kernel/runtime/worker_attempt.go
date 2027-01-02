@@ -57,17 +57,16 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	}
 	nextEpoch := exec.ExecEpoch + 1
 	root := exec.RootExecID
-	budget := exec.CallBudget
 	startSeq := exec.StartSeq
 	bizVersion := exec.BizVersion
 	if exec.ExecEpoch == 0 {
 		if w.cfg.ExecutionService != nil {
-			r, b, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, exec.ExecID)
+			r, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, exec.ExecID)
 			if err != nil {
 				_, err = w.readFailure(ctx, err)
 				return err
 			}
-			root, budget = r, b
+			root = r
 		}
 		if root == "" {
 			root = exec.ExecID
@@ -98,7 +97,6 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		RootExecId:   root,
 		ParentExecId: exec.ParentExecID,
 		StartSeq:     startSeq,
-		CallBudget:   budget,
 		WorkerId:     w.cfg.ID,
 	}
 	events := []*v1.Event{{
@@ -134,7 +132,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		span.End(tracing.Lost)
 		return nil
 	}
-	w.execID, w.execEpoch, w.modelErrors = exec.ExecID, nextEpoch, 0
+	w.execID, w.execEpoch, w.deciderErrors = exec.ExecID, nextEpoch, 0
 	w.pending = nil
 	w.generationSeq = 0
 	w.attemptActive, w.attemptSpan = true, span

@@ -10,15 +10,13 @@ import (
 )
 
 func TestRegistryResolveAndBounds(t *testing.T) {
-	limit := int64(25)
 	reg, err := target.NewRegistry(
 		&target.Target{
-			BusinessLine:    "claims",
-			ID:              "workflow",
-			Version:         "v1",
-			Decider:         target.DeciderEndpoint{URL: "https://claims.internal/v1"},
-			Capabilities:    []string{"lookup_policy", "pay_claim"},
-			CallBudgetLimit: &limit,
+			BusinessLine: "claims",
+			ID:           "workflow",
+			Version:      "v1",
+			Decider:      target.DeciderEndpoint{URL: "https://claims.internal/v1"},
+			Capabilities: []string{"lookup_policy", "pay_claim"},
 		},
 		&target.Target{
 			BusinessLine: "claims",
@@ -44,7 +42,7 @@ func TestRegistryResolveAndBounds(t *testing.T) {
 		t.Fatalf("Resolve default = %+v, %v", got, err)
 	}
 	v1, err := reg.Resolve("claims", "workflow", "v1")
-	if err != nil || v1.CallBudgetLimit == nil || *v1.CallBudgetLimit != 25 {
+	if err != nil || len(v1.Capabilities) != 2 {
 		t.Fatalf("Resolve v1 = %+v, %v", v1, err)
 	}
 	// 修改返回副本不得污染注册表内部状态。
@@ -82,15 +80,10 @@ func TestListAllIncludesRetiredWithoutEnablingSelection(t *testing.T) {
 }
 
 func TestRegistryRejectsInvalidTargets(t *testing.T) {
-	badLimit := int64(-1)
 	for name, tc := range map[string]*target.Target{
 		"bad-url": {
 			BusinessLine: "bl", ID: "t", Version: "1",
 			Decider: target.DeciderEndpoint{URL: "http://user:pass@example.com"},
-		},
-		"negative-budget": {
-			BusinessLine: "bl", ID: "t", Version: "1",
-			CallBudgetLimit: &badLimit,
 		},
 		"empty-capability": {
 			BusinessLine: "bl", ID: "t", Version: "1",

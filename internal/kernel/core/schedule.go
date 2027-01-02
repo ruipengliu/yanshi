@@ -121,7 +121,7 @@ func (s *State) checkScheduleInput(e *v1.Event, m *v1.InputAccepted) error {
 		}
 		return nil
 	}
-	if m.GetSteered() || m.GetFromCall() != "" || m.GetRedoOf() != "" {
+	if m.GetSteered() || m.GetRedoOf() != "" {
 		return fmt.Errorf("invalid schedule firing")
 	}
 	id := mark.GetScheduleId()
@@ -240,12 +240,12 @@ func PlanScheduleCancel(st *State, scheduleID, by string) (Decision, error) {
 	if item == nil || item.NextDue.IsZero() || st.Closed != nil {
 		return Decision{}, fmt.Errorf("%w: active schedule %s", ErrNotFound, scheduleID)
 	}
-	return cancelSchedule(scheduleID, by, true), nil
+	return cancelSchedule(scheduleID, by, "cancelled", true), nil
 }
 
-func cancelSchedule(id, by string, wake bool) Decision {
+func cancelSchedule(id, by, reason string, wake bool) Decision {
 	return Decision{Events: []*v1.Event{{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
-		EffectId: ScheduleEffectID(id), Reason: by, Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+		EffectId: ScheduleEffectID(id), Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, By: by, Reason: reason,
 	}}}}, Wake: wake}
 }
 
@@ -259,7 +259,7 @@ func DueSchedule(st *State, id string, now time.Time) *Schedule {
 }
 
 // DropDueSchedule 在会话关闭或披露被拒时取消到期项，无须再次唤醒当前工作者。
-func DropDueSchedule(id string) Decision { return cancelSchedule(id, "service", false) }
+func DropDueSchedule(id, reason string) Decision { return cancelSchedule(id, "service", reason, false) }
 
 // FireDueSchedule 构造携带定时标记的输入接受事件，重试沿用到期时间派生的输入键。
 func FireDueSchedule(item *Schedule, execID string, envelope *v1.EventEnvelope) Decision {

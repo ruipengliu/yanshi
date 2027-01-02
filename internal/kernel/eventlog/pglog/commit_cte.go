@@ -188,7 +188,6 @@ up AS (%s)`, upsert)
 		pKinds := b.add(ob.Kinds)
 		pEUs := b.add(ob.EndUsers)
 		pExecIDs := b.add(ob.ExecIDs)
-		pCallIDs := b.add(ob.CallIDs)
 		pTargetIDs := b.add(ob.TargetIDs)
 		pVers := b.add(ob.TargetVersions)
 		pReasons := b.add(ob.Reasons)
@@ -199,11 +198,11 @@ up AS (%s)`, upsert)
 		pObPls := b.add(ob.NotifyPayloads)
 		ctes += fmt.Sprintf(`,
 ob_ins AS (
-	INSERT INTO outbox (envelope_id, business_line, session_id, seq, kind, end_user, exec_id, call_id, target_id, target_version, reason, deletion_request_id, proposal_id, effect_id)
-	SELECT t.* FROM unnest(%s::text[],%s::text[],%s::text[],%s::bigint[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[]) AS t
+	INSERT INTO outbox (envelope_id, business_line, session_id, seq, kind, end_user, exec_id, target_id, target_version, reason, deletion_request_id, proposal_id, effect_id)
+	SELECT t.* FROM unnest(%s::text[],%s::text[],%s::text[],%s::bigint[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[],%s::text[]) AS t
 	WHERE (SELECT c FROM n) > 0
 	RETURNING 1
-)`, pEnvIDs, pBLs, pSIDs, pSeqs, pKinds, pEUs, pExecIDs, pCallIDs, pTargetIDs, pVers, pReasons, pReqs, pProps, pEffs)
+)`, pEnvIDs, pBLs, pSIDs, pSeqs, pKinds, pEUs, pExecIDs, pTargetIDs, pVers, pReasons, pReqs, pProps, pEffs)
 		signals += fmt.Sprintf(` UNION ALL SELECT t.ch,t.p FROM unnest(%s::text[], %s::text[]) AS t(ch,p)
             WHERE (SELECT c FROM n)>0`, pObChs, pObPls)
 	}
@@ -239,7 +238,6 @@ in_adv AS (
 		pEvID := b.add(a.EventID)
 		pExecID := b.add(a.ExecID)
 		pKind := b.add(a.Kind)
-		pAns := b.add(a.AnsweredCallID)
 		pRoot := b.add(a.CausalRootSeq)
 		pCreated := b.add(a.CreatedAt)
 		ctes += fmt.Sprintf(`,
@@ -249,9 +247,9 @@ in_adv AS (
 	RETURNING session_id
 ),
 in_ins AS (
-	INSERT INTO input_acceptances (session_id, input_id, accepted_seq, event_id, exec_id, kind, answered_call_id, causal_root_seq, created_at)
-	SELECT session_id, %s, %s, %s, %s, %s, %s, %s, %s FROM in_adv
-)`, pThrough, pCurExec, pCurSeq, pUpdated, pSID, pExpected, pInID, pAccSeq, pEvID, pExecID, pKind, pAns, pRoot, pCreated)
+	INSERT INTO input_acceptances (session_id, input_id, accepted_seq, event_id, exec_id, kind, causal_root_seq, created_at)
+	SELECT session_id, %s, %s, %s, %s, %s, %s, %s FROM in_adv
+)`, pThrough, pCurExec, pCurSeq, pUpdated, pSID, pExpected, pInID, pAccSeq, pEvID, pExecID, pKind, pRoot, pCreated)
 	}
 
 	switch xp.mode {

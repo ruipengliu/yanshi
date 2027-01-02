@@ -1,6 +1,7 @@
-package node
+package kernel
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -8,7 +9,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-// PendingKind classifies an item awaiting user action in a v2 Session.
+// PendingKind classifies an item awaiting user action in a Session.
 type PendingKind string
 
 const (
@@ -18,7 +19,7 @@ const (
 	PendingApproval PendingKind = "approval"
 )
 
-// PendingItem describes an open approval or interaction in a v2 Session.
+// PendingItem describes an open approval or interaction in a Session.
 type PendingItem struct {
 	Kind          PendingKind
 	SessionID     string
@@ -47,8 +48,14 @@ func NewPendingTracker(sessionID string) *PendingTracker {
 	}
 }
 
-// OnEvent updates open approvals and interactions from a single v2 event.
+// OnEvent updates open approvals and interactions from a single event.
 func (t *PendingTracker) OnEvent(e *v1.Event) {
+	if e == nil {
+		return
+	}
+	if sid := e.GetSessionId(); sid != "" && sid != t.sessionID {
+		return
+	}
 	if t.approvals == nil {
 		t.approvals = map[string]PendingItem{}
 	}
@@ -61,7 +68,7 @@ func (t *PendingTracker) OnEvent(e *v1.Event) {
 		t.approvals[m.GetEffectId()] = PendingItem{
 			Kind:      PendingApproval,
 			SessionID: t.sessionID,
-			ExecID:    m.GetExecId(),
+			ExecID:    cmp.Or(m.GetExecId(), e.GetEnvelope().GetExecId()),
 			EffectID:  m.GetEffectId(),
 			Summary:   m.GetSummary(),
 			Deadline:  m.GetDeadline().AsTime(),
@@ -74,7 +81,7 @@ func (t *PendingTracker) OnEvent(e *v1.Event) {
 			t.interactions[m.GetEffectId()] = PendingItem{
 				Kind:          PendingInteraction,
 				SessionID:     t.sessionID,
-				ExecID:        inter.GetExecId(),
+				ExecID:        cmp.Or(inter.GetExecId(), e.GetEnvelope().GetExecId()),
 				EffectID:      m.GetEffectId(),
 				InteractionID: m.GetEffectId(),
 				Interaction:   inter,
@@ -93,9 +100,35 @@ func (t *PendingTracker) OnEvent(e *v1.Event) {
 			delete(t.approvals, m.GetEffectId())
 			delete(t.interactions, m.GetEffectId())
 		}
+	case *v1.Event_ExecutionInterrupted:
+		t.deleteByExec(p.ExecutionInterrupted.GetExecId())
+	case *v1.Event_ProposalAccepted:
+		if p.ProposalAccepted.GetControlKind() == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
+			t.deleteByExec(p.ProposalAccepted.GetExecId())
+		}
+	case *v1.Event_InputAccepted:
+		if redoOf := p.InputAccepted.GetRedoOf(); redoOf != "" {
+			t.deleteByExec(redoOf)
+		}
 	case *v1.Event_SessionClosed:
 		clear(t.approvals)
 		clear(t.interactions)
+	}
+}
+
+func (t *PendingTracker) deleteByExec(execID string) {
+	if execID == "" {
+		return
+	}
+	for id, item := range t.approvals {
+		if item.ExecID == "" || item.ExecID == execID {
+			delete(t.approvals, id)
+		}
+	}
+	for id, item := range t.interactions {
+		if item.ExecID == "" || item.ExecID == execID {
+			delete(t.interactions, id)
+		}
 	}
 }
 

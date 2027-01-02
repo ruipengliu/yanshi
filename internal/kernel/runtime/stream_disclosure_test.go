@@ -262,7 +262,7 @@ func TestStreamFirstFrameWithPlainInput(t *testing.T) {
 				return nil, call.Err()
 			}}
 			w := New(Config{ID: "w", Store: store, Queue: q, Targets: testTargetRegistry(t), Live: bus,
-				Policy: &policy.Evaluator{Clock: clk, External: gate}, ExecutionLoops: fakeLoops{loop: loop}, ExecutionService: fakeExecService{}, MaxModelErrors: 1})
+				Policy: &policy.Evaluator{Clock: clk, External: gate}, ExecutionLoops: fakeLoops{loop: loop}, ExecutionService: fakeExecService{}, MaxDeciderErrors: 1})
 			mustStep(t, w)
 			_, err := w.Step(ctx)
 			if checked != 1 || bus.data.Load() != 0 || bus.cancels.Load() != 1 {

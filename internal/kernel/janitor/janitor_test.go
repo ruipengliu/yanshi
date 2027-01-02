@@ -93,7 +93,7 @@ func TestRetentionByTarget(t *testing.T) {
 	day, project := e.session(t, "day"), e.session(t, "project")
 	retention := map[string]lifecycle.Retention{"bl": {
 		CloseAfterIdle: 720 * time.Hour,
-		Agents:         map[string]lifecycle.Retention{"day": {CloseAfterIdle: 36 * time.Hour, DeleteAfterClose: 168 * time.Hour}},
+		Targets:        map[string]lifecycle.Retention{"day": {CloseAfterIdle: 36 * time.Hour, DeleteAfterClose: 168 * time.Hour}},
 	}}
 	j := e.core.Janitor("j1", retention)
 
@@ -123,17 +123,17 @@ func TestRetentionByTarget(t *testing.T) {
 }
 
 func TestRetentionRules(t *testing.T) {
-	r := lifecycle.Retention{CloseAfterIdle: time.Hour, Agents: map[string]lifecycle.Retention{
+	r := lifecycle.Retention{CloseAfterIdle: time.Hour, Targets: map[string]lifecycle.Retention{
 		"b": {DeleteAfterClose: 2 * time.Hour}, "a": {CloseAfterIdle: 3 * time.Hour}}}
 	rules := r.Rules()
-	if len(rules) != 3 || rules[0].Agents.Only != "a" || rules[1].Agents.Only != "b" || !slices.Equal(rules[2].Agents.Except, []string{"a", "b"}) {
+	if len(rules) != 3 || rules[0].Targets.Only != "a" || rules[1].Targets.Only != "b" || !slices.Equal(rules[2].Targets.Except, []string{"a", "b"}) {
 		t.Fatalf("rules = %+v", rules)
 	}
 	// 覆盖整条替换：b 没有 CloseAfterIdle，不沿用业务线的值。
-	if rules[1].CloseAfterIdle != 0 || rules[2].CloseAfterIdle != time.Hour || rules[2].Agents.Match("a") || !rules[2].Agents.Match("c") {
+	if rules[1].CloseAfterIdle != 0 || rules[2].CloseAfterIdle != time.Hour || rules[2].Targets.Match("a") || !rules[2].Targets.Match("c") {
 		t.Fatalf("rules = %+v", rules)
 	}
-	if err := (lifecycle.Retention{Agents: map[string]lifecycle.Retention{"a": {Agents: map[string]lifecycle.Retention{"b": {}}}}}).Validate(); err == nil {
+	if err := (lifecycle.Retention{Targets: map[string]lifecycle.Retention{"a": {Targets: map[string]lifecycle.Retention{"b": {}}}}}).Validate(); err == nil {
 		t.Fatal("accepted a nested override")
 	}
 	if err := r.Validate(); err != nil {
@@ -167,9 +167,15 @@ func TestAbsoluteDeadlineWithoutRetention(t *testing.T) {
 	}
 }
 
-func TestErasureAndDeadlineCascade(t *testing.T) {
-	for _, reason := range []string{lifecycle.ReasonRetention, lifecycle.ReasonErasure} {
-		t.Run(reason, func(t *testing.T) {
+func TestDeletionAndDeadlineCascade(t *testing.T) {
+	for _, tc := range []struct {
+		reason      string
+		childReason string
+	}{
+		{reason: lifecycle.ReasonRetention, childReason: lifecycle.ReasonRetention},
+		{reason: "end_user", childReason: "parent_deleted"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
 			e := newEnv(t)
 			ctx := context.Background()
 			deadline := e.clk.Now().Add(time.Hour)
@@ -197,15 +203,15 @@ func TestErasureAndDeadlineCascade(t *testing.T) {
 					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, WaitEffectIds: []string{"delegate"},
 				}}},
 				&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-					EffectId: "delegate", AdapterId: "child_execution", CapabilityVersion: "1", Recipient: delegation.NodeID(child),
+					EffectId: "delegate", AdapterId: "child_execution", CapabilityVersion: "1", Recipient: child,
 				}}},
 			)
 			if err != nil {
 				t.Fatal(err)
 			}
 			d := &delegation.Delegator{Service: e.core.Service}
-			if err := d.Dispatch(ctx, delegation.NodeID(child), &v1.DispatchInvoke{
-				SessionId: sid, ExecId: sub.ExecID, CallId: "delegate", Capability: "project", ParamsJson: []byte(`{"task":"任务"}`),
+			if err := d.Dispatch(ctx, child, delegation.Request{
+				ParentSessionID: sid, ParentExecID: sub.ExecID, EffectID: "delegate", TargetID: "project", ParamsJSON: `{"task":"任务"}`,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -213,15 +219,17 @@ func TestErasureAndDeadlineCascade(t *testing.T) {
 			if err != nil || !cs.Created.GetDeleteAt().AsTime().Equal(deadline) {
 				t.Fatalf("child deadline: %+v, %v", cs, err)
 			}
-			if err := e.core.Service.Delete(ctx, sid, reason, ""); err != nil {
+			if err := e.core.Service.Delete(ctx, sid, tc.reason, ""); err != nil {
 				t.Fatal(err)
 			}
 			drain(t, e.core.Janitor("cascade", nil))
-			for _, id := range []string{sid, child} {
-				tomb, err := e.stors.Deletions.Get(ctx, id)
-				if err != nil || tomb.Reason != reason || tomb.CompletedAt.IsZero() {
-					t.Fatalf("cascade: %+v, %v", tomb, err)
-				}
+			tomb, err := e.stors.Deletions.Get(ctx, sid)
+			if err != nil || tomb.Reason != tc.reason || tomb.CompletedAt.IsZero() {
+				t.Fatalf("cascade parent: %+v, %v", tomb, err)
+			}
+			ctomb, err := e.stors.Deletions.Get(ctx, child)
+			if err != nil || ctomb.Reason != tc.childReason || ctomb.CompletedAt.IsZero() {
+				t.Fatalf("cascade child: %+v, %v", ctomb, err)
 			}
 		})
 	}
@@ -250,8 +258,14 @@ func TestRetentionCanPrecedeDeadline(t *testing.T) {
 }
 
 func TestParentDeletionDuringDelegationKeepsReason(t *testing.T) {
-	for _, reason := range []string{lifecycle.ReasonRetention, lifecycle.ReasonErasure} {
-		t.Run(reason, func(t *testing.T) {
+	for _, tc := range []struct {
+		reason      string
+		childReason string
+	}{
+		{reason: lifecycle.ReasonRetention, childReason: lifecycle.ReasonRetention},
+		{reason: "end_user", childReason: "parent_deleted"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
 			e := newEnv(t)
 			ctx := context.Background()
 			sid := e.session(t, "day")
@@ -264,16 +278,16 @@ func TestParentDeletionDuringDelegationKeepsReason(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := &delegation.Delegator{Service: e.core.Service, BeforeCreate: func(ctx context.Context, _ string) {
-				if err := e.core.Service.Delete(ctx, sid, reason, ""); err != nil {
+				if err := e.core.Service.Delete(ctx, sid, tc.reason, ""); err != nil {
 					t.Fatal(err)
 				}
 			}}
-			if err := d.Dispatch(ctx, delegation.NodeID(child), &v1.DispatchInvoke{SessionId: sid, CallId: "racing", Capability: "project", ParamsJson: []byte(`{"task":"任务"}`)}); err != nil {
+			if err := d.Dispatch(ctx, child, delegation.Request{ParentSessionID: sid, EffectID: "racing", TargetID: "project", ParamsJSON: `{"task":"任务"}`}); err != nil {
 				t.Fatal(err)
 			}
 			drain(t, e.core.Janitor("race", nil))
 			tomb, err := e.stors.Deletions.Get(ctx, child)
-			if err != nil || tomb.Reason != reason || tomb.CompletedAt.IsZero() {
+			if err != nil || tomb.Reason != tc.childReason || tomb.CompletedAt.IsZero() {
 				t.Fatalf("child race: %+v, %v", tomb, err)
 			}
 		})

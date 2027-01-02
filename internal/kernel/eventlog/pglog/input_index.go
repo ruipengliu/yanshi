@@ -65,10 +65,10 @@ func (s InputIndex) Lookup(ctx context.Context, sid, id string, through uint64) 
 	}
 	// 一个查询快照须同时看到水位和接受行，避免并发清理把历史命中变成首次提交。
 	rows, err := query(ctx, `SELECT coalesce(a.accepted_seq, 0), coalesce(a.event_id, ''), coalesce(a.exec_id, ''),
-		coalesce(a.kind, ''), coalesce(a.answered_call_id, ''), coalesce(a.causal_root_seq, 0), a.created_at
+		coalesce(a.kind, ''), coalesce(a.causal_root_seq, 0), a.created_at
 		FROM input_acceptance_state w
 		LEFT JOIN LATERAL (
-			SELECT accepted_seq, event_id, exec_id, kind, answered_call_id, causal_root_seq, created_at
+			SELECT accepted_seq, event_id, exec_id, kind, causal_root_seq, created_at
 			FROM input_acceptances
 			WHERE session_id = w.session_id AND input_id = $2 AND accepted_seq <= $3
 			ORDER BY accepted_seq LIMIT 2
@@ -81,7 +81,7 @@ func (s InputIndex) Lookup(ctx context.Context, sid, id string, through uint64) 
 	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (eventlog.InputAcceptance, error) {
 		a := eventlog.InputAcceptance{SessionID: sid, InputID: id}
 		var at *time.Time
-		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.ExecID, &a.Kind, &a.AnsweredCallID, &a.CausalRootSeq, &at)
+		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.ExecID, &a.Kind, &a.CausalRootSeq, &at)
 		if at != nil {
 			a.CreatedAt = *at
 		}
@@ -138,9 +138,9 @@ func (s InputIndex) write(ctx context.Context, sid string, after uint64, events 
 			batch := &pgx.Batch{}
 			for _, a := range rows {
 				batch.Queue(`INSERT INTO input_acceptances
-					(session_id, input_id, accepted_seq, event_id, exec_id, kind, answered_call_id, causal_root_seq, created_at)
-					VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, sid, a.InputID, a.AcceptedSeq, a.EventID,
-					a.ExecID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
+					(session_id, input_id, accepted_seq, event_id, exec_id, kind, causal_root_seq, created_at)
+					VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, sid, a.InputID, a.AcceptedSeq, a.EventID,
+					a.ExecID, a.Kind, a.CausalRootSeq, a.CreatedAt)
 			}
 			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 				return err
@@ -179,10 +179,10 @@ func appendInputIndependent(ctx context.Context, tx pgx.Tx, sid string, after ui
 			WHERE session_id=$1 AND indexed_through_seq=$2 RETURNING session_id
 		)
 		INSERT INTO input_acceptances
-			(session_id, input_id, accepted_seq, event_id, exec_id, kind, answered_call_id, causal_root_seq, created_at)
-		SELECT session_id,$7,$8,$9,$10,$11,$12,$13,$14 FROM advanced`,
+			(session_id, input_id, accepted_seq, event_id, exec_id, kind, causal_root_seq, created_at)
+		SELECT session_id,$7,$8,$9,$10,$11,$12,$13 FROM advanced`,
 		sid, after, next.IndexedThroughSeq, next.CurrentExecID, next.CurrentExecSeq, next.UpdatedAt,
-		a.InputID, a.AcceptedSeq, a.EventID, a.ExecID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
+		a.InputID, a.AcceptedSeq, a.EventID, a.ExecID, a.Kind, a.CausalRootSeq, a.CreatedAt)
 	return true, err
 }
 

@@ -204,9 +204,6 @@ func (e *Executor) authorizeControlled(ctx context.Context, cfg ControlledConfig
 		cfg.Audience = "node"
 	}
 	adapterID := "node"
-	if cfg.Audience == "sandbox" {
-		adapterID = "sandbox"
-	}
 	if cfg.JWKS != nil {
 		cfg.Verifier = cfg.JWKS
 		cfg.ExecutionVerifier = cfg.JWKS

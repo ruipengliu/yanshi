@@ -202,8 +202,8 @@ bench-gate: deps-up
 		-require github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec=TestCompressedSnapshotMemory \
 		-- -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot|HistoryRecovery)Memory$$' ./internal/kernel/service ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
 	go run ./scripts/benchgatecheck \
-		-require github.com/ruipengliu/yanshi/internal/kernel/effect=TestMemTxOnlyBacksUpTouchedRows \
-		-- -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./internal/kernel/effect
+		-require github.com/ruipengliu/yanshi/spi/memstore=TestMemTxOnlyBacksUpTouchedRows \
+		-- -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./spi/memstore
 	go test -run '^$$' -bench='^Benchmark(HistoryRecovery|BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
 
 build: build-yanshi

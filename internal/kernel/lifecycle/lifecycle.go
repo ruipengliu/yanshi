@@ -45,17 +45,17 @@ type Retention struct {
 	ArchiveAfterClose time.Duration `yaml:"archive_after_close,omitempty"`
 	// ArchiveHotTail 是活跃会话冷归档时保留在热库中的最近事件数（<=0 取 DefaultArchiveHotTail）。
 	ArchiveHotTail int `yaml:"archive_hot_tail,omitempty"`
-	// Agents 按 AgentDef 名称（不按版本）覆盖本业务线的保留策略，使短期保留的 Session（如旁听）与长期保留的 Session
-	// 并存于同一业务线。覆盖整条替换，不与业务线的值合并；覆盖中不能再有 Agents。
-	Agents map[string]Retention `yaml:"agents"`
+	// Targets 按目标 ID（不按版本）覆盖本业务线的保留策略，使短期保留的 Session 与长期保留的 Session
+	// 并存于同一业务线。覆盖整条替换，不与业务线的值合并；覆盖中不能再有 Targets。
+	Targets map[string]Retention `yaml:"targets,omitempty"`
 }
 
-// HasArchive 报告该策略或其任意 Agent 覆盖是否启用了自动冷归档。
+// HasArchive 报告该策略或其任意目标覆盖是否启用了自动冷归档。
 func (r Retention) HasArchive() bool {
 	if r.ArchiveAfterIdle > 0 || r.ArchiveAfterClose > 0 {
 		return true
 	}
-	for _, o := range r.Agents {
+	for _, o := range r.Targets {
 		if o.ArchiveAfterIdle > 0 || o.ArchiveAfterClose > 0 {
 			return true
 		}
@@ -81,14 +81,14 @@ func (r Retention) Validate() error {
 	if err := validateRetentionFields(r, ""); err != nil {
 		return err
 	}
-	for name, o := range r.Agents {
+	for name, o := range r.Targets {
 		if name == "" {
-			return errors.New("retention override without an agent name")
+			return errors.New("retention override without a target name")
 		}
-		if len(o.Agents) > 0 {
-			return fmt.Errorf("retention override for agent %s has nested agents", name)
+		if len(o.Targets) > 0 {
+			return fmt.Errorf("retention override for target %s has nested targets", name)
 		}
-		if err := validateRetentionFields(o, fmt.Sprintf("agent %s: ", name)); err != nil {
+		if err := validateRetentionFields(o, fmt.Sprintf("target %s: ", name)); err != nil {
 			return err
 		}
 	}
@@ -97,29 +97,29 @@ func (r Retention) Validate() error {
 
 // RetentionRule 是保留策略在一部分 Session 上的一条规则。
 type RetentionRule struct {
-	Agents AgentFilter
+	Targets TargetFilter
 	Retention
 }
 
-// Rules 返回保留策略展开后的规则：每个覆盖一条（只含该 AgentDef），业务线的值一条（排除有覆盖的 AgentDef）。
+// Rules 返回保留策略展开后的规则：每个覆盖一条（只含该目标），业务线的值一条（排除有覆盖的目标）。
 // 一个 Session 恰好落在一条规则中。按名称排序，结果确定。
 func (r Retention) Rules() []RetentionRule {
-	names := make([]string, 0, len(r.Agents))
-	for name := range r.Agents {
+	names := make([]string, 0, len(r.Targets))
+	for name := range r.Targets {
 		names = append(names, name)
 	}
 	slices.Sort(names)
 	out := make([]RetentionRule, 0, len(names)+1)
 	for _, name := range names {
-		out = append(out, RetentionRule{Agents: AgentFilter{Only: name}, Retention: r.Agents[name]})
+		out = append(out, RetentionRule{Targets: TargetFilter{Only: name}, Retention: r.Targets[name]})
 	}
 	base := r
-	base.Agents = nil
-	return append(out, RetentionRule{Agents: AgentFilter{Except: names}, Retention: base})
+	base.Targets = nil
+	return append(out, RetentionRule{Targets: TargetFilter{Except: names}, Retention: base})
 }
 
-// AgentFilter 按目标名称筛选 Session：Only 非空时只含它，否则排除 Except 中的名称（为空时不筛选）。
-type AgentFilter = storage.AgentFilter
+// TargetFilter 按目标名称筛选 Session：Only 非空时只含它，否则排除 Except 中的名称（为空时不筛选）。
+type TargetFilter = storage.TargetFilter
 
 // Session 是 Session 索引中的一行。
 type Session = storage.SessionRecord
@@ -128,14 +128,6 @@ type Index = storage.SessionIndex
 
 // ReasonRetention 是按保留期到期删除的原因（Tombstone.Reason）。
 const ReasonRetention = "retention"
-
-// ReasonErasure 删除原文副本所在的 Session，保留既有 Memory 供用户决定。
-const ReasonErasure = "erasure"
-
-// KeepsMemory 报告该删除原因是否保留删除记录之前写入的 Memory。
-func KeepsMemory(reason string) bool {
-	return reason == ReasonRetention || reason == ReasonErasure
-}
 
 // Tombstone 是一条删除记录。不含 EndUser：删除完成后不应再留存个人标识。
 type Tombstone = storage.SessionTombstone
@@ -160,9 +152,6 @@ func Deleted(ctx context.Context, d TombstoneReader, sessionID string) (bool, er
 // 各一遍（第二遍兜住"先写、后查"窗口中漏进来的写入）。登记列表由装配包统一给出（app.SessionData）。
 type Holder struct {
 	Name string
-	// KeepOnRetention 为 true 时，retention 与 erasure 都保留这里的既有 Memory。
-	// 保留字段名以兼容登记；不豁免写入方的 Recheck，迟到写入仍撤回。
-	KeepOnRetention bool
 	// DeleteSession 清除 Session 在这里的全部数据；幂等，可重复执行。
 	DeleteSession func(ctx context.Context, sessionID string) error
 	// DeleteSessionForEndUser 非 nil 且 Janitor 已知真实 EndUser 时优先使用，避免跨用户扫描。

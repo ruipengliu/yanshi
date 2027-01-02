@@ -108,29 +108,26 @@ message ScheduleMark {
 
 // InputAccepted 统一表示触发新 Execution 或向活跃 Execution 插话的已接受输入。
 message InputAccepted {
+  reserved 5;
+  reserved "from_call";
   string exec_id = 1;
   string input_id = 2;
   repeated ContentBlock input = 3;
   bool steered = 4;
-  string from_call = 5;
   ScheduleMark schedule = 6;
   string redo_of = 7;
 }
 
-message ExecutionCallBudget {
-  uint32 version = 1;
-  optional int64 limit = 2;
-}
-
 // ExecutionStarted 是唯一的 Lease Fencing 与 Attempt 载体。
 message ExecutionStarted {
+  reserved 7;
+  reserved "call_budget";
   string exec_id = 1;
   uint64 exec_epoch = 2;
   string biz_version = 3;
   string root_exec_id = 4;
   string parent_exec_id = 5;
   uint64 start_seq = 6;
-  ExecutionCallBudget call_budget = 7;
   string worker_id = 8;
 }
 
@@ -232,6 +229,7 @@ message EffectCancelRequested {
   uint64 exec_epoch = 5;
   string proposal_id = 6;
   repeated string labels = 7;
+  string by = 8;
 }
 
 enum OutcomeKnowledge {

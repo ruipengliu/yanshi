@@ -43,14 +43,12 @@ type TenantPolicy struct {
 	BusinessLine             string
 	IdentityDomain           string
 	Known                    bool
-	ConsentEnabled           map[string]bool
-	ManagedCallLimit         int64
 	AllowClientSessionCreate bool
 	ClientAllowedRoutes      []string
 }
 
-// TenantDirectory provides dynamic per-business-line authorization, identity
-// domain, consent policy, and managed-call-limit lookups.
+// TenantDirectory provides dynamic per-business-line authorization and identity
+// domain lookups.
 type TenantDirectory interface {
 	Lookup(businessLine string) (TenantPolicy, bool)
 	AllowsSessionCreation(p Principal) bool

@@ -113,7 +113,7 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 			if _, ok := state.data.applied[id]; !ok {
 				t.Error("cursor advanced past the first real envelope")
 			}
-			executionMust(t, k.Service.Delete(ctx, present, lifecycle.ReasonErasure, ""))
+			executionMust(t, k.Service.Delete(ctx, present, "service", ""))
 			if _, err := k.Service.Load(ctx, present); !errors.Is(err, service.ErrNotFound) {
 				t.Fatalf("visible after tombstone: %v", err)
 			}

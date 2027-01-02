@@ -3,6 +3,7 @@ package outboxtest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -44,8 +45,13 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		var events []*v1.Event
 		for i, kind := range kinds {
 			seq := uint64(i + 1)
-			env = append(env, outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, kind), BusinessLine: bl,
-				SessionID: sid, Seq: seq, Kind: kind})
+			e := outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, kind), BusinessLine: bl,
+				SessionID: sid, Seq: seq, Kind: kind}
+			switch kind {
+			case outbox.ApprovalRequested, outbox.EffectUnknown, outbox.EffectReconciled, outbox.EffectReconciledAfterClose, outbox.InteractionPending:
+				e.EffectID = fmt.Sprintf("eff_%d", seq)
+			}
+			env = append(env, e)
 			events = append(events, &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 				ExecId: "r", ExecEpoch: 1, ProposalId: "p", StateRev: 1,
 				ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,

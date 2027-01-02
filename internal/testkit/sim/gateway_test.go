@@ -26,8 +26,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
 type gwSimEnv struct {
@@ -53,8 +51,6 @@ func newGatewaySimEnv(t *testing.T, seed uint64) *gwSimEnv {
 	gw := gateway.New(w.core, gateway.Options{PingInterval: time.Hour})
 	gw.HTTP.Auth = auth.Insecure{}
 	gw.HTTP.Live = bus
-	gw.Channels.Live = bus
-	gw.Channels.AuthzChecker = nil
 	srv := httptest.NewServer(gw.Handler())
 	t.Cleanup(func() {
 		gw.Shutdown()
@@ -295,8 +291,6 @@ func TestGatewaySimulationIsDeterministic(t *testing.T) {
 func TestGatewayWSFramingAndReconnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	_ = clock.NewFake(time.Date(2026, 8, 5, 0, 0, 0, 0, time.UTC))
-	_ = ids.Sequential
 	env := newGatewaySimEnv(t, 99)
 
 	wsURL := "ws" + strings.TrimPrefix(env.srv.URL, "http") + "/v1/connect"
@@ -307,7 +301,8 @@ func TestGatewayWSFramingAndReconnect(t *testing.T) {
 			t.Fatalf("ws dial: %v", err)
 		}
 		hello := &v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{
-			NodeId: nodeID, BusinessLine: simBusinessLine, EndUser: "ws-user", ClientOnly: true,
+			NodeId: nodeID, BusinessLine: simBusinessLine, EndUser: "ws-user", Label: "sim-node",
+			Capabilities: []*v1.CapabilitySpec{{Name: "echo", Idempotent: true, Risk: v1.Risk_RISK_LOW}},
 		}}}
 		raw, err := proto.Marshal(hello)
 		if err != nil {
@@ -321,8 +316,8 @@ func TestGatewayWSFramingAndReconnect(t *testing.T) {
 			t.Fatalf("ws read welcome: %v", err)
 		}
 		var gm v1.GatewayMessage
-		if err := proto.Unmarshal(respBytes, &gm); err != nil || gm.GetWelcome() == nil {
-			t.Fatalf("expected welcome frame, got %+v (%v)", &gm, err)
+		if err := proto.Unmarshal(respBytes, &gm); err != nil || gm.GetWelcome().GetNodeId() != nodeID {
+			t.Fatalf("expected welcome frame for %s, got %+v (%v)", nodeID, &gm, err)
 		}
 		return conn
 	}
@@ -336,73 +331,57 @@ func TestGatewayWSFramingAndReconnect(t *testing.T) {
 			t.Fatalf("ws write: %v", err)
 		}
 	}
-	readUntilResponse := func(conn *websocket.Conn, reqID string) (*v1.ClientResponse, []uint64) {
+	readMsg := func(conn *websocket.Conn) *v1.GatewayMessage {
 		t.Helper()
-		var seqs []uint64
-		for {
-			_, data, err := conn.Read(ctx)
-			if err != nil {
-				t.Fatalf("ws read waiting for %s: %v", reqID, err)
-			}
-			var gm v1.GatewayMessage
-			if err := proto.Unmarshal(data, &gm); err != nil {
-				t.Fatalf("ws unmarshal: %v", err)
-			}
-			if ev := gm.GetEvent(); ev != nil {
-				seqs = append(seqs, ev.GetSeq())
-			}
-			if resp := gm.GetResponse(); resp != nil && resp.GetRequestId() == reqID {
-				if resp.GetError() != nil {
-					t.Fatalf("ws request %s failed: %+v", reqID, resp.GetError())
-				}
-				return resp, seqs
-			}
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			t.Fatalf("ws read: %v", err)
 		}
+		var gm v1.GatewayMessage
+		if err := proto.Unmarshal(data, &gm); err != nil {
+			t.Fatalf("ws unmarshal: %v", err)
+		}
+		return &gm
 	}
 
-	// 1. Connect, createSession, subscribe, submit with input_id.
+	// 1. Register a real Device Node over WS, dispatch an invoke via Hub, and drop before replying.
 	conn1 := dialAndHello("ws-node-1")
-	send(conn1, &v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{
-		RequestId: "r1",
-		Op: &v1.ClientRequest_CreateSession{CreateSession: &v1.CreateSession{
-			TargetId: simTargetID, IdempotencyKey: "ws-create-1",
-		}},
-	}}})
-	r1, _ := readUntilResponse(conn1, "r1")
-	sid := r1.GetSessionId()
-
-	send(conn1, &v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: sid, AfterSeq: 0}}})
-	send(conn1, &v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{
-		RequestId: "r2",
-		Op: &v1.ClientRequest_Submit{Submit: &v1.SubmitInput{
-			SessionId: sid, InputId: "ws-in-1", Input: textBlocks("hi ws"),
-		}},
-	}}})
-	r2, _ := readUntilResponse(conn1, "r2")
-	execID := r2.GetExecId()
-	if err := env.stepAll(ctx); err != nil {
-		t.Fatal(err)
+	inv := &v1.DispatchInvoke{
+		SessionId:  "ses_ws_sim_1",
+		ExecId:     "exec_ws_1",
+		CallId:     "call_ws_1",
+		Capability: "echo",
+		ParamsJson: []byte(`{"text":"ping"}`),
+	}
+	if err := env.world.core.Hub.Dispatch(ctx, "ws-user", "ws-node-1", inv); err != nil {
+		t.Fatalf("hub dispatch: %v", err)
+	}
+	got1 := readMsg(conn1).GetInvoke()
+	if got1.GetCallId() != inv.CallId || got1.GetCapability() != "echo" {
+		t.Fatalf("first delivery = %+v, want call_id=%s", got1, inv.CallId)
 	}
 
-	// 2. Simulate abrupt disconnect, reconnect, resubscribe after seq 1, and replay duplicate input_id.
+	// 2. Simulate abrupt disconnect without Result; reconnect must redeliver pending invocation.
 	_ = conn1.CloseNow()
 
 	conn2 := dialAndHello("ws-node-1")
 	defer func() { _ = conn2.Close(websocket.StatusNormalClosure, "done") }()
-	send(conn2, &v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: sid, AfterSeq: 1}}})
-	send(conn2, &v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{
-		RequestId: "r3",
-		Op: &v1.ClientRequest_Submit{Submit: &v1.SubmitInput{
-			SessionId: sid, InputId: "ws-in-1", Input: textBlocks("hi ws"),
-		}},
-	}}})
-	r3, catchupSeqs := readUntilResponse(conn2, "r3")
-	if !r3.GetDuplicate() || r3.GetExecId() != execID {
-		t.Fatalf("WS retry = (dup=%v, exec=%s), want (true, %s)", r3.GetDuplicate(), r3.GetExecId(), execID)
+	got2 := readMsg(conn2).GetInvoke()
+	if got2.GetCallId() != inv.CallId || got2.GetCapability() != "echo" {
+		t.Fatalf("redelivery after reconnect = %+v, want call_id=%s", got2, inv.CallId)
 	}
-	for i := 1; i < len(catchupSeqs); i++ {
-		if catchupSeqs[i] <= catchupSeqs[i-1] {
-			t.Fatalf("WS catchup non-monotonic/dup: %v", catchupSeqs)
-		}
+
+	// 3. Return InvokeResult and verify gateway sends ResultAck and drains inbox.
+	send(conn2, &v1.NodeMessage{Msg: &v1.NodeMessage_Result{Result: &v1.InvokeResult{
+		CallId:  inv.CallId,
+		Content: textBlocks("pong"),
+	}}})
+	ack := readMsg(conn2).GetResultAck()
+	if ack.GetCallId() != inv.CallId {
+		t.Fatalf("expected ResultAck for %s, got %+v", inv.CallId, ack)
+	}
+	pending, _, err := env.world.stores.Inbox.PendingItems(ctx, "ws-user", "ws-node-1")
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("inbox not drained after ResultAck: pending=%d err=%v", len(pending), err)
 	}
 }

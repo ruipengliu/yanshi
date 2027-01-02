@@ -29,12 +29,8 @@ const (
 	TopicOutbox Topic = "outbox"
 	// TopicWork signals workqueue items becoming ready.
 	TopicWork Topic = "work"
-	// TopicPresence signals session call-presence changes.
-	TopicPresence Topic = "presence"
 	// TopicDeletions signals session deletion tombstones (key = sessionID).
 	TopicDeletions Topic = "deletions"
-	// TopicModelStreams signals active model stream lease/cancel changes.
-	TopicModelStreams Topic = "model_streams"
 	// TopicAuthority signals revocation, consent, or artifact-block changes
 	// (key = "ses:<sessionID>" or "eu:<endUser>").
 	TopicAuthority Topic = "authority"

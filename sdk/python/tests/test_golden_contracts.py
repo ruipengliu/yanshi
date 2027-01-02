@@ -132,5 +132,4 @@ def test_error_codes_golden_contract_schema() -> None:
         seen.add(row["key"])
         assert 400 <= row["http_status"] <= 599
         assert row["http_code"]
-        assert row["ws_code"]
         assert isinstance(row["retryable"], bool)

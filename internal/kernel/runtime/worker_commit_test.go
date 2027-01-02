@@ -27,7 +27,7 @@ type commitFixture struct {
 func newCommitFixture(t *testing.T) *commitFixture {
 	t.Helper()
 	f := &commitFixture{drainSetup: newDrainSetup(t, 0)}
-	f.w.cfg.MaxModelErrors = 1
+	f.w.cfg.MaxDeciderErrors = 1
 	f.w.cfg.StepErrorBudget = 3 * time.Second
 	f.w.cfg.ExecutionLoops = fakeLoops{loop: fakeLoop{decide: func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
 		f.decisions++
@@ -195,7 +195,7 @@ func TestDecisionBuildFailureDoesNotSpendModelBudget(t *testing.T) {
 			} else if !errors.Is(err, cause) {
 				t.Fatalf("lost storage error: %v", err)
 			}
-			if f.decisions != 0 || f.submits != 0 || f.w.modelErrors != 0 {
+			if f.decisions != 0 || f.submits != 0 || f.w.deciderErrors != 0 {
 				t.Fatal("failed preparation reached decider or spent model budget")
 			}
 			f.submit = f.accept

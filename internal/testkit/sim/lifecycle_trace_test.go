@@ -22,7 +22,7 @@ import (
 )
 
 // retainedProbeStore 是仅供形式化验证轨迹回放使用的测试桩，
-// 模拟具备 KeepOnRetention 语义但仍须执行 lifecycle.Recheck 先写后查的持久存储。
+// 模拟须执行 lifecycle.Recheck 先写后查的持久数据持有者。
 type retainedProbeStore struct {
 	mu        sync.Mutex
 	deletions lifecycle.Deletions
@@ -268,9 +268,8 @@ func (e *traceEnv) runJanitor(id string, crashAtStage string, onCrashAfterLateWr
 			DeleteSession: e.ord.DeleteSession,
 		},
 		lifecycle.Holder{
-			Name:            "retained_probe",
-			KeepOnRetention: true,
-			DeleteSession:   e.probe.DeleteSession,
+			Name:          "secondary_probe",
+			DeleteSession: e.probe.DeleteSession,
 		},
 	)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -349,16 +348,16 @@ func TestLifecycleRecheckTraceValidation(t *testing.T) {
 			},
 		},
 		{
-			name: "traceErasureKeepsPreWithdrawsLate",
+			name: "traceServiceDeleteWithdrawsLate",
 			run: func(t *testing.T) *traceEnv {
 				e := newTraceEnv(t)
 				e.writePresence("d1")
 				e.writeMemory("m1")
-				e.deleteSession(lifecycle.ReasonErasure)
+				e.deleteSession("service")
 				e.writeMemory("m2")
 				e.runJanitor("j1", "", nil)
-				if !e.probe.HasSession(e.sid) {
-					t.Fatalf("erasure removed pre-deletion retained item")
+				if e.probe.HasSession(e.sid) {
+					t.Fatalf("service deletion left secondary holder item behind")
 				}
 				return e
 			},
@@ -374,8 +373,8 @@ func TestLifecycleRecheckTraceValidation(t *testing.T) {
 					t.Fatal("expected crash at log stage")
 				}
 				e.runJanitor("j2-recover", "", nil)
-				if !e.probe.HasSession(e.sid) {
-					t.Fatalf("retention removed pre-deletion retained item")
+				if e.probe.HasSession(e.sid) {
+					t.Fatalf("retention deletion left secondary holder item behind")
 				}
 				return e
 			},
@@ -403,7 +402,7 @@ func TestLifecycleRecheckTraceValidation(t *testing.T) {
 		t.Run(sc.name, func(t *testing.T) {
 			e := sc.run(t)
 			last := e.steps[len(e.steps)-1]
-			if !last.completed || last.hasLog || last.hasIndex || len(last.data) != 0 {
+			if !last.completed || last.hasLog || last.hasIndex || len(last.data) != 0 || len(last.memories) != 0 {
 				t.Fatalf("final Go state not clean: %+v", last)
 			}
 			b.WriteString(renderQuintTraceRun(sc.name, e.steps))

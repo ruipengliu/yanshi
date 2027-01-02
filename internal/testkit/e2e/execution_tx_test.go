@@ -208,7 +208,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			executionMust(t, reconciler.Step(ctx, 1))
 			executionMust(t, s.RecordEffectEvidence(ctx, evidence))
 			envelopes := assertExecutionLog(ctx, t, stores, sid, 7, 2)
-			if outcomes != 1 || envelopes[1].Kind != outbox.EffectReconciledAfterClose || envelopes[1].CallID != key.EffectID {
+			if outcomes != 1 || envelopes[1].Kind != outbox.EffectReconciledAfterClose || envelopes[1].EffectID != key.EffectID {
 				t.Fatalf("late evidence: outcomes=%d, outbox=%+v", outcomes, envelopes)
 			}
 			if _, err := stores.Queue.Claim(ctx, "test", time.Minute, workqueue.Pool{SessionID: sid}); !errors.Is(err, workqueue.ErrEmpty) {

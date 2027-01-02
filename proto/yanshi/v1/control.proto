@@ -55,17 +55,6 @@ message ExecutionView {
   string failure_code = 8;
 }
 
-// GET /v1/sessions/{id}/executions/{exec_id}
-message ExecutionStatusResponse {
-  string exec_id = 1;
-  string status = 2;
-  uint64 state_rev = 3;
-  uint64 exec_epoch = 4;
-  bool ready_to_resume = 5;
-  google.protobuf.Timestamp park_until = 6;
-  string failure_code = 7;
-}
-
 message ParentView {
   string session_id = 1;
   string exec_id = 2;
@@ -119,20 +108,25 @@ message SubmitInputResponse {
 }
 
 // GET /v1/sessions/{id}/inputs?input_id=...
-message InputCallEvidence {
-  optional uint32 writes_without_result = 1;
-  optional uint32 writes_with_error = 2;
-  reserved 3;
-  reserved "writes_backgrounded";
-  optional uint32 resumes_with_pending_writes = 4;
+// Honest L0 effect ledger evidence observed for an execution window through as_of_seq.
+message InputEffectEvidence {
+  optional uint32 dispatched_pending = 1;
+  optional uint32 succeeded = 2;
+  optional uint32 failed_confirmed = 3;
+  optional uint32 outcome_unknown = 4;
+  optional uint32 resumes_with_pending_effects = 5;
 }
 
 message InputAcceptanceEvidence {
+  reserved 2;
+  reserved "calls";
   optional uint32 attempts_without_prior_suspend = 1;
-  InputCallEvidence calls = 2;
+  InputEffectEvidence effects = 3;
 }
 
 message InputStatusResponse {
+  reserved 10;
+  reserved "calls";
   optional bool found = 1;
   optional uint64 as_of_seq = 2;
   optional string input_id = 3;
@@ -142,8 +136,8 @@ message InputStatusResponse {
   optional string acceptance_kind = 7;
   optional string exec_status = 8;
   optional uint64 exec_epoch = 9;
-  InputCallEvidence calls = 10;
   InputAcceptanceEvidence since_acceptance = 11;
+  InputEffectEvidence effects = 12;
 }
 
 // GET /v1/sessions/{id}/events

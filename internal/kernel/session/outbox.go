@@ -10,7 +10,7 @@ func SelectEnvelopes(before *State, e *v1.Event) []outbox.Envelope {
 	if before.Created == nil {
 		return nil
 	}
-	makeEnv := func(kind outbox.Kind, execID, callID, proposalID, effectID, reason string) outbox.Envelope {
+	makeEnv := func(kind outbox.Kind, execID, proposalID, effectID, reason string) outbox.Envelope {
 		return outbox.Envelope{
 			EnvelopeID:    outbox.ID(before.SessionID, e.GetSeq(), kind),
 			BusinessLine:  before.Created.GetBusinessLine(),
@@ -19,7 +19,6 @@ func SelectEnvelopes(before *State, e *v1.Event) []outbox.Envelope {
 			Seq:           e.GetSeq(),
 			Kind:          kind,
 			ExecID:        execID,
-			CallID:        callID,
 			TargetID:      before.Target.GetTargetId(),
 			TargetVersion: before.Target.GetVersion(),
 			Reason:        reason,
@@ -32,44 +31,44 @@ func SelectEnvelopes(before *State, e *v1.Event) []outbox.Envelope {
 		m := p.ProposalAccepted
 		switch m.GetControlKind() {
 		case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
-			return []outbox.Envelope{makeEnv(outbox.ExecutionCompleted, m.GetExecId(), "", "", "", "")}
+			return []outbox.Envelope{makeEnv(outbox.ExecutionCompleted, m.GetExecId(), "", "", "")}
 		case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
-			envs := []outbox.Envelope{makeEnv(outbox.ExecutionFailed, m.GetExecId(), "", "", "", "")}
+			envs := []outbox.Envelope{makeEnv(outbox.ExecutionFailed, m.GetExecId(), "", "", "")}
 			if m.GetFailureCode() == "barrier_exhausted" {
-				envs = append(envs, makeEnv(outbox.OutputBlocked, m.GetExecId(), "", "", "", "barrier_exhausted"))
+				envs = append(envs, makeEnv(outbox.OutputBlocked, m.GetExecId(), "", "", "barrier_exhausted"))
 			}
 			return envs
 		}
 	case *v1.Event_EffectDispatched:
 		m := p.EffectDispatched
 		if inter := m.GetInteraction(); inter != nil && inter.GetVersion() != 0 {
-			return []outbox.Envelope{makeEnv(outbox.InteractionPending, inter.GetExecId(), m.GetEffectId(), "", "", "")}
+			return []outbox.Envelope{makeEnv(outbox.InteractionPending, inter.GetExecId(), "", m.GetEffectId(), "")}
 		}
 		if out := m.GetOutput(); out != nil {
-			return []outbox.Envelope{makeEnv(outbox.OutputDelivered, out.GetExecId(), "", out.GetProposalId(), m.GetEffectId(), "")}
+			return []outbox.Envelope{makeEnv(outbox.OutputDelivered, out.GetExecId(), out.GetProposalId(), m.GetEffectId(), "")}
 		}
 	case *v1.Event_EffectCancelRequested:
 		m := p.EffectCancelRequested
 		if m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT && !before.EffectStates.Get(m.GetEffectId()).Dispatched {
-			return []outbox.Envelope{makeEnv(outbox.OutputBlocked, m.GetExecId(), "", m.GetProposalId(), m.GetEffectId(), m.GetReason())}
+			return []outbox.Envelope{makeEnv(outbox.OutputBlocked, m.GetExecId(), m.GetProposalId(), m.GetEffectId(), m.GetReason())}
 		}
 	case *v1.Event_ApprovalRequested:
 		m := p.ApprovalRequested
-		return []outbox.Envelope{makeEnv(outbox.ApprovalRequested, m.GetExecId(), m.GetEffectId(), "", "", "")}
+		return []outbox.Envelope{makeEnv(outbox.ApprovalRequested, m.GetExecId(), "", m.GetEffectId(), "")}
 	case *v1.Event_SessionClosed:
-		return []outbox.Envelope{makeEnv(outbox.SessionClosed, "", "", "", "", "")}
+		return []outbox.Envelope{makeEnv(outbox.SessionClosed, "", "", "", "")}
 	case *v1.Event_EffectEvidenceRecorded:
-		execID, callID := e.GetEnvelope().GetExecId(), p.EffectEvidenceRecorded.GetEffectId()
+		execID, effectID := e.GetEnvelope().GetExecId(), p.EffectEvidenceRecorded.GetEffectId()
 		if before.Closed != nil {
-			return []outbox.Envelope{makeEnv(outbox.EffectReconciledAfterClose, execID, callID, "", "", "")}
+			return []outbox.Envelope{makeEnv(outbox.EffectReconciledAfterClose, execID, "", effectID, "")}
 		}
 		switch p.EffectEvidenceRecorded.GetOutcomeKnowledge() {
 		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
-			return []outbox.Envelope{makeEnv(outbox.EffectUnknown, execID, callID, "", "", "")}
+			return []outbox.Envelope{makeEnv(outbox.EffectUnknown, execID, "", effectID, "")}
 		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
 			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
-			return []outbox.Envelope{makeEnv(outbox.EffectReconciled, execID, callID, "", "", "")}
+			return []outbox.Envelope{makeEnv(outbox.EffectReconciled, execID, "", effectID, "")}
 		}
 	}
 	return nil

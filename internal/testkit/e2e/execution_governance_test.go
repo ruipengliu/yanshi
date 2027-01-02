@@ -20,7 +20,6 @@ import (
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -651,7 +650,7 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		executionMust(t, err)
 		var sawAfterClose bool
 		for _, env := range envelopes {
-			if env.Kind == outbox.EffectReconciledAfterClose && env.CallID == effPollID {
+			if env.Kind == outbox.EffectReconciledAfterClose && env.EffectID == effPollID {
 				sawAfterClose = true
 			}
 		}
@@ -962,7 +961,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 			t.Fatal("contradictory device evidence was lost")
 		}
 		// 若会话已标记删除墓碑，LateNodeResult 必须被安全丢弃而不返回瞬时错误。
-		executionMust(t, core.Service.Delete(t.Context(), sid, lifecycle.ReasonErasure, "del-late"))
+		executionMust(t, core.Service.Delete(t.Context(), sid, "service", "del-late"))
 		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
 	})
 }
@@ -1169,16 +1168,15 @@ func TestPublicEffectApproval(t *testing.T) {
 					}
 				}
 
-				ch := channel.Handler{Service: core.Service}
-				decide := func(allow bool) *v1.ClientError {
-					return ch.Request(t.Context(), channel.Identity{BusinessLine: "biz", EndUser: "user", DeviceID: "phone"}, &v1.ClientRequest{Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, EffectId: effID, Approve: allow}}}).Error
+				decide := func(allow bool) int {
+					return request("POST", "/approvals/"+effID, fmt.Sprintf(`{"approve":%v}`, allow)).Code
 				}
 				if mode == "expired_blocked" {
 					clk.Advance(500 * time.Millisecond)
 				}
 				if pg {
-					if e := decide(approve); e != nil {
-						t.Fatal(e)
+					if code := decide(approve); code != http.StatusNoContent {
+						t.Fatalf("decision = %d, want 204", code)
 					}
 				}
 				for range 2 {
@@ -1187,11 +1185,11 @@ func TestPublicEffectApproval(t *testing.T) {
 						t.Fatalf("decision %d %s", w.Code, w.Body)
 					}
 				}
-				if e := decide(approve); e != nil {
-					t.Fatal(e)
+				if code := decide(approve); code != http.StatusNoContent {
+					t.Fatalf("idempotent repeat decision = %d, want 204", code)
 				}
-				if e := decide(!approve); e == nil {
-					t.Fatal("accepted conflicting decision")
+				if code := decide(!approve); code != http.StatusConflict {
+					t.Fatalf("conflicting decision = %d, want 409", code)
 				}
 				if !strings.Contains(before.Body.String(), effID) || !strings.Contains(before.Body.String(), "acct-dst") || strings.Contains(request("GET", "", "").Body.String(), effID) {
 					t.Fatal("pending approval did not converge")

@@ -237,7 +237,7 @@ func TestControlledDenials(t *testing.T) {
 			case "interrupt":
 				err = s.Interrupt(ctx, key.SessionID, "exec")
 			case "delete":
-				_, err = s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: key.SessionID, BusinessLine: "biz", RequestedAt: clk.Now(), Reason: lifecycle.ReasonErasure})
+				_, err = s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: key.SessionID, BusinessLine: "biz", RequestedAt: clk.Now(), Reason: "end_user"})
 			case "policy":
 				s.Policy = &policy.Evaluator{External: preparePolicy(func(spipolicy.Request) spipolicy.Decision {
 					return spipolicy.Decision{Allow: false}

@@ -40,7 +40,7 @@ type Config struct {
 	Label        string
 	Kind         string
 	HostApp      string
-	// Executor, when nil, connects in session-client-only mode without registering as a Node (Hello.client_only).
+	// Executor serves local Node capabilities invoked by the gateway.
 	Executor *Executor
 	Logger   *slog.Logger
 	// OnConnected is called with the gateway-assigned label after each successful connection.
@@ -51,17 +51,14 @@ type Config struct {
 }
 
 type Client struct {
-	cfg      Config
-	sessions sessions
+	cfg Config
 }
 
 func NewClient(cfg Config) *Client {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
-	c := &Client{cfg: cfg}
-	c.sessions.init()
-	return c
+	return &Client{cfg: cfg}
 }
 
 // Run maintains the gateway connection, reconnecting with exponential backoff until ctx is canceled, and periodically prunes the ledger.
@@ -155,9 +152,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		NodeId: c.cfg.NodeID, Token: token, BusinessLine: c.cfg.BusinessLine, EndUser: c.cfg.EndUser,
 		Label: c.cfg.Label, Kind: c.cfg.Kind, HostApp: c.cfg.HostApp, SdkVersion: Version,
 	}
-	if c.cfg.Executor == nil {
-		hello.ClientOnly = true
-	} else {
+	if c.cfg.Executor != nil {
 		hello.Capabilities = c.cfg.Executor.Specs()
 		if cfg := c.cfg.Controlled; cfg != nil && (cfg.Verifier != nil || cfg.JWKS != nil) {
 			hello.DispatchFeatures = &v1.DispatchFeatures{SupportedVersions: []uint32{1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
@@ -198,19 +193,11 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	if c.cfg.OnConnected != nil {
 		c.cfg.OnConnected(w.GetLabel())
 	}
-	if err := c.sessions.attach(send); err != nil {
-		return true, err
-	}
-	defer c.sessions.detach()
-	defer cancel()
 
 	for {
 		m, err := c.read(ctx, conn)
 		if err != nil {
 			return true, err
-		}
-		if c.sessions.handle(m) {
-			continue
 		}
 		switch m := m.GetMsg().(type) {
 		case *v1.GatewayMessage_ExecutionChecked:

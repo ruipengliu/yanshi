@@ -1,5 +1,5 @@
-// Package wsgateway 以 WebSocket 承载 Connection 协议：Node 角色委托给 node.Hub，
-// 会话客户端角色委托给 channel。帧编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson。
+// Package wsgateway 以 WebSocket /v1/connect 承载 Device Node 反向能力派发协议，
+// 委托给 node.Hub 维护在线状态与收件箱投递。帧编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson。
 package wsgateway
 
 import (
@@ -19,7 +19,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -28,9 +27,7 @@ import (
 type Gateway struct {
 	Hub            *node.Hub
 	CheckExecution func(context.Context, *node.Conn, *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error)
-	// Channel 为 nil 时不支持会话客户端消息（只作 Node）。
-	Channel *channel.Handler
-	Logger  *slog.Logger
+	Logger         *slog.Logger
 	// PingInterval 是心跳间隔；对端无响应时断开，Node 随之标记离线。
 	PingInterval time.Duration
 	// MaxHandshakes 是同时进行的接入握手（读 Hello、鉴权、登记 Node）上限，默认 128；HandshakeWait 是排队的上限，
@@ -271,24 +268,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer releaseStream()
 	}
-	if !nc.ClientOnly {
-		// 断开时用独立 context 标记离线，避免请求 context 已取消导致漏标。
-		defer func() {
-			offline, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer stop()
-			g.Hub.Disconnect(offline, nc)
-		}()
-		metrics.NodesConnected.Inc()
-		defer metrics.NodesConnected.Dec()
-	}
-	// Welcome 也经唯一写者同步确认。握手失败和正常退出都先停读写，
-	// 再关闭会话客户端，避免 Handle 与 Close 并发启动和等待订阅。
-	var cc *channel.Conn
+	// 断开时用独立 context 标记离线，避免请求 context 已取消导致漏标。
 	defer func() {
-		if cc != nil {
-			cc.Close()
-		}
+		offline, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer stop()
+		g.Hub.Disconnect(offline, nc)
 	}()
+	metrics.NodesConnected.Inc()
+	defer metrics.NodesConnected.Dec()
+	// Welcome 也经唯一写者同步确认。握手失败和正常退出都先停读写，再标记离线。
 	var pumps sync.WaitGroup
 	defer pumps.Wait()
 	defer cancel()
@@ -300,15 +288,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handshakeDone()
-	var handle func(*v1.NodeMessage) bool
-	var channelDone <-chan struct{}
-	if g.Channel != nil {
-		cc = g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
-			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(),
-			AuthzVersion: nc.AuthzVersion, Claims: nc.Claims},
-			func(m *v1.GatewayMessage) error { return c.send(ctx, m) })
-		handle, channelDone = cc.Handle, cc.Done()
-	}
 
 	errc := make(chan error, 4)
 	if !nc.Expires.IsZero() {
@@ -324,17 +303,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 	}
-	if !nc.ClientOnly {
-		pumps.Go(func() { errc <- g.deliver(ctx, c, nc) })
-	}
-	pumps.Go(func() { errc <- g.receive(ctx, c, nc, handle) })
+	pumps.Go(func() { errc <- g.deliver(ctx, c, nc) })
+	pumps.Go(func() { errc <- g.receive(ctx, c, nc) })
 	pumps.Go(func() { errc <- g.keepalive(ctx, ws) })
 	select {
 	case err = <-errc:
 	case <-c.writer.done:
 		err = c.writer.err
-	case <-channelDone:
-		err = ctx.Err()
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		g.log().Info("node connection closed", "err_code", tracing.ErrorCode(err))
@@ -394,7 +369,7 @@ func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v1
 	var span *tracing.Span
 	if inv.GetExecId() != "" {
 		span = g.Hub.Tracer.Start(tracing.NodeDeliver, tracing.Session(inv.GetSessionId()), tracing.Exec(inv.GetExecId()),
-			tracing.Call(inv.GetCallId()))
+			tracing.EffectID(inv.GetCallId()))
 	}
 	err := send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_Invoke{Invoke: inv}})
 	switch {
@@ -416,7 +391,7 @@ func (g *Gateway) executionChecked(ctx context.Context, nc *node.Conn, req *v1.E
 	resp := &v1.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: "check_unavailable"}
 	if invalid {
 		resp.RejectionCode = "invalid_request"
-	} else if !nc.ClientOnly && g.CheckExecution != nil {
+	} else if g.CheckExecution != nil {
 		if checked, err := g.CheckExecution(ctx, nc, req); err == nil && checked != nil {
 			resp = checked
 		}
@@ -424,7 +399,7 @@ func (g *Gateway) executionChecked(ctx context.Context, nc *node.Conn, req *v1.E
 	return &v1.GatewayMessage{Msg: &v1.GatewayMessage_ExecutionChecked{ExecutionChecked: resp}}
 }
 
-func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle func(*v1.NodeMessage) bool) error {
+func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn) error {
 	for {
 		m, err := c.read(ctx)
 		if req := m.GetExecutionCheck(); req != nil && (err == nil || errors.Is(err, errInvalidCheck)) {
@@ -436,10 +411,7 @@ func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle fu
 		if err != nil {
 			return err
 		}
-		if handle != nil && handle(m) {
-			continue
-		}
-		if fa := m.GetForgetAck(); fa != nil && !nc.ClientOnly && fa.GetCallId() != "" {
+		if fa := m.GetForgetAck(); fa != nil && fa.GetCallId() != "" {
 			c.deliveries.answer(fa.GetCallId(), 0, 0)
 			if err := g.Hub.AckForget(ctx, nc.EndUser, nc.NodeID, fa.GetCallId()); err != nil {
 				return err
@@ -447,7 +419,7 @@ func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle fu
 			continue
 		}
 		res := m.GetResult()
-		if res == nil || nc.ClientOnly {
+		if res == nil {
 			continue
 		}
 		if res.GetDispatchBinding() != nil && nc.DispatchSelection.GetVersion() != 1 {

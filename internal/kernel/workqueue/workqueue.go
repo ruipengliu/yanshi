@@ -45,14 +45,11 @@ const (
 const (
 	// LongRunTurns 是执行推进回合多少次之后被视为长任务。
 	LongRunTurns = 6
-	// LongRunOutputTokens 是执行累计输出多少 token 之后被视为长任务。
-	LongRunOutputTokens = 16_000
 )
 
 // Work 是活跃执行已经做的工作；没有活跃执行时为零值。
 type Work struct {
-	Turns        int
-	OutputTokens int64
+	Turns int
 	// Resume 表示用户刚做出审批或回答，下一个 Attempt 尚未开始。
 	Resume bool
 }
@@ -60,7 +57,7 @@ type Work struct {
 // Classify 返回推进一个 Session 的工作的类别。
 func Classify(businessLine string, w Work) Class {
 	p := Interactive
-	if w.Turns >= LongRunTurns || w.OutputTokens >= LongRunOutputTokens {
+	if w.Turns >= LongRunTurns {
 		p = Background
 		if w.Resume {
 			p = Resumed

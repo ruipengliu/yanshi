@@ -111,8 +111,8 @@ func TestP0EventReplay(t *testing.T) {
 				env = &envs[0]
 			}
 			if e.GetEffectEvidenceRecorded() != nil {
-				wantCall := e.GetEffectEvidenceRecorded().GetEffectId()
-				if env == nil || env.Kind != outbox.EffectReconciled || env.CallID != wantCall {
+				wantEffect := e.GetEffectEvidenceRecorded().GetEffectId()
+				if env == nil || env.Kind != outbox.EffectReconciled || env.EffectID != wantEffect {
 					t.Fatalf("unexpected evidence envelope: %+v", env)
 				}
 			} else if env != nil {

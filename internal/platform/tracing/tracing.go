@@ -26,10 +26,8 @@ const (
 	FieldOutcome      = "outcome"
 	FieldSession      = "session"
 	FieldExec         = "exec"
-	FieldCall         = "call"
 	FieldWorker       = "worker"
 	FieldRetries      = "retries"
-	FieldFirstToken   = "first_token_ms"
 	FieldQueueWait    = "queue_wait_ms"
 	FieldKind         = "kind"
 	FieldTurn         = "turn"
@@ -131,7 +129,6 @@ type Attribute struct{ attr slog.Attr }
 
 func Session(id string) Attribute { return Attribute{slog.String(FieldSession, id)} }
 func Exec(id string) Attribute    { return Attribute{slog.String(FieldExec, id)} }
-func Call(id string) Attribute    { return Attribute{slog.String(FieldCall, id)} }
 func Worker(id string) Attribute  { return Attribute{slog.String(FieldWorker, id)} }
 
 func BizVersion(id string) Attribute { return Attribute{slog.String(FieldBizVersion, id)} }
@@ -338,7 +335,7 @@ func (s *Span) Child(name Name) *Span {
 	var runID string
 	for _, attr := range s.attrs {
 		switch attr.Key {
-		case FieldSession, FieldExec, FieldCall, FieldWorker, FieldKind, FieldBizVersion, FieldExecEpoch, FieldEffectID, FieldLinkTraceID:
+		case FieldSession, FieldExec, FieldWorker, FieldKind, FieldBizVersion, FieldExecEpoch, FieldEffectID, FieldLinkTraceID:
 			inherited = append(inherited, attr)
 			if attr.Key == FieldExec {
 				runID = attr.Value.String()
@@ -402,10 +399,6 @@ func (s *Span) set(a slog.Attr) {
 		return
 	}
 	s.attrs = append(s.attrs, a)
-}
-
-func (s *Span) FirstToken() {
-	s.first(FieldFirstToken)
 }
 
 func (s *Span) FirstDelta() {
@@ -506,8 +499,6 @@ func buildSpanRecord(traceID, spanID, parentID, name string, start time.Time, du
 			rec.SessionID = a.Value.String()
 		case FieldExec:
 			rec.ExecID = a.Value.String()
-		case FieldCall:
-			rec.CallID = a.Value.String()
 		case FieldWorker:
 			rec.Worker = a.Value.String()
 		case FieldEffectID:
@@ -524,8 +515,6 @@ func buildSpanRecord(traceID, spanID, parentID, name string, start time.Time, du
 			rec.Retries = int(a.Value.Int64())
 		case FieldDeltas:
 			rec.Deltas = int(a.Value.Int64())
-		case FieldFirstToken:
-			rec.FirstTokenMS = int64(a.Value.Float64())
 		case FieldQueueWait:
 			rec.QueueWaitMS = int64(a.Value.Float64())
 		case FieldFirstDelta:

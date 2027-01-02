@@ -21,13 +21,11 @@ func TestEndUserBarrierRejectsNodeRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &node.Hub{Dir: memstore.New(memstore.Options{Now: (c).Now}).CoreStores().Nodes, Auth: node.InsecureDevAuth{}, Clock: c, Deletions: d}
-	for _, clientOnly := range []bool{false, true} {
-		_, err := h.Connect(ctx, &v1.Hello{NodeId: "n", BusinessLine: "bl", EndUser: "u", ClientOnly: clientOnly})
-		if !errors.Is(err, node.ErrNotFound) {
-			t.Fatalf("connect client_only=%v: %v", clientOnly, err)
-		}
-		if nodes, err := h.Dir.List(ctx, node.Scope{BusinessLine: "bl", EndUser: "u"}); err != nil || len(nodes) != 0 {
-			t.Fatalf("nodes = %+v, %v", nodes, err)
-		}
+	_, err := h.Connect(ctx, &v1.Hello{NodeId: "n", BusinessLine: "bl", EndUser: "u"})
+	if !errors.Is(err, node.ErrNotFound) {
+		t.Fatalf("connect: %v", err)
+	}
+	if nodes, err := h.Dir.List(ctx, node.Scope{BusinessLine: "bl", EndUser: "u"}); err != nil || len(nodes) != 0 {
+		t.Fatalf("nodes = %+v, %v", nodes, err)
 	}
 }

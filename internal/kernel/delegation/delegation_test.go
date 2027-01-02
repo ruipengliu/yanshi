@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
@@ -138,8 +136,8 @@ func TestDelegationDisclosureCeilingCannotExpand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inv := &v1.DispatchInvoke{SessionId: pid, ExecId: "exec", CallId: "call", Capability: "child", ParamsJson: []byte(`{"task":"check"}`)}
-	if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+	req := delegation.Request{ParentSessionID: pid, ParentExecID: "exec", EffectID: "call", TargetID: "child", ParamsJSON: `{"task":"check"}`}
+	if err := core.Delegator.Dispatch(ctx, cid, req); err != nil {
 		t.Fatal(err)
 	}
 	child, err := svc.Load(ctx, cid)
@@ -152,7 +150,7 @@ func TestDelegationDisclosureCeilingCannotExpand(t *testing.T) {
 		t.Fatalf("child inherited: %+v", inherited)
 	}
 	childScope = []*v1.CapabilityVersion{read, late}
-	if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+	if err := core.Delegator.Dispatch(ctx, cid, req); err != nil {
 		t.Fatal(err)
 	}
 	child, err = svc.Load(ctx, cid)
@@ -200,7 +198,7 @@ func (f externalPolicyFunc) Evaluate(_ context.Context, req spipolicy.Request, b
 	return f(req, base), nil
 }
 
-func pendingDelegation(t *testing.T, clk *clock.Fake, ext spipolicy.Evaluator) (*wiring.Kernel, *v1.DispatchInvoke, string) {
+func pendingDelegation(t *testing.T, clk *clock.Fake, ext spipolicy.Evaluator) (*wiring.Kernel, delegation.Request, string) {
 	t.Helper()
 	ctx := t.Context()
 	core := wiring.New(wiring.Memory(clk), wiring.Options{
@@ -252,15 +250,15 @@ func pendingDelegation(t *testing.T, clk *clock.Fake, ext spipolicy.Evaluator) (
 	if effID == "" {
 		t.Fatalf("expected accepted effect id for intent call, got %v", prop.GetEffectIdsByIntent())
 	}
-	inv := &v1.DispatchInvoke{
-		SessionId: pid, ExecId: sub.ExecID, CallId: effID, Capability: "child",
-		ParamsJson: []byte(`{"task":"check"}`), Deadline: timestamppb.New(clk.Now().Add(time.Hour)),
+	req := delegation.Request{
+		ParentSessionID: pid, ParentExecID: sub.ExecID, EffectID: effID, TargetID: "child",
+		ParamsJSON: `{"task":"check"}`,
 	}
 	cid, err := delegation.ChildSessionID(pid, effID, "u")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return core, inv, cid
+	return core, req, cid
 }
 
 func TestDelegationUsesParentApproval(t *testing.T) {
@@ -268,29 +266,29 @@ func TestDelegationUsesParentApproval(t *testing.T) {
 		t.Run(fmt.Sprintf("expired=%t", expired), func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(100, 0))
-			core, inv, cid := pendingDelegation(t, clk, externalPolicyFunc(func(req spipolicy.Request, base spipolicy.Decision) spipolicy.Decision {
+			core, req, cid := pendingDelegation(t, clk, externalPolicyFunc(func(req spipolicy.Request, base spipolicy.Decision) spipolicy.Decision {
 				if req.Stage == spipolicy.StageDisclosure && req.ExitKind == policy.ExitCapabilityAdapter.String() && req.Destination == "child" {
 					return spipolicy.Decision{Allow: true, RequireApproval: true}
 				}
 				return base
 			}))
-			parent, err := core.Service.Load(ctx, inv.GetSessionId())
+			parent, err := core.Service.Load(ctx, req.ParentSessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+			if err := core.Delegator.Dispatch(ctx, cid, req); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := core.Service.Load(ctx, cid); !errors.Is(err, service.ErrNotFound) {
 				t.Fatalf("unapproved delegation created child: %v", err)
 			}
-			approval := parent.EffectStates.Get(inv.GetCallId()).Approval
+			approval := parent.EffectStates.Get(req.EffectID).Approval
 			if approval == nil {
 				t.Fatal("expected SubmitProposal to record ApprovalRequested")
 			}
 			if err := core.Store.Commit(ctx, parent,
 				&v1.Event{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{
-					ExecId: inv.GetExecId(), EffectId: inv.GetCallId(), Approved: true, By: "user",
+					ExecId: req.ParentExecID, EffectId: req.EffectID, Approved: true, By: "user",
 				}}},
 			); err != nil {
 				t.Fatal(err)
@@ -298,7 +296,7 @@ func TestDelegationUsesParentApproval(t *testing.T) {
 			if expired {
 				clk.Advance(approval.GetDeadline().AsTime().Sub(clk.Now()))
 			}
-			if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+			if err := core.Delegator.Dispatch(ctx, cid, req); err != nil {
 				t.Fatal(err)
 			}
 			child, err := core.Service.Load(ctx, cid)
@@ -318,22 +316,22 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 		t.Run(constraint, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(100, 0))
-			core, inv, cid := pendingDelegation(t, clk, nil)
-			parent, err := core.Service.Load(ctx, inv.GetSessionId())
+			core, req, cid := pendingDelegation(t, clk, nil)
+			parent, err := core.Service.Load(ctx, req.ParentSessionID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := core.Stores.Effects.MarkDispatchStarted(ctx, effect.Key{SessionID: parent.SessionID, EffectID: inv.GetCallId()}, effect.Dispatch{
+			if _, err := core.Stores.Effects.MarkDispatchStarted(ctx, effect.Key{SessionID: parent.SessionID, EffectID: req.EffectID}, effect.Dispatch{
 				ReconcileAt: clk.Now().Add(time.Minute),
 			}); err != nil {
 				t.Fatal(err)
 			}
 			if err := core.Store.Commit(ctx, parent, &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
-				EffectId: inv.GetCallId(), AdapterId: effect.ChildExecutionAdapterID, CapabilityVersion: "1", Recipient: delegation.NodeID(cid),
+				EffectId: req.EffectID, AdapterId: effect.ChildExecutionAdapterID, CapabilityVersion: "1", Recipient: cid,
 			}}}); err != nil {
 				t.Fatal(err)
 			}
-			if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+			if err := core.Delegator.Dispatch(ctx, cid, req); err != nil {
 				t.Fatal(err)
 			}
 			child, err := core.Service.Load(ctx, cid)
@@ -377,7 +375,7 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 			}
 			var ev *v1.EffectEvidenceRecorded
 			for i := len(events) - 1; i >= 0; i-- {
-				if e := events[i].GetEffectEvidenceRecorded(); e != nil && e.GetEffectId() == inv.GetCallId() {
+				if e := events[i].GetEffectEvidenceRecorded(); e != nil && e.GetEffectId() == req.EffectID {
 					ev = e
 					break
 				}

@@ -68,15 +68,14 @@ type SnapshotStore interface {
 
 // InputAcceptance records an idempotent input_id acceptance derived from the EventLog.
 type InputAcceptance struct {
-	SessionID      string
-	InputID        string
-	EventID        string
-	ExecID         string
-	Kind           string
-	AnsweredCallID string
-	AcceptedSeq    uint64
-	CausalRootSeq  uint64
-	CreatedAt      time.Time
+	SessionID     string
+	InputID       string
+	EventID       string
+	ExecID        string
+	Kind          string
+	AcceptedSeq   uint64
+	CausalRootSeq uint64
+	CreatedAt     time.Time
 }
 
 // InputIndexState tracks the derived input acceptance watermark for a session.

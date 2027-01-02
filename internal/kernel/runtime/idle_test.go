@@ -55,8 +55,8 @@ type fakeExecService struct {
 	dispatch func(context.Context, *session.State, string) (bool, error)
 }
 
-func (s fakeExecService) ExecutionRoot(_ context.Context, _ *session.State, execID string) (string, *v1.ExecutionCallBudget, error) {
-	return execID, nil, nil
+func (s fakeExecService) ExecutionRoot(_ context.Context, _ *session.State, execID string) (string, error) {
+	return execID, nil
 }
 
 func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v1.DecideRequest) error) (*v1.DecideRequest, error) {
@@ -142,7 +142,7 @@ func TestIdleGateBoundsPollingAndWakesOnEnqueue(t *testing.T) {
 	}
 }
 
-func TestPoisonStepFailsExecutionAfterMaxModelErrors(t *testing.T) {
+func TestPoisonStepFailsExecutionAfterMaxDeciderErrors(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("e"), Clock: clk}
@@ -152,7 +152,7 @@ func TestPoisonStepFailsExecutionAfterMaxModelErrors(t *testing.T) {
 		ID: "w", Store: store, Queue: q, Targets: testTargetRegistry(t),
 		ExecutionLoops:   fakeLoops{loop: fakeLoop{decide: func(context.Context, *v1.DecideRequest) (*v1.Proposal, error) { return nil, boom }}},
 		ExecutionService: fakeExecService{},
-		MaxModelErrors:   2,
+		MaxDeciderErrors: 2,
 	})
 	st := &session.State{SessionID: "ses_v1_000_000_s"}
 	if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec1"}}}); err != nil {
@@ -291,7 +291,7 @@ func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
 			return nil, errors.New("boom")
 		}}},
 		ExecutionService: fakeExecService{},
-		MaxModelErrors:   1,
+		MaxDeciderErrors: 1,
 	})
 	for range 3 {
 		_, _ = wFail.Step(ctx)

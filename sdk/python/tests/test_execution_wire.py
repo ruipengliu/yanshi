@@ -29,7 +29,6 @@ def request():
                 "executionStarted": {
                     "execId": "e",
                     "startSeq": "4",
-                    "callBudget": {"version": 1, "limit": "0"},
                 },
             },
         ],
@@ -64,16 +63,14 @@ class ExecutionWireTest(unittest.TestCase):
         data["effectResults"] = [{"effectId": "f", "evidenceRef": "artifact://a", "inlineOmitted": True}]
         req = decode(data)
         self.assertEqual(req["factsThrough"], 7)
-        self.assertEqual(req["newFacts"][1]["executionStarted"]["callBudget"]["limit"], 0)
+        self.assertEqual(req["newFacts"][1]["executionStarted"]["startSeq"], 4)
         self.assertEqual(req["newFacts"][0]["inputAccepted"]["input"][0]["text"]["text"], "重答")
 
     def test_integer_bounds_and_unknown_fields(self):
         for value in (True, "1e0", 1.0, 2**63, str(-(2**63) - 1)):
-            data = request()
-            data["newFacts"][1]["executionStarted"]["callBudget"]["limit"] = value
             with self.subTest(value=value), self.assertRaises(ValueError):
-                decode(data)
-        for extra in ({"futureOption": True}, {"start_seq": "4"}, {"callBudget": {"futureOption": True}}):
+                decode({"size": value}, "ArtifactMetaView")
+        for extra in ({"futureOption": True}, {"start_seq": "4"}, {"callBudget": {"version": 1, "limit": "0"}}):
             data = request()
             data["newFacts"][1]["executionStarted"].update(extra)
             with self.subTest(extra=extra), self.assertRaises(ValueError):

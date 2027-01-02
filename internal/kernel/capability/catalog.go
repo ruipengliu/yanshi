@@ -16,18 +16,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-// AgentDef 白名单中的前缀条目：
+// 白名单中的前缀条目：
 //
 //	"device:<glob>"   EndUser 设备上名称匹配的能力，如 "device:*"
-//	"sandbox:<glob>"  本 Session 云端沙箱中名称匹配的能力
 const (
 	// MCPPrefix 标记远程 MCP 工具："mcp:<server>/<glob>"。
-	MCPPrefix     = "mcp:"
-	DevicePrefix  = "device:"
-	SandboxPrefix = "sandbox:"
-	// SandboxLabel 是沙箱工具名的前缀部分："sandbox__<capability>"。
-	SandboxLabel = node.SandboxLabel
-	// AgentPrefix 标记可委托的 Agent："agent:<glob>"；工具名为 "agent__<名称>"。
+	MCPPrefix    = "mcp:"
+	DevicePrefix = "device:"
+	// AgentPrefix 标记可委托的目标："agent:<glob>"；工具名为 "agent__<名称>"。
 	AgentPrefix = "agent:"
 	AgentLabel  = node.AgentLabel
 )
@@ -46,9 +42,9 @@ type AgentSource interface {
 
 // agentSchema 是委托工具的输入契约：task 必填，context 与 artifacts 可选。
 // artifacts 是交给它的本会话文件，平台复制给子 Run；子 Run 回复中提到的它自己的文件同样复制回来。
-const agentSchema = `{"type":"object","properties":{"task":{"type":"string","description":"要交给这个 Agent 完成的任务，写清目标与交付物"},` +
-	`"context":{"type":"string","description":"它完成任务需要知道的背景（可选）"},` +
-	`"artifacts":{"type":"array","maxItems":8,"items":{"type":"string"},"description":"它需要用到的本会话文件，写 artifact://<id>（可选）；它只能看到这里列出的文件"}},"required":["task"]}`
+const agentSchema = `{"type":"object","properties":{"task":{"type":"string","description":"Task to delegate, including goal and expected deliverables"},` +
+	`"context":{"type":"string","description":"Optional background context for the delegated task"},` +
+	`"artifacts":{"type":"array","maxItems":8,"items":{"type":"string"},"description":"Optional artifact://<id> references from this session to share with the delegated target"}},"required":["task"]}`
 
 // ErrConfig 表示 AgentDef 的能力白名单本身有误（未知能力、非法的通配）：与查询设备目录、MCP Server 的
 // 暂时性故障不同，重试不会成功。Tools 返回的此类错误满足 errors.Is(err, ErrConfig)，错误文本不变。
@@ -59,16 +55,10 @@ type configError struct{ err error }
 func (e configError) Error() string   { return e.err.Error() }
 func (e configError) Unwrap() []error { return []error{ErrConfig, e.err} }
 
-// Target 是解析工具时的上下文：Scope 决定可见的设备，SessionID 决定沙箱。
+// Target 是解析工具时的上下文：Scope 决定可见的设备。
 type Target struct {
 	Scope     node.Scope
 	SessionID string
-}
-
-// SandboxTools 配置沙箱能力；Catalog.Sandbox 为 nil 时不提供沙箱。
-type SandboxTools struct {
-	Specs  []*v1.CapabilitySpec
-	NodeID func(sessionID string) string
 }
 
 // Tool 是面向模型的一个工具及其执行目标：Local 非空为进程内调用，否则路由到 NodeID。
@@ -80,7 +70,7 @@ type Tool struct {
 	NodeID     string
 	Capability string
 	Timeout    time.Duration
-	// TargetID 非空表示委托工具：调用派生子 Session，NodeID 按调用推导（delegation.NodeID），这里为空。
+	// TargetID 非空表示委托工具：调用派生子 Session，这里不填写设备 NodeID。
 	TargetID              string
 	ValidateUserArguments func(string) error
 }
@@ -101,7 +91,6 @@ type Catalog struct {
 	Nodes interface {
 		List(context.Context, node.Scope) ([]*node.Info, error)
 	}
-	Sandbox *SandboxTools
 	// MCP 为 nil 时没有远程 MCP 工具。
 	MCP MCPSource
 	// Agents 为 nil 时不能委托。
@@ -178,10 +167,10 @@ func (c *Catalog) listNodes(ctx context.Context, scope node.Scope) ([]*node.Info
 	return list, nil
 }
 
-// Tools 返回 allow 白名单允许、对 target 可见的全部工具：进程内工具、沙箱工具、设备工具（按标签排序）。
+// Tools 返回 allow 白名单允许、对 target 可见的全部工具：进程内工具与设备工具（按标签排序）。
 func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]Tool, error) {
 	var out []Tool
-	var globs, sandboxGlobs, mcpPatterns, agentGlobs []string
+	var globs, mcpPatterns, agentGlobs []string
 	for _, a := range allow {
 		if g, ok := strings.CutPrefix(a, AgentPrefix); ok {
 			if _, err := path.Match(g, ""); err != nil {
@@ -199,13 +188,6 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 				return nil, configError{fmt.Errorf("bad capability pattern %q: %w", a, err)}
 			}
 			globs = append(globs, g)
-			continue
-		}
-		if g, ok := strings.CutPrefix(a, SandboxPrefix); ok {
-			if _, err := path.Match(g, ""); err != nil {
-				return nil, configError{fmt.Errorf("bad capability pattern %q: %w", a, err)}
-			}
-			sandboxGlobs = append(sandboxGlobs, g)
 			continue
 		}
 		if user, ok := c.UserTools[a]; ok {
@@ -238,7 +220,7 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 			}
 			desc := a.Description
 			if desc == "" {
-				desc = "把任务委托给 Agent " + a.Name
+				desc = "Delegate task to " + a.Name
 			}
 			agents = append(agents, Tool{
 				Spec:     Spec{Name: node.RoutedCap(node.AgentLabel, a.Name), Description: desc, InputSchema: json.RawMessage(agentSchema), Risk: v1.Risk_RISK_LOW},
@@ -246,17 +228,6 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 			})
 		}
 		out = append(out, byName(agents)...)
-	}
-	if c.Sandbox != nil && target.SessionID != "" {
-		for _, cs := range c.Sandbox.Specs {
-			if matchAny(sandboxGlobs, cs.GetName()) {
-				out = append(out, Tool{
-					Spec:   Spec{Name: node.RoutedCap(node.SandboxLabel, cs.GetName()), Description: cs.GetDescription(), InputSchema: json.RawMessage(cs.GetParamsSchemaJson()), Idempotent: cs.GetIdempotent(), Risk: cs.GetRisk()},
-					NodeID: c.Sandbox.NodeID(target.SessionID), Capability: cs.GetName(),
-					Timeout: time.Duration(cs.GetTimeoutSeconds()) * time.Second,
-				})
-			}
-		}
 	}
 	if len(globs) == 0 || c.Nodes == nil {
 		return out, nil
@@ -324,7 +295,7 @@ func (c *Catalog) deviceTool(n *node.Info, cs *v1.CapabilitySpec) Tool {
 	return Tool{
 		Spec: Spec{
 			Name:        node.RoutedCap(n.Label, cs.GetName()),
-			Description: fmt.Sprintf("[设备 %s（%s）] %s", n.Label, n.Kind, cs.GetDescription()),
+			Description: fmt.Sprintf("[%s (%s)] %s", n.Label, n.Kind, cs.GetDescription()),
 			InputSchema: schema,
 			Idempotent:  cs.GetIdempotent(),
 			Risk:        cs.GetRisk(),

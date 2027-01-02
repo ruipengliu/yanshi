@@ -12,6 +12,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -215,8 +216,8 @@ type BusinessLine struct {
 	// Issuer 声明该业务线签发 JWT 所使用的 iss 声明；为空时默认等于 Name，
 	// 非空时支持标准 OIDC HTTPS Issuer URL（例如 https://accounts.example.com），解耦内部业务线名与外部身份提供方标识。
 	Issuer string `yaml:"issuer,omitempty"`
-	// IdentityDomain 声明该业务线所属的 EndUser 身份域：跨业务线的 Memory Grant
-	// 只在声明了相同非空身份域的两条业务线之间创建与生效；为空表示独占，不与任何其他业务线共享。
+	// IdentityDomain 声明该业务线所属的租户身份域，用于隔离不同业务线的 EndUser 身份空间；
+	// 为空表示独占身份域，不与任何其他业务线共享。
 	IdentityDomain string `yaml:"identity_domain,omitempty"`
 	Keys           []Key  `yaml:"keys"`
 	// JWKSURL 指定业务线 HTTPS 公钥发现端点（与 Keys 互补，受限超时与周期刷新）。
@@ -225,8 +226,6 @@ type BusinessLine struct {
 	MaxTTL time.Duration `yaml:"max_ttl"`
 	// Retention 是该业务线 Session 的保留策略。
 	Retention lifecycle.Retention `yaml:"retention"`
-	// ManagedCallLimit 为每棵执行树的调用上限，显式零和未设置含义不同。
-	ManagedCallLimit *int64 `yaml:"managed_call_limit,omitempty"`
 	// SessionCreationServiceOnly 为 true 时，禁止用户令牌通过 HTTP 或双工通道自建 Session，仅服务令牌可创建。
 	SessionCreationServiceOnly bool `yaml:"session_creation_service_only,omitempty"`
 	// ClientRoutes 限制端侧用户令牌可访问的路由能力组；未配置时兼容旧行为，配置后采用默认拒绝（Fail-closed）白名单。
@@ -295,9 +294,6 @@ func parseBusinessLine(label string, b []byte) (BusinessLine, error) {
 	}
 	if err := validateJWKSURL(bl.JWKSURL); err != nil {
 		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
-	}
-	if bl.ManagedCallLimit != nil && *bl.ManagedCallLimit < 0 {
-		return BusinessLine{}, fmt.Errorf("%s: managed_call_limit must be nonnegative", label)
 	}
 	if err := bl.Retention.Validate(); err != nil {
 		return BusinessLine{}, fmt.Errorf("%s: %w", label, err)
@@ -519,6 +515,20 @@ func BearerToken(r *http.Request) string {
 	return ""
 }
 
+func writeUnauthorized(w http.ResponseWriter, wwwAuth, msg string) {
+	w.Header().Set("WWW-Authenticate", wwwAuth)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(w).Encode(struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}{
+		Error: msg,
+		Code:  "unauthenticated",
+	})
+}
+
 // Middleware 校验每个请求的令牌并把身份放入 context；失败时返回 401。
 func Middleware(v Verifier, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -532,14 +542,12 @@ func Middleware(v Verifier, next http.Handler) http.Handler {
 			cur = u.UnwrapVerifier()
 		}
 		if _, insecure := cur.(Insecure); !insecure && token == "" {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, `{"error":"missing bearer token"}`, http.StatusUnauthorized)
+			writeUnauthorized(w, "Bearer", "missing bearer token")
 			return
 		}
 		p, err := v.Verify(r.Context(), token)
 		if err != nil {
-			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
-			http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
+			writeUnauthorized(w, `Bearer error="invalid_token"`, "invalid token")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))

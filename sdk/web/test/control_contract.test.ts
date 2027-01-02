@@ -46,13 +46,17 @@ test("input status and error classification use structured fields", () => {
   const miss = fromJson(InputStatusResponseSchema, vectors.miss);
   assert.equal(miss.found, false);
   assert.equal(miss.asOfSeq, seq);
-  assert.equal(miss.calls, undefined);
+  assert.equal(miss.effects, undefined);
   const hit = fromJson(InputStatusResponseSchema, vectors.hit);
   assert.equal(hit.found, true);
   assert.equal(hit.execEpoch, 2n ** 64n - 1n);
   assert.equal(hit.asOfSeq, seq);
   assert.equal(hit.acceptedSeq, seq - 1n);
-  assert.equal(hit.calls?.writesWithoutResult, 1);
+  assert.equal(hit.effects?.dispatchedPending, 1);
+  assert.equal(hit.effects?.succeeded, 0);
+  assert.equal(hit.effects?.failedConfirmed, 0);
+  assert.equal(hit.effects?.outcomeUnknown, 0);
+  assert.equal(hit.effects?.resumesWithPendingEffects, 0);
   for (const error of ["", "unrelated text", vectors.error.error!]) {
     const { code, reason } = fromJson(ErrorResponseSchema, { ...vectors.error, error });
     assert.equal(code, "conflict");
@@ -60,17 +64,18 @@ test("input status and error classification use structured fields", () => {
   }
 });
 
-test("HTTP input status uses fresh credentials without a socket and validates evidence", async () => {
+test("HTTP input status uses fresh credentials and validates effect evidence", async () => {
   let calls = 0;
   let tokens = 0;
   const client = new Client({
-    url: "wss://gw/proxy/v1/connect?discard=1",
-    deviceId: "device",
+    baseUrl: "https://gw/proxy?discard=1",
     tokenSource: () => `token-${++tokens}`,
     fetch: async (url, opts) => {
       const req = new URL(String(url));
       assert.equal(req.origin + req.pathname, "https://gw/proxy/v1/sessions/s%2F1/inputs");
       assert.equal(opts?.redirect, "error");
+      assert.equal(opts?.credentials, "omit");
+      assert.equal(opts?.cache, "no-store");
       assert.equal(new Headers(opts?.headers).get("Authorization"), `Bearer token-${++calls}`);
       const key = req.searchParams.get("input_id");
       assert.deepEqual([...req.searchParams.keys()], ["input_id"]);
@@ -82,9 +87,11 @@ test("HTTP input status uses fresh credentials without a socket and validates ev
   const hit = await client.getInputStatus("s/1", "i1");
   assert.equal(hit.execEpoch, 2n ** 64n - 1n);
   assert.equal(hit.acceptedSeq, seq - 1n);
-  assert.equal(hit.calls?.writesWithoutResult, 1);
+  assert.equal(hit.effects?.dispatchedPending, 1);
+  assert.equal(hit.effects?.succeeded, 0);
   assert.equal(hit.sinceAcceptance?.attemptsWithoutPriorSuspend, 2);
-  assert.equal(hit.sinceAcceptance?.calls?.writesWithoutResult, 0);
+  assert.equal(hit.sinceAcceptance?.effects?.dispatchedPending, 0);
+  assert.equal(hit.sinceAcceptance?.effects?.resumesWithPendingEffects, 0);
   const miss = await client.getInputStatus("s/1", "missing +&?");
   assert.equal(miss.asOfSeq, seq);
   assert.equal(miss.found, false);
@@ -99,20 +106,26 @@ test("HTTP input status uses fresh credentials without a socket and validates ev
   assert.equal(calls, 3);
 });
 
-test("input status fails closed on malformed responses and credential failure", async () => {
-  const cfg = { url: "ws://gw/v1/connect", deviceId: "d" };
+test("input status fails closed on malformed responses, invalid baseUrl, and credential failure", async () => {
+  const cfg = { baseUrl: "http://gw" };
   for (const doc of [
     { ...vectors.hit, inputId: "other" },
-    { ...vectors.hit, calls: {} },
+    { ...vectors.hit, effects: {} },
+    { ...vectors.hit, effects: { dispatchedPending: 0, succeeded: 0, failedConfirmed: 0, outcomeUnknown: 0 } },
     { ...vectors.hit, sinceAcceptance: {} },
+    { ...vectors.hit, sinceAcceptance: { attemptsWithoutPriorSuspend: 0, effects: { dispatchedPending: 0 } } },
     { ...vectors.hit, acceptedSeq: "0" },
     { ...vectors.hit, asOfSeq: "1" },
-    { ...vectors.miss, calls: {} },
+    { ...vectors.miss, effects: {} },
     { found: false },
     { ...vectors.miss, asOfSeq: 2 ** 54 },
   ]) {
     const c = new Client({ ...cfg, fetch: async () => Response.json(doc) });
     await assert.rejects(c.getInputStatus("s", "i1"), /invalid input status/);
+  }
+  for (const badUrl of ["ws://gw/v1/connect", "http://user:pass@gw", "ftp://gw"]) {
+    const c = new Client({ baseUrl: badUrl, fetch: async () => Response.json(vectors.miss) });
+    await assert.rejects(c.getInputStatus("s", "i1"), /kernel transport failed/);
   }
   let sent = false;
   const c = new Client({

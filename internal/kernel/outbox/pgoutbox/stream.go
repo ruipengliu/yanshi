@@ -68,7 +68,7 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 		kinds[i] = string(k)
 	}
 	rows, err := tx.Query(ctx, `SELECT xid::text, id, envelope_id, business_line, session_id, coalesce(seq,0), kind,
-		coalesce(end_user,''), coalesce(exec_id,''), coalesce(call_id,''), coalesce(target_id,''), coalesce(target_version,''),
+		coalesce(end_user,''), coalesce(exec_id,''), coalesce(target_id,''), coalesce(target_version,''),
 		coalesce(reason,''), coalesce(deletion_request_id,''), coalesce(proposal_id,''), coalesce(effect_id,'') FROM outbox
 		WHERE business_line=$1 AND xid < $2::xid8 AND (xid,id) > ($3::xid8,$4::bigint)
 		AND kind = ANY($5::text[]) ORDER BY outbox.xid,outbox.id LIMIT $6`,
@@ -84,7 +84,7 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 		var x string
 		var id uint64
 		if err := rows.Scan(&x, &id, &e.EnvelopeID, &e.BusinessLine, &e.SessionID, &e.Seq, &e.Kind,
-			&e.EndUser, &e.ExecID, &e.CallID, &e.TargetID, &e.TargetVersion, &e.Reason, &e.DeletionRequestID, &e.ProposalID, &e.EffectID); err != nil {
+			&e.EndUser, &e.ExecID, &e.TargetID, &e.TargetVersion, &e.Reason, &e.DeletionRequestID, &e.ProposalID, &e.EffectID); err != nil {
 			return outbox.Page{}, err
 		}
 		page.Events = append(page.Events, e)
@@ -103,7 +103,7 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 		return outbox.Page{}, err
 	}
 	page.Next = state.Encode(r, next)
-	metrics.OutboxConsumerLag.WithLabelValues("0", r.BusinessLine).Set(float64(xmin - next.Watermark))
+	metrics.OutboxConsumerLag.WithLabelValues(r.BusinessLine).Set(float64(xmin - next.Watermark))
 	return page, nil
 }
 

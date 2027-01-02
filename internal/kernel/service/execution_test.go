@@ -396,7 +396,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 		t.Fatal("late evidence woke the session")
 	}
 	envelopes, err := s.Store.Outbox.List(ctx, "biz")
-	if err != nil || len(envelopes) != 3 || envelopes[0].Kind != outbox.ApprovalRequested || envelopes[0].CallID != id || envelopes[1].Kind != outbox.SessionClosed || envelopes[2].Kind != outbox.EffectReconciledAfterClose || envelopes[2].CallID != id {
+	if err != nil || len(envelopes) != 3 || envelopes[0].Kind != outbox.ApprovalRequested || envelopes[0].EffectID != id || envelopes[1].Kind != outbox.SessionClosed || envelopes[2].Kind != outbox.EffectReconciledAfterClose || envelopes[2].EffectID != id {
 		t.Fatalf("outbox = %+v, %v", envelopes, err)
 	}
 	if err := s.Delete(ctx, sid, "erasure", ""); err != nil {

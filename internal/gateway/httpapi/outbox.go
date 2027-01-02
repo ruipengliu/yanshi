@@ -266,10 +266,6 @@ func (s *Server) readOutbox(w http.ResponseWriter, r *http.Request) {
 		NextToken: s.OutboxTokens.Seal(r.PathValue("handle"), req, page.Next),
 	}
 	for _, e := range page.Events {
-		effectID := e.EffectID
-		if effectID == "" {
-			effectID = e.CallID
-		}
 		response.Events = append(response.Events, &v1.OutboxEnvelope{
 			EnvelopeId:        e.EnvelopeID,
 			BusinessLine:      e.BusinessLine,
@@ -278,7 +274,7 @@ func (s *Server) readOutbox(w http.ResponseWriter, r *http.Request) {
 			Seq:               e.Seq,
 			Kind:              string(e.Kind),
 			ExecId:            e.ExecID,
-			EffectId:          effectID,
+			EffectId:          e.EffectID,
 			ProposalId:        e.ProposalID,
 			TargetId:          e.TargetID,
 			TargetVersion:     e.TargetVersion,

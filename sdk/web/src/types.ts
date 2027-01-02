@@ -3,9 +3,9 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { ContentBlock, Event } from "./gen/yanshi/v1/event_pb.js";
 import { ContentBlockSchema } from "./gen/yanshi/v1/event_pb.js";
-import { type ClientRequestSchema, type LiveDelta, type StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
+import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 /** Minimal WebSocket subset supported by browsers and Node.js 22+. */
 export interface WebSocketLike {
@@ -21,39 +21,27 @@ export interface WebSocketLike {
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
 export interface ClientConfig {
-  /** Gateway WebSocket URL, e.g. wss://example.com/v1/connect. */
-  url: string;
-  /** Persistent device ID (Hello.node_id) preserved across reloads. */
-  deviceId: string;
+  /** Gateway HTTP(S) base URL, e.g. "https://api.example.com" or "http://127.0.0.1:8080". */
+  baseUrl: string;
   /**
-   * Returns a nonempty business-line-issued end-user token on each connection
-   * attempt. A failed refresh never falls back to static or anonymous access.
+   * Returns a nonempty business-line-issued bearer token on each request / stream attempt.
+   * A failed refresh never falls back to static or anonymous access.
    */
   tokenSource?: () => string | Promise<string>;
-  /** Static token used only when tokenSource is omitted (development). */
+  /** Static bearer token used only when tokenSource is omitted. */
   token?: string;
+  /** Optional scope headers used only in local unrestricted dev mode. */
   businessLine?: string;
   endUser?: string;
-  /** Human-readable device label, e.g. "Chrome on MacBook". */
-  label?: string;
-  /** Device kind, e.g. "browser". */
-  kind?: string;
-  hostApp?: string;
-  /** Custom WebSocket factory; defaults to the global WebSocket. */
-  webSocket?: WebSocketFactory;
-  /** Fetch implementation for HTTP input status queries. Defaults to global fetch. */
+  /** Custom Fetch implementation; defaults to globalThis.fetch. */
   fetch?: typeof globalThis.fetch;
-  /** Invoked after each successful handshake with the gateway-assigned label. */
-  onConnected?: (label: string) => void;
-  /** Invoked when the connection drops (reconnect runs automatically). */
-  onDisconnected?: (reason: unknown) => void;
-  /** Handles exceptions thrown by callbacks; defaults to rethrowing in a microtask. */
+  /** Maximum HTTP response / single SSE frame size in bytes (default: 8 MiB). */
+  maxBodyBytes?: number;
+  /** Handles exceptions thrown by subscription callbacks; defaults to rethrowing in a microtask. */
   onHandlerError?: (e: unknown) => void;
-  /** Initial and maximum reconnect backoff in milliseconds (defaults: 500 and 30000). */
+  /** Initial and maximum SSE reconnect backoff in milliseconds (defaults: 500 and 30000). */
   minBackoffMs?: number;
   maxBackoffMs?: number;
-  /** Timeout in milliseconds waiting for the Welcome handshake frame (default: 10000). */
-  handshakeTimeoutMs?: number;
 }
 
 /** Callbacks for a session subscription. Invoked serially in arrival order. */
@@ -63,11 +51,13 @@ export interface SessionHandler {
   onDelta?(d: LiveDelta): void;
   /** Text stream cancellation signal; forwarded to Draft to clear matching generations. */
   onStreamCancelled?(cancel: StreamCancelled): void;
-  /** Gateway closed the subscription: "not_found", "deleted", "limit", or "error". */
+  /** Invoked when the SSE stream connection is established (HTTP 200 text/event-stream). */
+  onReady?(): void;
+  /** Gateway closed the subscription: "not_found", "forbidden", "deleted", "unauthenticated", or "error". */
   onEnded?(reason: string): void;
 }
 
-/** Gateway rejected a request; `code` mirrors HTTP API status codes ("invalid", "not_found", "conflict", etc.). */
+/** Gateway rejected an HTTP request; `code` and `reason` carry validated machine classifications without leaking response text. */
 export class RequestError extends Error {
   constructor(
     readonly code: string,
@@ -76,25 +66,14 @@ export class RequestError extends Error {
     readonly reason = "",
     readonly status?: number,
   ) {
-    super(`${code}: ${message}`);
+    super(code ? `${code}: ${message}` : message);
     this.name = "RequestError";
   }
 }
 
-/** Match a gateway code and optionally an exact reason. WebSocket errors carry only a code. */
+/** Match a gateway error code and optionally an exact reason. */
 export function isStatus(error: unknown, code: string, reason = ""): boolean {
   return !!code && error instanceof RequestError && error.code === code && (!reason || error.reason === reason);
-}
-
-/**
- * Request was sent before the connection dropped, so its outcome is unknown.
- * Submissions with an input ID retry automatically across reconnects.
- */
-export class DisconnectedError extends Error {
-  constructor() {
-    super("connection lost before response; outcome unknown");
-    this.name = "DisconnectedError";
-  }
 }
 
 /** Client has been stopped via `stop()`. */
@@ -102,6 +81,25 @@ export class StoppedError extends Error {
   constructor() {
     super("client stopped");
     this.name = "StoppedError";
+  }
+}
+
+/** Recoverable signal emitted by `streamSession` when the gateway ends an SSE stream on token expiry. */
+export class StreamTokenExpiredError extends Error {
+  constructor(readonly lastSeq: bigint) {
+    super("session stream token expired");
+    this.name = "StreamTokenExpiredError";
+  }
+}
+
+/** Signal emitted by `streamSession` when an SSE stream closes without a terminal gateway event. */
+export class StreamClosedError extends Error {
+  constructor(
+    readonly lastSeq: bigint,
+    message = "session stream closed unexpectedly",
+  ) {
+    super(message);
+    this.name = "StreamClosedError";
   }
 }
 
@@ -119,7 +117,6 @@ export interface SubmitResult {
 }
 
 export type ContentBlockInit = MessageInitShape<typeof ContentBlockSchema>;
-export type ClientRequestInit = MessageInitShape<typeof ClientRequestSchema>;
 
 export interface StructuredContextInit {
   /** Schema URI identifying the structure of data (<= 256 chars). */
@@ -128,17 +125,6 @@ export interface StructuredContextInit {
   mediaType?: string;
   /** Structured context payload (<= 16384 bytes once encoded). */
   data: Uint8Array | string | Record<string, unknown>;
-}
-
-export interface UIContextInit {
-  /** Screen name in the host application. */
-  screen?: string;
-  /** Business object or URI associated with the screen. */
-  ref?: string;
-  /** Currently selected text. */
-  selection?: string;
-  /** Relevant visible screen content. */
-  content?: string;
 }
 
 /** Creates a plain-text content block. */
@@ -163,17 +149,6 @@ export function structuredContext(c: StructuredContextInit): ContentBlockInit {
       },
     },
   };
-}
-
-/**
- * Convenience helper encoding UI screen context into a domain-neutral StructuredContext block.
- */
-export function uiContext(c: UIContextInit): ContentBlockInit {
-  return structuredContext({
-    schemaUri: "yanshi://context/ui/v1",
-    mediaType: "application/json",
-    data: c as Record<string, unknown>,
-  });
 }
 
 /** Generates a random client-side input ID. */

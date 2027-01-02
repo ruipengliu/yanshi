@@ -249,16 +249,6 @@ func (l sharedGapLog) Read(ctx context.Context, sid string, after uint64, limit 
 	return events, err
 }
 
-type followingLive struct {
-	bufferedLive
-	endpoints chan string
-}
-
-func (b followingLive) SubscribeFollowing(sid string) (<-chan live.Delta, func(string), func()) {
-	deltas, cancel := b.Subscribe(sid)
-	return deltas, func(endpoint string) { b.endpoints <- endpoint }, cancel
-}
-
 func receiveStreamValue[T any](ctx context.Context, t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {

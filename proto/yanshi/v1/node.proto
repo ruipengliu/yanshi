@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// Connection v1 协议：Node 与会话客户端经 WebSocket /v1/connect 连接网关，每帧一条消息。
+// Node v1 协议：Device Node 经 WebSocket /v1/connect 连接网关的反向能力派发通道，每帧一条消息。
 package yanshi.v1;
 
 import "google/protobuf/timestamp.proto";
@@ -29,34 +29,32 @@ message CapabilitySpec {
 }
 
 message NodeMessage {
+  reserved 3, 4, 5;
+  reserved "subscribe", "unsubscribe", "request";
   oneof msg {
     Hello hello = 1;
     InvokeResult result = 2;
-    Subscribe subscribe = 3;
-    Unsubscribe unsubscribe = 4;
-    ClientRequest request = 5;
     ExecutionCheckRequest execution_check = 6;
     ForgetSessionAck forget_ack = 7;
   }
 }
 
 message GatewayMessage {
+  reserved 5, 6, 7, 8, 9;
+  reserved "event", "delta", "response", "subscription_ended", "stream_cancelled";
   oneof msg {
     Welcome welcome = 1;
     DispatchInvoke invoke = 2;
     Cancel cancel = 3;
     ResultAck result_ack = 4;
-    Event event = 5;
-    LiveDelta delta = 6;
-    ClientResponse response = 7;
-    SubscriptionEnded subscription_ended = 8;
-    StreamCancelled stream_cancelled = 9;
     ExecutionCheckResponse execution_checked = 10;
     ForgetSession forget_session = 11;
   }
 }
 
 message Hello {
+  reserved 10;
+  reserved "client_only";
   string node_id = 1;
   string token = 2;
   string business_line = 3;
@@ -66,7 +64,6 @@ message Hello {
   string host_app = 7;
   string sdk_version = 8;
   repeated CapabilitySpec capabilities = 9;
-  bool client_only = 10;
   DispatchFeatures dispatch_features = 11;
 }
 
@@ -110,20 +107,6 @@ message CapabilitySet {
   DispatchSelection dispatch_selection = 2;
 }
 
-message Subscribe {
-  string session_id = 1;
-  uint64 after_seq = 2;
-}
-
-message Unsubscribe {
-  string session_id = 1;
-}
-
-message SubscriptionEnded {
-  string session_id = 1;
-  string reason = 2;
-}
-
 message LiveDelta {
   string session_id = 1;
   string exec_id = 2;
@@ -136,77 +119,6 @@ message LiveDelta {
   uint64 generation = 9;
   uint64 chunk_seq = 10;
   string stream_id = 11;
-}
-
-message ClientRequest {
-  string request_id = 1;
-  oneof op {
-    CreateSession create_session = 2;
-    SubmitInput submit = 3;
-    InterruptExecution interrupt = 4;
-    DecideApproval decide = 5;
-    CloseSession close = 6;
-    RespondInteraction respond_interaction = 7;
-    CancelEffect cancel_effect = 8;
-  }
-}
-
-message CreateSession {
-  string target_id = 1;
-  string target_version = 2;
-  string idempotency_key = 3;
-}
-
-message SubmitInput {
-  string session_id = 1;
-  repeated ContentBlock input = 2;
-  string input_id = 3;
-}
-
-message InterruptExecution {
-  string session_id = 1;
-  string exec_id = 2;
-}
-
-message DecideApproval {
-  string session_id = 1;
-  string effect_id = 2;
-  bool approve = 3;
-}
-
-message CloseSession {
-  string session_id = 1;
-  string reason = 2;
-}
-
-message RespondInteraction {
-  string session_id = 1;
-  string interaction_id = 2;
-  string response_id = 3;
-  bytes payload_json = 4;
-  // 旧客户端未传版本时仅兼容首版交互。
-  uint64 version = 5;
-  repeated string data_labels = 6;
-}
-
-message CancelEffect {
-  string session_id = 1;
-  string effect_id = 2;
-}
-
-message ClientResponse {
-  string request_id = 1;
-  ClientError error = 2;
-  string session_id = 3;
-  string exec_id = 4;
-  bool steered = 5;
-  bool duplicate = 6;
-}
-
-message ClientError {
-  string code = 1;
-  string message = 2;
-  google.protobuf.Timestamp retry_at = 3;
 }
 
 message StreamCancelled {

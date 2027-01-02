@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -12,38 +13,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 func textBlocks(s string) []*v1.ContentBlock {
 	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
-}
-
-// Dispatcher 派发与撤回路由调用（runtime.Dispatcher、service.Canceler）。
-type Dispatcher interface {
-	Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke, class workqueue.Class) error
-	Cancel(ctx context.Context, endUser, nodeID, callID string) error
-}
-
-// Router 把委托目标交给 Delegator，其余交给 Next（设备与沙箱）。
-type Router struct {
-	Next      Dispatcher
-	Delegator *Delegator
-}
-
-func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke, class workqueue.Class) error {
-	if IsNode(nodeID) {
-		return r.Delegator.Dispatch(ctx, nodeID, inv)
-	}
-	return r.Next.Dispatch(ctx, endUser, nodeID, inv, class)
-}
-
-func (r *Router) Cancel(ctx context.Context, endUser, nodeID, callID string) error {
-	if IsNode(nodeID) {
-		return r.Delegator.Cancel(ctx, nodeID, callID)
-	}
-	return r.Next.Cancel(ctx, endUser, nodeID, callID)
 }
 
 // Delegator 派生子 Session、撤回委托，并把子 Execution 的终态写回父效果。
@@ -67,39 +41,39 @@ func (d *Delegator) log() *slog.Logger {
 }
 
 // Dispatch 派生子 Session 并提交任务；重复调用幂等（子 Session ID 与输入 ID 都由调用推导）。
-func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.DispatchInvoke) error {
-	child := ChildSession(nodeID)
+func (d *Delegator) Dispatch(ctx context.Context, childSessionID string, req Request) error {
+	child := childSessionID
 	svc := d.Service
 	if gone, err := lifecycle.Deleted(ctx, svc.Deletions, child); err != nil || gone {
 		if gone {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), "the delegated session was deleted", true)
+			return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, "the delegated session was deleted", true)
 		}
 		return err
 	}
-	if gone, err := lifecycle.Deleted(ctx, svc.Deletions, inv.GetSessionId()); err != nil || gone {
+	if gone, err := lifecycle.Deleted(ctx, svc.Deletions, req.ParentSessionID); err != nil || gone {
 		return err
 	}
-	parent, err := svc.Store.Load(ctx, inv.GetSessionId())
+	parent, err := svc.Store.Load(ctx, req.ParentSessionID)
 	if err != nil {
 		return err
 	}
 	if parent.Created == nil || parent.Closed != nil {
 		return nil
 	}
-	expected, err := ChildSessionID(parent.SessionID, inv.GetCallId(), parent.Created.GetEndUser())
+	expected, err := ChildSessionID(parent.SessionID, req.EffectID, parent.Created.GetEndUser())
 	if err != nil {
 		return err
 	}
-	if nodeID != NodeID(expected) {
+	if childSessionID != expected {
 		return fmt.Errorf("%w: delegation target does not match parent", service.ErrInvalid)
 	}
-	args, err := ParseArgs(string(inv.GetParamsJson()))
+	args, err := ParseArgs(req.ParamsJSON)
 	if err != nil {
-		return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), err.Error(), true)
+		return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, err.Error(), true)
 	}
 	if msg, err := d.checkArtifacts(ctx, parent.SessionID, args.Artifacts); err != nil || msg != "" {
 		if msg != "" {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), msg, true)
+			return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, msg, true)
 		}
 		return err
 	}
@@ -107,23 +81,23 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Dispatc
 	if d.BeforeCreate != nil {
 		d.BeforeCreate(ctx, child)
 	}
-	req := parent.DisclosureRequest(policy.ExitCapabilityAdapter, inv.GetCapability())
-	req.Local, req.AllowUntrusted = true, true
-	if tr, ok := parent.EffectStates.Lookup(inv.GetCallId()); ok && tr.Decision != nil && tr.Decision.GetApproved() && tr.Approval != nil {
-		req.ExplicitApproved, req.ApprovalExpiresAt = true, tr.Approval.GetDeadline().AsTime()
+	discReq := parent.DisclosureRequest(policy.ExitCapabilityAdapter, req.TargetID)
+	discReq.Local, discReq.AllowUntrusted = true, true
+	if tr, ok := parent.EffectStates.Lookup(req.EffectID); ok && tr.Decision != nil && tr.Decision.GetApproved() && tr.Approval != nil {
+		discReq.ExplicitApproved, discReq.ApprovalExpiresAt = true, tr.Approval.GetDeadline().AsTime()
 	}
 	for _, id := range args.Artifacts {
-		req.ArtifactRefs = append(req.ArtifactRefs, artifact.URI(id))
+		discReq.ArtifactRefs = append(discReq.ArtifactRefs, artifact.URI(id))
 	}
 	evaluator := d.disclosureEvaluator(parent)
 	if evaluator != nil {
-		decision, err := evaluator.AuthorizeDisclosure(ctx, req)
+		decision, err := evaluator.AuthorizeDisclosure(ctx, discReq)
 		if err != nil || decision.Decision != policy.Allow {
-			return d.result(ctx, parent.SessionID, inv.GetExecId(), inv.GetCallId(), policy.ErrDenied.Error(), true)
+			return d.result(ctx, parent.SessionID, req.ParentExecID, req.EffectID, policy.ErrDenied.Error(), true)
 		}
-		req.Labels, req.Destinations, req.RestrictDestinations = decision.Labels, decision.Destinations, decision.RestrictDestinations
+		discReq.Labels, discReq.Destinations, discReq.RestrictDestinations = decision.Labels, decision.Destinations, decision.RestrictDestinations
 	}
-	taint := policy.Merge(req.TaintContext, policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY})
+	taint := policy.Merge(discReq.TaintContext, policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY})
 	if svc.CapabilityScope != nil {
 		current, err := svc.CurrentCapabilityScope(ctx, parent)
 		if err != nil {
@@ -136,11 +110,11 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Dispatc
 			return loadErr
 		} else {
 			if svc.Targets == nil {
-				return d.result(ctx, parent.SessionID, inv.GetExecId(), inv.GetCallId(), "the delegated target is unavailable", true)
+				return d.result(ctx, parent.SessionID, req.ParentExecID, req.EffectID, "the delegated target is unavailable", true)
 			}
-			ref, err = svc.Targets.SelectTarget(parent.Created.GetBusinessLine(), inv.GetCapability(), "")
+			ref, err = svc.Targets.SelectTarget(parent.Created.GetBusinessLine(), req.TargetID, "")
 			if err != nil {
-				return d.result(ctx, parent.SessionID, inv.GetExecId(), inv.GetCallId(), "the delegated target is unavailable", true)
+				return d.result(ctx, parent.SessionID, req.ParentExecID, req.EffectID, "the delegated target is unavailable", true)
 			}
 		}
 		planned := &session.State{SessionID: child, Target: ref, Created: &v1.SessionCreated{
@@ -157,15 +131,15 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Dispatc
 	_, err = svc.Create(ctx, service.CreateRequest{
 		DeleteAt:  taint.ExpiresAt,
 		Envelope:  envelope,
-		SessionID: child, BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), TargetID: inv.GetCapability(),
-		Parent: &v1.ParentRef{SessionId: inv.GetSessionId(), ExecId: inv.GetExecId(), EffectId: inv.GetCallId(), Ancestors: ancestors},
+		SessionID: child, BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), TargetID: req.TargetID,
+		Parent: &v1.ParentRef{SessionId: req.ParentSessionID, ExecId: req.ParentExecID, EffectId: req.EffectID, Ancestors: ancestors},
 	})
 	if err != nil {
 		if errors.Is(err, service.ErrNotFound) {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), "the delegated session was deleted", true)
+			return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, "the delegated session was deleted", true)
 		}
 		if errors.Is(err, service.ErrInvalid) || errors.Is(err, service.ErrConflict) {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
+			return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, delegationFailureText(err), true)
 		}
 		return err
 	}
@@ -173,17 +147,17 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Dispatc
 		return d.withdrawChild(ctx, parent.Created.GetEndUser(), child)
 	}); err != nil || gone {
 		if gone {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), "the delegated session was deleted", true)
+			return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, "the delegated session was deleted", true)
 		}
 		return err
 	}
-	if gone, err := lifecycle.Recheck(ctx, svc.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
-		t, err := svc.Deletions.Get(ctx, inv.GetSessionId())
+	if gone, err := lifecycle.Recheck(ctx, svc.Deletions, req.ParentSessionID, func(ctx context.Context) error {
+		t, err := svc.Deletions.Get(ctx, req.ParentSessionID)
 		if err != nil {
 			return err
 		}
 		reason := "parent_deleted"
-		if lifecycle.KeepsMemory(t.Reason) {
+		if t.Reason == lifecycle.ReasonRetention {
 			reason = t.Reason
 		}
 		return svc.Delete(ctx, child, reason, "")
@@ -191,24 +165,24 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Dispatc
 		return err
 	}
 	if evaluator != nil {
-		if checked, err := evaluator.AuthorizeDisclosure(ctx, req); err != nil || checked.Decision != policy.Allow {
-			return d.result(ctx, parent.SessionID, inv.GetExecId(), inv.GetCallId(), policy.ErrDenied.Error(), true)
+		if checked, err := evaluator.AuthorizeDisclosure(ctx, discReq); err != nil || checked.Decision != policy.Allow {
+			return d.result(ctx, parent.SessionID, req.ParentExecID, req.EffectID, policy.ErrDenied.Error(), true)
 		}
 	}
-	input, err := d.handOver(ctx, parent.SessionID, child, inv.GetCallId(), args)
+	input, err := d.handOver(ctx, parent.SessionID, child, req.EffectID, args)
 	if err != nil {
 		if errors.Is(err, artifact.ErrNotFound) {
-			return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
+			return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, delegationFailureText(err), true)
 		}
 		return err
 	}
-	_, err = svc.SubmitDelegated(ctx, child, InputID(inv.GetCallId()), input)
+	_, err = svc.SubmitDelegated(ctx, child, InputID(req.EffectID), input)
 	switch {
 	case err == nil:
 		return nil
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrConflict), errors.Is(err, service.ErrInvalid),
 		errors.Is(err, policy.ErrDenied):
-		return d.result(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), delegationFailureText(err), true)
+		return d.result(ctx, req.ParentSessionID, req.ParentExecID, req.EffectID, delegationFailureText(err), true)
 	default:
 		return err
 	}
@@ -277,7 +251,14 @@ func (d *Delegator) checkArtifacts(ctx context.Context, parentSession string, re
 }
 
 func (d *Delegator) handOver(ctx context.Context, parentSession, child, effectID string, args Args) ([]*v1.ContentBlock, error) {
-	input := textBlocks(args.Input())
+	input := textBlocks(args.Task)
+	if strings.TrimSpace(args.Context) != "" {
+		input = append(input, &v1.ContentBlock{Kind: &v1.ContentBlock_Context{Context: &v1.StructuredContext{
+			SchemaUri: ContextSchemaURI,
+			MediaType: "text/plain; charset=utf-8",
+			Data:      []byte(args.Context),
+		}}})
+	}
 	if len(args.Artifacts) == 0 {
 		return input, nil
 	}
@@ -311,13 +292,12 @@ func (d *Delegator) copy(ctx context.Context, srcSession, srcID, dstSession, eff
 }
 
 // Cancel 中断子 Session 中由这次委托开始的执行（父执行被中断或委托超时）。
-func (d *Delegator) Cancel(ctx context.Context, nodeID, _ string) error {
-	child := ChildSession(nodeID)
-	st, err := d.Service.Store.Load(ctx, child)
+func (d *Delegator) Cancel(ctx context.Context, childSessionID string) error {
+	st, err := d.Service.Store.Load(ctx, childSessionID)
 	if err != nil || st.Created == nil || st.DelegatedExecID == "" {
 		return err
 	}
-	err = d.Service.InterruptExecution(ctx, child, st.DelegatedExecID, "parent")
+	err = d.Service.InterruptExecution(ctx, childSessionID, st.DelegatedExecID, "parent")
 	if errors.Is(err, service.ErrNotFound) {
 		return nil
 	}

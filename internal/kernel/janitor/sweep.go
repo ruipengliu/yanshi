@@ -46,7 +46,7 @@ func (j *Janitor) maintainOutbox(ctx context.Context) error {
 	return nil
 }
 
-func archiveRuleKey(bl string, filter lifecycle.AgentFilter) string {
+func archiveRuleKey(bl string, filter lifecycle.TargetFilter) string {
 	if filter.Only != "" {
 		return bl + "\x00only:" + filter.Only
 	}
@@ -111,7 +111,7 @@ func (j *Janitor) sweepArchiveClosed(ctx context.Context, bl string, r lifecycle
 	}
 	cutoff := j.archiveCutoff(ctx, now, r.ArchiveAfterClose, 0)
 	cur := j.archiveClosedCursors[key]
-	ids, err := j.Index.ClosedBefore(storage.WithScanAfter(ctx, cur), bl, r.Agents, cutoff, archiveSweepBatch)
+	ids, err := j.Index.ClosedBefore(storage.WithScanAfter(ctx, cur), bl, r.Targets, cutoff, archiveSweepBatch)
 	if err != nil {
 		j.Logger.Warn("archive closed scan failed", "err_code", tracing.ErrorCode(err))
 		return
@@ -169,7 +169,7 @@ func (j *Janitor) sweepArchiveIdle(ctx context.Context, bl string, r lifecycle.R
 	}
 	cutoff := j.archiveCutoff(ctx, now, r.ArchiveAfterIdle, lifecycle.TouchEvery)
 	cur := j.archiveIdleCursors[key]
-	ids, err := j.Index.IdleBefore(storage.WithScanAfter(ctx, cur), bl, r.Agents, cutoff, archiveSweepBatch)
+	ids, err := j.Index.IdleBefore(storage.WithScanAfter(ctx, cur), bl, r.Targets, cutoff, archiveSweepBatch)
 	if err != nil {
 		j.Logger.Warn("archive idle scan failed", "err_code", tracing.ErrorCode(err))
 		return
@@ -289,7 +289,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 			// 第一遍：先执行 CloseAfterIdle 与 DeleteAfterClose，避免无谓归档即将删除的会话。
 			for _, r := range retention.Rules() {
 				if r.CloseAfterIdle > 0 {
-					ids, err := j.Index.IdleBefore(ctx, bl, r.Agents, now.Add(-r.CloseAfterIdle-lifecycle.TouchEvery), 100)
+					ids, err := j.Index.IdleBefore(ctx, bl, r.Targets, now.Add(-r.CloseAfterIdle-lifecycle.TouchEvery), 100)
 					if err != nil {
 						return err
 					}
@@ -313,7 +313,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 					}
 				}
 				if r.DeleteAfterClose > 0 {
-					ids, err := j.Index.ClosedBefore(ctx, bl, r.Agents, now.Add(-r.DeleteAfterClose), 100)
+					ids, err := j.Index.ClosedBefore(ctx, bl, r.Targets, now.Add(-r.DeleteAfterClose), 100)
 					if err != nil {
 						return err
 					}
@@ -327,7 +327,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 			// 第二遍：策略驱动的自动封存冷归档。单会话故障与超限按会话隔离，不阻塞删除与对象对账。
 			if canArchive {
 				for _, r := range retention.Rules() {
-					key := archiveRuleKey(bl, r.Agents)
+					key := archiveRuleKey(bl, r.Targets)
 					if r.ArchiveAfterClose > 0 {
 						activeClosedKeys[key] = true
 						j.sweepArchiveClosed(ctx, bl, r, now, key)

@@ -379,7 +379,6 @@ func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 	ctx := t.Context()
 	store, st, _, _ := scheduleProjection(t)
 	start, p := sampleContractEvents()[0], sampleContractEvents()[1]
-	start.GetExecutionStarted().CallBudget = &v1.ExecutionCallBudget{Version: 1, Limit: proto.Int64(1)}
 	p.GetProposalAccepted().EffectIds = []string{"effect"}
 	if err := store.Commit(ctx, st, start, p, sampleContractEvents()[2],
 		&v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}},
@@ -397,7 +396,6 @@ func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 		snap := proto.CloneOf(prefix)
 		if old {
 			snap.Version--
-			snap.Executions[0].CallBudget = nil
 			snap.Executions[0].StateRev = 99
 		}
 		store.Snapshots = memstore.New(memstore.Options{}).CoreStores().Snapshots
@@ -405,7 +403,7 @@ func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 			t.Fatal(err)
 		}
 		loaded, err := store.Load(ctx, st.SessionID)
-		if err != nil || !session.Equal(st, loaded) || loaded.Executions.Get("exec").ExactSnapshot != nil || loaded.Executions.Get("exec").CallBudget.GetLimit() != 1 {
+		if err != nil || !session.Equal(st, loaded) || loaded.Executions.Get("exec").ExactSnapshot != nil {
 			t.Fatalf("old=%t delta differs: %v", old, err)
 		}
 	}

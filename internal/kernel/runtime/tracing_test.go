@@ -173,7 +173,7 @@ func tracedFields(t *testing.T, records []slog.Record, sid, execID string) []map
 		tracing.FieldTraceID: true, tracing.FieldSpanID: true, tracing.FieldParentSpanID: true, tracing.FieldName: true,
 		tracing.FieldStart: true, tracing.FieldDuration: true, tracing.FieldOutcome: true, tracing.FieldSession: true,
 		tracing.FieldExec: true, tracing.FieldExecEpoch: true, tracing.FieldWorker: true, tracing.FieldQueueWait: true,
-		tracing.FieldFirstToken: true, tracing.FieldRetries: true, tracing.FieldKind: true, tracing.FieldCall: true,
+		tracing.FieldRetries: true, tracing.FieldKind: true, tracing.FieldEffectID: true,
 		tracing.FieldLinkTraceID: true, tracing.FieldTurn: true, tracing.FieldFirstDelta: true, tracing.FieldDeltas: true,
 		tracing.FieldBizVersion: true,
 	}

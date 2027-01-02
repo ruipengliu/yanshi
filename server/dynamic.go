@@ -51,7 +51,6 @@ func businessLineFingerprint(bl auth.BusinessLine) string {
 		Keys                       []auth.Key
 		JWKSURL                    string
 		MaxTTL                     int64
-		ManagedCallLimit           *int64
 		SessionCreationServiceOnly bool
 		ClientRoutes               auth.ClientRouteSettings
 	}
@@ -62,7 +61,6 @@ func businessLineFingerprint(bl auth.BusinessLine) string {
 		Keys:                       bl.Keys,
 		JWKSURL:                    bl.JWKSURL,
 		MaxTTL:                     int64(bl.MaxTTL),
-		ManagedCallLimit:           bl.ManagedCallLimit,
 		SessionCreationServiceOnly: bl.SessionCreationServiceOnly,
 		ClientRoutes:               bl.ClientRoutes,
 	})

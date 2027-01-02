@@ -39,7 +39,6 @@ type OutboxEnvelope struct {
 	Seq               uint64     `json:"seq,omitempty"`
 	Kind              OutboxKind `json:"kind"`
 	ExecID            string     `json:"exec_id,omitempty"`
-	CallID            string     `json:"call_id,omitempty"`
 	TargetID          string     `json:"target_id,omitempty"`
 	TargetVersion     string     `json:"target_version,omitempty"`
 	Reason            string     `json:"reason,omitempty"`
@@ -59,30 +58,33 @@ func ValidateOutboxEnvelope(e OutboxEnvelope) error {
 	if e.SessionID == "" || e.EnvelopeID != OutboxID(e.SessionID, e.Seq, e.Kind) {
 		return fmt.Errorf("outbox: invalid envelope identity")
 	}
-	for _, s := range []string{e.BusinessLine, e.EndUser, e.SessionID, e.ExecID, e.CallID, e.TargetID, e.TargetVersion, e.Reason, e.DeletionRequestID, e.ProposalID, e.EffectID} {
+	for _, s := range []string{e.BusinessLine, e.EndUser, e.SessionID, e.ExecID, e.TargetID, e.TargetVersion, e.Reason, e.DeletionRequestID, e.ProposalID, e.EffectID} {
 		if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
 			return fmt.Errorf("outbox: invalid text encoding")
 		}
 	}
 	switch e.Kind {
 	case OutboxSessionDeleted:
-		if e.Seq != 0 || e.EndUser != "" || e.ExecID != "" || e.CallID != "" || e.TargetID != "" || e.TargetVersion != "" ||
+		if e.Seq != 0 || e.EndUser != "" || e.ExecID != "" || e.TargetID != "" || e.TargetVersion != "" ||
 			e.ProposalID != "" || e.EffectID != "" {
 			return fmt.Errorf("outbox: deletion contains event identity")
 		}
-	case OutboxExecutionCompleted, OutboxExecutionFailed, OutboxApprovalRequested, OutboxSessionClosed,
-		OutboxEffectUnknown, OutboxEffectReconciled, OutboxEffectReconciledAfterClose, OutboxInteractionPending:
+	case OutboxExecutionCompleted, OutboxExecutionFailed, OutboxSessionClosed:
 		if e.Seq == 0 || e.Reason != "" || e.DeletionRequestID != "" || e.ProposalID != "" || e.EffectID != "" {
 			return fmt.Errorf("outbox: invalid ordinary envelope")
 		}
+	case OutboxApprovalRequested, OutboxEffectUnknown, OutboxEffectReconciled, OutboxEffectReconciledAfterClose, OutboxInteractionPending:
+		if e.Seq == 0 || e.EffectID == "" || e.Reason != "" || e.DeletionRequestID != "" || e.ProposalID != "" {
+			return fmt.Errorf("outbox: invalid effect envelope")
+		}
 	case OutboxOutputDelivered:
 		if e.Seq == 0 || e.ExecID == "" || e.ProposalID == "" || e.EffectID == "" ||
-			e.CallID != "" || e.Reason != "" || e.DeletionRequestID != "" {
+			e.Reason != "" || e.DeletionRequestID != "" {
 			return fmt.Errorf("outbox: invalid output_delivered envelope")
 		}
 	case OutboxOutputBlocked:
 		if e.Seq == 0 || e.ExecID == "" || e.Reason == "" ||
-			e.CallID != "" || e.DeletionRequestID != "" {
+			e.DeletionRequestID != "" {
 			return fmt.Errorf("outbox: invalid output_blocked envelope")
 		}
 	default:

@@ -54,15 +54,6 @@ func (q *Queue) Offer(d Delta) bool {
 	return true
 }
 
-// DropSource 封住已经排队的旧来源，同时保留已经收下的控制消息。
-func (q *Queue) DropSource(source string) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if !q.closed {
-		q.drop(func(d Delta) bool { return d.CancelID == "" && d.Source == source })
-	}
-}
-
 func (q *Queue) drop(remove func(Delta) bool) {
 	if len(q.out) == 0 {
 		return

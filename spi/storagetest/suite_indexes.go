@@ -70,7 +70,7 @@ func testSessionIndex(t *testing.T, factory Factory) {
 	if err := core.Index.MarkClosed(ctx, "alice", sid1, now.Add(10*time.Minute)); err != nil {
 		t.Fatalf("MarkClosed: %v", err)
 	}
-	closed, err := core.Index.ClosedBefore(ctx, "acme", storage.AgentFilter{}, now.Add(15*time.Minute), 10)
+	closed, err := core.Index.ClosedBefore(ctx, "acme", storage.TargetFilter{}, now.Add(15*time.Minute), 10)
 	if err != nil || len(closed) != 1 || closed[0] != sid1 {
 		t.Fatalf("ClosedBefore = (%v, %v), want [%s]", closed, err, sid1)
 	}

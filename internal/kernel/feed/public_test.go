@@ -275,19 +275,19 @@ func TestAuditStripsEffectDisclosureAndReportedBy(t *testing.T) {
 	}
 	schedCancel := Audit(&v1.Event{Id: "e6", SessionId: "ses-secret", Seq: 6, Payload: &v1.Event_EffectCancelRequested{
 		EffectCancelRequested: &v1.EffectCancelRequested{
-			EffectId: "sched:s1", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, Reason: "end_user",
+			EffectId: "sched:s1", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, By: "end_user", Reason: "cancelled",
 		},
 	}})
-	if cr := schedCancel.GetEffectCancelRequested(); cr.GetReason() != "" || cr.GetKind() != v1.EffectKind_EFFECT_KIND_SCHEDULE {
-		t.Fatalf("audit leaked schedule cancel reason: %v", schedCancel)
+	if cr := schedCancel.GetEffectCancelRequested(); cr.GetBy() != "" || cr.GetReason() != "cancelled" || cr.GetKind() != v1.EffectKind_EFFECT_KIND_SCHEDULE {
+		t.Fatalf("audit schedule cancel mismatch: %v", schedCancel)
 	}
 	capCancel := Audit(&v1.Event{Id: "e5", SessionId: "ses-secret", Seq: 5, Payload: &v1.Event_EffectCancelRequested{
 		EffectCancelRequested: &v1.EffectCancelRequested{
-			EffectId: "eff-cap", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, Reason: "user secret note",
+			EffectId: "eff-cap", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, By: "alice@example.com", Reason: "user secret note",
 		},
 	}})
-	if cr := capCancel.GetEffectCancelRequested(); cr.GetReason() != "" || cr.GetKind() != v1.EffectKind_EFFECT_KIND_CAPABILITY {
-		t.Fatalf("audit leaked non-output cancel reason: %v", capCancel)
+	if cr := capCancel.GetEffectCancelRequested(); cr.GetBy() != "" || cr.GetReason() != "custom_redacted" || cr.GetKind() != v1.EffectKind_EFFECT_KIND_CAPABILITY {
+		t.Fatalf("audit leaked non-output cancel fields: %v", capCancel)
 	}
 }
 

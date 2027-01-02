@@ -318,7 +318,7 @@ func attachRuntimeDependencies(
 	opts.Blobs = blobs
 
 	local := live.NewMemBusWithDeletions(storageCtx, b.Deletions)
-	liveBus, closeLiveBus, err := buildLiveBus(storageCtx, reg, cfg, local, b.Log, logger)
+	liveBus, closeLiveBus, err := buildLiveBus(storageCtx, reg, cfg, local, logger)
 	if err != nil {
 		return err
 	}

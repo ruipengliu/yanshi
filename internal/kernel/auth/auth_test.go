@@ -5,7 +5,10 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,3 +218,67 @@ func TestSigningKeyRoundTrip(t *testing.T) {
 }
 
 func writeFile(path string, b []byte) error { return os.WriteFile(path, b, 0o600) }
+
+func TestMiddlewareUnauthorizedJSON(t *testing.T) {
+	v, _, _ := setup(t)
+	h := Middleware(v, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	cases := []struct {
+		name        string
+		authHeader  string
+		wantWWWAuth string
+		wantError   string
+	}{
+		{
+			name:        "missing bearer token",
+			authHeader:  "",
+			wantWWWAuth: "Bearer",
+			wantError:   "missing bearer token",
+		},
+		{
+			name:        "invalid token",
+			authHeader:  "Bearer secret-bad-token-value",
+			wantWWWAuth: `Bearer error="invalid_token"`,
+			wantError:   "invalid token",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
+			if tc.authHeader != "" {
+				req.Header.Set("Authorization", tc.authHeader)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", rec.Code)
+			}
+			if got := rec.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("Content-Type = %q, want application/json", got)
+			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+			}
+			if got := rec.Header().Get("WWW-Authenticate"); got != tc.wantWWWAuth {
+				t.Fatalf("WWW-Authenticate = %q, want %q", got, tc.wantWWWAuth)
+			}
+			if strings.Contains(rec.Body.String(), "secret-bad-token-value") {
+				t.Fatalf("response leaked bearer token: %s", rec.Body.String())
+			}
+			var resp struct {
+				Error string `json:"error"`
+				Code  string `json:"code"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode body %q: %v", rec.Body.String(), err)
+			}
+			if resp.Code != "unauthenticated" || resp.Error != tc.wantError {
+				t.Fatalf("body = %+v, want error=%q code=unauthenticated", resp, tc.wantError)
+			}
+		})
+	}
+}

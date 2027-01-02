@@ -166,20 +166,20 @@ func (x Index) IDsOf(ctx context.Context, businessLine, endUser string) ([]strin
 		ORDER BY last_input_at DESC, session_id DESC`, businessLine, endUser)
 }
 
-const agentMatch = `($3 = '' AND NOT (target_id = ANY($4)) OR target_id = $3)`
+const targetMatch = `($3 = '' AND NOT (target_id = ANY($4)) OR target_id = $3)`
 
-func (x Index) IdleBefore(ctx context.Context, businessLine string, agents lifecycle.AgentFilter, t time.Time, limit int) ([]string, error) {
-	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+agentMatch+` AND closed_at IS NULL AND next_due IS NULL
+func (x Index) IdleBefore(ctx context.Context, businessLine string, targets lifecycle.TargetFilter, t time.Time, limit int) ([]string, error) {
+	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+targetMatch+` AND closed_at IS NULL AND next_due IS NULL
 		AND last_input_at < $2 AND session_id > $6
-		ORDER BY session_id LIMIT $5`, businessLine, t, agents.Only, except(agents), limit, lifecycle.ScanAfter(ctx))
+		ORDER BY session_id LIMIT $5`, businessLine, t, targets.Only, except(targets), limit, lifecycle.ScanAfter(ctx))
 }
 
-func (x Index) ClosedBefore(ctx context.Context, businessLine string, agents lifecycle.AgentFilter, t time.Time, limit int) ([]string, error) {
-	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+agentMatch+` AND closed_at < $2 AND session_id > $6
-		ORDER BY session_id LIMIT $5`, businessLine, t, agents.Only, except(agents), limit, lifecycle.ScanAfter(ctx))
+func (x Index) ClosedBefore(ctx context.Context, businessLine string, targets lifecycle.TargetFilter, t time.Time, limit int) ([]string, error) {
+	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+targetMatch+` AND closed_at < $2 AND session_id > $6
+		ORDER BY session_id LIMIT $5`, businessLine, t, targets.Only, except(targets), limit, lifecycle.ScanAfter(ctx))
 }
 
-func except(f lifecycle.AgentFilter) []string {
+func except(f lifecycle.TargetFilter) []string {
 	if f.Except == nil {
 		return []string{}
 	}

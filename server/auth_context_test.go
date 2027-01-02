@@ -10,7 +10,6 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/spi"
@@ -103,8 +102,7 @@ func TestSPIAuthRejectsIncompleteOrContradictoryIdentity(t *testing.T) {
 	// 保持结构体可比较性（不得包含非可比较字段）。
 	var p1, p2 auth.Principal
 	var n1, n2 node.Identity
-	var c1, c2 channel.Identity
-	if p1 != p2 || n1 != n2 || c1 != c2 {
+	if p1 != p2 || n1 != n2 {
 		t.Fatal("zero identities should be comparable and equal")
 	}
 	if p1.Service() || p1.Allows("b", "u1") || p1.Allows("", "") {

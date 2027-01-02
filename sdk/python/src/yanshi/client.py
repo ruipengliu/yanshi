@@ -260,12 +260,11 @@ class KernelClient:
     async def aclose_session(self, session_id: str, reason: str = "") -> None:
         await asyncio.to_thread(self.close_session, session_id, reason)
 
-    def delete_session(self, session_id: str, *, erasure: bool = False) -> None:
-        path = f"{_session_path(session_id)}?reason=erasure" if erasure else _session_path(session_id)
-        self._request_json("DELETE", path, statuses=(202,), expect_json=False)
+    def delete_session(self, session_id: str) -> None:
+        self._request_json("DELETE", _session_path(session_id), statuses=(202,), expect_json=False)
 
-    async def adelete_session(self, session_id: str, *, erasure: bool = False) -> None:
-        await asyncio.to_thread(self.delete_session, session_id, erasure=erasure)
+    async def adelete_session(self, session_id: str) -> None:
+        await asyncio.to_thread(self.delete_session, session_id)
 
     def get_session_deletion(self, session_id: str, *, business_line: str = "") -> dict[str, Any]:
         path = _with_query(f"{_session_path(session_id)}/deletion", {"business_line": business_line})
@@ -299,11 +298,11 @@ class KernelClient:
                 if (status["inputId"] != input_id or not status["execId"] or not status["eventId"]
                         or not 0 < status["acceptedSeq"] <= status["asOfSeq"]):
                     raise ValueError
-                if status["calls"].keys() != MESSAGES["InputCallEvidence"].keys():
+                if status["effects"].keys() != MESSAGES["InputEffectEvidence"].keys():
                     raise ValueError
                 since = status.get("sinceAcceptance")
                 if since is not None and (since.keys() != MESSAGES["InputAcceptanceEvidence"].keys()
-                                          or since["calls"].keys() != MESSAGES["InputCallEvidence"].keys()):
+                                          or since["effects"].keys() != MESSAGES["InputEffectEvidence"].keys()):
                     raise ValueError
             elif doc.keys() != miss_keys:
                 raise ValueError

@@ -8,7 +8,7 @@ import json
 import threading
 import unittest
 
-from yanshi import KernelClient, KernelStatusError, KernelTransportError
+from yanshi import KernelClient, KernelStatusError, KernelTransportError, is_status
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -25,7 +25,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _check_auth(self) -> bool:
         if self.headers.get("Authorization") != "Bearer tok":
-            self._send_json(401, {"error": "unauthorized"})
+            self._send_json(401, {"error": "invalid token", "code": "unauthenticated"})
             return False
         return True
 
@@ -85,7 +85,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         if not self._check_auth():
             return
-        if self.path == "/v1/sessions/s1?reason=erasure":
+        if self.path == "/v1/sessions/s1":
             self.send_response(202)
             self.end_headers()
         elif self.path.startswith("/v1/end_users/u1"):
@@ -120,7 +120,7 @@ class KernelClientTest(unittest.TestCase):
         c.cancel_effect("s1", "eff1")
         self.assertEqual(c.list_events("s1", exclude_superseded=True)["nextAfter"], 1)
         c.close_session("s1", "done")
-        c.delete_session("s1", erasure=True)
+        c.delete_session("s1")
         self.assertEqual(c.get_session_deletion("s1", business_line="acme")["reason"], "erasure")
         self.assertEqual(c.delete_end_user("acme", "u1"), "del1")
         self.assertTrue(c.get_deletion("acme", "del1")["done"])
@@ -141,6 +141,7 @@ class KernelClientTest(unittest.TestCase):
         with self.assertRaises(KernelStatusError) as ctx:
             bad.list_targets()
         self.assertEqual(ctx.exception.status, 401)
+        self.assertTrue(is_status(ctx.exception, "unauthenticated"))
 
 
 if __name__ == "__main__":

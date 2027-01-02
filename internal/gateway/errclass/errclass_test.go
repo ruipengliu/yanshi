@@ -34,19 +34,19 @@ func TestClassifyScrubsSensitiveMarkersAndHandlesBareOverloaded(t *testing.T) {
 	}
 	for _, err := range wrapped {
 		res := Classify(err)
-		if strings.Contains(res.Message, secret) || strings.Contains(res.HTTPCode, secret) || strings.Contains(res.WSCode, secret) || strings.Contains(res.Reason, secret) {
+		if strings.Contains(res.Message, secret) || strings.Contains(res.HTTPCode, secret) || strings.Contains(res.Reason, secret) {
 			t.Fatalf("Classify(%v) leaked secret into %+v", err, res)
 		}
 	}
 
 	// 裸 service.ErrOverloaded 与带 RetryAt 的 *service.OverloadedError 均正确分类。
 	bare := Classify(service.ErrOverloaded)
-	if bare.HTTPStatus != 503 || bare.HTTPCode != HTTPOverloaded || bare.WSCode != WSUnavailable || bare.HasRetryAt {
+	if bare.HTTPStatus != 503 || bare.HTTPCode != HTTPOverloaded || bare.HasRetryAt {
 		t.Fatalf("bare ErrOverloaded = %+v", bare)
 	}
 	retryAt := time.Date(2026, 6, 1, 0, 0, 10, 0, time.UTC)
 	withRetry := Classify(&service.OverloadedError{RetryAt: retryAt})
-	if withRetry.HTTPStatus != 503 || withRetry.HTTPCode != HTTPOverloaded || withRetry.WSCode != WSUnavailable || !withRetry.HasRetryAt || !withRetry.RetryAt.Equal(retryAt) {
+	if withRetry.HTTPStatus != 503 || withRetry.HTTPCode != HTTPOverloaded || !withRetry.HasRetryAt || !withRetry.RetryAt.Equal(retryAt) {
 		t.Fatalf("OverloadedError = %+v", withRetry)
 	}
 

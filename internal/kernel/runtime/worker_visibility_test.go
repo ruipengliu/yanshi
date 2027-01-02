@@ -97,7 +97,7 @@ type beforeEpoch struct {
 	change func()
 }
 
-func (b beforeEpoch) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, *v1.ExecutionCallBudget, error) {
+func (b beforeEpoch) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, error) {
 	b.change()
 	return b.fakeExecService.ExecutionRoot(ctx, st, id)
 }

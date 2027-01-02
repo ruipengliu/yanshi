@@ -13,11 +13,11 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
-func textFrame(id string) *v1.GatewayMessage {
-	return &v1.GatewayMessage{Msg: &v1.GatewayMessage_Delta{Delta: &v1.LiveDelta{SessionId: id, Text: id}}}
+func invokeFrame(id string) *v1.GatewayMessage {
+	return &v1.GatewayMessage{Msg: &v1.GatewayMessage_Invoke{Invoke: &v1.DispatchInvoke{CallId: id}}}
 }
 
-func TestWriterPrioritizesControl(t *testing.T) {
+func TestWriterPreservesOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -38,31 +38,17 @@ func TestWriterPrioritizesControl(t *testing.T) {
 			}
 		})
 
-		first := textFrame("writing")
-		streams := []*v1.GatewayMessage{textFrame("a"), textFrame("b")}
-		controls := []*v1.GatewayMessage{
-			{Msg: &v1.GatewayMessage_Response{Response: &v1.ClientResponse{RequestId: "1"}}},
-			{Msg: &v1.GatewayMessage_ExecutionChecked{ExecutionChecked: &v1.ExecutionCheckResponse{RequestId: "2"}}},
-			{Msg: &v1.GatewayMessage_Cancel{Cancel: &v1.Cancel{CallId: "3"}}},
-			{Msg: &v1.GatewayMessage_StreamCancelled{StreamCancelled: &v1.StreamCancelled{StreamId: "4"}}},
-			{Msg: &v1.GatewayMessage_Delta{Delta: &v1.LiveDelta{End: true}}},
-			{Msg: &v1.GatewayMessage_Event{Event: &v1.Event{Seq: 1}}},
-			{Msg: &v1.GatewayMessage_Event{Event: &v1.Event{Seq: 2}}},
-			{Msg: &v1.GatewayMessage_ResultAck{ResultAck: &v1.ResultAck{CallId: "5"}}},
+		want := []*v1.GatewayMessage{
+			invokeFrame("writing"),
+			{Msg: &v1.GatewayMessage_ExecutionChecked{ExecutionChecked: &v1.ExecutionCheckResponse{RequestId: "1"}}},
+			{Msg: &v1.GatewayMessage_Cancel{Cancel: &v1.Cancel{CallId: "2"}}},
+			{Msg: &v1.GatewayMessage_ResultAck{ResultAck: &v1.ResultAck{CallId: "3"}}},
+			{Msg: &v1.GatewayMessage_ForgetSession{ForgetSession: &v1.ForgetSession{CallId: "4", SessionId: "s1"}}},
 		}
-		want := append([]*v1.GatewayMessage{first}, controls...)
-		want = append(want, streams...)
 		results := make(chan error, len(want))
-		enqueue := func(m *v1.GatewayMessage) {
+		for _, m := range want {
 			go func() { results <- c.send(ctx, m) }()
 			synctest.Wait()
-		}
-		enqueue(first)
-		for _, m := range streams {
-			enqueue(m)
-		}
-		for _, m := range controls {
-			enqueue(m)
 		}
 		if len(got) != 1 || len(results) != 0 {
 			t.Fatalf("慢写期间已写 %d 帧，返回 %d 次", len(got), len(results))
@@ -103,23 +89,16 @@ func TestWriterBackpressureAndExit(t *testing.T) {
 						return ctx.Err()
 					}
 				})
-				// 一帧正在写，两个队列各自填满，额外控制帧等待入队。
-				n := 1 + cap(c.writer.stream) + cap(c.writer.control) + 1
+				// 一帧正在写，队列填满，额外一帧等待入队。
+				n := 1 + cap(c.writer.frames) + 1
 				results := make(chan error, n)
 				send := func(m *v1.GatewayMessage) {
 					go func() { results <- c.send(ctx, m) }()
 				}
-				send(textFrame("writing"))
+				send(invokeFrame("writing"))
 				synctest.Wait()
-				for range cap(c.writer.stream) {
-					send(textFrame("queued"))
-				}
-				synctest.Wait()
-				if err := c.send(ctx, textFrame("dropped")); err != nil {
-					t.Fatal(err)
-				}
-				for range cap(c.writer.control) + 1 {
-					send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Response{Response: &v1.ClientResponse{}}})
+				for range cap(c.writer.frames) + 1 {
+					send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_ResultAck{ResultAck: &v1.ResultAck{CallId: "ack"}}})
 				}
 				synctest.Wait()
 				if len(results) != 0 {

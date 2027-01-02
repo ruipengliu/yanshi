@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,8 +17,7 @@ import (
 func TestOpenAPICoversAllHTTPAPIRoutes(t *testing.T) {
 	reg, _ := ktarget.NewRegistry()
 	srv := &httpapi.Server{
-		ExecutionNegotiation: http.NotFoundHandler(),
-		Targets:              reg,
+		Targets: reg,
 	}
 	docRoutes := map[string]bool{}
 	for _, op := range v1.ControlRoutes() {
@@ -30,7 +28,6 @@ func TestOpenAPICoversAllHTTPAPIRoutes(t *testing.T) {
 		"POST /v1/snapshots":                        true,
 		"GET /v1/snapshots/{id}":                    true,
 		"GET /.well-known/yanshi-jwks.json":         true,
-		"GET /healthz":                              true,
 		"GET /livez":                                true,
 		"GET /readyz":                               true,
 	}

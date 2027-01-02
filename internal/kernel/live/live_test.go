@@ -28,7 +28,7 @@ func TestCancelPreservesOnlyControlFields(t *testing.T) {
 	for _, tc := range []struct{ stream, cancelID string }{{"call", "call/9"}, {"", "run/9"}} {
 		d := Delta{
 			SessionID: "session", ExecID: "run", StreamID: tc.stream, ExecEpoch: 3, AfterSeq: 7, Generation: 9,
-			Source: "peer", Disconnected: true, Text: "draft", Reasoning: "reasoning", ChunkSeq: 4, Snapshot: true, End: true,
+			Text: "draft", Reasoning: "reasoning", ChunkSeq: 4, Snapshot: true, End: true,
 		}
 		got := d.Cancel("interrupted")
 		if got.CancelStarted == nil || got.CancelStarted.IsZero() {
@@ -36,7 +36,7 @@ func TestCancelPreservesOnlyControlFields(t *testing.T) {
 		}
 		want := Delta{
 			SessionID: "session", ExecID: "run", StreamID: tc.stream, ExecEpoch: 3, AfterSeq: 7, Generation: 9,
-			Source: "peer", Disconnected: true, CancelID: tc.cancelID, CancelReason: "interrupted", CancelStarted: got.CancelStarted,
+			CancelID: tc.cancelID, CancelReason: "interrupted", CancelStarted: got.CancelStarted,
 		}
 		if got != want {
 			t.Errorf("unexpected cancel fields for stream %q", tc.stream)

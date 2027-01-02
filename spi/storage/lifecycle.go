@@ -21,18 +21,18 @@ type SessionRecord struct {
 	HiddenFromList bool
 }
 
-// AgentFilter matches a single TargetID (Only) or excludes a set of TargetIDs (Except).
-type AgentFilter struct {
+// TargetFilter matches a single TargetID (Only) or excludes a set of TargetIDs (Except).
+type TargetFilter struct {
 	Only   string
 	Except []string
 }
 
-// Match reports whether agent satisfies this filter.
-func (f AgentFilter) Match(agent string) bool {
+// Match reports whether targetID satisfies this filter.
+func (f TargetFilter) Match(targetID string) bool {
 	if f.Only != "" {
-		return agent == f.Only
+		return targetID == f.Only
 	}
-	return !slices.Contains(f.Except, agent)
+	return !slices.Contains(f.Except, targetID)
 }
 
 // SessionIndex persists session discovery, ownership lookup, and retention metadata.
@@ -48,8 +48,8 @@ type SessionIndex interface {
 	ListStable(ctx context.Context, businessLine, endUser, cursor string, limit int) (page []*SessionRecord, next string, err error)
 	ListStableVisible(ctx context.Context, businessLine, endUser, cursor string, limit int) (page []*SessionRecord, next string, err error)
 	IDsOf(ctx context.Context, businessLine, endUser string) ([]string, error)
-	IdleBefore(ctx context.Context, businessLine string, filter AgentFilter, before time.Time, limit int) ([]string, error)
-	ClosedBefore(ctx context.Context, businessLine string, filter AgentFilter, before time.Time, limit int) ([]string, error)
+	IdleBefore(ctx context.Context, businessLine string, filter TargetFilter, before time.Time, limit int) ([]string, error)
+	ClosedBefore(ctx context.Context, businessLine string, filter TargetFilter, before time.Time, limit int) ([]string, error)
 	DueBefore(ctx context.Context, businessLine string, before time.Time, limit int) ([]string, error)
 	Delete(ctx context.Context, endUser, id string) error
 }

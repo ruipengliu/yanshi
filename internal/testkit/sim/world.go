@@ -379,7 +379,7 @@ func (w *World) newWorker(slot int) *runtime.Worker {
 	cfg.Queue = poolQueue{Queue: w.queue, w: w}
 	cfg.LeaseTTL = simLeaseTTL
 	cfg.MaxTakeovers = 6
-	cfg.MaxModelErrors = 4
+	cfg.MaxDeciderErrors = 4
 	return runtime.New(cfg)
 }
 

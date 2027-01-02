@@ -2,7 +2,7 @@
 // @generated from file yanshi/v1/node.proto (package yanshi.v1, syntax proto3)
 /* eslint-disable */
 
-// Connection v1 协议：Node 与会话客户端经 WebSocket /v1/connect 连接网关，每帧一条消息。
+// Node v1 协议：Device Node 经 WebSocket /v1/connect 连接网关的反向能力派发通道，每帧一条消息。
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
@@ -10,7 +10,7 @@ import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { AdapterCapabilitySpec, ControlledDispatch, ExecutionCheckRequest, ExecutionCheckResponse } from "./adapter_pb.js";
 import { file_yanshi_v1_adapter } from "./adapter_pb.js";
-import type { ContentBlock, Event, OutcomeKnowledge } from "./event_pb.js";
+import type { ContentBlock, OutcomeKnowledge } from "./event_pb.js";
 import { file_yanshi_v1_event } from "./event_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -18,7 +18,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file yanshi/v1/node.proto.
  */
 export const file_yanshi_v1_node: GenFile = /*@__PURE__*/
-  fileDesc("ChR5YW5zaGkvdjEvbm9kZS5wcm90bxIJeWFuc2hpLnYxIrMCCg5DYXBhYmlsaXR5U3BlYxIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhoKEnBhcmFtc19zY2hlbWFfanNvbhgDIAEoDBISCgppZGVtcG90ZW50GAQgASgIEh0KBHJpc2sYBSABKA4yDy55YW5zaGkudjEuUmlzaxIXCg90aW1lb3V0X3NlY29uZHMYBiABKA0SNQoLZWZmZWN0X3NwZWMYByABKAsyIC55YW5zaGkudjEuQWRhcHRlckNhcGFiaWxpdHlTcGVjEhcKD2FwcHJvdmFsX3BhcmFtcxgIIAMoCRIgChhvcHRpb25hbF9hcHByb3ZhbF9wYXJhbXMYCSADKAkSFgoJcmVhZF9vbmx5GAogASgISACIAQFCDAoKX3JlYWRfb25seSLZAgoLTm9kZU1lc3NhZ2USIQoFaGVsbG8YASABKAsyEC55YW5zaGkudjEuSGVsbG9IABIpCgZyZXN1bHQYAiABKAsyFy55YW5zaGkudjEuSW52b2tlUmVzdWx0SAASKQoJc3Vic2NyaWJlGAMgASgLMhQueWFuc2hpLnYxLlN1YnNjcmliZUgAEi0KC3Vuc3Vic2NyaWJlGAQgASgLMhYueWFuc2hpLnYxLlVuc3Vic2NyaWJlSAASKwoHcmVxdWVzdBgFIAEoCzIYLnlhbnNoaS52MS5DbGllbnRSZXF1ZXN0SAASOwoPZXhlY3V0aW9uX2NoZWNrGAYgASgLMiAueWFuc2hpLnYxLkV4ZWN1dGlvbkNoZWNrUmVxdWVzdEgAEjEKCmZvcmdldF9hY2sYByABKAsyGy55YW5zaGkudjEuRm9yZ2V0U2Vzc2lvbkFja0gAQgUKA21zZyKdBAoOR2F0ZXdheU1lc3NhZ2USJQoHd2VsY29tZRgBIAEoCzISLnlhbnNoaS52MS5XZWxjb21lSAASKwoGaW52b2tlGAIgASgLMhkueWFuc2hpLnYxLkRpc3BhdGNoSW52b2tlSAASIwoGY2FuY2VsGAMgASgLMhEueWFuc2hpLnYxLkNhbmNlbEgAEioKCnJlc3VsdF9hY2sYBCABKAsyFC55YW5zaGkudjEuUmVzdWx0QWNrSAASIQoFZXZlbnQYBSABKAsyEC55YW5zaGkudjEuRXZlbnRIABIlCgVkZWx0YRgGIAEoCzIULnlhbnNoaS52MS5MaXZlRGVsdGFIABItCghyZXNwb25zZRgHIAEoCzIZLnlhbnNoaS52MS5DbGllbnRSZXNwb25zZUgAEjoKEnN1YnNjcmlwdGlvbl9lbmRlZBgIIAEoCzIcLnlhbnNoaS52MS5TdWJzY3JpcHRpb25FbmRlZEgAEjYKEHN0cmVhbV9jYW5jZWxsZWQYCSABKAsyGi55YW5zaGkudjEuU3RyZWFtQ2FuY2VsbGVkSAASPgoRZXhlY3V0aW9uX2NoZWNrZWQYCiABKAsyIS55YW5zaGkudjEuRXhlY3V0aW9uQ2hlY2tSZXNwb25zZUgAEjIKDmZvcmdldF9zZXNzaW9uGAsgASgLMhgueWFuc2hpLnYxLkZvcmdldFNlc3Npb25IAEIFCgNtc2cikgIKBUhlbGxvEg8KB25vZGVfaWQYASABKAkSDQoFdG9rZW4YAiABKAkSFQoNYnVzaW5lc3NfbGluZRgDIAEoCRIQCghlbmRfdXNlchgEIAEoCRINCgVsYWJlbBgFIAEoCRIMCgRraW5kGAYgASgJEhAKCGhvc3RfYXBwGAcgASgJEhMKC3Nka192ZXJzaW9uGAggASgJEi8KDGNhcGFiaWxpdGllcxgJIAMoCzIZLnlhbnNoaS52MS5DYXBhYmlsaXR5U3BlYxITCgtjbGllbnRfb25seRgKIAEoCBI2ChFkaXNwYXRjaF9mZWF0dXJlcxgLIAEoCzIbLnlhbnNoaS52MS5EaXNwYXRjaEZlYXR1cmVzImMKB1dlbGNvbWUSDwoHbm9kZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCRI4ChJkaXNwYXRjaF9zZWxlY3Rpb24YAyABKAsyHC55YW5zaGkudjEuRGlzcGF0Y2hTZWxlY3Rpb24izgEKDkRpc3BhdGNoSW52b2tlEg8KB2NhbGxfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRIPCgdleGVjX2lkGAMgASgJEhIKCmNhcGFiaWxpdHkYBCABKAkSEwoLcGFyYW1zX2pzb24YBSABKAwSLAoIZGVhZGxpbmUYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KCGRpc3BhdGNoGAcgASgLMh0ueWFuc2hpLnYxLkNvbnRyb2xsZWREaXNwYXRjaCIZCgZDYW5jZWwSDwoHY2FsbF9pZBgBIAEoCSLrAQoMSW52b2tlUmVzdWx0Eg8KB2NhbGxfaWQYASABKAkSKAoHY29udGVudBgCIAMoCzIXLnlhbnNoaS52MS5Db250ZW50QmxvY2sSEAoIaXNfZXJyb3IYAyABKAgSOwoRb3V0Y29tZV9rbm93bGVkZ2UYBCABKA4yGy55YW5zaGkudjEuT3V0Y29tZUtub3dsZWRnZUgAiAEBEjsKEGRpc3BhdGNoX2JpbmRpbmcYBSABKAsyIS55YW5zaGkudjEuRGlzcGF0Y2hSZWNlaXB0QmluZGluZ0IUChJfb3V0Y29tZV9rbm93bGVkZ2UiHAoJUmVzdWx0QWNrEg8KB2NhbGxfaWQYASABKAkiegoNQ2FwYWJpbGl0eVNldBIvCgxjYXBhYmlsaXRpZXMYASADKAsyGS55YW5zaGkudjEuQ2FwYWJpbGl0eVNwZWMSOAoSZGlzcGF0Y2hfc2VsZWN0aW9uGAIgASgLMhwueWFuc2hpLnYxLkRpc3BhdGNoU2VsZWN0aW9uIjIKCVN1YnNjcmliZRISCgpzZXNzaW9uX2lkGAEgASgJEhEKCWFmdGVyX3NlcRgCIAEoBCIhCgtVbnN1YnNjcmliZRISCgpzZXNzaW9uX2lkGAEgASgJIjcKEVN1YnNjcmlwdGlvbkVuZGVkEhIKCnNlc3Npb25faWQYASABKAkSDgoGcmVhc29uGAIgASgJItEBCglMaXZlRGVsdGESEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdleGVjX2lkGAIgASgJEhIKCmV4ZWNfZXBvY2gYAyABKAQSEQoJYWZ0ZXJfc2VxGAQgASgEEgwKBHRleHQYBSABKAkSEAoIc25hcHNob3QYBiABKAgSCwoDZW5kGAcgASgIEhEKCXJlYXNvbmluZxgIIAEoCRISCgpnZW5lcmF0aW9uGAkgASgEEhEKCWNodW5rX3NlcRgKIAEoBBIRCglzdHJlYW1faWQYCyABKAkiggMKDUNsaWVudFJlcXVlc3QSEgoKcmVxdWVzdF9pZBgBIAEoCRIyCg5jcmVhdGVfc2Vzc2lvbhgCIAEoCzIYLnlhbnNoaS52MS5DcmVhdGVTZXNzaW9uSAASKAoGc3VibWl0GAMgASgLMhYueWFuc2hpLnYxLlN1Ym1pdElucHV0SAASMgoJaW50ZXJydXB0GAQgASgLMh0ueWFuc2hpLnYxLkludGVycnVwdEV4ZWN1dGlvbkgAEisKBmRlY2lkZRgFIAEoCzIZLnlhbnNoaS52MS5EZWNpZGVBcHByb3ZhbEgAEigKBWNsb3NlGAYgASgLMhcueWFuc2hpLnYxLkNsb3NlU2Vzc2lvbkgAEjwKE3Jlc3BvbmRfaW50ZXJhY3Rpb24YByABKAsyHS55YW5zaGkudjEuUmVzcG9uZEludGVyYWN0aW9uSAASMAoNY2FuY2VsX2VmZmVjdBgIIAEoCzIXLnlhbnNoaS52MS5DYW5jZWxFZmZlY3RIAEIECgJvcCJTCg1DcmVhdGVTZXNzaW9uEhEKCXRhcmdldF9pZBgBIAEoCRIWCg50YXJnZXRfdmVyc2lvbhgCIAEoCRIXCg9pZGVtcG90ZW5jeV9rZXkYAyABKAkiWwoLU3VibWl0SW5wdXQSEgoKc2Vzc2lvbl9pZBgBIAEoCRImCgVpbnB1dBgCIAMoCzIXLnlhbnNoaS52MS5Db250ZW50QmxvY2sSEAoIaW5wdXRfaWQYAyABKAkiOQoSSW50ZXJydXB0RXhlY3V0aW9uEhIKCnNlc3Npb25faWQYASABKAkSDwoHZXhlY19pZBgCIAEoCSJICg5EZWNpZGVBcHByb3ZhbBISCgpzZXNzaW9uX2lkGAEgASgJEhEKCWVmZmVjdF9pZBgCIAEoCRIPCgdhcHByb3ZlGAMgASgIIjIKDENsb3NlU2Vzc2lvbhISCgpzZXNzaW9uX2lkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSKRAQoSUmVzcG9uZEludGVyYWN0aW9uEhIKCnNlc3Npb25faWQYASABKAkSFgoOaW50ZXJhY3Rpb25faWQYAiABKAkSEwoLcmVzcG9uc2VfaWQYAyABKAkSFAoMcGF5bG9hZF9qc29uGAQgASgMEg8KB3ZlcnNpb24YBSABKAQSEwoLZGF0YV9sYWJlbHMYBiADKAkiNQoMQ2FuY2VsRWZmZWN0EhIKCnNlc3Npb25faWQYASABKAkSEQoJZWZmZWN0X2lkGAIgASgJIpQBCg5DbGllbnRSZXNwb25zZRISCgpyZXF1ZXN0X2lkGAEgASgJEiUKBWVycm9yGAIgASgLMhYueWFuc2hpLnYxLkNsaWVudEVycm9yEhIKCnNlc3Npb25faWQYAyABKAkSDwoHZXhlY19pZBgEIAEoCRIPCgdzdGVlcmVkGAUgASgIEhEKCWR1cGxpY2F0ZRgGIAEoCCJaCgtDbGllbnRFcnJvchIMCgRjb2RlGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSLAoIcmV0cnlfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIlsKD1N0cmVhbUNhbmNlbGxlZBIRCglzdHJlYW1faWQYASABKAkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIRCgljYW5jZWxfaWQYAyABKAkSDgoGcmVhc29uGAQgASgJIn8KEERpc3BhdGNoRmVhdHVyZXMSGgoSc3VwcG9ydGVkX3ZlcnNpb25zGAEgAygNEhYKDmFwcHJvdmFsX3Byb29mGAIgASgIEhcKD2V4ZWN1dGlvbl9wcm9vZhgDIAEoCBIeChZvbmxpbmVfZXhlY3V0aW9uX2NoZWNrGAQgASgIIqcBChFEaXNwYXRjaFNlbGVjdGlvbhIPCgd2ZXJzaW9uGAEgASgNEhYKDmFwcHJvdmFsX3Byb29mGAIgASgIEhcKD2V4ZWN1dGlvbl9wcm9vZhgDIAEoCBIeChZvbmxpbmVfZXhlY3V0aW9uX2NoZWNrGAQgASgIEhUKDWtleXNldF9zaGEyNTYYBSABKAkSGQoRa2V5c2V0X2dlbmVyYXRpb24YBiABKAQihgEKFkRpc3BhdGNoUmVjZWlwdEJpbmRpbmcSEQoJZWZmZWN0X2lkGAEgASgJEhYKDmRpc3BhdGNoX2Vwb2NoGAIgASgEEhMKC2RlbGl2ZXJ5X25vGAMgASgEEhUKDXBhcmFtc19zaGEyNTYYBCABKAkSFQoNZXhlY3V0aW9uX2p0aRgFIAEoCSI0Cg1Gb3JnZXRTZXNzaW9uEg8KB2NhbGxfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCSIjChBGb3JnZXRTZXNzaW9uQWNrEg8KB2NhbGxfaWQYASABKAkidAoJSW5ib3hJdGVtEisKBmludm9rZRgBIAEoCzIZLnlhbnNoaS52MS5EaXNwYXRjaEludm9rZUgAEjIKDmZvcmdldF9zZXNzaW9uGAIgASgLMhgueWFuc2hpLnYxLkZvcmdldFNlc3Npb25IAEIGCgRpdGVtKjkKBFJpc2sSFAoQUklTS19VTlNQRUNJRklFRBAAEgwKCFJJU0tfTE9XEAESDQoJUklTS19ISUdIEAJCNVozZ2l0aHViLmNvbS9ydWlwZW5nbGl1L3lhbnNoaS9hcGkveWFuc2hpL3YxO3lhbnNoaXYxYgZwcm90bzM", [file_google_protobuf_timestamp, file_yanshi_v1_adapter, file_yanshi_v1_event]);
+  fileDesc("ChR5YW5zaGkvdjEvbm9kZS5wcm90bxIJeWFuc2hpLnYxIrMCCg5DYXBhYmlsaXR5U3BlYxIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhoKEnBhcmFtc19zY2hlbWFfanNvbhgDIAEoDBISCgppZGVtcG90ZW50GAQgASgIEh0KBHJpc2sYBSABKA4yDy55YW5zaGkudjEuUmlzaxIXCg90aW1lb3V0X3NlY29uZHMYBiABKA0SNQoLZWZmZWN0X3NwZWMYByABKAsyIC55YW5zaGkudjEuQWRhcHRlckNhcGFiaWxpdHlTcGVjEhcKD2FwcHJvdmFsX3BhcmFtcxgIIAMoCRIgChhvcHRpb25hbF9hcHByb3ZhbF9wYXJhbXMYCSADKAkSFgoJcmVhZF9vbmx5GAogASgISACIAQFCDAoKX3JlYWRfb25seSKFAgoLTm9kZU1lc3NhZ2USIQoFaGVsbG8YASABKAsyEC55YW5zaGkudjEuSGVsbG9IABIpCgZyZXN1bHQYAiABKAsyFy55YW5zaGkudjEuSW52b2tlUmVzdWx0SAASOwoPZXhlY3V0aW9uX2NoZWNrGAYgASgLMiAueWFuc2hpLnYxLkV4ZWN1dGlvbkNoZWNrUmVxdWVzdEgAEjEKCmZvcmdldF9hY2sYByABKAsyGy55YW5zaGkudjEuRm9yZ2V0U2Vzc2lvbkFja0gAQgUKA21zZ0oECAMQBEoECAQQBUoECAUQBlIJc3Vic2NyaWJlUgt1bnN1YnNjcmliZVIHcmVxdWVzdCKMAwoOR2F0ZXdheU1lc3NhZ2USJQoHd2VsY29tZRgBIAEoCzISLnlhbnNoaS52MS5XZWxjb21lSAASKwoGaW52b2tlGAIgASgLMhkueWFuc2hpLnYxLkRpc3BhdGNoSW52b2tlSAASIwoGY2FuY2VsGAMgASgLMhEueWFuc2hpLnYxLkNhbmNlbEgAEioKCnJlc3VsdF9hY2sYBCABKAsyFC55YW5zaGkudjEuUmVzdWx0QWNrSAASPgoRZXhlY3V0aW9uX2NoZWNrZWQYCiABKAsyIS55YW5zaGkudjEuRXhlY3V0aW9uQ2hlY2tSZXNwb25zZUgAEjIKDmZvcmdldF9zZXNzaW9uGAsgASgLMhgueWFuc2hpLnYxLkZvcmdldFNlc3Npb25IAEIFCgNtc2dKBAgFEAZKBAgGEAdKBAgHEAhKBAgIEAlKBAgJEApSBWV2ZW50UgVkZWx0YVIIcmVzcG9uc2VSEnN1YnNjcmlwdGlvbl9lbmRlZFIQc3RyZWFtX2NhbmNlbGxlZCKQAgoFSGVsbG8SDwoHbm9kZV9pZBgBIAEoCRINCgV0b2tlbhgCIAEoCRIVCg1idXNpbmVzc19saW5lGAMgASgJEhAKCGVuZF91c2VyGAQgASgJEg0KBWxhYmVsGAUgASgJEgwKBGtpbmQYBiABKAkSEAoIaG9zdF9hcHAYByABKAkSEwoLc2RrX3ZlcnNpb24YCCABKAkSLwoMY2FwYWJpbGl0aWVzGAkgAygLMhkueWFuc2hpLnYxLkNhcGFiaWxpdHlTcGVjEjYKEWRpc3BhdGNoX2ZlYXR1cmVzGAsgASgLMhsueWFuc2hpLnYxLkRpc3BhdGNoRmVhdHVyZXNKBAgKEAtSC2NsaWVudF9vbmx5ImMKB1dlbGNvbWUSDwoHbm9kZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCRI4ChJkaXNwYXRjaF9zZWxlY3Rpb24YAyABKAsyHC55YW5zaGkudjEuRGlzcGF0Y2hTZWxlY3Rpb24izgEKDkRpc3BhdGNoSW52b2tlEg8KB2NhbGxfaWQYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRIPCgdleGVjX2lkGAMgASgJEhIKCmNhcGFiaWxpdHkYBCABKAkSEwoLcGFyYW1zX2pzb24YBSABKAwSLAoIZGVhZGxpbmUYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KCGRpc3BhdGNoGAcgASgLMh0ueWFuc2hpLnYxLkNvbnRyb2xsZWREaXNwYXRjaCIZCgZDYW5jZWwSDwoHY2FsbF9pZBgBIAEoCSLrAQoMSW52b2tlUmVzdWx0Eg8KB2NhbGxfaWQYASABKAkSKAoHY29udGVudBgCIAMoCzIXLnlhbnNoaS52MS5Db250ZW50QmxvY2sSEAoIaXNfZXJyb3IYAyABKAgSOwoRb3V0Y29tZV9rbm93bGVkZ2UYBCABKA4yGy55YW5zaGkudjEuT3V0Y29tZUtub3dsZWRnZUgAiAEBEjsKEGRpc3BhdGNoX2JpbmRpbmcYBSABKAsyIS55YW5zaGkudjEuRGlzcGF0Y2hSZWNlaXB0QmluZGluZ0IUChJfb3V0Y29tZV9rbm93bGVkZ2UiHAoJUmVzdWx0QWNrEg8KB2NhbGxfaWQYASABKAkiegoNQ2FwYWJpbGl0eVNldBIvCgxjYXBhYmlsaXRpZXMYASADKAsyGS55YW5zaGkudjEuQ2FwYWJpbGl0eVNwZWMSOAoSZGlzcGF0Y2hfc2VsZWN0aW9uGAIgASgLMhwueWFuc2hpLnYxLkRpc3BhdGNoU2VsZWN0aW9uItEBCglMaXZlRGVsdGESEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdleGVjX2lkGAIgASgJEhIKCmV4ZWNfZXBvY2gYAyABKAQSEQoJYWZ0ZXJfc2VxGAQgASgEEgwKBHRleHQYBSABKAkSEAoIc25hcHNob3QYBiABKAgSCwoDZW5kGAcgASgIEhEKCXJlYXNvbmluZxgIIAEoCRISCgpnZW5lcmF0aW9uGAkgASgEEhEKCWNodW5rX3NlcRgKIAEoBBIRCglzdHJlYW1faWQYCyABKAkiWwoPU3RyZWFtQ2FuY2VsbGVkEhEKCXN0cmVhbV9pZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgEEhEKCWNhbmNlbF9pZBgDIAEoCRIOCgZyZWFzb24YBCABKAkifwoQRGlzcGF0Y2hGZWF0dXJlcxIaChJzdXBwb3J0ZWRfdmVyc2lvbnMYASADKA0SFgoOYXBwcm92YWxfcHJvb2YYAiABKAgSFwoPZXhlY3V0aW9uX3Byb29mGAMgASgIEh4KFm9ubGluZV9leGVjdXRpb25fY2hlY2sYBCABKAgipwEKEURpc3BhdGNoU2VsZWN0aW9uEg8KB3ZlcnNpb24YASABKA0SFgoOYXBwcm92YWxfcHJvb2YYAiABKAgSFwoPZXhlY3V0aW9uX3Byb29mGAMgASgIEh4KFm9ubGluZV9leGVjdXRpb25fY2hlY2sYBCABKAgSFQoNa2V5c2V0X3NoYTI1NhgFIAEoCRIZChFrZXlzZXRfZ2VuZXJhdGlvbhgGIAEoBCKGAQoWRGlzcGF0Y2hSZWNlaXB0QmluZGluZxIRCgllZmZlY3RfaWQYASABKAkSFgoOZGlzcGF0Y2hfZXBvY2gYAiABKAQSEwoLZGVsaXZlcnlfbm8YAyABKAQSFQoNcGFyYW1zX3NoYTI1NhgEIAEoCRIVCg1leGVjdXRpb25fanRpGAUgASgJIjQKDUZvcmdldFNlc3Npb24SDwoHY2FsbF9pZBgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJIiMKEEZvcmdldFNlc3Npb25BY2sSDwoHY2FsbF9pZBgBIAEoCSJ0CglJbmJveEl0ZW0SKwoGaW52b2tlGAEgASgLMhkueWFuc2hpLnYxLkRpc3BhdGNoSW52b2tlSAASMgoOZm9yZ2V0X3Nlc3Npb24YAiABKAsyGC55YW5zaGkudjEuRm9yZ2V0U2Vzc2lvbkgAQgYKBGl0ZW0qOQoEUmlzaxIUChBSSVNLX1VOU1BFQ0lGSUVEEAASDAoIUklTS19MT1cQARINCglSSVNLX0hJR0gQAkI1WjNnaXRodWIuY29tL3J1aXBlbmdsaXUveWFuc2hpL2FwaS95YW5zaGkvdjE7eWFuc2hpdjFiBnByb3RvMw", [file_google_protobuf_timestamp, file_yanshi_v1_adapter, file_yanshi_v1_event]);
 
 /**
  * @generated from message yanshi.v1.CapabilitySpec
@@ -103,24 +103,6 @@ export type NodeMessage = Message<"yanshi.v1.NodeMessage"> & {
     case: "result";
   } | {
     /**
-     * @generated from field: yanshi.v1.Subscribe subscribe = 3;
-     */
-    value: Subscribe;
-    case: "subscribe";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.Unsubscribe unsubscribe = 4;
-     */
-    value: Unsubscribe;
-    case: "unsubscribe";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.ClientRequest request = 5;
-     */
-    value: ClientRequest;
-    case: "request";
-  } | {
-    /**
      * @generated from field: yanshi.v1.ExecutionCheckRequest execution_check = 6;
      */
     value: ExecutionCheckRequest;
@@ -172,36 +154,6 @@ export type GatewayMessage = Message<"yanshi.v1.GatewayMessage"> & {
      */
     value: ResultAck;
     case: "resultAck";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.Event event = 5;
-     */
-    value: Event;
-    case: "event";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.LiveDelta delta = 6;
-     */
-    value: LiveDelta;
-    case: "delta";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.ClientResponse response = 7;
-     */
-    value: ClientResponse;
-    case: "response";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.SubscriptionEnded subscription_ended = 8;
-     */
-    value: SubscriptionEnded;
-    case: "subscriptionEnded";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.StreamCancelled stream_cancelled = 9;
-     */
-    value: StreamCancelled;
-    case: "streamCancelled";
   } | {
     /**
      * @generated from field: yanshi.v1.ExecutionCheckResponse execution_checked = 10;
@@ -272,11 +224,6 @@ export type Hello = Message<"yanshi.v1.Hello"> & {
    * @generated from field: repeated yanshi.v1.CapabilitySpec capabilities = 9;
    */
   capabilities: CapabilitySpec[];
-
-  /**
-   * @generated from field: bool client_only = 10;
-   */
-  clientOnly: boolean;
 
   /**
    * @generated from field: yanshi.v1.DispatchFeatures dispatch_features = 11;
@@ -463,67 +410,6 @@ export const CapabilitySetSchema: GenMessage<CapabilitySet> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_node, 9);
 
 /**
- * @generated from message yanshi.v1.Subscribe
- */
-export type Subscribe = Message<"yanshi.v1.Subscribe"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: uint64 after_seq = 2;
-   */
-  afterSeq: bigint;
-};
-
-/**
- * Describes the message yanshi.v1.Subscribe.
- * Use `create(SubscribeSchema)` to create a new message.
- */
-export const SubscribeSchema: GenMessage<Subscribe> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 10);
-
-/**
- * @generated from message yanshi.v1.Unsubscribe
- */
-export type Unsubscribe = Message<"yanshi.v1.Unsubscribe"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-};
-
-/**
- * Describes the message yanshi.v1.Unsubscribe.
- * Use `create(UnsubscribeSchema)` to create a new message.
- */
-export const UnsubscribeSchema: GenMessage<Unsubscribe> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 11);
-
-/**
- * @generated from message yanshi.v1.SubscriptionEnded
- */
-export type SubscriptionEnded = Message<"yanshi.v1.SubscriptionEnded"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string reason = 2;
-   */
-  reason: string;
-};
-
-/**
- * Describes the message yanshi.v1.SubscriptionEnded.
- * Use `create(SubscriptionEndedSchema)` to create a new message.
- */
-export const SubscriptionEndedSchema: GenMessage<SubscriptionEnded> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 12);
-
-/**
  * @generated from message yanshi.v1.LiveDelta
  */
 export type LiveDelta = Message<"yanshi.v1.LiveDelta"> & {
@@ -588,331 +474,7 @@ export type LiveDelta = Message<"yanshi.v1.LiveDelta"> & {
  * Use `create(LiveDeltaSchema)` to create a new message.
  */
 export const LiveDeltaSchema: GenMessage<LiveDelta> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 13);
-
-/**
- * @generated from message yanshi.v1.ClientRequest
- */
-export type ClientRequest = Message<"yanshi.v1.ClientRequest"> & {
-  /**
-   * @generated from field: string request_id = 1;
-   */
-  requestId: string;
-
-  /**
-   * @generated from oneof yanshi.v1.ClientRequest.op
-   */
-  op: {
-    /**
-     * @generated from field: yanshi.v1.CreateSession create_session = 2;
-     */
-    value: CreateSession;
-    case: "createSession";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.SubmitInput submit = 3;
-     */
-    value: SubmitInput;
-    case: "submit";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.InterruptExecution interrupt = 4;
-     */
-    value: InterruptExecution;
-    case: "interrupt";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.DecideApproval decide = 5;
-     */
-    value: DecideApproval;
-    case: "decide";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.CloseSession close = 6;
-     */
-    value: CloseSession;
-    case: "close";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.RespondInteraction respond_interaction = 7;
-     */
-    value: RespondInteraction;
-    case: "respondInteraction";
-  } | {
-    /**
-     * @generated from field: yanshi.v1.CancelEffect cancel_effect = 8;
-     */
-    value: CancelEffect;
-    case: "cancelEffect";
-  } | { case: undefined; value?: undefined };
-};
-
-/**
- * Describes the message yanshi.v1.ClientRequest.
- * Use `create(ClientRequestSchema)` to create a new message.
- */
-export const ClientRequestSchema: GenMessage<ClientRequest> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 14);
-
-/**
- * @generated from message yanshi.v1.CreateSession
- */
-export type CreateSession = Message<"yanshi.v1.CreateSession"> & {
-  /**
-   * @generated from field: string target_id = 1;
-   */
-  targetId: string;
-
-  /**
-   * @generated from field: string target_version = 2;
-   */
-  targetVersion: string;
-
-  /**
-   * @generated from field: string idempotency_key = 3;
-   */
-  idempotencyKey: string;
-};
-
-/**
- * Describes the message yanshi.v1.CreateSession.
- * Use `create(CreateSessionSchema)` to create a new message.
- */
-export const CreateSessionSchema: GenMessage<CreateSession> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 15);
-
-/**
- * @generated from message yanshi.v1.SubmitInput
- */
-export type SubmitInput = Message<"yanshi.v1.SubmitInput"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: repeated yanshi.v1.ContentBlock input = 2;
-   */
-  input: ContentBlock[];
-
-  /**
-   * @generated from field: string input_id = 3;
-   */
-  inputId: string;
-};
-
-/**
- * Describes the message yanshi.v1.SubmitInput.
- * Use `create(SubmitInputSchema)` to create a new message.
- */
-export const SubmitInputSchema: GenMessage<SubmitInput> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 16);
-
-/**
- * @generated from message yanshi.v1.InterruptExecution
- */
-export type InterruptExecution = Message<"yanshi.v1.InterruptExecution"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string exec_id = 2;
-   */
-  execId: string;
-};
-
-/**
- * Describes the message yanshi.v1.InterruptExecution.
- * Use `create(InterruptExecutionSchema)` to create a new message.
- */
-export const InterruptExecutionSchema: GenMessage<InterruptExecution> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 17);
-
-/**
- * @generated from message yanshi.v1.DecideApproval
- */
-export type DecideApproval = Message<"yanshi.v1.DecideApproval"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string effect_id = 2;
-   */
-  effectId: string;
-
-  /**
-   * @generated from field: bool approve = 3;
-   */
-  approve: boolean;
-};
-
-/**
- * Describes the message yanshi.v1.DecideApproval.
- * Use `create(DecideApprovalSchema)` to create a new message.
- */
-export const DecideApprovalSchema: GenMessage<DecideApproval> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 18);
-
-/**
- * @generated from message yanshi.v1.CloseSession
- */
-export type CloseSession = Message<"yanshi.v1.CloseSession"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string reason = 2;
-   */
-  reason: string;
-};
-
-/**
- * Describes the message yanshi.v1.CloseSession.
- * Use `create(CloseSessionSchema)` to create a new message.
- */
-export const CloseSessionSchema: GenMessage<CloseSession> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 19);
-
-/**
- * @generated from message yanshi.v1.RespondInteraction
- */
-export type RespondInteraction = Message<"yanshi.v1.RespondInteraction"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string interaction_id = 2;
-   */
-  interactionId: string;
-
-  /**
-   * @generated from field: string response_id = 3;
-   */
-  responseId: string;
-
-  /**
-   * @generated from field: bytes payload_json = 4;
-   */
-  payloadJson: Uint8Array;
-
-  /**
-   * 旧客户端未传版本时仅兼容首版交互。
-   *
-   * @generated from field: uint64 version = 5;
-   */
-  version: bigint;
-
-  /**
-   * @generated from field: repeated string data_labels = 6;
-   */
-  dataLabels: string[];
-};
-
-/**
- * Describes the message yanshi.v1.RespondInteraction.
- * Use `create(RespondInteractionSchema)` to create a new message.
- */
-export const RespondInteractionSchema: GenMessage<RespondInteraction> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 20);
-
-/**
- * @generated from message yanshi.v1.CancelEffect
- */
-export type CancelEffect = Message<"yanshi.v1.CancelEffect"> & {
-  /**
-   * @generated from field: string session_id = 1;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string effect_id = 2;
-   */
-  effectId: string;
-};
-
-/**
- * Describes the message yanshi.v1.CancelEffect.
- * Use `create(CancelEffectSchema)` to create a new message.
- */
-export const CancelEffectSchema: GenMessage<CancelEffect> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 21);
-
-/**
- * @generated from message yanshi.v1.ClientResponse
- */
-export type ClientResponse = Message<"yanshi.v1.ClientResponse"> & {
-  /**
-   * @generated from field: string request_id = 1;
-   */
-  requestId: string;
-
-  /**
-   * @generated from field: yanshi.v1.ClientError error = 2;
-   */
-  error?: ClientError | undefined;
-
-  /**
-   * @generated from field: string session_id = 3;
-   */
-  sessionId: string;
-
-  /**
-   * @generated from field: string exec_id = 4;
-   */
-  execId: string;
-
-  /**
-   * @generated from field: bool steered = 5;
-   */
-  steered: boolean;
-
-  /**
-   * @generated from field: bool duplicate = 6;
-   */
-  duplicate: boolean;
-};
-
-/**
- * Describes the message yanshi.v1.ClientResponse.
- * Use `create(ClientResponseSchema)` to create a new message.
- */
-export const ClientResponseSchema: GenMessage<ClientResponse> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 22);
-
-/**
- * @generated from message yanshi.v1.ClientError
- */
-export type ClientError = Message<"yanshi.v1.ClientError"> & {
-  /**
-   * @generated from field: string code = 1;
-   */
-  code: string;
-
-  /**
-   * @generated from field: string message = 2;
-   */
-  message: string;
-
-  /**
-   * @generated from field: google.protobuf.Timestamp retry_at = 3;
-   */
-  retryAt?: Timestamp | undefined;
-};
-
-/**
- * Describes the message yanshi.v1.ClientError.
- * Use `create(ClientErrorSchema)` to create a new message.
- */
-export const ClientErrorSchema: GenMessage<ClientError> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 23);
+  messageDesc(file_yanshi_v1_node, 10);
 
 /**
  * @generated from message yanshi.v1.StreamCancelled
@@ -944,7 +506,7 @@ export type StreamCancelled = Message<"yanshi.v1.StreamCancelled"> & {
  * Use `create(StreamCancelledSchema)` to create a new message.
  */
 export const StreamCancelledSchema: GenMessage<StreamCancelled> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 24);
+  messageDesc(file_yanshi_v1_node, 11);
 
 /**
  * @generated from message yanshi.v1.DispatchFeatures
@@ -976,7 +538,7 @@ export type DispatchFeatures = Message<"yanshi.v1.DispatchFeatures"> & {
  * Use `create(DispatchFeaturesSchema)` to create a new message.
  */
 export const DispatchFeaturesSchema: GenMessage<DispatchFeatures> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 25);
+  messageDesc(file_yanshi_v1_node, 12);
 
 /**
  * @generated from message yanshi.v1.DispatchSelection
@@ -1018,7 +580,7 @@ export type DispatchSelection = Message<"yanshi.v1.DispatchSelection"> & {
  * Use `create(DispatchSelectionSchema)` to create a new message.
  */
 export const DispatchSelectionSchema: GenMessage<DispatchSelection> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 26);
+  messageDesc(file_yanshi_v1_node, 13);
 
 /**
  * @generated from message yanshi.v1.DispatchReceiptBinding
@@ -1055,7 +617,7 @@ export type DispatchReceiptBinding = Message<"yanshi.v1.DispatchReceiptBinding">
  * Use `create(DispatchReceiptBindingSchema)` to create a new message.
  */
 export const DispatchReceiptBindingSchema: GenMessage<DispatchReceiptBinding> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 27);
+  messageDesc(file_yanshi_v1_node, 14);
 
 /**
  * @generated from message yanshi.v1.ForgetSession
@@ -1077,7 +639,7 @@ export type ForgetSession = Message<"yanshi.v1.ForgetSession"> & {
  * Use `create(ForgetSessionSchema)` to create a new message.
  */
 export const ForgetSessionSchema: GenMessage<ForgetSession> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 28);
+  messageDesc(file_yanshi_v1_node, 15);
 
 /**
  * @generated from message yanshi.v1.ForgetSessionAck
@@ -1094,7 +656,7 @@ export type ForgetSessionAck = Message<"yanshi.v1.ForgetSessionAck"> & {
  * Use `create(ForgetSessionAckSchema)` to create a new message.
  */
 export const ForgetSessionAckSchema: GenMessage<ForgetSessionAck> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 29);
+  messageDesc(file_yanshi_v1_node, 16);
 
 /**
  * @generated from message yanshi.v1.InboxItem
@@ -1123,7 +685,7 @@ export type InboxItem = Message<"yanshi.v1.InboxItem"> & {
  * Use `create(InboxItemSchema)` to create a new message.
  */
 export const InboxItemSchema: GenMessage<InboxItem> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 30);
+  messageDesc(file_yanshi_v1_node, 17);
 
 /**
  * @generated from enum yanshi.v1.Risk

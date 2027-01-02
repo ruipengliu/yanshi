@@ -31,7 +31,7 @@ func sanitizeNodeLabel(s string) string {
 	if s == "" {
 		return "node"
 	}
-	if s == "agent" || s == "sandbox" {
+	if s == "agent" {
 		return s + "-device"
 	}
 	return s
@@ -420,17 +420,8 @@ func (in nodeInbox) RemoveSession(ctx context.Context, endUser, sessionID string
 }
 
 func (e *Engine) applyRemoveInboxSessionLocked(endUser, sessionID string) {
-	sandboxID := "sbx_" + sessionID
 	for k, b := range e.inbox {
 		if endUser != "" && k.endUser != endUser {
-			continue
-		}
-		if k.nodeID == sandboxID {
-			delete(e.inbox, k)
-			if w := e.inboxWaiters[k]; w != nil {
-				close(w.changed)
-				w.changed = make(chan struct{})
-			}
 			continue
 		}
 		before := len(b.items)
@@ -443,19 +434,6 @@ func (e *Engine) applyRemoveInboxSessionLocked(endUser, sessionID string) {
 			}
 		}
 	}
-}
-
-// HasSandboxInbox reports whether a sandbox inbox exists for sessionID.
-func (in nodeInbox) HasSandboxInbox(_ context.Context, sessionID string) (bool, error) {
-	in.e.mu.Lock()
-	defer in.e.mu.Unlock()
-	sandboxID := "sbx_" + sessionID
-	for k, b := range in.e.inbox {
-		if k.nodeID == sandboxID && len(b.items) > 0 {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // HasEndUser reports whether any inbox item remains for endUser.

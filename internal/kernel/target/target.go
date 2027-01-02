@@ -73,7 +73,6 @@ type Target struct {
 	Decider                DeciderEndpoint  `yaml:"decider"`
 	Capabilities           []string         `yaml:"capabilities,omitempty"`
 	MaxRevisions           uint64           `yaml:"max_revisions,omitempty"`
-	CallBudgetLimit        *int64           `yaml:"call_budget_limit,omitempty"`
 	Delegation             DelegationBounds `yaml:"delegation,omitempty"`
 	RequiredMandatoryKinds []string         `yaml:"required_mandatory_kinds,omitempty"`
 }
@@ -96,10 +95,6 @@ func (t *Target) Clone() *Target {
 	cp.Decider.Headers = maps.Clone(t.Decider.Headers)
 	cp.Capabilities = slices.Clone(t.Capabilities)
 	cp.RequiredMandatoryKinds = slices.Clone(t.RequiredMandatoryKinds)
-	if t.CallBudgetLimit != nil {
-		v := *t.CallBudgetLimit
-		cp.CallBudgetLimit = &v
-	}
 	return &cp
 }
 
@@ -130,9 +125,6 @@ func (t *Target) NormalizeAndValidate() error {
 	}
 	if t.MaxRevisions == 0 {
 		t.MaxRevisions = DefaultMaxRevisions
-	}
-	if t.CallBudgetLimit != nil && *t.CallBudgetLimit < 0 {
-		return fmt.Errorf("%w: negative call_budget_limit", ErrInvalid)
 	}
 	if t.Delegation.MaxDepth < 0 || t.Delegation.MaxFanout < 0 || t.Delegation.Timeout < 0 {
 		return fmt.Errorf("%w: negative delegation bound", ErrInvalid)

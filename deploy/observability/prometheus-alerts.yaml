@@ -174,22 +174,22 @@ groups:
           description: "Event relay lag exceeded 1s (p95). Inspect primary DB load and event_notifications queue backlog."
 
       - alert: YanshiOutboxOldestTransactionHigh
-        expr: max by (shard) (yanshi_outbox_oldest_transaction_seconds) > 300
+        expr: max(yanshi_outbox_oldest_transaction_seconds) > 300
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Yanshi outbox watermark held back by long transaction (>5m)"
-          description: "An open PostgreSQL transaction older than 5m is blocking outbox xmin watermark advancement on shard {{ $labels.shard }}."
+          description: "An open PostgreSQL transaction older than 5m is blocking outbox xmin watermark advancement."
 
       - alert: YanshiOutboxWatermarkLagHigh
-        expr: max by (shard) (yanshi_outbox_watermark_lag_transactions) > 10000
+        expr: max(yanshi_outbox_watermark_lag_transactions) > 10000
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Yanshi outbox watermark lag exceeds 10000 transactions"
-          description: "Outbox safety watermark is lagging behind current xid8 ceiling on shard {{ $labels.shard }}."
+          description: "Outbox safety watermark is lagging behind current xid8 ceiling."
 
   - name: yanshi.archive_and_telemetry
     interval: 30s

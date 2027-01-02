@@ -7,7 +7,9 @@ import {
   ForgetSessionSchema,
   GatewayMessageSchema,
   MemoryNodeLedger,
+  NODE_SDK_VERSION,
   NodeAgent,
+  NodeClient,
   NodeMessageSchema,
   Risk,
   WelcomeSchema,
@@ -57,6 +59,9 @@ class FakeWebSocket extends EventTarget {
 }
 
 test("MemoryNodeLedger dedupes, forgets by session, and prunes old entries", () => {
+  assert.equal(NodeClient, NodeAgent);
+  assert.equal(NODE_SDK_VERSION, "0.2.0");
+
   const ledger = new MemoryNodeLedger();
   const c1 = ledger.claimStarted("call-1", { state: "started", sessionId: "s1", updatedAtMs: 100, firstStartedAtMs: 100 });
   assert.equal(c1.claimed, true);
@@ -89,6 +94,9 @@ test("NodeAgent executes capabilities with call_id dedup, cancel, and forget_ses
   const slowStarted = new Promise<void>((r) => {
     releaseSlow = r;
   });
+
+  assert.equal(NodeClient, NodeAgent);
+  assert.equal(NODE_SDK_VERSION, "0.2.0");
 
   const ledger = new MemoryNodeLedger();
   const agent = new NodeAgent({
@@ -203,6 +211,9 @@ test("NodeAgent executes capabilities with call_id dedup, cancel, and forget_ses
 });
 
 test("MemoryNodeLedger enforces atomic monotonic (dispatchEpoch, deliveryNo) fencing", () => {
+  assert.equal(NodeClient, NodeAgent);
+  assert.equal(NODE_SDK_VERSION, "0.2.0");
+
   const ledger = new MemoryNodeLedger();
   const c1 = ledger.claimStarted("call-fence", {
     state: "started",

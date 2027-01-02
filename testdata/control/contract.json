@@ -41,17 +41,21 @@
     "acceptanceKind": "steered",
     "execStatus": "running",
     "execEpoch": "18446744073709551615",
-    "calls": {
-      "writesWithoutResult": 1,
-      "writesWithError": 0,
-      "resumesWithPendingWrites": 0
+    "effects": {
+      "dispatchedPending": 1,
+      "succeeded": 0,
+      "failedConfirmed": 0,
+      "outcomeUnknown": 0,
+      "resumesWithPendingEffects": 0
     },
     "sinceAcceptance": {
       "attemptsWithoutPriorSuspend": 2,
-      "calls": {
-        "writesWithoutResult": 0,
-        "writesWithError": 0,
-        "resumesWithPendingWrites": 0
+      "effects": {
+        "dispatchedPending": 0,
+        "succeeded": 0,
+        "failedConfirmed": 0,
+        "outcomeUnknown": 0,
+        "resumesWithPendingEffects": 0
       }
     }
   },

@@ -47,7 +47,7 @@ import { JwksVerifier } from "./adapter_jwks.js";
 import { ProofGuard } from "./adapter_proof.js";
 import { decode, encode } from "./transport.js";
 
-export const NODE_SDK_VERSION = "0.1.0";
+export const NODE_SDK_VERSION = "0.2.0";
 export const DEFAULT_NODE_LEDGER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Sentinel error indicating the capability failed before causing external side effects. */
@@ -477,7 +477,6 @@ export class NodeAgent {
       hostApp: this.#opts.hostApp ?? "",
       sdkVersion: NODE_SDK_VERSION,
       capabilities: specs,
-      clientOnly: false,
       dispatchFeatures: controlledEnabled
         ? create(DispatchFeaturesSchema, {
             supportedVersions: [1],
@@ -751,7 +750,7 @@ export class NodeAgent {
 
       const ctrl = this.#opts.controlled!;
       const audience = ctrl.audience || "node";
-      const adapterId = audience === "sandbox" ? "sandbox" : "node";
+      const adapterId = "node";
       const receiverId = ctrl.nodeId || this.#opts.nodeId;
       const domain = ctrl.domain || this.#opts.businessLine || "";
       const effSpec =
@@ -888,3 +887,6 @@ export class NodeAgent {
     }
   }
 }
+
+export { NodeAgent as NodeClient };
+export type { NodeAgentOptions as NodeClientOptions };

@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
@@ -18,8 +17,8 @@ import (
 // MinCompatibleProjectionVersion 是允许直接读取（免全量日志重放）的最低兼容快照版本；
 // 仅当新版本快照格式向后兼容（N-1 可由新代码无损恢复）时保持为 N-1，破坏性变更时与 ProjectionVersion 对齐。
 const (
-	ProjectionVersion              = 63
-	MinCompatibleProjectionVersion = 63
+	ProjectionVersion              = 64
+	MinCompatibleProjectionVersion = 64
 )
 
 // CanRepairDecodedSnapshot checks whether next may repair an existing decoded snapshot at the same seq.
@@ -90,7 +89,6 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 			EffectIds:        slices.Clone(exec.EffectIDs),
 			ResumeAt:         ts(exec.ResumeAt),
 			FailureCode:      exec.FailureCode,
-			CallBudget:       proto.CloneOf(exec.CallBudget),
 			RequestedAt:      ts(exec.RequestedAt),
 			SuspendReason:    exec.SuspendReason,
 			SuspendedUntil:   ts(exec.SuspendedUntil),
@@ -177,9 +175,6 @@ func fromSnapshotInRange(snap *v1.SessionSnapshot, minVersion, maxVersion uint32
 		if control.Descriptor().Values().ByNumber(control.Number()) == nil {
 			return nil, fmt.Errorf("snapshot execution %q has unknown control kind %d", exec.GetExecId(), control)
 		}
-		if err := validateCallBudget(exec.GetCallBudget()); err != nil {
-			return nil, err
-		}
 		root := exec.GetRootExecId()
 		if root == "" {
 			root = exec.GetExecId()
@@ -203,7 +198,6 @@ func fromSnapshotInRange(snap *v1.SessionSnapshot, minVersion, maxVersion uint32
 			EffectIDs:        slices.Clone(exec.GetEffectIds()),
 			ResumeAt:         fromTS(exec.GetResumeAt()),
 			FailureCode:      exec.GetFailureCode(),
-			CallBudget:       proto.CloneOf(exec.GetCallBudget()),
 			RequestedAt:      fromTS(exec.GetRequestedAt()),
 			SuspendReason:    exec.GetSuspendReason(),
 			SuspendedUntil:   fromTS(exec.GetSuspendedUntil()),

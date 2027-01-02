@@ -103,7 +103,6 @@ type Kernel struct {
 	Catalog     *capability.Catalog
 	Authority   *authority.Resolver
 	Delegator   *delegation.Delegator
-	Dispatch    *delegation.Router
 	Service     *service.Service
 	EndUserData []lifecycle.EndUserHolder
 
@@ -175,17 +174,14 @@ func (k *Kernel) initPlatform() {
 	if stores.ArtifactMeta != nil || opts.Blobs != nil {
 		k.Artifacts = &artifact.Service{Meta: stores.ArtifactMeta, Blobs: opts.Blobs, IDs: opts.IDs("art"), Clock: opts.Clock, Deletions: stores.Deletions}
 	}
-	var nextDispatch delegation.Dispatcher
 	if stores.Dir != nil || stores.Inbox != nil {
 		k.Hub = &node.Hub{
 			Dir: stores.Dir, Inbox: stores.Inbox, Store: k.Store, Auth: opts.Security.NodeAuth,
 			Deletions: stores.Deletions, Clock: opts.Clock, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer,
 		}
-		nextDispatch = hubDispatcher{hub: k.Hub}
 	}
 	k.Catalog = &capability.Catalog{Nodes: stores.Dir, Agents: k.targets, DefaultTimeout: opts.Limits.DefaultTimeout, NodeCacheTTL: opts.Limits.NodeCacheTTL, Clock: opts.Clock}
 	k.Delegator = &delegation.Delegator{Artifacts: k.Artifacts, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer}
-	k.Dispatch = &delegation.Router{Next: nextDispatch, Delegator: k.Delegator}
 }
 
 func (k *Kernel) initService() error {
@@ -200,13 +196,17 @@ func (k *Kernel) initService() error {
 	if k.Artifacts != nil {
 		artifacts = k.Artifacts
 	}
+	var nodes service.Canceler
+	if k.Hub != nil {
+		nodes = hubDispatcher{hub: k.Hub}
+	}
 	*svc = service.Service{
 		Store: k.Store, Targets: k.targets, Tracer: opts.Observability.Tracer,
 		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, Artifacts: artifacts,
 		SessionKeySecret: opts.Security.SessionKeySecret, EffectCallTimeout: opts.Limits.EffectCallTimeout,
 		ExecutionDependencies: service.ExecutionDependencies{SessionTx: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects},
 		AuthorityDependencies: k.serviceAuthority(svc), AdmissionOptions: opts.Admission,
-		Nodes: k.Dispatch, CancelChild: k.cancelChild, Index: stores.Index, Deletions: stores.Deletions, Janitor: stores.JanitorQueue,
+		Nodes: nodes, CancelChild: k.cancelChild, Index: stores.Index, Deletions: stores.Deletions, Janitor: stores.JanitorQueue,
 		EndUserData: func() []lifecycle.EndUserHolder { return k.EndUserData },
 	}
 	if err := svc.ValidateRuntimeDependencies(); err != nil {
@@ -279,7 +279,7 @@ func (k *Kernel) cancelChild(ctx context.Context, parentSession, effectID, endUs
 	if err != nil {
 		return err
 	}
-	err = k.Delegator.Cancel(ctx, delegation.NodeID(childID), effectID)
+	err = k.Delegator.Cancel(ctx, childID)
 	if errors.Is(err, session.ErrGone) || errors.Is(err, service.ErrNotFound) {
 		return nil
 	}

@@ -62,9 +62,9 @@ def test_control_contract() -> None:
         hit = decode_message(client.input_status("s1", "i1"), "InputStatusResponse")
         assert hit["found"] and hit["execEpoch"] == 2**64 - 1
         assert hit["asOfSeq"] == SEQ and hit["acceptedSeq"] == SEQ - 1
-        assert hit["calls"]["writesWithoutResult"] == 1
+        assert hit["effects"]["dispatchedPending"] == 1
         assert hit["sinceAcceptance"]["attemptsWithoutPriorSuspend"] == 2
-        assert hit["sinceAcceptance"]["calls"]["writesWithoutResult"] == 0
+        assert hit["sinceAcceptance"]["effects"]["dispatchedPending"] == 0
         with pytest.raises(KernelStatusError) as exc:
             client.get_input_status("s1", "duplicate")
         err = exc.value
@@ -89,13 +89,35 @@ def test_keyed_text_and_input_evidence() -> None:
             client.submit_text("s1", "hello", input_id="")
     for doc in [
         VECTORS["hit"] | {"sinceAcceptance": {}},
-        VECTORS["miss"] | {"calls": {}},
+        VECTORS["miss"] | {"effects": {}},
         VECTORS["hit"] | {"inputId": "other"},
-        VECTORS["hit"] | {"calls": {}},
+        VECTORS["hit"] | {"effects": {}},
         VECTORS["hit"] | {"acceptedSeq": "0"},
     ]:
         with patch.object(client, "_request_json", return_value=doc), pytest.raises(KernelTransportError):
             client.input_status("s1", "i1")
+
+
+def test_unauthorized_status_classification() -> None:
+    client = KernelClient("https://example.invalid", token="bad")
+
+    def respond(req, **kwargs):
+        body = io.BytesIO(json.dumps({"error": "invalid token", "code": "unauthenticated"}).encode())
+        raise urllib.error.HTTPError(
+            req.full_url,
+            401,
+            "Unauthorized",
+            {"Content-Type": "application/json"},
+            body,
+        )
+
+    with patch("yanshi.client._NO_REDIRECT_OPENER.open", side_effect=respond):
+        with pytest.raises(KernelStatusError) as exc:
+            client.get_session("s1")
+    err = exc.value
+    assert (err.status, err.code, err.reason) == (401, "unauthenticated", "")
+    assert "invalid token" not in str(err)
+    assert is_status(err, "unauthenticated") is True
 
 
 def test_effect_outcome_and_control_sum_types() -> None:

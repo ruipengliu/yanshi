@@ -337,18 +337,18 @@
       "id": 21,
       "targets": [
         {
-          "expr": "max by (shard) (yanshi_outbox_watermark_lag_transactions)",
-          "legendFormat": "watermark_lag shard={{shard}}",
+          "expr": "max(yanshi_outbox_watermark_lag_transactions)",
+          "legendFormat": "watermark_lag",
           "refId": "A"
         },
         {
-          "expr": "max by (shard) (yanshi_outbox_oldest_transaction_seconds)",
-          "legendFormat": "oldest_tx_s shard={{shard}}",
+          "expr": "max(yanshi_outbox_oldest_transaction_seconds)",
+          "legendFormat": "oldest_tx_s",
           "refId": "B"
         },
         {
-          "expr": "max by (shard) (yanshi_outbox_retained_rows)",
-          "legendFormat": "retained_rows shard={{shard}}",
+          "expr": "max(yanshi_outbox_retained_rows)",
+          "legendFormat": "retained_rows",
           "refId": "C"
         }
       ],

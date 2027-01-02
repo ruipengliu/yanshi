@@ -296,20 +296,16 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 					EffectId: id, AdapterId: "adapter", CapabilityVersion: "1",
 				}}}
 			}
-			evidence := func(id string, ok bool) *v1.Event {
-				outcome := v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
-				if !ok {
-					outcome = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
-				}
+			evidence := func(id string, outcome v1.OutcomeKnowledge) *v1.Event {
 				return &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-					EffectId: id, FactId: "fact-" + id, OutcomeKnowledge: outcome,
+					EffectId: id, FactId: "fact-" + id + "-" + outcome.String(), OutcomeKnowledge: outcome,
 					CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 				}}}
 			}
-			check := func(id string, want service.InputCallEvidence, status session.ExecutionStatus, epoch uint64) {
+			check := func(id string, want service.InputEffectEvidence, status session.ExecutionStatus, epoch uint64) {
 				t.Helper()
 				got, err := s.InputStatus(ctx, sid, id)
-				if err != nil || !got.Found || got.Calls != want || got.ExecStatus != status || got.ExecEpoch != epoch {
+				if err != nil || !got.Found || got.Effects != want || got.ExecStatus != status || got.ExecEpoch != epoch {
 					t.Fatalf("status for %s: %+v, %v", id, got, err)
 				}
 				events, err := s.Store.Log.Read(ctx, sid, 0, int(got.AsOfSeq))
@@ -320,10 +316,10 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 					t.Fatalf("query: %+v\nreference: %+v", got, ref)
 				}
 			}
-			check("start", service.InputCallEvidence{}, session.ExecutionRunning, 0)
+			check("start", service.InputEffectEvidence{}, session.ExecutionRunning, 0)
 			commit(
 				started(1),
-				dispatched("bad"), evidence("bad", false),
+				dispatched("bad"), evidence("bad", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED),
 				dispatched("pending"),
 				&v1.Event{Payload: &v1.Event_ExecutionSuspended{ExecutionSuspended: &v1.ExecutionSuspended{ExecId: execID, ExecEpoch: 1, Reason: "waiting"}}},
 			)
@@ -331,8 +327,8 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 			if err != nil || !steer.Steered {
 				t.Fatalf("steer: %+v, %v", steer, err)
 			}
-			calls := service.InputCallEvidence{WritesWithError: 1, WritesWithoutResult: 1}
-			check("steer", calls, session.ExecutionWaiting, 1)
+			effects := service.InputEffectEvidence{FailedConfirmed: 1, DispatchedPending: 1}
+			check("steer", effects, session.ExecutionWaiting, 1)
 			if finish == "suspend" {
 				return
 			}
@@ -340,23 +336,30 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 				t.Fatal(err)
 			}
 			commit(started(2))
-			calls.ResumesWithPendingWrites = 1
+			effects.ResumesWithPendingEffects = 1
 			if finish == "finish" {
 				commit(
-					evidence("pending", true),
+					evidence("pending", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN),
+				)
+				effects.DispatchedPending = 0
+				effects.OutcomeUnknown = 1
+				check("steer", effects, session.ExecutionRunning, 2)
+				commit(
+					evidence("pending", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED),
 					&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 						ExecId: execID, ProposalId: "done", ExecEpoch: 2, StateRev: 1, ConsumedSeq: st.Seq + 1,
 						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 					}}},
 				)
-				calls.WritesWithoutResult = 0
-				check("steer", calls, session.ExecutionDone, 2)
+				effects.OutcomeUnknown = 0
+				effects.Succeeded = 1
+				check("steer", effects, session.ExecutionDone, 2)
 			} else {
 				commit(&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: execID, ProposalId: "fail", ExecEpoch: 2, StateRev: 1, ConsumedSeq: st.Seq,
 					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "err",
 				}}})
-				check("start", calls, session.ExecutionFailed, 2)
+				check("start", effects, session.ExecutionFailed, 2)
 			}
 		})
 	}
@@ -388,39 +391,81 @@ func referenceInputStatus(t *testing.T, events []*v1.Event, inputID string) serv
 			break
 		}
 	}
-	out.Calls = referenceInputEvidence(events).Calls
+	out.Effects = referenceInputEvidence(events).Effects
 	return out
 }
 
 func referenceInputEvidence(events []*v1.Event) service.InputAcceptanceEvidence {
 	var out service.InputAcceptanceEvidence
-	pending := map[string]struct{}{}
+	states := map[string]v1.OutcomeKnowledge{}
 	var epoch uint64
+	var suspended bool
+	recount := func() {
+		var pending, succeeded, failed, unknown int
+		for _, k := range states {
+			switch k {
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
+				pending++
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+				succeeded++
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+				failed++
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+				unknown++
+			}
+		}
+		out.Effects.DispatchedPending = pending
+		out.Effects.Succeeded = succeeded
+		out.Effects.FailedConfirmed = failed
+		out.Effects.OutcomeUnknown = unknown
+	}
 	for _, e := range events {
 		switch p := e.GetPayload().(type) {
+		case *v1.Event_ExecutionSuspended:
+			if epoch != 0 && (p.ExecutionSuspended.GetExecEpoch() == 0 || p.ExecutionSuspended.GetExecEpoch() == epoch) {
+				suspended = true
+			}
 		case *v1.Event_ExecutionStarted:
 			ep := p.ExecutionStarted.GetExecEpoch()
 			if epoch > 0 && ep > epoch {
-				out.AttemptsWithoutPriorSuspend++
-				if len(pending) > 0 {
-					out.Calls.ResumesWithPendingWrites++
+				if !suspended {
+					out.AttemptsWithoutPriorSuspend++
+				}
+				for _, k := range states {
+					if k == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+						out.Effects.ResumesWithPendingEffects++
+						break
+					}
 				}
 			}
-			epoch = ep
+			if ep > epoch {
+				epoch, suspended = ep, false
+			}
 		case *v1.Event_EffectDispatched:
-			pending[p.EffectDispatched.GetEffectId()] = struct{}{}
-			out.Calls.WritesWithoutResult = len(pending)
+			if p.EffectDispatched.GetSchedule() != nil {
+				continue
+			}
+			id := p.EffectDispatched.GetEffectId()
+			if _, seen := states[id]; !seen {
+				states[id] = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
+				recount()
+			}
+		case *v1.Event_EffectCancelRequested:
+			m := p.EffectCancelRequested
+			if m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
+				if _, seen := states[m.GetEffectId()]; !seen {
+					states[m.GetEffectId()] = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+					recount()
+				}
+			}
 		case *v1.Event_EffectEvidenceRecorded:
 			m := p.EffectEvidenceRecorded
-			if _, ok := pending[m.GetEffectId()]; ok {
-				switch m.GetOutcomeKnowledge() {
-				case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
-					delete(pending, m.GetEffectId())
-				case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
-					delete(pending, m.GetEffectId())
-					out.Calls.WritesWithError++
+			if k := m.GetOutcomeKnowledge(); k != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED {
+				if _, ok := states[m.GetEffectId()]; ok {
+					states[m.GetEffectId()] = k
+					recount()
 				}
-				out.Calls.WritesWithoutResult = len(pending)
 			}
 		}
 	}

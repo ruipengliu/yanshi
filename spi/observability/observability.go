@@ -32,7 +32,6 @@ type SpanRecord struct {
 	ErrorCode    string
 	SessionID    string
 	ExecID       string
-	CallID       string
 	Worker       string
 	EffectID     string
 	Kind         string
@@ -41,7 +40,6 @@ type SpanRecord struct {
 	Turn         int
 	Retries      int
 	Deltas       int
-	FirstTokenMS int64
 	QueueWaitMS  int64
 	FirstDeltaMS int64
 }

@@ -3,26 +3,44 @@
 In this directory, run `pnpm install --frozen-lockfile` and `pnpm test` to build ESM and declarations and run the tests.
 Use `pnpm pack --pack-destination /tmp` and install the resulting tarball with `pnpm add <tarball>` in a consumer project.
 
-## Session client
+## Session client (HTTP/JSON + SSE)
 
 ```ts
-import { Client, isStatus, newInputId } from "@yanshi/client";
+import { Client, Draft, PendingTracker, isStatus, newInputId } from "@yanshi/client";
 
-const client = new Client({ url, deviceId, tokenSource });
-client.start();
+const client = new Client({ baseUrl: "https://api.example.com", tokenSource });
+const sessionId = await client.createSession("assistant");
+
+const draft = new Draft();
+const tracker = new PendingTracker(sessionId);
+const unsubscribe = client.subscribe(sessionId, 0n, {
+  onEvent(e) {
+    draft.onEvent(e);
+    tracker.onEvent(e);
+  },
+  onDelta(d) {
+    draft.onDelta(d);
+  },
+  onStreamCancelled(c) {
+    draft.onStreamCancelled(c);
+  },
+});
+
 const inputId = newInputId(); // Persist before sending.
-const receipt = await client.submitText(sessionId, text, { inputId });
+const receipt = await client.submitText(sessionId, "Hello", { inputId });
 ```
 
-Use a persistent device ID and a token source that returns a fresh end-user token.
-Keyed WebSocket submissions reuse the same key on reconnect. Use an AbortSignal to stop waiting.
-After a timeout or restart, call `await client.getInputStatus(sessionId, inputId)` even before `start()`.
-The client derives the HTTP(S) endpoint from the WS(S) URL ending in `/v1/connect` and rejects redirects.
-A miss only covers events through `asOfSeq` (a bigint). Retry unchanged content with the original ID.
-Omitting `inputId` generates one per call. Call `client.stop()` when done.
+Use a `tokenSource` that returns a fresh business-line-issued bearer token on every request and SSE stream attempt.
+A failed or empty credential refresh fails closed and never falls back to static or anonymous access.
+All requests reject redirects (`redirect: "error"`), omit browser ambient credentials, and enforce bounded response/frame sizes.
 
-Use `isStatus(error, "conflict", "input_accepted_more_than_once")` for an HTTP classification.
-WebSocket errors provide only a code, e.g. `isStatus(error, "conflict")`.
+After an ambiguous timeout or restart, call `await client.getInputStatus(sessionId, inputId)` to inspect honest effect evidence (`effects` and `sinceAcceptance.effects`) through `asOfSeq` (a `bigint`) before retrying unchanged content with the original `inputId`.
+Use `isStatus(error, "conflict", "input_accepted_more_than_once")`, `isStatus(error, "not_found")`, or `isStatus(error, "unauthenticated")` to classify gateway rejections.
+Call `unsubscribe()` to close a subscription or `client.stop()` to abort all active requests and SSE streams.
+
+## Device node (`/v1/connect`)
+
+Use `NodeClient` (also exported as `NodeAgent`, and from `@yanshi/client/node`) to expose local capabilities to the gateway over the `/v1/connect` WebSocket reverse-dispatch protocol.
 
 ## Decider
 

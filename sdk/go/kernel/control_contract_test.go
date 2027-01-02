@@ -59,15 +59,15 @@ func TestControlContract(t *testing.T) {
 		t.Fatalf("events: %v", err)
 	}
 	miss, err := c.GetInputStatus(t.Context(), "s1", "missing")
-	if err != nil || miss.GetFound() || miss.GetAsOfSeq() != seq || miss.Calls != nil {
+	if err != nil || miss.GetFound() || miss.GetAsOfSeq() != seq || miss.Effects != nil {
 		t.Fatalf("miss: %v", err)
 	}
 	hit, err := c.InputStatus(t.Context(), "s1", "i1")
-	if err != nil || !hit.GetFound() || hit.GetAsOfSeq() != seq || hit.GetAcceptedSeq() != seq-1 || hit.GetExecEpoch() != math.MaxUint64 || hit.GetCalls().GetWritesWithoutResult() != 1 {
+	if err != nil || !hit.GetFound() || hit.GetAsOfSeq() != seq || hit.GetAcceptedSeq() != seq-1 || hit.GetExecEpoch() != math.MaxUint64 || hit.GetEffects().GetDispatchedPending() != 1 {
 		t.Fatalf("hit: %v", err)
 	}
 	since := hit.GetSinceAcceptance()
-	if since.GetAttemptsWithoutPriorSuspend() != 2 || since.GetCalls() == nil || since.GetCalls().GetWritesWithoutResult() != 0 {
+	if since.GetAttemptsWithoutPriorSuspend() != 2 || since.GetEffects() == nil || since.GetEffects().GetDispatchedPending() != 0 {
 		t.Fatal("lost evidence since steering")
 	}
 	_, err = c.GetInputStatus(t.Context(), "s1", "duplicate")
@@ -130,5 +130,24 @@ func TestKeyedTextAndInputEvidence(t *testing.T) {
 	}
 	if _, err := c.InputStatus(t.Context(), "s1", "different"); !errors.Is(err, kernel.ErrInvalidResponse) {
 		t.Fatal("wrong key accepted")
+	}
+}
+
+func TestUnauthorizedStatusClassification(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"invalid token","code":"unauthenticated"}`))
+	}))
+	defer srv.Close()
+
+	c := kernel.Client{BaseURL: srv.URL, Token: "bad", HTTP: srv.Client()}
+	_, err := c.GetSession(t.Context(), "s1")
+	if !kernel.IsStatus(err, "unauthenticated", "") {
+		t.Fatalf("expected IsStatus(err, unauthenticated, \"\") == true, got err=%v", err)
+	}
+	var status *kernel.StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusUnauthorized || status.Code != "unauthenticated" || strings.Contains(err.Error(), "invalid token") {
+		t.Fatalf("unexpected status error: %+v (%v)", status, err)
 	}
 }

@@ -41,9 +41,6 @@ func TestSessionDataRegistersOutbox(t *testing.T) {
 	s := wiring.Memory(clock.Real{})
 	for _, holder := range wiring.SessionData(s, &artifact.Service{}) {
 		if holder.Name == "outbox" {
-			if holder.KeepOnRetention {
-				t.Fatal("ordinary envelopes must not survive retention or erasure")
-			}
 			if err := holder.DeleteSession(context.Background(), "s"); err != nil {
 				t.Fatal(err)
 			}
@@ -165,7 +162,7 @@ func TestEffectEnvelopes(t *testing.T) {
 			for i, k := range kinds {
 				seq := uint64(i + 2)
 				env := outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, k), Kind: k, SessionID: sid,
-					Seq: seq, BusinessLine: "bl", EndUser: "user"}
+					Seq: seq, BusinessLine: "bl", EndUser: "user", EffectID: "effect"}
 				if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), seq-1, []outbox.Envelope{env}, &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{
 					EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{EffectId: "effect"},
 				}}); err != nil {

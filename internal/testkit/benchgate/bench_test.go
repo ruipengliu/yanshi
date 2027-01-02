@@ -544,7 +544,7 @@ func (b *blockingExecService) distinctSessions() int {
 	return len(b.sessions)
 }
 
-func (b *blockingExecService) ExecutionRoot(_ context.Context, st *session.State, execID string) (string, *v1.ExecutionCallBudget, error) {
+func (b *blockingExecService) ExecutionRoot(_ context.Context, st *session.State, execID string) (string, error) {
 	b.mu.Lock()
 	b.sessions[st.SessionID] = struct{}{}
 	n := len(b.sessions)
@@ -553,7 +553,7 @@ func (b *blockingExecService) ExecutionRoot(_ context.Context, st *session.State
 		b.once.Do(func() { close(b.bothEntered) })
 	}
 	<-b.release
-	return execID, nil, nil
+	return execID, nil
 }
 
 func (b *blockingExecService) BuildDecideRequest(_ context.Context, st *session.State, execID string, check func(*v1.DecideRequest) error) (*v1.DecideRequest, error) {

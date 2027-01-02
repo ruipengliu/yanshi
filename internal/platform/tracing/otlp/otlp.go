@@ -311,9 +311,6 @@ func encodeOTLPJSON(serviceName, roles string, spans []spiobs.SpanRecord) ([]byt
 		if s.ExecID != "" {
 			attrs = append(attrs, strAttr("yanshi.exec_id", s.ExecID))
 		}
-		if s.CallID != "" {
-			attrs = append(attrs, strAttr("yanshi.call_id", s.CallID))
-		}
 		if s.Worker != "" {
 			attrs = append(attrs, strAttr("yanshi.worker", s.Worker))
 		}
@@ -340,9 +337,6 @@ func encodeOTLPJSON(serviceName, roles string, spans []spiobs.SpanRecord) ([]byt
 		}
 		if s.Deltas > 0 {
 			attrs = append(attrs, intAttr("yanshi.deltas", int64(s.Deltas)))
-		}
-		if s.FirstTokenMS > 0 {
-			attrs = append(attrs, intAttr("yanshi.first_token_ms", s.FirstTokenMS))
 		}
 		if s.QueueWaitMS > 0 {
 			attrs = append(attrs, intAttr("yanshi.queue_wait_ms", s.QueueWaitMS))

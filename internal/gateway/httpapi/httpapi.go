@@ -51,11 +51,9 @@ type Server struct {
 	Service      *service.Service
 	// KernelJWKS 非 nil 时对外提供内核凭据的公钥集，供能力适配器拉取。
 	KernelJWKS http.Handler
-	// ExecutionNegotiation 启用仅业务线服务可调用的执行接口。
-	ExecutionNegotiation http.Handler
-	ExecutionMandatory   v1.MandatoryValidator
-	DecideRequest        decideRequest
-	Live                 live.Bus
+	// Ready 非 nil 时作为 GET /readyz 的就绪探针处理器；为 nil 时直接返回 200 OK。
+	Ready http.Handler
+	Live  live.Bus
 	// Nodes 为 nil 时不提供 Node 相关信息。
 	Nodes node.Directory
 	// Artifacts 为 nil 时不提供工件接口。
@@ -148,13 +146,6 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"GET /v1/artifacts/{id}":                                         s.downloadArtifact,
 		"GET /v1/artifacts/{id}/meta":                                    s.artifactMeta,
 	}
-	if s.ExecutionNegotiation != nil {
-		routes["POST /v1/executions/negotiate"] = s.executionOnly(s.ExecutionNegotiation.ServeHTTP)
-		const root = "/v1/sessions/{id}/executions/{exec_id}"
-		routes["GET "+root] = s.executionOnly(s.executionStatus)
-		routes["POST "+root+"/decide"] = s.executionOnly(s.executionDecide)
-		routes["POST "+root+"/proposals"] = s.executionOnly(s.executionProposal)
-	}
 	if s.Targets != nil {
 		routes["GET /v1/targets"] = s.listTargets
 	}
@@ -190,7 +181,12 @@ func (s *Server) Handler() http.Handler {
 	if s.KernelJWKS != nil {
 		mux.Handle("GET /.well-known/yanshi-jwks.json", s.KernelJWKS)
 	}
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	if s.Ready != nil {
+		mux.Handle("GET /readyz", s.Ready)
+	} else {
+		mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	}
 	return mux
 }
 

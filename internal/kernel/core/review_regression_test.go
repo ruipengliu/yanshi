@@ -58,7 +58,6 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 			EffectIDs:        []string{"eff-1"},
 			ResumeAt:         now.Add(time.Minute),
 			FailureCode:      "none",
-			CallBudget:       &v1.ExecutionCallBudget{Version: 1, Limit: proto.Int64(10)},
 			RequestedAt:      now,
 			SuspendReason:    "wait",
 			SuspendedUntil:   now.Add(2 * time.Minute),

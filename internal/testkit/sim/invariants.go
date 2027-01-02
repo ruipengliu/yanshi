@@ -72,13 +72,7 @@ func (w *World) syncSessionCache(ctx context.Context, sid string) (*simSessionCa
 			return nil, fmt.Errorf("invariant: session %s seq gap at index %d (got %d)", sid, wantSeq-1, e.GetSeq())
 		}
 		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.ChildExecutionAdapterID {
-			var child string
-			if id := d.GetRecipient(); delegation.IsNode(id) {
-				child = delegation.ChildSession(id)
-			} else if cid, err := delegation.ChildSessionID(sid, d.GetEffectId(), c.state.Created.GetEndUser()); err == nil {
-				child = cid
-			}
-			if child != "" {
+			if child, err := delegation.ChildSessionID(sid, d.GetEffectId(), c.state.Created.GetEndUser()); err == nil && child != "" {
 				if !slices.Contains(w.children, child) {
 					w.children = append(w.children, child)
 				}

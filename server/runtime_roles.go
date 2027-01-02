@@ -21,7 +21,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -112,7 +111,7 @@ func serveRolesWithTimeout(ctx context.Context, stop context.CancelFunc, timeout
 	return errors.Join(errs...)
 }
 
-func buildLiveBus(ctx context.Context, reg *Registry, cfg *Config, local livebus.LocalBus, log eventlog.Log, logger *slog.Logger) (live.Bus, func(context.Context) error, error) {
+func buildLiveBus(ctx context.Context, reg *Registry, cfg *Config, local livebus.Bus, logger *slog.Logger) (live.Bus, func(context.Context) error, error) {
 	providerName := strings.TrimSpace(cfg.Strategies.LiveBus.Provider)
 	if providerName == "" {
 		providerName = "memory"
@@ -122,7 +121,6 @@ func buildLiveBus(ctx context.Context, reg *Registry, cfg *Config, local livebus
 		var err error
 		res, err = factory(ctx, cfg.Strategies.LiveBus.Config.AsRawConfig(), livebus.BuildOptions{
 			Local:      local,
-			Log:        log,
 			Production: spi.ProductionMode(cfg.IsProduction()),
 			Logger:     logger,
 		})
@@ -143,7 +141,6 @@ func buildMetricsServer(ctx context.Context, ready http.Handler, metricsHandler 
 	if metricsHandler != nil {
 		mux.Handle("/metrics", metricsHandler)
 	}
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("GET /readyz", ready)
 	return &http.Server{

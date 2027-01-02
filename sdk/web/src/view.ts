@@ -1,7 +1,7 @@
 // Pure yanshi.v1 session view helpers: live streaming drafts, pending approvals,
 // pending interactions, and 3-state effect ledger projection.
 
-import { textOf, type Client } from "./client.js";
+import { textOf } from "./client.js";
 import { EffectKind, ExecutionControlKind, OutcomeKnowledge, type Event } from "./gen/yanshi/v1/event_pb.js";
 import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
 
@@ -198,7 +198,7 @@ export class PendingTracker {
   readonly #effects = new Map<string, EffectView>();
   readonly #onChange: ((items: PendingItem[]) => void) | undefined;
 
-  constructor(_client: Client | undefined, sessionId: string, opts: { onChange?: (items: PendingItem[]) => void } = {}) {
+  constructor(sessionId: string, opts: { onChange?: (items: PendingItem[]) => void } = {}) {
     this.#sessionId = sessionId;
     this.#onChange = opts.onChange;
   }
@@ -229,7 +229,7 @@ export class PendingTracker {
           kind: "approval",
           sessionId: this.#sessionId,
           effectId: v.effectId,
-          execId: v.execId,
+          execId: v.execId || e.envelope?.execId || "",
           execEpoch: v.execEpoch,
           summary: v.summary,
           deadlineMs: timestampMs(v.deadline),
@@ -255,7 +255,7 @@ export class PendingTracker {
             kind: "interaction",
             sessionId: this.#sessionId,
             interactionId: v.effectId,
-            execId: inter.execId,
+            execId: inter.execId || e.envelope?.execId || "",
             interactionKind: inter.kind,
             version: inter.version,
             responderScope: [...inter.responderScope],
@@ -288,6 +288,22 @@ export class PendingTracker {
         changed = true;
         break;
       }
+      case "executionInterrupted": {
+        changed = this.#clearPendingForExec(p.value.execId);
+        break;
+      }
+      case "proposalAccepted": {
+        if (p.value.controlKind === ExecutionControlKind.FAIL) {
+          changed = this.#clearPendingForExec(p.value.execId);
+        }
+        break;
+      }
+      case "inputAccepted": {
+        if (p.value.redoOf !== "") {
+          changed = this.#clearPendingForExec(p.value.redoOf);
+        }
+        break;
+      }
       case "sessionClosed": {
         if (this.#approvals.size > 0 || this.#interactions.size > 0) {
           this.#approvals.clear();
@@ -299,6 +315,26 @@ export class PendingTracker {
     }
     if (changed) this.#onChange?.(this.items);
     return changed;
+  }
+
+  // 公开交互流（interactions.v1）因零敏感披露可能剥离 InteractionDisclosure.execId；
+  // 同一 Session 同时至多存在一个活跃 Execution，因此 execId 匹配或为空的挂起项均随终态/替代事件清理。
+  #clearPendingForExec(targetExecId: string): boolean {
+    if (!targetExecId) return false;
+    let removed = false;
+    for (const [id, item] of this.#approvals) {
+      if (item.execId === "" || item.execId === targetExecId) {
+        this.#approvals.delete(id);
+        removed = true;
+      }
+    }
+    for (const [id, item] of this.#interactions) {
+      if (item.execId === "" || item.execId === targetExecId) {
+        this.#interactions.delete(id);
+        removed = true;
+      }
+    }
+    return removed;
   }
 
   /** Clears all tracked state. */

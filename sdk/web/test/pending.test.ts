@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
-import { EffectKind, EventSchema, OutcomeKnowledge } from "../src/gen/yanshi/v1/event_pb.js";
+import { EffectKind, EventSchema, ExecutionControlKind, OutcomeKnowledge } from "../src/gen/yanshi/v1/event_pb.js";
 import { PendingTracker, type PendingItem } from "../src/view.js";
 
 test("PendingTracker tracks approvals, interactions, and 3-state effect ledger", () => {
   const snapshots: PendingItem[][] = [];
-  const tracker = new PendingTracker(undefined, "s1", {
+  const tracker = new PendingTracker("s1", {
     onChange: (items) => snapshots.push(items),
   });
 
@@ -162,4 +162,113 @@ test("PendingTracker tracks approvals, interactions, and 3-state effect ledger",
   tracker.close();
   assert.deepEqual(tracker.items, []);
   assert.deepEqual(tracker.effects, []);
+});
+
+test("PendingTracker clears matching exec pending approvals and interactions on interrupt, FAIL, and redo", () => {
+  const tracker = new PendingTracker("s1");
+  const addApproval = (seq: bigint, effectId: string, execId: string) =>
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq,
+        payload: { case: "approvalRequested", value: { effectId, execId, summary: effectId } },
+      }),
+    );
+  const addInteraction = (seq: bigint, effectId: string, execId: string) =>
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq,
+        payload: {
+          case: "effectDispatched",
+          value: {
+            effectId,
+            kind: EffectKind.INTERACTION,
+            disclosure: {
+              case: "interaction",
+              value: { execId, version: 1n, deadline: { seconds: 100n, nanos: 0 } },
+            },
+          },
+        },
+      }),
+    );
+
+  // 1. executionInterrupted clears matching execId and public (execId === "") items, keeping other execId intact.
+  addApproval(1n, "app-e1", "e1");
+  addInteraction(2n, "int-e1", "e1");
+  addInteraction(3n, "int-public", "");
+  addApproval(4n, "app-e2", "e2");
+  assert.equal(tracker.items.length, 4);
+  assert.equal(
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq: 5n,
+        payload: { case: "executionInterrupted", value: { execId: "e1" } },
+      }),
+    ),
+    true,
+  );
+  assert.deepEqual(
+    tracker.items.map((x) => (x.kind === "approval" ? x.effectId : x.interactionId)),
+    ["app-e2"],
+  );
+
+  // 2. proposalAccepted(FAIL) clears matching execId items; non-FAIL proposals do not clear them.
+  addInteraction(6n, "int-e2", "e2");
+  addApproval(7n, "app-e3", "e3");
+  assert.equal(
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq: 8n,
+        payload: { case: "proposalAccepted", value: { execId: "e2", controlKind: ExecutionControlKind.CONTINUE } },
+      }),
+    ),
+    false,
+  );
+  assert.equal(tracker.items.length, 3);
+  assert.equal(
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq: 9n,
+        payload: { case: "proposalAccepted", value: { execId: "e2", controlKind: ExecutionControlKind.FAIL } },
+      }),
+    ),
+    true,
+  );
+  assert.deepEqual(
+    tracker.items.map((x) => (x.kind === "approval" ? x.effectId : x.interactionId)),
+    ["app-e3"],
+  );
+
+  // 3. inputAccepted with redoOf clears superseded exec pending items; ordinary inputAccepted does not.
+  addInteraction(10n, "int-e3", "e3");
+  addApproval(11n, "app-e4", "e4");
+  assert.equal(
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq: 12n,
+        payload: { case: "inputAccepted", value: { execId: "e4", inputId: "in-1", redoOf: "" } },
+      }),
+    ),
+    false,
+  );
+  assert.equal(tracker.items.length, 3);
+  assert.equal(
+    tracker.onEvent(
+      create(EventSchema, {
+        sessionId: "s1",
+        seq: 13n,
+        payload: { case: "inputAccepted", value: { execId: "e5", inputId: "in-2", redoOf: "e3" } },
+      }),
+    ),
+    true,
+  );
+  assert.deepEqual(
+    tracker.items.map((x) => (x.kind === "approval" ? x.effectId : x.interactionId)),
+    ["app-e4"],
+  );
 });

@@ -6,8 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
@@ -51,7 +49,6 @@ type Execution struct {
 	EffectIDs                                    []string
 	ResumeAt                                     time.Time
 	FailureCode                                  string
-	CallBudget                                   *v1.ExecutionCallBudget
 	RequestedAt                                  time.Time
 	WorkerID                                     string
 	SuspendReason                                string
@@ -135,13 +132,6 @@ var pendingEffect = EffectTrack{
 	CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE,
 }
 
-func validateCallBudget(b *v1.ExecutionCallBudget) error {
-	if b != nil && (b.Version != 1 || b.GetLimit() < 0) {
-		return errors.New("invalid execution call budget")
-	}
-	return nil
-}
-
 func (s *State) applyExecution(e *v1.Event) error {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_ExecutionStarted:
@@ -157,11 +147,7 @@ func (s *State) applyExecution(e *v1.Event) error {
 		if root == "" {
 			root = id
 		}
-		if err := validateCallBudget(m.CallBudget); err != nil {
-			return err
-		}
 		next := Execution{
-			CallBudget:   proto.CloneOf(m.CallBudget),
 			ExecID:       id,
 			RootExecID:   root,
 			ParentExecID: m.GetParentExecId(),
@@ -182,9 +168,6 @@ func (s *State) applyExecution(e *v1.Event) error {
 			if prior.ExecEpoch > 0 && (m.GetExecEpoch() <= prior.ExecEpoch || m.GetBizVersion() != prior.BizVersion) {
 				return fmt.Errorf("ExecutionStarted has stale epoch or changed biz_version for %s", id)
 			}
-			if prior.CallBudget != nil && m.CallBudget != nil && !proto.Equal(m.CallBudget, prior.CallBudget) {
-				return fmt.Errorf("ExecutionStarted changed call budget for %s", id)
-			}
 			if prior.RootExecID != "" && m.GetRootExecId() != "" && root != prior.RootExecID {
 				return fmt.Errorf("ExecutionStarted changed root_exec_id for %s", id)
 			}
@@ -201,9 +184,6 @@ func (s *State) applyExecution(e *v1.Event) error {
 			if next.StartSeq == 0 && m.GetStartSeq() > 0 {
 				next.StartSeq = m.GetStartSeq()
 				next.ConsumedSeq = next.StartSeq - 1
-			}
-			if next.CallBudget == nil && m.CallBudget != nil {
-				next.CallBudget = proto.CloneOf(m.CallBudget)
 			}
 			next.WorkerID = m.GetWorkerId()
 			// 新代次结束 Worker 的主动挂起，提案声明的效果和定时等待仍须满足恢复条件。
@@ -258,11 +238,8 @@ func (s *State) applyExecution(e *v1.Event) error {
 		if (m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT) != (out != nil) {
 			return errors.New("EffectDispatched output disclosure requires kind")
 		}
-		if sched != nil {
-			if m.GetKind() != v1.EffectKind_EFFECT_KIND_SCHEDULE {
-				return errors.New("EffectDispatched schedule disclosure requires kind")
-			}
-			return s.applyScheduleCreated(e, id, sched)
+		if (m.GetKind() == v1.EffectKind_EFFECT_KIND_SCHEDULE) != (sched != nil) {
+			return errors.New("EffectDispatched schedule disclosure requires kind")
 		}
 		if out != nil {
 			if out.GetExecId() == "" || out.GetProposalId() == "" || len(out.GetParamsJson()) == 0 {
@@ -278,6 +255,11 @@ func (s *State) applyExecution(e *v1.Event) error {
 		} else if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return fmt.Errorf("EffectDispatched after cancellation for %s", id)
 		}
+		if sched != nil {
+			if err := s.applyScheduleCreated(e, id, sched); err != nil {
+				return err
+			}
+		}
 		track.Dispatched = true
 		s.setEffectTrack(id, track)
 		if inter != nil {
@@ -289,12 +271,19 @@ func (s *State) applyExecution(e *v1.Event) error {
 	case *v1.Event_EffectCancelRequested:
 		m := p.EffectCancelRequested
 		id := m.GetEffectId()
-		if m.GetKind() == v1.EffectKind_EFFECT_KIND_SCHEDULE {
-			return s.applyScheduleCancelled(id, m.GetReason())
-		}
 		track, ok := s.EffectStates.Lookup(id)
 		if id == "" || !ok {
 			return fmt.Errorf("EffectCancelRequested references unknown effect %q", id)
+		}
+		if m.GetKind() == v1.EffectKind_EFFECT_KIND_SCHEDULE {
+			if err := s.applyScheduleCancelled(id, m.GetBy()); err != nil {
+				return err
+			}
+			track.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+			track.CancelDisposition = v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED
+			track.OutcomeSeq = e.GetSeq()
+			s.setEffectTrack(id, track)
+			return nil
 		}
 		isOutputBlock := m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT
 		if isOutputBlock {

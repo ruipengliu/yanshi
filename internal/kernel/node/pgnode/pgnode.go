@@ -325,13 +325,9 @@ func inboxKey(endUser, nodeID string) string {
 }
 
 func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) error {
-	sandboxID := node.SandboxNodeID(sessionID)
 	if endUser == "" {
-		// 仅在 Session 索引已删的离线恢复中按 Node ID 扫描版本表，删除逐 EndUser 执行。
-		rows, err := in.pool.Query(ctx, `
-			SELECT end_user FROM inbox WHERE session_id = $1 OR node_id = $2
-			UNION SELECT end_user FROM inbox_versions WHERE node_id = $2
-			ORDER BY end_user`, sessionID, sandboxID)
+		// 仅在 Session 索引已删的离线恢复中按 session_id 扫描收件箱，删除逐 EndUser 执行。
+		rows, err := in.pool.Query(ctx, `SELECT DISTINCT end_user FROM inbox WHERE session_id = $1 ORDER BY end_user`, sessionID)
 		if err != nil {
 			return err
 		}
@@ -350,7 +346,7 @@ func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) e
 		if _, err := tx.Exec(ctx, lockEndUserInbox, endUser); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `DELETE FROM inbox WHERE end_user = $2 AND (session_id = $1 OR node_id = $3) RETURNING node_id`, sessionID, endUser, sandboxID)
+		rows, err := tx.Query(ctx, `DELETE FROM inbox WHERE end_user = $2 AND session_id = $1 RETURNING node_id`, sessionID, endUser)
 		if err != nil {
 			return err
 		}
@@ -360,28 +356,12 @@ func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) e
 		}
 		slices.Sort(nodes)
 		for _, n := range slices.Compact(nodes) {
-			if n == sandboxID {
-				continue
-			}
 			if err := in.bumpExisting(ctx, tx, endUser, n); err != nil {
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM inbox_versions WHERE end_user = $1 AND node_id = $2`, endUser, sandboxID)
-		if err != nil || (tag.RowsAffected() == 0 && !slices.Contains(nodes, sandboxID)) {
-			return err
-		}
-		return in.notify(ctx, tx, endUser, sandboxID)
+		return nil
 	})
-}
-
-// HasSandboxInbox 报告实际库是否还保存该 Session 的独占 Inbox，供删除不变量检查。
-func (in *Inbox) HasSandboxInbox(ctx context.Context, sessionID string) (bool, error) {
-	var has bool
-	err := in.pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM inbox WHERE node_id = $1)
-		    OR EXISTS (SELECT 1 FROM inbox_versions WHERE node_id = $1)`, node.SandboxNodeID(sessionID)).Scan(&has)
-	return has, err
 }
 
 // HasEndUser 报告实际库是否还保存该 EndUser 的 Inbox 调用或版本，供删除不变量检查。
@@ -412,10 +392,10 @@ func (d *Directory) DeleteScope(ctx context.Context, scope node.Scope) ([]string
 		slices.Sort(ids)
 		// 版本行不带业务线。保留仍有登记的其他业务线设备，清除已经失去归属的设备 Inbox。
 		rows, err = tx.Query(ctx, `
-			SELECT node_id FROM inbox WHERE end_user = $1 AND NOT starts_with(node_id, $2)
-			UNION SELECT node_id FROM inbox_versions WHERE end_user = $1 AND NOT starts_with(node_id, $2)
+			SELECT node_id FROM inbox WHERE end_user = $1
+			UNION SELECT node_id FROM inbox_versions WHERE end_user = $1
 			EXCEPT SELECT node_id FROM nodes WHERE end_user = $1
-			ORDER BY node_id`, scope.EndUser, node.SandboxNodePrefix)
+			ORDER BY node_id`, scope.EndUser)
 		if err != nil {
 			return err
 		}

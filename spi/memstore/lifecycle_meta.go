@@ -742,7 +742,7 @@ func (idx sessionIndex) IDsOf(ctx context.Context, businessLine, endUser string)
 	return out, nil
 }
 
-func (idx sessionIndex) IdleBefore(ctx context.Context, businessLine string, filter storage.AgentFilter, before time.Time, limit int) ([]string, error) {
+func (idx sessionIndex) IdleBefore(ctx context.Context, businessLine string, filter storage.TargetFilter, before time.Time, limit int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -766,7 +766,7 @@ func (idx sessionIndex) IdleBefore(ctx context.Context, businessLine string, fil
 	return out, nil
 }
 
-func (idx sessionIndex) ClosedBefore(ctx context.Context, businessLine string, filter storage.AgentFilter, before time.Time, limit int) ([]string, error) {
+func (idx sessionIndex) ClosedBefore(ctx context.Context, businessLine string, filter storage.TargetFilter, before time.Time, limit int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

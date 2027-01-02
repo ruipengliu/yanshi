@@ -20,7 +20,7 @@ func TestEvidenceRequiresMatchingSuspend(t *testing.T) {
 	}
 	suspend("x", 1)
 	start(2)
-	if scan.facts.AttemptsWithoutPriorSuspend != 0 || scan.facts.Calls.WritesWithoutResult != 1 || scan.facts.Calls.ResumesWithPendingWrites != 1 {
+	if scan.facts.AttemptsWithoutPriorSuspend != 0 || scan.facts.Effects.DispatchedPending != 1 || scan.facts.Effects.ResumesWithPendingEffects != 1 {
 		t.Fatal(scan.facts)
 	}
 	suspend("other", 2)
@@ -29,5 +29,40 @@ func TestEvidenceRequiresMatchingSuspend(t *testing.T) {
 	start(4)
 	if scan.facts.AttemptsWithoutPriorSuspend != 2 {
 		t.Fatal(scan.facts)
+	}
+}
+
+func TestEvidenceTracksUnknownReconciliationAndOutputBlock(t *testing.T) {
+	scan := inputEvidenceScan{execID: "x"}
+	scan.observe(&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "x", ExecEpoch: 1}}})
+	// 会话级定时声明不计入当前执行的效果统计。
+	scan.observe(&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+		EffectId: "sched:s1", Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+		Disclosure: &v1.EffectDispatched_Schedule{Schedule: &v1.ScheduleDisclosure{ScheduleId: "s1"}},
+	}}})
+	scan.observe(&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{EffectId: "eff_1"}}})
+	scan.observe(&v1.Event{Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+		EffectId: "eff_out", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ExecId: "x", Reason: "moderation_blocked",
+	}}})
+	if got := scan.facts.Effects; got != (InputEffectEvidence{DispatchedPending: 1, FailedConfirmed: 1}) {
+		t.Fatalf("after dispatch+block = %+v", got)
+	}
+	scan.observe(&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+		EffectId: "eff_1", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+	}}})
+	if got := scan.facts.Effects; got != (InputEffectEvidence{FailedConfirmed: 1, OutcomeUnknown: 1}) {
+		t.Fatalf("after unknown = %+v", got)
+	}
+	// UNKNOWN 不再属于 pending，因此下一次启动不计入 ResumesWithPendingEffects。
+	scan.observe(&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "x", ExecEpoch: 2}}})
+	if scan.facts.Effects.ResumesWithPendingEffects != 0 {
+		t.Fatalf("unknown effect counted as pending resume: %+v", scan.facts.Effects)
+	}
+	// 迟到证据收敛为 SUCCEEDED。
+	scan.observe(&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+		EffectId: "eff_1", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+	}}})
+	if got := scan.facts.Effects; got != (InputEffectEvidence{Succeeded: 1, FailedConfirmed: 1}) {
+		t.Fatalf("after reconcile = %+v", got)
 	}
 }

@@ -61,7 +61,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 				t.Fatal("list lost next due")
 			}
 		}
-		idle, err := x.IdleBefore(ctx, "bl", lifecycle.AgentFilter{}, t0.Add(2*time.Hour), 10)
+		idle, err := x.IdleBefore(ctx, "bl", lifecycle.TargetFilter{}, t0.Add(2*time.Hour), 10)
 		if err != nil || !slices.Equal(idle, sids("c")) {
 			t.Fatalf("idle %v %v", idle, err)
 		}
@@ -83,7 +83,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		if err != nil || len(remaining) != 0 {
 			t.Fatalf("remaining %v %v", remaining, err)
 		}
-		idle, err = x.IdleBefore(ctx, "bl", lifecycle.AgentFilter{}, t0.Add(2*time.Hour), 10)
+		idle, err = x.IdleBefore(ctx, "bl", lifecycle.TargetFilter{}, t0.Add(2*time.Hour), 10)
 		if err != nil || !slices.Equal(idle, sids("a", "c")) {
 			t.Fatalf("idle after clear %v %v", idle, err)
 		}
@@ -199,7 +199,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		}
 	})
 
-	t.Run("RetentionByAgent", func(t *testing.T) { runRetentionByAgent(t, newIndex(t)) })
+	t.Run("RetentionByTarget", func(t *testing.T) { runRetentionByTarget(t, newIndex(t)) })
 
 	t.Run("RetentionQueriesAndDelete", func(t *testing.T) {
 		x := newIndex(t)
@@ -210,7 +210,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		_ = x.MarkClosed(ctx, "u2", sid("closed"), t0.Add(time.Hour))
 		_ = x.MarkClosed(ctx, "u2", sid("closed"), t0.Add(5*time.Hour)) // 已关闭：不变
 
-		all := lifecycle.AgentFilter{}
+		all := lifecycle.TargetFilter{}
 		idle, _ := x.IdleBefore(ctx, "bl", all, t0.Add(24*time.Hour), 10)
 		if !slices.Equal(idle, sids("old")) {
 			t.Fatalf("idle = %v", idle)
@@ -233,9 +233,9 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 	})
 }
 
-// RetentionByAgent：保留策略按 AgentDef 覆盖。只含某个 AgentDef 与排除若干 AgentDef 的查询
+// RetentionByTarget：保留策略按目标覆盖。只含某个目标与排除若干目标的查询
 // 互补，一个 Session 恰好落在一条规则中。
-func runRetentionByAgent(t *testing.T, x lifecycle.Index) {
+func runRetentionByTarget(t *testing.T, x lifecycle.Index) {
 	ctx := context.Background()
 	for _, s := range []*lifecycle.Session{
 		{ID: sid("day1"), TargetID: "day"}, {ID: sid("day2"), TargetID: "day"}, {ID: sid("proj"), TargetID: "project"}, {ID: sid("chat"), TargetID: "assistant"},
@@ -251,14 +251,14 @@ func runRetentionByAgent(t *testing.T, x lifecycle.Index) {
 	_, _ = x.Put(ctx, &lifecycle.Session{ID: sid("open"), BusinessLine: "bl", EndUser: "u", TargetID: "day", CreatedAt: t0, LastInputAt: t0})
 	later := t0.Add(48 * time.Hour)
 	cases := []struct {
-		f            lifecycle.AgentFilter
+		f            lifecycle.TargetFilter
 		idle, closed []string
 	}{
-		{lifecycle.AgentFilter{Only: "day"}, sids("open"), sids("day1", "day2")},
-		{lifecycle.AgentFilter{Except: []string{"day"}}, nil, sids("chat", "proj")},
-		{lifecycle.AgentFilter{Except: []string{"day", "project"}}, nil, sids("chat")},
-		{lifecycle.AgentFilter{Except: []string{}}, sids("open"), sids("chat", "day1", "day2", "proj")},
-		{lifecycle.AgentFilter{Only: "missing"}, nil, nil},
+		{lifecycle.TargetFilter{Only: "day"}, sids("open"), sids("day1", "day2")},
+		{lifecycle.TargetFilter{Except: []string{"day"}}, nil, sids("chat", "proj")},
+		{lifecycle.TargetFilter{Except: []string{"day", "project"}}, nil, sids("chat")},
+		{lifecycle.TargetFilter{Except: []string{}}, sids("open"), sids("chat", "day1", "day2", "proj")},
+		{lifecycle.TargetFilter{Only: "missing"}, nil, nil},
 	}
 	for _, c := range cases {
 		idle, err := x.IdleBefore(ctx, "bl", c.f, later, 10)
