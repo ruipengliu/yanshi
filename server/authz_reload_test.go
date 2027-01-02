@@ -15,6 +15,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
@@ -97,7 +98,7 @@ func TestDynamicAuthzBlocksCrossVersionKeyAndRouteInterleaving(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authz := newDynamicAuthz(jwtV1, nextNodeAuth(jwtV1), caV1, false, true, linesV1)
+	authz := newDynamicAuthz(jwtV1, node.TokenAuth{Verifier: jwtV1}, caV1, false, true, linesV1)
 
 	var notified map[string]bool
 	authz.OnReload(func(changed map[string]bool) {
@@ -159,7 +160,7 @@ func TestDynamicAuthzBlocksCrossVersionKeyAndRouteInterleaving(t *testing.T) {
 	<-bv.verified
 
 	// 原子发布 V2。
-	authz.Publish(jwtV2, nextNodeAuth(jwtV2), caV2, linesV2)
+	authz.Publish(jwtV2, node.TokenAuth{Verifier: jwtV2}, caV2, linesV2)
 	close(bv.release)
 
 	if code := <-reqCh; code != http.StatusUnauthorized {

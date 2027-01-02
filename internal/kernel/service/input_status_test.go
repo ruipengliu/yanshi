@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func inputStatusService(t *testing.T) (*service.Service, *clock.Fake, string) {
@@ -181,7 +182,7 @@ func (d *backfillDeletionCheck) Get(ctx context.Context, sid string) (*lifecycle
 }
 
 type inputIndexDeleteError struct {
-	eventlog.InputIndexStore
+	storage.InputIndexStore
 	err error
 }
 
@@ -243,7 +244,9 @@ func TestInputStatusReadRaces(t *testing.T) {
 				}
 				e := &v1.Event{Id: "late", Time: timestamppb.New(clk.Now()), Payload: &v1.Event_InputAccepted{
 					InputAccepted: &v1.InputAccepted{ExecId: "late-exec", InputId: "late", Input: testTextBlocks("新输入")}}}
-				if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), st.Seq, nil, e); err != nil {
+				if _, err := s.Store.SessionTx.Transact(ctx, lifecycle.SessionOnly(sid), func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+					return storage.SessionCommit{ExpectedSeq: st.Seq, Events: []*v1.Event{e}}, nil
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}}

@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // Equal 比较两个有效 Session 投影对应的快照是否完全一致（仅测试可见）。
@@ -142,8 +143,10 @@ func NewTestSnapshots() *testSnapshots { return newTestSnapshots() }
 // TestCorruptSnapshotFallsBackToFullReplay 验证损坏或不兼容的快照字节按缓存未命中退回完整日志重放。
 func TestCorruptSnapshotFallsBackToFullReplay(t *testing.T) {
 	ctx := context.Background()
-	log := memstore.New(memstore.Options{}).CoreStores().Log
-	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, build(created(), requested("r1"))...); err != nil {
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	if _, err := cores.SessionTx.Transact(ctx, lifecycle.SessionOnly("s"), func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{Events: build(created(), requested("r1"))}, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	snaps := newTestSnapshots()
@@ -151,7 +154,7 @@ func TestCorruptSnapshotFallsBackToFullReplay(t *testing.T) {
 	snaps.corrupt["s"] = snapshotRow{seq: 1, data: []byte{0xff, 0xff, 0xff, 0x01, 0x02}}
 	snaps.mu.Unlock()
 
-	store := &Store{Log: log, Snapshots: snaps, SnapshotEvery: 100}
+	store := &Store{Log: cores.Log, Snapshots: snaps, SnapshotEvery: 100}
 	st, err := store.Load(ctx, "s")
 	if err != nil {
 		t.Fatalf("Store.Load failed on corrupt snapshot instead of falling back: %v", err)

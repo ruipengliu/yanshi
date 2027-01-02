@@ -447,7 +447,7 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 		info, err = j.Nodes.Get(ctx, endUser, id)
 		missing := errors.Is(err, node.ErrNotFound)
 		if missing || (err == nil && info.Scope.BusinessLine != businessLine) {
-			err = j.withdrawForget(context.WithoutCancel(ctx), endUser, id, item.GetForgetSession(), missing)
+			err = j.withdrawForget(context.WithoutCancel(ctx), endUser, id, item.GetForgetSession())
 		}
 		if err != nil {
 			return err
@@ -457,7 +457,7 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 }
 
 // 设备可能已重新登记。只撤回原清除请求，不能按同名 ID 误删新设备的受控调用。
-func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v1.ForgetSession, missing bool) error {
+func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v1.ForgetSession) error {
 	items, _, err := j.Inbox.PendingItems(ctx, endUser, id)
 	if err != nil {
 		return err
@@ -467,9 +467,6 @@ func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v1
 		if callID == fs.GetCallId() && !proto.Equal(item.GetForgetSession(), fs) {
 			return nil
 		}
-	}
-	if missing {
-		return j.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, id, fs.GetCallId())
 	}
 	return j.Inbox.Remove(ctx, endUser, id, fs.GetCallId())
 }

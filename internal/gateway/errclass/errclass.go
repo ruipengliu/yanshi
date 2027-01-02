@@ -13,7 +13,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -120,7 +119,7 @@ func ClassifyWith(err error, isUnavailable func(error) bool) Result {
 		}
 		return res
 	}
-	if errors.Is(err, storage.ErrUnavailable) || pg.IsUnavailable(err) || (isUnavailable != nil && isUnavailable(err)) {
+	if errors.Is(err, storage.ErrUnavailable) || (isUnavailable != nil && isUnavailable(err)) {
 		return Result{
 			HTTPStatus:         http.StatusServiceUnavailable,
 			HTTPCode:           HTTPUnavailable,

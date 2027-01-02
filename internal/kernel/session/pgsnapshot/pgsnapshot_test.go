@@ -12,6 +12,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/pgsnapshot"
@@ -19,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestGetInExecutionTransaction(t *testing.T) {
@@ -79,7 +81,16 @@ func TestStore(t *testing.T) {
 
 func TestHeadRepair(t *testing.T) {
 	pool, n := pgtest.Fresh(t)
-	snapshottest.RunHeadRepair(t, pglog.New(pool, n), pgsnapshot.Store{Pool: pool}, func(t *testing.T, id string) {
+	log := pglog.New(pool, n)
+	tx := storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		commit, err := fn(ctx, nil)
+		if err != nil || len(commit.Events) == 0 {
+			return storage.SessionCommitResult{}, err
+		}
+		head, err := log.CommitBatch(ctx, scope, commit.ExpectedSeq, nil, commit.Wake, commit.Outbox, commit.Events...)
+		return storage.SessionCommitResult{HeadSeq: head}, err
+	})
+	snapshottest.RunHeadRepair(t, log, tx, pgsnapshot.Store{Pool: pool}, func(t *testing.T, id string) {
 		t.Helper()
 		if _, err := pool.Exec(t.Context(), `UPDATE session_snapshots SET data=$1 WHERE session_id=$2`, []byte{0xff}, id); err != nil {
 			t.Fatal(err)
@@ -152,5 +163,34 @@ func TestRepetitiveSnapshotReducesTransfer(t *testing.T) {
 	}
 	if transfer >= proto.Size(snap)/2 {
 		t.Errorf("repetitive snapshot wire bytes=%d raw=%d", transfer, proto.Size(snap))
+	}
+}
+
+func TestSnapshotEndUserTombstoneBarrier(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	ctx := t.Context()
+	s := pgsnapshot.Store{Pool: pool}
+	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
+	if _, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+		BusinessLine: "acme", EndUser: "alice", RequestID: "eu-del-1", RequestedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const sid = "ses_v1_000_000_eu_tomb"
+	snap := &v1.SessionSnapshot{
+		Version:   session.ProjectionVersion,
+		SessionId: sid,
+		Seq:       5,
+		Created:   &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"},
+	}
+	if err := s.Put(ctx, snap); err != nil {
+		t.Fatalf("Put under EndUser tombstone returned unexpected err: %v", err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM session_snapshots WHERE session_id = $1`, sid).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("pgsnapshot.Put resurrected snapshot under active EndUser tombstone: rows=%d", count)
 	}
 }

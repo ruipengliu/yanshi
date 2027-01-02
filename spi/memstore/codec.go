@@ -3,6 +3,7 @@ package memstore
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -359,14 +360,11 @@ func encodeWALPayload(v any) ([]byte, error) {
 }
 
 // ExportSnapshot serializes the entire in-memory Engine state as JSON bytes.
+// Snapshot structs are detached under e.mu while JSON encoding runs lock-free.
 func (e *Engine) ExportSnapshot() ([]byte, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.exportSnapshotBytesLocked()
-}
-
-func (e *Engine) exportSnapshotBytesLocked() ([]byte, error) {
 	st, err := e.exportSnapshotLocked()
+	e.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
@@ -410,30 +408,6 @@ func (e *Engine) SnapshotStats() SnapshotStats {
 		}
 	}
 	return st
-}
-
-func (e *Engine) persistAppendLocked(scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, clones []*v1.Event) error {
-	if err := errIfClosed(e.closed); err != nil {
-		return err
-	}
-	if e.wal == nil {
-		return nil
-	}
-	raw := make([][]byte, len(clones))
-	for i, ev := range clones {
-		b, err := v1.MarshalEvent(ev)
-		if err != nil {
-			return err
-		}
-		raw[i] = b
-	}
-	return e.persistLocked(walOpAppend, walAppend{
-		Scope:       scope,
-		ExpectedSeq: expectedSeq,
-		Wake:        wake,
-		Outbox:      envelopes,
-		Events:      raw,
-	})
 }
 
 func encodeNodeProto(info storage.NodeInfo) (capsRaw [][]byte, selRaw []byte, err error) {
@@ -522,7 +496,7 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if err := json.Unmarshal(payload, &obj); err != nil {
 			return err
 		}
-		e.archiveObjects[obj.BlobKey] = obj
+		e.putArchiveObjectLocked(obj)
 	case walOpCommitArchive:
 		var m walCommitArchive
 		if err := json.Unmarshal(payload, &m); err != nil {
@@ -546,7 +520,7 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if err := json.Unmarshal(payload, &key); err != nil {
 			return err
 		}
-		delete(e.archiveObjects, key)
+		e.deleteArchiveObjectLocked(key)
 	case walOpDeleteArchive:
 		var sid string
 		if err := json.Unmarshal(payload, &sid); err != nil {
@@ -637,8 +611,8 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if m.Janitor {
 			q = e.janitorQueue
 		}
-		if i, _ := q.find(m.SessionID); i >= 0 {
-			q.removeAt(i)
+		if it := q.find(m.SessionID); it != nil {
+			q.remove(it)
 		}
 	case walOpQueueClaim:
 		var m walQueueClaim
@@ -652,7 +626,7 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if m.Token > q.next {
 			q.next = m.Token
 		}
-		if _, it := q.find(m.SessionID); it != nil {
+		if it := q.find(m.SessionID); it != nil {
 			it.leased, it.holder, it.token, it.expires, it.dirty, it.wakeSeq, it.parkedUntil = true, m.Holder, m.Token, m.Expires, false, 0, time.Time{}
 		}
 	case walOpQueueRenew:
@@ -664,7 +638,7 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if m.Janitor {
 			q = e.janitorQueue
 		}
-		if _, it := q.find(m.SessionID); it != nil && it.leased && it.token == m.Token {
+		if it := q.find(m.SessionID); it != nil && it.leased && it.token == m.Token {
 			it.expires = m.Expires
 		}
 	case walOpQueuePark:
@@ -676,8 +650,8 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if m.Janitor {
 			q = e.janitorQueue
 		}
-		if i, it := q.find(m.SessionID); it != nil && it.leased && it.token == m.Token {
-			e.applyQueueParkLocked(q, i, it, m.Class, m.Until, m.Now)
+		if it := q.find(m.SessionID); it != nil && it.leased && it.token == m.Token {
+			e.applyQueueParkLocked(q, it, m.Class, m.Until, m.Now)
 		}
 	case walOpQueueRelease:
 		var m walQueueRelease
@@ -688,8 +662,8 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if m.Janitor {
 			q = e.janitorQueue
 		}
-		if i, it := q.find(m.SessionID); it != nil && it.leased && it.token == m.Token {
-			e.applyQueueReleaseLocked(q, i, it, m.Class, m.Done, m.HandledThrough, m.Now)
+		if it := q.find(m.SessionID); it != nil && it.leased && it.token == m.Token {
+			e.applyQueueReleaseLocked(q, it, m.Class, m.Done, m.HandledThrough, m.Now)
 		}
 	case walOpOutboxMaintain:
 		var m walOutboxMaintain
@@ -896,7 +870,7 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		k := nodeKey{endUser: m.EndUser, nodeID: m.NodeID}
 		if b := e.inbox[k]; b != nil {
 			b.items = slices.DeleteFunc(b.items, func(r inboxRow) bool { return r.callID == m.CallID })
-			if m.DropEmpty && len(b.items) == 0 {
+			if len(b.items) == 0 && (m.DropEmpty || e.nodes[k] == nil) {
 				delete(e.inbox, k)
 			} else {
 				b.version++
@@ -915,19 +889,41 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 }
 
 func (e *Engine) exportSnapshotLocked() (snapshotStateJSON, error) {
+	outboxState := e.outboxState
+	outboxState.Key = slices.Clone(e.outboxState.Key)
 	st := snapshotStateJSON{
 		QueueNext:         e.queue.next,
 		JanitorQueueNext:  e.janitorQueue.next,
 		OutboxRows:        slices.Clone(e.outboxRows),
 		OutboxNextOrdinal: e.outboxNextOrdinal,
 		OutboxNextWM:      e.outboxNextWM,
-		OutboxState:       e.outboxState,
+		OutboxState:       outboxState,
 		OutboxCheckpoints: slices.Clone(e.outboxCheckpoints),
 		InputState:        cloneMap(e.inputState),
-		InputRows:         cloneMap(e.inputRows),
 		InterWatermark:    cloneMap(e.interWatermark),
-		InterRows:         cloneMap(e.interRows),
-		InterRuns:         cloneMap(e.interRuns),
+	}
+	if len(e.inputRows) > 0 {
+		st.InputRows = make(map[string][]storage.InputAcceptance, len(e.inputRows))
+		for sid, rows := range e.inputRows {
+			st.InputRows[sid] = slices.Clone(rows)
+		}
+	}
+	if len(e.interRows) > 0 {
+		st.InterRows = make(map[string]map[string]storage.InteractionRecord, len(e.interRows))
+		for sid, rows := range e.interRows {
+			cp := make(map[string]storage.InteractionRecord, len(rows))
+			for id, row := range rows {
+				row.ResponderScope = slices.Clone(row.ResponderScope)
+				cp[id] = row
+			}
+			st.InterRows[sid] = cp
+		}
+	}
+	if len(e.interRuns) > 0 {
+		st.InterRuns = make(map[string]map[string]string, len(e.interRuns))
+		for sid, runs := range e.interRuns {
+			st.InterRuns[sid] = maps.Clone(runs)
+		}
 	}
 	for sid, s := range e.logs {
 		raw := make([][]byte, len(s.events))
@@ -958,6 +954,7 @@ func (e *Engine) exportSnapshotLocked() (snapshotStateJSON, error) {
 		st.EffectReceipts = append(st.EffectReceipts, snapshotEffectReceiptsJSON{Key: k, Receipts: cloneMap(recs)})
 	}
 	for _, p := range e.proposals {
+		p.ResultJSON = slices.Clone(p.ResultJSON)
 		st.Proposals = append(st.Proposals, p)
 	}
 	for _, t := range e.tombstones {
@@ -970,7 +967,9 @@ func (e *Engine) exportSnapshotLocked() (snapshotStateJSON, error) {
 		st.DelRequests = append(st.DelRequests, *r)
 	}
 	for _, eu := range e.euTombstones {
-		st.EndUsers = append(st.EndUsers, *eu)
+		cp := *eu
+		cp.Sessions = slices.Clone(eu.Sessions)
+		st.EndUsers = append(st.EndUsers, cp)
 	}
 	for _, s := range e.sessions {
 		st.Sessions = append(st.Sessions, *s)
@@ -998,10 +997,10 @@ func (e *Engine) exportSnapshotLocked() (snapshotStateJSON, error) {
 		}
 		st.Inbox = append(st.Inbox, snapshotInboxJSON{EndUser: k.endUser, NodeID: k.nodeID, Version: b.version, Items: items})
 	}
-	for _, it := range e.queue.items {
+	for it := e.queue.head; it != nil; it = it.next {
 		st.Queue = append(st.Queue, toSnapshotQueueItem(it))
 	}
-	for _, it := range e.janitorQueue.items {
+	for it := e.janitorQueue.head; it != nil; it = it.next {
 		st.JanitorQueue = append(st.JanitorQueue, toSnapshotQueueItem(it))
 	}
 	return st, nil
@@ -1029,8 +1028,10 @@ func (e *Engine) importSnapshotLocked(st snapshotStateJSON) error {
 			e.archives[ar.SessionID] = slices.Clone(ar.Segments)
 		}
 	}
+	clear(e.archiveObjects)
+	clear(e.archiveObjectsBySession)
 	for _, obj := range st.ArchiveObjects {
-		e.archiveObjects[obj.BlobKey] = obj
+		e.putArchiveObjectLocked(obj)
 	}
 	for _, eff := range st.Effects {
 		e.effects[eff.Key] = eff
@@ -1084,21 +1085,19 @@ func (e *Engine) importSnapshotLocked(st snapshotStateJSON) error {
 		e.inbox[nodeKey{endUser: bx.EndUser, nodeID: bx.NodeID}] = &inboxBox{items: items, version: bx.Version}
 	}
 	e.queue.next = st.QueueNext
-	e.queue.items = e.queue.items[:0]
+	e.queue.clear()
 	for _, it := range st.Queue {
 		if it.SessionID != "" {
-			e.queue.items = append(e.queue.items, fromSnapshotQueueItem(it))
+			e.queue.push(fromSnapshotQueueItem(it))
 		}
 	}
-	e.queue.rebuildIndex()
 	e.janitorQueue.next = st.JanitorQueueNext
-	e.janitorQueue.items = e.janitorQueue.items[:0]
+	e.janitorQueue.clear()
 	for _, it := range st.JanitorQueue {
 		if it.SessionID != "" {
-			e.janitorQueue.items = append(e.janitorQueue.items, fromSnapshotQueueItem(it))
+			e.janitorQueue.push(fromSnapshotQueueItem(it))
 		}
 	}
-	e.janitorQueue.rebuildIndex()
 	if st.InputState != nil {
 		e.inputState = st.InputState
 	}

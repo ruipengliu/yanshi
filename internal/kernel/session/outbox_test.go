@@ -110,7 +110,7 @@ func TestCommitEnvelopeUsesPerEventTarget(t *testing.T) {
 	for _, wake := range []bool{false, true} {
 		cores := memstore.New(memstore.Options{}).CoreStores()
 		o := cores.Outbox
-		s := &Store{Log: cores.Log, Waking: cores.Waking, Outbox: o, Clock: clock.Real{}, IDs: ids.Sequential("e")}
+		s := &Store{Log: cores.Log, SessionTx: cores.SessionTx, Clock: clock.Real{}, IDs: ids.Sequential("e")}
 		st := &State{SessionID: "ses_v1_000_000_s"}
 		switchTarget := &v1.Event{Payload: &v1.Event_TargetSwitched{TargetSwitched: &v1.TargetSwitched{
 			From: &v1.TargetRef{TargetId: "a", Version: "1"}, To: &v1.TargetRef{TargetId: "a", Version: "2"}}}}
@@ -138,7 +138,7 @@ func TestCommitEnvelopeUsesPerEventTarget(t *testing.T) {
 func TestInvalidBatchLeavesNoEnvelopes(t *testing.T) {
 	cores := memstore.New(memstore.Options{}).CoreStores()
 	o := cores.Outbox
-	s := &Store{Log: cores.Log, Outbox: o, Clock: clock.Real{}, IDs: ids.Sequential("e")}
+	s := &Store{Log: cores.Log, SessionTx: cores.SessionTx, Clock: clock.Real{}, IDs: ids.Sequential("e")}
 	st := &State{SessionID: "ses_v1_000_000_s"}
 	err := s.Commit(context.Background(), st, created(), requested("r1"), attempt("r1", 1), completed("r1", 1), failed("r1", 1))
 	if err == nil {

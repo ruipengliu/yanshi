@@ -21,6 +21,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi"
 	spiblob "github.com/ruipengliu/yanshi/spi/blob"
+	spiconfig "github.com/ruipengliu/yanshi/spi/config"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -156,7 +158,8 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 	}
 
 	// 1. Fail-closed Preflight invariants.
-	if _, err := Preflight(cfg, a.reg); err != nil {
+	caps, err := Preflight(cfg, a.reg)
+	if err != nil {
 		report.add(DoctorCheck{
 			Name:    "config.preflight",
 			Status:  spistorage.DiagnosticFail,
@@ -172,6 +175,7 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 
 	logger := slog.New(slog.DiscardHandler)
 	prod := spi.ProductionMode(cfg.IsProduction())
+	authenticated := caps.For(DomainAuth).Authenticated
 	clk := clock.Real{}
 	mgr := &LifecycleManager{}
 	defer func() {
@@ -214,18 +218,28 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 	}
 
 	// 3. Gateway secrets & outbox signing key ring.
-	if _, _, err := loadGatewaySecrets(probeCtx, a.reg, cfg, roles, logger); err != nil {
+	secretsStore, secretsErr := openSecretsStore(probeCtx, a.reg, cfg, roles, logger)
+	if secretsErr != nil {
 		report.add(DoctorCheck{
 			Name:    "security.secrets",
 			Status:  spistorage.DiagnosticFail,
-			Summary: err.Error(),
+			Summary: secretsErr.Error(),
 		})
 	} else {
-		report.add(DoctorCheck{
-			Name:    "security.secrets",
-			Status:  spistorage.DiagnosticPass,
-			Summary: fmt.Sprintf("provider=%s verified", cfg.Strategies.Secrets.Provider),
-		})
+		mgr.Register("secrets", secretsStore)
+		if _, _, err := loadGatewaySecrets(probeCtx, secretsStore, roles, authenticated, prod); err != nil {
+			report.add(DoctorCheck{
+				Name:    "security.secrets",
+				Status:  spistorage.DiagnosticFail,
+				Summary: err.Error(),
+			})
+		} else {
+			report.add(DoctorCheck{
+				Name:    "security.secrets",
+				Status:  spistorage.DiagnosticPass,
+				Summary: fmt.Sprintf("provider=%s verified", cfg.Strategies.Secrets.Provider),
+			})
+		}
 	}
 
 	// 4. KMS keys & target/adapter signing coverage.
@@ -248,7 +262,7 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 		} else {
 			opts := wiring.Options{Security: wiring.SecurityOptions{KernelKeys: kernelKeys}}
 			var adapterErr error
-			extRegs, extClients, adapterErr = configureAdapterCatalog(probeCtx, cfg, roles, cs, &opts)
+			extRegs, extClients, adapterErr = configureAdapterCatalog(probeCtx, cfg, roles, cs, secretsStore, &opts)
 			if adapterErr != nil {
 				report.add(DoctorCheck{
 					Name:    "security.kms",
@@ -265,13 +279,13 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 		}
 	}
 
-	// 5. Auth strategy & optional JWKS probe.
+	// 5. Auth strategy & optional live JWKS probe (delegated via Offline option).
 	if linesErr == nil {
-		report.add(a.diagnoseAuth(probeCtx, cfg, prod, clk, lines, mgr, logger, opts.Offline))
+		report.add(a.diagnoseAuth(probeCtx, cfg, prod, authenticated, clk, cs.businessLines, lines, mgr, logger, opts.Offline))
 	}
 
 	// 6. External policy evaluator construction.
-	if eval, err := buildPolicyEvaluator(probeCtx, a.reg, cfg.Strategies.Policy, prod, clk, logger); err != nil {
+	if eval, err := buildPolicyEvaluator(probeCtx, a.reg, cfg.Strategies.Policy, roles, prod, clk, secretsStore, logger); err != nil {
 		report.add(DoctorCheck{
 			Name:    "policy.evaluator",
 			Status:  spistorage.DiagnosticFail,
@@ -299,7 +313,7 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 		})
 	} else {
 		obsOpts := wiring.Options{}
-		if _, err := prepareObservabilityStrategies(probeCtx, a.reg, cfg, roles, prod, &obsOpts, mgr, logger); err != nil {
+		if _, err := prepareObservabilityStrategies(probeCtx, a.reg, cfg, roles, prod, secretsStore, &obsOpts, mgr, logger); err != nil {
 			report.add(DoctorCheck{
 				Name:    "observability.strategies",
 				Status:  spistorage.DiagnosticFail,
@@ -318,21 +332,16 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 	}
 
 	// 8. Blob storage configuration and optional live probe.
-	report.add(a.diagnoseBlob(probeCtx, cfg, mgr, logger, opts.Offline))
+	report.add(a.diagnoseBlob(probeCtx, cfg, secretsStore, mgr, logger, opts.Offline))
 
 	// 9. Storage backend live readiness, durability, migrations, archive ledger, and outbox.
-	storageChecks := a.diagnoseStorage(probeCtx, cfg, roles, clk, logger, opts.Offline)
+	storageChecks := a.diagnoseStorage(probeCtx, cfg, roles, clk, secretsStore, logger, opts.Offline)
 	for _, check := range storageChecks {
 		report.add(check)
 	}
 	if linesErr == nil && roles[spi.RoleJanitor] && hasArchiveRetention(lines) {
 		hasBlob := strings.TrimSpace(cfg.Strategies.Blob.Provider) != ""
-		hasStorageArchive := true
-		for _, chk := range storageChecks {
-			if strings.Contains(chk.Name, "archive") && chk.Status == spistorage.DiagnosticSkip {
-				hasStorageArchive = false
-			}
-		}
+		hasStorageArchive := caps.For(DomainStorage).Archive
 		if err := validateArchiveRetention(roles, lines, hasBlob && hasStorageArchive, prod); err != nil {
 			report.add(DoctorCheck{
 				Name:    "retention.archive",
@@ -356,7 +365,7 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 	}
 
 	// 10. External effect adapter descriptor verification (worker role + live mode).
-	if roles[spi.RoleWorker] && len(cfg.Strategies.Adapters.Endpoints) > 0 {
+	if roles[spi.RoleWorker] && len(cfg.Strategies.Adapters) > 0 {
 		report.add(diagnoseExternalAdapters(probeCtx, extRegs, extClients, opts.Offline))
 	}
 
@@ -367,42 +376,31 @@ func (a *App) diagnoseAuth(
 	ctx context.Context,
 	cfg *Config,
 	prod spi.ProductionMode,
+	authenticated bool,
 	clk clock.Clock,
+	blSource spiconfig.ByteSource,
 	lines []auth.BusinessLine,
 	mgr *LifecycleManager,
 	logger *slog.Logger,
 	offline bool,
 ) DoctorCheck {
 	prov := cfg.Strategies.Auth.Provider
-	// 离线模式对内置 JWT 仅校验本地业务线与密钥配置，不发起远端 JWKS 网络请求。
-	if offline && prov == "jwt" {
-		if _, registered := a.reg.AuthFactory(prov); !registered {
-			_, _, jwtVerifier, _, err := buildAuthenticator(cfg, lines, clk)
-			if err != nil {
-				return DoctorCheck{Name: "security.auth", Status: spistorage.DiagnosticFail, Summary: err.Error()}
-			}
-			if _, err := auth.NewClientAccess(lines); err != nil {
-				return DoctorCheck{Name: "security.auth", Status: spistorage.DiagnosticFail, Summary: err.Error()}
-			}
-			summary := "provider=jwt local verification ok"
-			if jwtVerifier != nil && jwtVerifier.HasJWKS() {
-				summary = "provider=jwt local verification ok (jwks fetch skipped in -offline)"
-			}
-			return DoctorCheck{Name: "security.auth", Status: spistorage.DiagnosticPass, Summary: summary}
-		}
-	}
-	if _, _, _, _, _, err := prepareAuthStrategy(ctx, a.reg, cfg, prod, clk, lines, mgr, logger); err != nil {
+	if _, _, _, _, err := prepareAuthStrategy(ctx, a.reg, cfg, prod, authenticated, clk, blSource, lines, mgr, logger, offline); err != nil {
 		return DoctorCheck{Name: "security.auth", Status: spistorage.DiagnosticFail, Summary: err.Error()}
+	}
+	summary := fmt.Sprintf("provider=%s verified", prov)
+	if offline && authenticated {
+		summary = fmt.Sprintf("provider=%s verified (remote probes skipped in -offline)", prov)
 	}
 	return DoctorCheck{
 		Name:    "security.auth",
 		Status:  spistorage.DiagnosticPass,
-		Summary: fmt.Sprintf("provider=%s verified", prov),
+		Summary: summary,
 	}
 }
 
-func (a *App) diagnoseBlob(ctx context.Context, cfg *Config, mgr *LifecycleManager, logger *slog.Logger, offline bool) DoctorCheck {
-	blobs, err := openArtifacts(ctx, a.reg, cfg, logger)
+func (a *App) diagnoseBlob(ctx context.Context, cfg *Config, secretsStore spisecrets.SecretStore, mgr *LifecycleManager, logger *slog.Logger, offline bool) DoctorCheck {
+	blobs, err := openArtifacts(ctx, a.reg, cfg, secretsStore, logger)
 	if err != nil {
 		return DoctorCheck{
 			Name:    "blob.store",
@@ -442,7 +440,7 @@ func (a *App) diagnoseBlob(ctx context.Context, cfg *Config, mgr *LifecycleManag
 	}
 }
 
-func (a *App) diagnoseStorage(ctx context.Context, cfg *Config, roles map[spi.Role]bool, clk clock.Clock, logger *slog.Logger, offline bool) []DoctorCheck {
+func (a *App) diagnoseStorage(ctx context.Context, cfg *Config, roles map[spi.Role]bool, clk clock.Clock, secretsStore spisecrets.SecretStore, logger *slog.Logger, offline bool) []DoctorCheck {
 	prov := cfg.Strategies.Storage.Provider
 	if offline {
 		return []DoctorCheck{{
@@ -451,7 +449,7 @@ func (a *App) diagnoseStorage(ctx context.Context, cfg *Config, roles map[spi.Ro
 			Summary: fmt.Sprintf("provider=%s live storage checks skipped (-offline)", prov),
 		}}
 	}
-	provider, ok := a.reg.StorageProvider(prov)
+	provider, ok := Storage.Lookup(a.reg, prov)
 	if !ok {
 		return []DoctorCheck{{
 			Name:    "storage.backend",
@@ -463,6 +461,7 @@ func (a *App) diagnoseStorage(ctx context.Context, cfg *Config, roles map[spi.Ro
 		items := diag.Diagnose(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
 			Logger:     logger,
 			Now:        clk.Now,
+			Secrets:    secretsStore,
 			Production: spi.ProductionMode(cfg.IsProduction()),
 		})
 		out := make([]DoctorCheck, 0, len(items))
@@ -478,7 +477,7 @@ func (a *App) diagnoseStorage(ctx context.Context, cfg *Config, roles map[spi.Ro
 	}
 
 	// 回退路径：对未实现 Diagnoser 的第三方存储驱动使用 Open + CheckHealth。
-	rt, cleanup, err := openRuntimeStorage(ctx, a.reg, cfg, roles, clk, logger)
+	rt, cleanup, err := openRuntimeStorage(ctx, a.reg, cfg, roles, clk, secretsStore, logger)
 	if err != nil {
 		return []DoctorCheck{{
 			Name:    "storage.backend",

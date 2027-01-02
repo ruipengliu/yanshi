@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // retainedProbeStore 是仅供形式化验证轨迹回放使用的测试桩，
@@ -91,7 +92,7 @@ type traceObs struct {
 type traceEnv struct {
 	t      *testing.T
 	clk    *clock.Fake
-	stores wiring.Stores
+	stores storage.CoreStores
 	core   *wiring.Kernel
 	probe  *retainedProbeStore
 	ord    *retainedProbeStore

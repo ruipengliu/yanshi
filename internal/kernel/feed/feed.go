@@ -45,14 +45,15 @@ type Sink interface {
 }
 
 type Source struct {
-	Log            eventlog.Log
-	Live           live.Bus
-	Deletions      lifecycle.Deletions     // 非 nil 时删除后主动结束流
-	WatchAuthority policy.AuthorityWatcher // 非 nil 时在可信监听下复用短周期删除屏障租约
-	Clock          clock.Clock             // 为 nil 时使用系统时钟
-	PingInterval   time.Duration           // 默认 15 秒
-	Hub            *Hub                    // 非 nil 时本进程同 Session 共用一个读者
-	Tracer         *tracing.Tracer
+	Log                 eventlog.Log
+	Live                live.Bus
+	Deletions           lifecycle.Deletions     // 非 nil 时删除后主动结束流
+	IntegratedDeletions bool                    // 显式标记 Deletions 与 Log 同源，避免隐式鸭子类型探测
+	WatchAuthority      policy.AuthorityWatcher // 非 nil 时在可信监听下复用短周期删除屏障租约
+	Clock               clock.Clock             // 为 nil 时使用系统时钟
+	PingInterval        time.Duration           // 默认 15 秒
+	Hub                 *Hub                    // 非 nil 时本进程同 Session 共用一个读者
+	Tracer              *tracing.Tracer
 }
 
 // Stream 推送 seq 大于 after 的公开已提交事件及实时增量。

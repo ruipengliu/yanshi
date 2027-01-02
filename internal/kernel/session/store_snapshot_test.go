@@ -37,7 +37,7 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 	for _, name := range []string{"Valid", "Corrupt", "UnknownEffect", "OversizedInputWindow", "WrongSession", "OldVersion", "WrongAnchorSeq", "WrongAnchorSession", "Deleted"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
-			store, want := updateFixture(t, memstore.New(memstore.Options{}).CoreStores().Log)
+			store, want := updateFixture(t, memstore.New(memstore.Options{}).CoreStores())
 			snap := want.Snapshot()
 			if err := store.Commit(ctx, want, steered("r1")); err != nil {
 				t.Fatal(err)
@@ -93,7 +93,7 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 
 func TestMemSnapshotRejectsPlausibleCorruption(t *testing.T) {
 	snaps := newTestSnapshots()
-	_, st := updateFixture(t, memstore.New(memstore.Options{}).CoreStores().Log)
+	_, st := updateFixture(t, memstore.New(memstore.Options{}).CoreStores())
 	base := st.Snapshot()
 	base.Created.BusinessLine = "source-owner"
 	if err := snaps.Put(t.Context(), base); err != nil {
@@ -115,7 +115,7 @@ func TestMemSnapshotRejectsPlausibleCorruption(t *testing.T) {
 }
 
 func TestDualVersionSnapshotRangeAndRepair(t *testing.T) {
-	_, st := updateFixture(t, memstore.New(memstore.Options{}).CoreStores().Log)
+	_, st := updateFixture(t, memstore.New(memstore.Options{}).CoreStores())
 	snap := st.Snapshot()
 	prev := proto.CloneOf(snap)
 	prev.Version = ProjectionVersion - 1

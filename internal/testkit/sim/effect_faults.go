@@ -41,7 +41,7 @@ func (w *World) expireApprovedEffect(ctx context.Context, e *simEffect) error {
 			return err
 		}
 	}
-	row, err := w.stores.Effects.Get(ctx, key)
+	row, err := w.effectSim.core.Effects.Get(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,7 @@ func (w *World) deliverUnknownNodeReceipt(ctx context.Context, e *simEffect, row
 			return err
 		}
 	}
-	held, err := w.stores.Effects.Get(ctx, row.Key)
+	held, err := w.effectSim.core.Effects.Get(ctx, row.Key)
 	if err != nil || held.OutcomeKnowledge != effect.Unknown || held.DeliveryNo != 1 || !held.NextReconcileAt.IsZero() {
 		return fmt.Errorf("invariant: unknown node effect %s: %w", row.EffectID, err)
 	}
@@ -95,7 +95,7 @@ func (w *World) recoverNodeSettlement(ctx context.Context, e *simEffect) error {
 			return err
 		}
 	}
-	row, err := w.stores.Effects.Get(ctx, key)
+	row, err := w.effectSim.core.Effects.Get(ctx, key)
 	if err != nil || row.OutcomeKnowledge != effect.Succeeded {
 		return fmt.Errorf("invariant: missing durable late success: %w", err)
 	}

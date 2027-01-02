@@ -41,22 +41,22 @@ func TestExternalNonPGDriverFullEndToEnd(t *testing.T) {
 	builtins.RegisterAll(reg)
 
 	fakeDB := storagetest.NewFakeProvider()
-	reg.MustRegisterStorage("custom-db", server.StrategyMeta{
+	server.Storage.MustRegister(reg, "custom-db", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: true}, nil
+			return spi.Capabilities{Durable: true, BackendKind: "custom-db"}, nil
 		},
 	}, fakeDB)
 
 	customEventBusUsed := false
-	reg.MustRegisterEventBus("custom-mq", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ eventbus.OpenOptions) (eventbus.Bus, error) {
+	server.EventBus.MustRegister(reg, "custom-mq", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ eventbus.OpenOptions) (eventbus.Bus, error) {
 		customEventBusUsed = true
 		return eventbus.NewMemBus(), nil
 	})
 
 	customLiveBusUsed := false
-	reg.MustRegisterLiveBus("custom-live", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, opts livebus.BuildOptions) (livebus.BuildResult, error) {
+	server.LiveBus.MustRegister(reg, "custom-live", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, opts livebus.BuildOptions) (livebus.Bus, error) {
 		customLiveBusUsed = true
-		return livebus.BuildResult{Bus: opts.Local}, nil
+		return opts.Local, nil
 	})
 
 	profile := builtins.LocalProfile()
@@ -85,7 +85,7 @@ decider:
 	}
 	cfg.Sources.Targets = server.SourceSpec{
 		Provider: "file",
-		Config:   server.RawYAMLFromValue(map[string]any{"dirs": []string{targetsDir}}),
+		Config:   server.RawYAMLFromValue(map[string]any{"dir": targetsDir}),
 	}
 
 	var out bytes.Buffer
@@ -247,7 +247,7 @@ decider:
 	cfg.Strategies.Blob.Config = server.RawYAMLFromValue(map[string]string{"dir": blobDir})
 	cfg.Sources.Targets = server.SourceSpec{
 		Provider: "file",
-		Config:   server.RawYAMLFromValue(map[string]any{"dirs": []string{targetsDir}}),
+		Config:   server.RawYAMLFromValue(map[string]any{"dir": targetsDir}),
 	}
 
 	var out bytes.Buffer

@@ -36,6 +36,13 @@ type ArchiveManifest struct {
 // Pruning always retains the single anchor event at the latest archived_through_seq
 // so hot-path Load/Sync/Append and zero-downtime upgrades remain seamless.
 type ArchiveStore interface {
+	// GetSegments returns the session's committed cold-archive segments ordered
+	// strictly ascending by FromSeq covering [1..ArchivedThroughSeq]. When the
+	// session has no committed cold-archive segments it returns (nil, nil).
+	// Implementations must read only committed segment metadata and must never
+	// scan the ArchiveObject ledger or compute SafeThroughSeq.
+	GetSegments(ctx context.Context, sessionID string) ([]ArchiveSegment, error)
+
 	// GetManifest returns a session's current cold-archive manifest and ledger view.
 	// When the session has one or more committed cold-archive segments, it returns
 	// (manifest, true, nil) with Segments ordered strictly ascending by FromSeq and

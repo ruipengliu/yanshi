@@ -26,6 +26,7 @@ const (
 	snapshotFormatVersion = uint32(1)
 	snapshotFileName      = "snapshot.bin"
 	walFileName           = "wal.log"
+	walPrevFileName       = "wal.prev"
 	lockFileName          = "LOCK"
 	defaultCompactFrames  = 8000
 	defaultCompactBytes   = int64(16 << 20)
@@ -63,6 +64,7 @@ type journal struct {
 	walFile            walFile
 	lsn                uint64
 	lastCompactedLSN   uint64
+	prevMaxLSN         uint64
 	framesSinceSnap    int
 	walBytes           int64
 	disableSync        bool
@@ -233,7 +235,22 @@ func (j *journal) Compact(lsn uint64, snapshot []byte) error {
 		return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
 	}
 	j.lastCompactedLSN = lsn
-	if j.lsn == lsn {
+	// 1. 清理已被新快照完全覆盖的旧封存段 wal.prev。
+	if j.prevMaxLSN > 0 && j.prevMaxLSN <= lsn {
+		if err := os.Remove(filepath.Join(j.dir, walPrevFileName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			j.broken = err
+			return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+		}
+		if !j.disableSync {
+			if err := syncDir(j.dir); err != nil {
+				j.broken = err
+				return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+			}
+		}
+		j.prevMaxLSN = 0
+	}
+	// 2. 压缩期间无并发新帧：直接原地截断当前 wal.log。
+	if j.lsn <= lsn {
 		if err := j.walFile.Truncate(0); err != nil {
 			j.broken = err
 			return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
@@ -255,116 +272,57 @@ func (j *journal) Compact(lsn uint64, snapshot []byte) error {
 		j.backoffUntilBytes = 0
 		return nil
 	}
-	if err := j.rewriteWALTailLocked(lsn); err != nil {
-		j.broken = err
-		return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+	// 3. 压缩期间有并发新帧写入 wal.log：O(1) 轮转 wal.log -> wal.prev 并创建空 wal.log（零重读重写）。
+	if j.prevMaxLSN == 0 {
+		if err := j.rotateWALLocked(lsn); err != nil {
+			j.broken = err
+			return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+		}
+		return nil
 	}
+	// 极端情况：旧 wal.prev 尚未被本次 snapLSN 覆盖，保持现有文件待下轮覆盖后清理轮转。
+	j.framesSinceSnap = int(j.lsn - lsn) //nolint:gosec // bounded by uncompacted frame count
+	j.lastCompactErr = nil
+	j.backoffUntilFrames = 0
+	j.backoffUntilBytes = 0
 	return nil
 }
 
-func (j *journal) rewriteWALTailLocked(snapLSN uint64) error {
-	if _, err := j.walFile.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(j.dir, ".wal-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-
-	var offset, newBytes int64
-	var keptFrames int
-	var hdr [13]byte
-	for offset < j.walBytes {
-		if _, err := io.ReadFull(j.walFile, hdr[:]); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-		plen := int64(binary.BigEndian.Uint32(hdr[0:4]))
-		if plen < 0 || plen > maxWALFrameBytes {
-			_ = tmp.Close()
-			return errors.New("filestore: invalid WAL frame length during compaction")
-		}
-		rest := make([]byte, plen+4)
-		if _, err := io.ReadFull(j.walFile, rest); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-		wantCRC := binary.BigEndian.Uint32(rest[plen:])
-		crc := crc32.New(crc32cTable)
-		_, _ = crc.Write(hdr[4:])
-		_, _ = crc.Write(rest[:plen])
-		if crc.Sum32() != wantCRC {
-			_ = tmp.Close()
-			return errors.New("filestore: WAL checksum mismatch during compaction")
-		}
-		frameLen := int64(len(hdr)) + plen + 4
-		frameLSN := binary.BigEndian.Uint64(hdr[4:12])
-		offset += frameLen
-		if frameLSN > snapLSN {
-			if _, err := tmp.Write(hdr[:]); err != nil {
-				_ = tmp.Close()
-				return err
-			}
-			if _, err := tmp.Write(rest); err != nil {
-				_ = tmp.Close()
-				return err
-			}
-			newBytes += frameLen
-			keptFrames++
-		}
-	}
-	if uint64(keptFrames) != j.lsn-snapLSN {
-		_ = tmp.Close()
-		return fmt.Errorf("filestore: compacted WAL tail count mismatch (kept %d, want %d)", keptFrames, j.lsn-snapLSN)
-	}
+func (j *journal) rotateWALLocked(snapLSN uint64) error {
 	if !j.disableSync {
-		if err := tmp.Sync(); err != nil {
-			_ = tmp.Close()
+		if err := j.walFile.Sync(); err != nil {
 			return err
 		}
 	}
-	if err := tmp.Close(); err != nil {
+	if err := j.walFile.Close(); err != nil {
 		return err
 	}
+	j.walFile = nil
 	walPath := filepath.Join(j.dir, walFileName)
-	if err := os.Rename(tmpName, walPath); err != nil {
+	prevPath := filepath.Join(j.dir, walPrevFileName)
+	if err := os.Rename(walPath, prevPath); err != nil {
 		return err
-	}
-	cleanup = false
-	if !j.disableSync {
-		if err := syncDir(j.dir); err != nil {
-			return err
-		}
 	}
 	openWAL := j.openWALFn
 	if openWAL == nil {
 		openWAL = func(p string) (walFile, error) {
-			return os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+			return os.OpenFile(p, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
 		}
 	}
 	newF, err := openWAL(walPath)
 	if err != nil {
 		return err
 	}
-	if _, err := newF.Seek(0, io.SeekEnd); err != nil {
-		_ = newF.Close()
-		return err
+	if !j.disableSync {
+		if err := syncDir(j.dir); err != nil {
+			_ = newF.Close()
+			return err
+		}
 	}
-	_ = j.walFile.Close()
 	j.walFile = newF
-	j.walBytes = newBytes
-	j.framesSinceSnap = keptFrames
+	j.prevMaxLSN = j.lsn
+	j.walBytes = 0
+	j.framesSinceSnap = int(j.lsn - snapLSN) //nolint:gosec // bounded by uncompacted frame count
 	j.lastCompactErr = nil
 	j.backoffUntilFrames = 0
 	j.backoffUntilBytes = 0
@@ -509,12 +467,59 @@ func OpenDir(ctx context.Context, dir string, migrate bool, opts Options) (*mems
 		appliedLSN = lsn
 	}
 
+	curLSN := appliedLSN
+	var prevMaxLSN uint64
 	walPath := filepath.Join(dir, walFileName)
+	prevPath := filepath.Join(dir, walPrevFileName)
+
+	// 按顺序先重放已封存的 wal.prev（若存在），再重放当前活跃的 wal.log。
+	if prevFile, err := os.OpenFile(prevPath, os.O_RDWR, 0o600); err == nil {
+		nextLSN, maxSeen, validOffset, torn, _, rerr := replayWALSegment(eng, prevFile, appliedLSN, curLSN)
+		if rerr != nil {
+			_ = prevFile.Close()
+			return nil, rerr
+		}
+		if torn {
+			if st, serr := os.Stat(walPath); serr == nil && st.Size() > 0 {
+				_ = prevFile.Close()
+				return nil, errors.New("filestore: incomplete wal.prev followed by active wal.log")
+			}
+			if err := prevFile.Truncate(validOffset); err != nil {
+				_ = prevFile.Close()
+				return nil, err
+			}
+			if !opts.DisableSync {
+				if err := prevFile.Sync(); err != nil {
+					_ = prevFile.Close()
+					return nil, err
+				}
+			}
+		}
+		if err := prevFile.Close(); err != nil {
+			return nil, err
+		}
+		curLSN = nextLSN
+		if maxSeen <= appliedLSN {
+			if err := os.Remove(prevPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+			if !opts.DisableSync {
+				if err := syncDir(dir); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			prevMaxLSN = maxSeen
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
 	walFile, err := os.OpenFile(walPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	lsn, validOffset, truncated, walSize, err := replayWAL(eng, walFile, appliedLSN)
+	lsn, _, validOffset, truncated, walSize, err := replayWALSegment(eng, walFile, appliedLSN, curLSN)
 	if err != nil {
 		_ = walFile.Close()
 		return nil, err
@@ -550,6 +555,7 @@ func OpenDir(ctx context.Context, dir string, migrate bool, opts Options) (*mems
 		walFile:          walFile,
 		lsn:              lsn,
 		lastCompactedLSN: appliedLSN,
+		prevMaxLSN:       prevMaxLSN,
 		framesSinceSnap:  int(lsn - appliedLSN), //nolint:gosec // bounded by WAL replay count
 		walBytes:         walSize,
 		disableSync:      opts.DisableSync,
@@ -572,7 +578,7 @@ func MigrateDir(ctx context.Context, dir string, opts Options) (applied int, err
 	if err != nil {
 		return 0, err
 	}
-	if err := eng.Close(); err != nil {
+	if err := eng.Close(ctx); err != nil {
 		return 0, err
 	}
 	if !existed {
@@ -587,7 +593,7 @@ func RotateOutboxEpochDir(ctx context.Context, dir string, opts Options) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = eng.Close() }()
+	defer func() { _ = eng.Close(ctx) }()
 	return eng.CoreStores().Outbox.RotateEpoch(ctx)
 }
 
@@ -663,28 +669,75 @@ func DiagnoseDir(ctx context.Context, dir string) []storage.DiagnosticItem {
 		Summary: fmt.Sprintf("format=v%d applied_lsn=%d sessions=%d", snapshotFormatVersion, lsn, snapStats.Sessions),
 	})
 
+	prevPath := filepath.Join(dir, walPrevFileName)
 	walPath := filepath.Join(dir, walFileName)
-	if wf, err := os.Open(walPath); err == nil {
-		defer func() { _ = wf.Close() }()
-		endLSN, _, torn, _, rerr := replayWAL(eng, wf, lsn)
+	endLSN := lsn
+	var hasWAL bool
+	var prevTorn, currTorn bool
+	var walErr error
+	segments := 0
+
+	if pf, err := os.Open(prevPath); err == nil {
+		hasWAL = true
+		segments++
+		nextLSN, _, _, torn, _, rerr := replayWALSegment(eng, pf, lsn, endLSN)
+		_ = pf.Close()
 		if rerr != nil {
+			walErr = rerr
+		} else {
+			endLSN = nextLSN
+			prevTorn = torn
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		hasWAL = true
+		walErr = err
+	}
+
+	if walErr == nil {
+		if wf, err := os.Open(walPath); err == nil {
+			hasWAL = true
+			segments++
+			if prevTorn {
+				if st, serr := wf.Stat(); serr == nil && st.Size() > 0 {
+					walErr = errors.New("filestore: incomplete wal.prev followed by active wal.log")
+				}
+			}
+			if walErr == nil {
+				nextLSN, _, _, torn, _, rerr := replayWALSegment(eng, wf, lsn, endLSN)
+				if rerr != nil {
+					walErr = rerr
+				} else {
+					endLSN = nextLSN
+					currTorn = torn
+				}
+			}
+			_ = wf.Close()
+		} else if !errors.Is(err, os.ErrNotExist) {
+			hasWAL = true
+			walErr = err
+		}
+	}
+
+	if hasWAL {
+		switch {
+		case walErr != nil:
 			items = append(items, storage.DiagnosticItem{
 				Name:    "storage.file.wal",
 				Status:  storage.DiagnosticFail,
 				Summary: "WAL integrity check failed",
 			})
-		} else if torn && liveUnlocked {
+		case (prevTorn || currTorn) && liveUnlocked:
 			items = append(items, storage.DiagnosticItem{
 				Name:    "storage.file.wal",
 				Status:  storage.DiagnosticWarn,
 				Summary: fmt.Sprintf("incomplete tail frame detected at lsn=%d", endLSN),
 				Hint:    "restart service to truncate torn tail frame safely",
 			})
-		} else {
+		default:
 			items = append(items, storage.DiagnosticItem{
 				Name:    "storage.file.wal",
 				Status:  storage.DiagnosticPass,
-				Summary: fmt.Sprintf("wal verified through lsn=%d", endLSN),
+				Summary: fmt.Sprintf("wal verified through lsn=%d segments=%d", endLSN, segments),
 			})
 		}
 		stats := eng.SnapshotStats()
@@ -702,38 +755,38 @@ func DiagnoseDir(ctx context.Context, dir string) []storage.DiagnosticItem {
 	return items
 }
 
-func replayWAL(eng *memstore.Engine, f *os.File, baseLSN uint64) (lsn uint64, validOffset int64, tornTail bool, walBytes int64, err error) {
+func replayWALSegment(eng *memstore.Engine, f *os.File, appliedLSN, curLSN uint64) (lsn uint64, maxSeenLSN uint64, validOffset int64, tornTail bool, walBytes int64, err error) {
 	info, err := f.Stat()
 	if err != nil {
-		return 0, 0, false, 0, err
+		return 0, 0, 0, false, 0, err
 	}
 	fileSize := info.Size()
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return 0, 0, false, 0, err
+		return 0, 0, 0, false, 0, err
 	}
-	lsn = baseLSN
+	lsn = curLSN
 	var offset int64
 	var hdr [13]byte
 	for offset < fileSize {
 		rem := fileSize - offset
 		if rem < int64(len(hdr)+4) {
-			return lsn, offset, true, offset, nil
+			return lsn, maxSeenLSN, offset, true, offset, nil
 		}
 		if _, err := io.ReadFull(f, hdr[:]); err != nil {
-			return 0, 0, false, 0, err
+			return 0, 0, 0, false, 0, err
 		}
 		plen := int64(binary.BigEndian.Uint32(hdr[0:4]))
 		if plen < 0 || plen > maxWALFrameBytes {
-			return 0, 0, false, 0, errors.New("filestore: invalid WAL frame length")
+			return 0, 0, 0, false, 0, errors.New("filestore: invalid WAL frame length")
 		}
 		frameLen := int64(len(hdr)) + plen + 4
 		if offset+frameLen > fileSize {
 			// Incomplete final frame from crash before write completed.
-			return lsn, offset, true, offset, nil
+			return lsn, maxSeenLSN, offset, true, offset, nil
 		}
 		rest := make([]byte, plen+4)
 		if _, err := io.ReadFull(f, rest); err != nil {
-			return 0, 0, false, 0, err
+			return 0, 0, 0, false, 0, err
 		}
 		payload := rest[:plen]
 		wantCRC := binary.BigEndian.Uint32(rest[plen:])
@@ -742,21 +795,24 @@ func replayWAL(eng *memstore.Engine, f *os.File, baseLSN uint64) (lsn uint64, va
 		_, _ = crc.Write(payload)
 		if crc.Sum32() != wantCRC {
 			// 已完整读取整帧仍发生 CRC32C 失配属于磁盘位翻转（bit-rot），哪怕位于文件末帧也必须安全失败。
-			return 0, 0, false, 0, errors.New("filestore: WAL checksum mismatch")
+			return 0, 0, 0, false, 0, errors.New("filestore: WAL checksum mismatch")
 		}
 		frameLSN := binary.BigEndian.Uint64(hdr[4:12])
 		op := hdr[12]
 		offset += frameLen
-		if frameLSN <= baseLSN {
+		if frameLSN > maxSeenLSN {
+			maxSeenLSN = frameLSN
+		}
+		if frameLSN <= appliedLSN {
 			continue
 		}
 		if frameLSN != lsn+1 {
-			return 0, 0, false, 0, fmt.Errorf("filestore: WAL LSN gap (got %d, want %d)", frameLSN, lsn+1)
+			return 0, 0, 0, false, 0, fmt.Errorf("filestore: WAL LSN gap (got %d, want %d)", frameLSN, lsn+1)
 		}
 		if err := eng.ReplayOp(op, payload); err != nil {
-			return 0, 0, false, 0, err
+			return 0, 0, 0, false, 0, err
 		}
 		lsn = frameLSN
 	}
-	return lsn, offset, false, offset, nil
+	return lsn, maxSeenLSN, offset, false, offset, nil
 }

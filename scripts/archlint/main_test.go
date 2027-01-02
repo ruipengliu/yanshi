@@ -29,7 +29,9 @@ func TestForbiddenImports(t *testing.T) {
 	}{
 		{"internal/extensions/rogue/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/workqueue"}, "扩展适配器不得依赖内核装配或执行设施"},
 		{"internal/gateway/httpapi/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/effect/pgeffect"}, "网关不得依赖内核装配、执行或效果存储实现"},
+		{"internal/gateway/errclass/bad_pg.go", []string{"internal/platform/pg", "internal/kernel/eventlog/pglog"}, "网关不得依赖 PostgreSQL 实现"},
 		{"internal/gateway/bad.go", []string{"internal/kernel/runtime"}, "网关不得依赖内核装配、执行或效果存储实现"},
+		{"internal/kernel/session/bad_opt.go", []string{"internal/kernel/node", "internal/kernel/outbox", "internal/kernel/janitor"}, "核心内核包不得反向依赖可选能力模块（node/outbox/janitor）"},
 		{"internal/kernel/policy/bad.go", []string{authority, wiring, "internal/kernel/service", "internal/kernel/session", "internal/kernel/runtime", "internal/kernel/delegation"}, "L0 披露裁决（policy）不得依赖上层内核包"},
 		{"internal/kernel/authority/bad.go", []string{wiring, "internal/kernel/runtime"}, "效果策略（authority）不得依赖装配层或执行调度"},
 		{"internal/kernel/runtime/bad_pg.go", []string{"internal/platform/pg", "internal/kernel/eventlog/pglog"}, "执行调度（runtime）不得依赖 PostgreSQL 实现"},
@@ -283,5 +285,15 @@ func TestSPIThirdPartyImportRejected(t *testing.T) {
 	got, err := checkArchitecture(root)
 	if err != nil || len(got) != 1 || !strings.Contains(got[0], "公开契约包 spi 仅允许依赖标准库与 api") {
 		t.Fatalf("expected spi third-party import rejection, got %v, %v", got, err)
+	}
+}
+
+func TestGatewayPGXImportRejected(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "go.mod", "module "+fixtureModule+"\n")
+	writeImportFixture(t, root, "internal/gateway/errclass/bad_pgx.go", "github.com/jackc/pgx/v5/pgconn")
+	got, err := checkArchitecture(root)
+	if err != nil || len(got) != 1 || !strings.Contains(got[0], "网关不得直接依赖 pgx/PostgreSQL 驱动") {
+		t.Fatalf("expected gateway pgx import rejection, got %v, %v", got, err)
 	}
 }

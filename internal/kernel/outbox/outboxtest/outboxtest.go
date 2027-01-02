@@ -16,14 +16,27 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type Stores struct {
 	Log       eventlog.Log
-	Waking    eventlog.WakingLog
+	SessionTx storage.SessionTx
 	Queue     workqueue.Queue
 	Deletions lifecycle.Deletions
 	Outbox    outbox.Store
+}
+
+func appendViaTx(ctx context.Context, tx storage.SessionTx, scope storage.Scope, seq uint64, wake *workqueue.Wake, env []outbox.Envelope, events ...*v1.Event) error {
+	_, err := tx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: seq,
+			Events:      events,
+			Outbox:      env,
+			Wake:        wake,
+		}, nil
+	})
+	return err
 }
 
 func Run(t *testing.T, fresh func(*testing.T) Stores) {
@@ -54,13 +67,12 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 		}
 		t.Run(name, func(t *testing.T) {
 			appendEvents := func(ctx context.Context, s Stores, sid string, seq uint64, env []outbox.Envelope, events ...*v1.Event) error {
-				var err error
+				var w *workqueue.Wake
 				if wake {
-					_, err = s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), seq, workqueue.Wake{Class: class}, env, events...)
-				} else {
-					_, err = s.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, env, events...)
+					v := workqueue.Wake{Class: class}
+					w = &v
 				}
-				return err
+				return appendViaTx(ctx, s.SessionTx, lifecycle.SessionOnly(sid), seq, w, env, events...)
 			}
 			assertEmpty := func(t *testing.T, s Stores) {
 				t.Helper()
@@ -82,7 +94,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 					t.Fatalf("envelopes = %+v", got)
 				}
 				for range 2 {
-					if err := appendEvents(ctx, s, "ses_v1_000_000_s", 0, []outbox.Envelope{e}, event()); !errors.Is(err, eventlog.ErrConflict) {
+					if err := appendEvents(ctx, s, "ses_v1_000_000_s", 0, []outbox.Envelope{e}, event()); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 						t.Fatalf("retry = %v", err)
 					}
 				}
@@ -121,7 +133,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 					err := <-results
 					if err == nil {
 						success++
-					} else if errors.Is(err, eventlog.ErrConflict) {
+					} else if errors.Is(err, eventlog.ErrConflict) || errors.Is(err, storage.ErrConflict) {
 						conflicts++
 					} else {
 						t.Fatal(err)
@@ -209,7 +221,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 		a, b, c := envelope("ses_v1_000_000_a", 1), envelope("ses_v1_000_000_b", 1), envelope("ses_v1_000_000_c", 1)
 		b.BusinessLine = "other"
 		for _, e := range []outbox.Envelope{c, b, a} {
-			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(e.SessionID), 0, []outbox.Envelope{e}, event()); err != nil {
+			if err := appendViaTx(ctx, s.SessionTx, lifecycle.SessionOnly(e.SessionID), 0, nil, []outbox.Envelope{e}, event()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -227,7 +239,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 	})
 	t.Run("MarkAtomicIdempotentAndSurvivesDeletion", func(t *testing.T) {
 		s := fresh(t)
-		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, []outbox.Envelope{envelope("ses_v1_000_000_s", 1)}, event()); err != nil {
+		if err := appendViaTx(ctx, s.SessionTx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, []outbox.Envelope{envelope("ses_v1_000_000_s", 1)}, event()); err != nil {
 			t.Fatal(err)
 		}
 		tomb := &lifecycle.Tombstone{SessionID: "ses_v1_000_000_s", BusinessLine: "bl", Reason: "account_deletion", RequestID: "request", RequestedAt: time.Unix(100, 0)}
@@ -287,7 +299,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 	})
 	t.Run("StoreSelectsOnlyValidatedEvents", func(t *testing.T) {
 		s := fresh(t)
-		store := &session.Store{Log: s.Log, Waking: s.Waking, Outbox: s.Outbox, Deletions: s.Deletions,
+		store := &session.Store{Log: s.Log, SessionTx: s.SessionTx, Deletions: s.Deletions,
 			IDs: ids.Sequential("e"), Clock: clock.Real{}}
 		st := &session.State{SessionID: "ses_v1_000_000_s"}
 		batch := []*v1.Event{
@@ -314,7 +326,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 	t.Run("StoreDerivesAndWithdrawsLateWrites", func(t *testing.T) {
 		for _, lost := range []bool{false, true} {
 			s := fresh(t)
-			store := &session.Store{Log: s.Log, Waking: s.Waking, Outbox: s.Outbox, Deletions: s.Deletions,
+			store := &session.Store{Log: s.Log, SessionTx: s.SessionTx, Deletions: s.Deletions,
 				IDs: ids.Sequential("e"), Clock: clock.Real{}}
 			st := &session.State{SessionID: "ses_v1_000_000_s"}
 			base := []*v1.Event{
@@ -333,7 +345,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 				t.Fatal(err)
 			}
 			if lost {
-				store.Log = lostResponse{Log: s.Log}
+				store.SessionTx = lostResponseTx{SessionTx: s.SessionTx}
 			}
 			err := store.Update(ctx, st, func(*session.State) (session.Decision, error) {
 				return session.Decision{Events: []*v1.Event{event()}}, nil
@@ -348,12 +360,12 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 	})
 }
 
-type lostResponse struct{ eventlog.Log }
+type lostResponseTx struct{ storage.SessionTx }
 
-func (l lostResponse) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	_, err := l.Log.Append(ctx, scope, seq, envelopes, events...)
+func (l lostResponseTx) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+	_, err := l.SessionTx.Transact(ctx, scope, fn)
 	if err != nil {
-		return 0, err
+		return storage.SessionCommitResult{}, err
 	}
-	return 0, errors.New("lost response")
+	return storage.SessionCommitResult{}, errors.New("lost response")
 }

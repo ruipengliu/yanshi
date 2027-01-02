@@ -63,10 +63,10 @@ type NodeDirectory interface {
 type NodeInbox interface {
 	PutItem(ctx context.Context, endUser, nodeID string, item *v1.InboxItem) error
 	PendingItems(ctx context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error)
-	Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error
+	// Remove deletes callID from the node's inbox. When the inbox becomes empty
+	// and the node is not registered in NodeDirectory, implementations must also
+	// drop the empty inbox version record so end-user erasure leaves zero residue.
 	Remove(ctx context.Context, endUser, nodeID, callID string) error
-	RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error
 	RemoveSession(ctx context.Context, endUser, sessionID string) error
-	Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error)
 	Wait(ctx context.Context, endUser, nodeID string, version uint64) error
 }

@@ -30,7 +30,7 @@ func TestDelegatorWriteSpanOutcome(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
 			cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
-			store := &session.Store{Log: cores.Log, Waking: cores.Waking, Clock: clk, IDs: ids.Sequential("sp")}
+			store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, Clock: clk, IDs: ids.Sequential("sp")}
 			ledger := effect.NewLedger(cores.Effects, clk, cores.Deletions)
 			proposals := effect.NewProposals(cores.Effects, clk, cores.Deletions)
 			arts := &artifact.Service{Meta: cores.ArtifactMeta, Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clk}

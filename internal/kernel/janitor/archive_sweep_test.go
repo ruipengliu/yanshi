@@ -1,9 +1,11 @@
 package janitor_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -15,6 +17,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/spi/blob"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -244,15 +248,145 @@ func TestJanitorArchiveOutboxSafetyFailClosedAndWatermarkClamp(t *testing.T) {
 	if err != nil || !ok || cm.ArchivedThroughSeq != 5 {
 		t.Fatalf("closed manifest = (%+v, %v, %v), want clamped seq 5", cm, ok, err)
 	}
-	// 热库必须保留 seq=5..closedHead（未越过水位的事件 6..closedHead 完好无损）。
-	if hot, err := stores.Log.Read(ctx, closedSID, 0, int(closedHead)+5); err != nil || len(hot) == 0 || hot[0].GetSeq() != 5 {
+	// 热库必须已裁剪 seq < 5 并保留 seq=5..closedHead（未越过水位的事件 6..closedHead 完好无损）。
+	if _, err := stores.Log.Read(ctx, closedSID, 0, int(closedHead)+5); !errors.Is(err, storage.ErrInvalidPage) {
+		t.Fatalf("closed hot log after=0 after clamped archive = %v, want ErrInvalidPage", err)
+	}
+	if hot, err := stores.Log.Read(ctx, closedSID, 4, int(closedHead)+5); err != nil || len(hot) == 0 || hot[0].GetSeq() != 5 {
 		t.Fatalf("closed hot log after clamped archive: first=%v err=%v, want 5", hot, err)
 	}
 	im, ok, err := stores.Archives.GetManifest(ctx, idleSID)
 	if err != nil || !ok || im.ArchivedThroughSeq != 250 {
 		t.Fatalf("idle manifest = (%+v, %v, %v), want clamped seq 250", im, ok, err)
 	}
-	if hot, err := stores.Log.Read(ctx, idleSID, 0, 5); err != nil || len(hot) == 0 || hot[0].GetSeq() != 250 {
+	if _, err := stores.Log.Read(ctx, idleSID, 0, 5); !errors.Is(err, storage.ErrInvalidPage) {
+		t.Fatalf("idle hot log after=0 after clamped archive = %v, want ErrInvalidPage", err)
+	}
+	if hot, err := stores.Log.Read(ctx, idleSID, 249, 5); err != nil || len(hot) == 0 || hot[0].GetSeq() != 250 {
 		t.Fatalf("idle hot log after clamped archive: first=%v err=%v, want 250", hot, err)
+	}
+}
+
+type failNthPutBlobStore struct {
+	blob.Store
+	puts    int
+	failNth int
+	failErr error
+}
+
+func (b *failNthPutBlobStore) Put(ctx context.Context, key string, r io.Reader) error {
+	b.puts++
+	if b.puts == b.failNth {
+		return b.failErr
+	}
+	return b.Store.Put(ctx, key, r)
+}
+
+func gatherArchiveMetricValue(t *testing.T, metricName string, labels map[string]string) float64 {
+	t.Helper()
+	fams, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fam := range fams {
+		if fam.GetName() != metricName {
+			continue
+		}
+		for _, m := range fam.GetMetric() {
+			match := true
+			for k, want := range labels {
+				found := false
+				for _, lp := range m.GetLabel() {
+					if lp.GetName() == k && lp.GetValue() == want {
+						found = true
+						break
+					}
+				}
+				if !found {
+					match = false
+					break
+				}
+			}
+			if match {
+				return m.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
+}
+
+func TestJanitorPartialMultiSubsegmentArchiveRecordsCompactedMetrics(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC))
+	stores := wiring.Memory(clk)
+	blobs := &failNthPutBlobStore{
+		Store:   artifact.NewMemBlobs(),
+		failNth: 2,
+		failErr: errors.New("subsegment 2 upload failed"),
+	}
+	k := wiring.New(stores, wiring.Options{
+		Clock: clk,
+		IDs:   ids.Sequential,
+		Blobs: blobs,
+	})
+	k.Store.MaxArchiveSegmentBytes = 1500
+
+	const sid = "ses_v1_000_000_partial_metric"
+	st := &session.State{SessionID: sid}
+	bigText := string(bytes.Repeat([]byte("M"), 600))
+	evs := []*v1.Event{
+		{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "bl", EndUser: "u1", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}}},
+	}
+	for i := 1; i <= 6; i++ {
+		evs = append(evs, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+			ExecId: "exec-1", Steered: i > 1,
+			Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: bigText}}}},
+		}}})
+	}
+	evs = append(evs,
+		&v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec-1", By: "user"}}},
+		&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}},
+	)
+	if err := k.Store.Commit(ctx, st, evs...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stores.Index.Put(ctx, &lifecycle.Session{
+		ID: sid, BusinessLine: "bl", EndUser: "u1", TargetID: "t1",
+		CreatedAt: clk.Now(), LastInputAt: clk.Now(), ClosedAt: clk.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ret := map[string]lifecycle.Retention{"bl": {ArchiveAfterClose: 10 * time.Minute}}
+	j := k.Janitor("j-partial", ret)
+	clk.Advance(30 * time.Minute)
+
+	beforeEvents := gatherArchiveMetricValue(t, "yanshi_archive_compacted_events_total", nil)
+	beforeBytes := gatherArchiveMetricValue(t, "yanshi_archive_compacted_bytes_total", nil)
+	beforeErrRuns := gatherArchiveMetricValue(t, "yanshi_archive_compactions_total", map[string]string{"trigger": "closed", "result": "error"})
+
+	if err := j.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+
+	manifest, ok, err := stores.Archives.GetManifest(ctx, sid)
+	if err != nil || !ok || len(manifest.Segments) != 1 || manifest.ArchivedThroughSeq == 0 || manifest.ArchivedThroughSeq >= st.Seq {
+		t.Fatalf("manifest after partial failure = (%+v, %v, %v), want 1 committed segment < %d", manifest, ok, err, st.Seq)
+	}
+
+	gotEvents := gatherArchiveMetricValue(t, "yanshi_archive_compacted_events_total", nil) - beforeEvents
+	gotBytes := gatherArchiveMetricValue(t, "yanshi_archive_compacted_bytes_total", nil) - beforeBytes
+	gotErrRuns := gatherArchiveMetricValue(t, "yanshi_archive_compactions_total", map[string]string{"trigger": "closed", "result": "error"}) - beforeErrRuns
+
+	if gotErrRuns != 1 {
+		t.Fatalf("error compaction runs delta = %v, want 1", gotErrRuns)
+	}
+	if gotEvents != float64(manifest.ArchivedThroughSeq) {
+		t.Fatalf("compacted events delta = %v, want %d", gotEvents, manifest.ArchivedThroughSeq)
+	}
+	if gotBytes != float64(manifest.Segments[0].SizeBytes) {
+		t.Fatalf("compacted bytes delta = %v, want %d", gotBytes, manifest.Segments[0].SizeBytes)
 	}
 }

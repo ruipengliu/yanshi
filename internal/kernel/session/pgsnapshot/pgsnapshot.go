@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
@@ -47,12 +46,6 @@ func (s Store) Get(ctx context.Context, id string) (*v1.SessionSnapshot, error) 
 	return snapshotcodec.Decode(b, id, uint64(seq))
 }
 
-// IntegratedWithLog 报告快照与 eventlog 共用同一个 PostgreSQL 库，支持单次 CTE 联合读取。
-func (s Store) IntegratedWithLog(log eventlog.Log) bool {
-	l, ok := log.(interface{ UsesPool(*pgxpool.Pool) bool })
-	return ok && l.UsesPool(s.Pool)
-}
-
 // Put 与 Delete 按 Session 串行化。先写入的快照由 Delete 清除，后拿锁的 Put
 // 在 READ COMMITTED 下用下一条语句看到已提交的墓碑，即使写入方来不及复查也不会残留。
 // 注意：此处保持独立于统一会话锁，避免持有执行锁的事务外 Delete 阻塞。
@@ -75,24 +68,40 @@ func (s Store) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
 	}
 	seqArg := snap.GetSeq()
 	id := snap.GetSessionId()
+	bl := snap.GetCreated().GetBusinessLine()
+	eu := snap.GetCreated().GetEndUser()
+	const endUserNotTombstoned = `AND NOT EXISTS (
+		SELECT 1 FROM end_user_tombstones
+		WHERE ($4 <> '' AND $5 <> '')
+		  AND business_line = $4 AND end_user = $5
+		  AND (completed_at IS NULL OR expires_at IS NULL OR expires_at > statement_timestamp())
+	)`
 	return s.write(ctx, id, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO session_snapshots (session_id, seq, data)
 			SELECT $1, $2, $3
 			WHERE NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
+			  `+endUserNotTombstoned+`
 			ON CONFLICT (session_id) DO UPDATE
 			SET seq = EXCLUDED.seq, data = EXCLUDED.data, updated_at = now()
 			WHERE session_snapshots.seq < EXCLUDED.seq
-			  AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`,
-			id, seqArg, b)
+			  AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
+			  `+endUserNotTombstoned,
+			id, seqArg, b, bl, eu)
 		if err != nil || tag.RowsAffected() != 0 {
 			return err
 		}
-		// 只有写入未推进时才回读。仍在该会话的快照锁内，且写回必须再次检查墓碑。
+		// 只有写入未推进时才回读。仍在该会话的快照锁内，且写回必须再次检查会话与用户双墓碑。
 		var old []byte
 		err = tx.QueryRow(ctx, `
 			SELECT data FROM session_snapshots WHERE session_id = $1 AND seq = $2
-			AND NOT EXISTS (SELECT FROM session_tombstones WHERE session_id = $1)`, id, seqArg).Scan(&old)
+			AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
+			AND NOT EXISTS (
+				SELECT 1 FROM end_user_tombstones
+				WHERE ($3 <> '' AND $4 <> '')
+				  AND business_line = $3 AND end_user = $4
+				  AND (completed_at IS NULL OR expires_at IS NULL OR expires_at > statement_timestamp())
+			)`, id, seqArg, bl, eu).Scan(&old)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -102,7 +111,8 @@ func (s Store) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
 		_, err = tx.Exec(ctx, `
 			UPDATE session_snapshots SET data = $3, updated_at = now()
 			WHERE session_id = $1 AND seq = $2
-			AND NOT EXISTS (SELECT FROM session_tombstones WHERE session_id = $1)`, id, seqArg, b)
+			AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
+			`+endUserNotTombstoned, id, seqArg, b, bl, eu)
 		return err
 	})
 }

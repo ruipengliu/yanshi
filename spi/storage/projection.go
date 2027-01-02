@@ -44,26 +44,31 @@ type LiveHeadReader interface {
 	CheckLiveHead(ctx context.Context, scope Scope, expected uint64) (deleted bool, err error)
 }
 
-// ValidateEventPage verifies that every event in a backfill page belongs to sid
-// and carries strictly contiguous sequence numbers starting at after+1.
-func ValidateEventPage(sid string, after uint64, events []*v1.Event) error {
+// validateEventPage verifies that any populated session_id or seq in a page
+// belongs to sid and is strictly contiguous starting at after+1. Online appends
+// may leave session_id and seq unset prior to commit; populated values (such as
+// committed backfill pages) must match exactly.
+func validateEventPage(sid string, after uint64, events []*v1.Event) error {
 	for i, e := range events {
-		if e.GetSessionId() != sid || e.GetSeq() != after+uint64(i)+1 {
+		if e == nil {
+			return ErrGap
+		}
+		seq := after + uint64(i) + 1
+		if got := e.GetSessionId(); got != "" && got != sid {
+			return ErrGap
+		}
+		if got := e.GetSeq(); got != 0 && got != seq {
 			return ErrGap
 		}
 	}
 	return nil
 }
 
-// ExtractInputAcceptance advances InputIndexState by a single event at seq and
+// extractInputAcceptance advances InputIndexState by a single event at seq and
 // returns the derived InputAcceptance record when the event records a user input.
-func ExtractInputAcceptance(st InputIndexState, sid string, seq uint64, e *v1.Event) (InputIndexState, *InputAcceptance) {
+func extractInputAcceptance(st InputIndexState, sid string, seq uint64, e *v1.Event) (InputIndexState, *InputAcceptance) {
 	st.IndexedThroughSeq = seq
-	if ts := e.GetTime(); ts != nil {
-		st.UpdatedAt = ts.AsTime()
-	} else {
-		st.UpdatedAt = e.GetTime().AsTime()
-	}
+	st.UpdatedAt = e.GetTime().AsTime()
 	m := e.GetInputAccepted()
 	if m == nil {
 		return st, nil
@@ -93,9 +98,12 @@ func ExtractInputAcceptance(st InputIndexState, sid string, seq uint64, e *v1.Ev
 	return st, &hit
 }
 
-// ApplyInputPage folds a contiguous page of events into InputIndexState,
-// allowing idempotent replay of already-indexed prefixes.
+// ApplyInputPage validates and folds a contiguous page of events into
+// InputIndexState, allowing idempotent replay of already-indexed prefixes.
 func ApplyInputPage(st InputIndexState, sid string, after uint64, events []*v1.Event) (InputIndexState, []InputAcceptance, error) {
+	if err := validateEventPage(sid, after, events); err != nil {
+		return st, nil, err
+	}
 	if after > st.IndexedThroughSeq {
 		return st, nil, ErrGap
 	}
@@ -106,7 +114,7 @@ func ApplyInputPage(st InputIndexState, sid string, after uint64, events []*v1.E
 			continue
 		}
 		var hit *InputAcceptance
-		st, hit = ExtractInputAcceptance(st, sid, seq, e)
+		st, hit = extractInputAcceptance(st, sid, seq, e)
 		if hit != nil {
 			rows = append(rows, *hit)
 		}
@@ -114,13 +122,12 @@ func ApplyInputPage(st InputIndexState, sid string, after uint64, events []*v1.E
 	return st, rows, nil
 }
 
-// InteractionChanges receives state transitions projected from committed events
-// for an InteractionIndexStore implementation.
-type InteractionChanges interface {
-	BindRun(execID, runID string)
-	Open(InteractionRecord)
-	Settle(id, responseID, digest string, seq uint64, consume bool)
-	Invalidate(runID, kind string, seq uint64)
+// InteractionApplier holds callbacks invoked when projecting interaction lifecycle events.
+type InteractionApplier struct {
+	BindRun    func(execID, runID string)
+	Open       func(InteractionRecord)
+	Settle     func(id, responseID, digest string, seq uint64, consume bool)
+	Invalidate func(runID, kind string, seq uint64)
 }
 
 // InteractionRequiresWatermark reports whether appending events requires an up-to-date
@@ -134,17 +141,43 @@ func InteractionRequiresWatermark(events []*v1.Event) bool {
 	return false
 }
 
-// ApplyInteractionEvent projects a single event at seq onto changes.
-func ApplyInteractionEvent(changes InteractionChanges, seq uint64, e *v1.Event) {
+// ApplyInteractionPage validates and projects a contiguous page of events onto
+// applier, advancing watermark while idempotently skipping already-indexed prefixes.
+func ApplyInteractionPage(applier InteractionApplier, watermark uint64, sid string, after uint64, events []*v1.Event) (uint64, error) {
+	if err := validateEventPage(sid, after, events); err != nil {
+		return watermark, err
+	}
+	if after > watermark {
+		return watermark, ErrGap
+	}
+	for i, e := range events {
+		seq := after + uint64(i) + 1
+		if seq <= watermark {
+			continue
+		}
+		applyInteractionEvent(applier, seq, e)
+		watermark = seq
+	}
+	return watermark, nil
+}
+
+// applyInteractionEvent projects a single event at seq onto applier.
+func applyInteractionEvent(applier InteractionApplier, seq uint64, e *v1.Event) {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_ExecutionStarted:
+		if applier.BindRun == nil {
+			return
+		}
 		m := p.ExecutionStarted
 		sourceRun := m.GetParentExecId()
 		if sourceRun == "" {
 			sourceRun = m.GetExecId()
 		}
-		changes.BindRun(m.GetExecId(), sourceRun)
+		applier.BindRun(m.GetExecId(), sourceRun)
 	case *v1.Event_EffectDispatched:
+		if applier.Open == nil {
+			return
+		}
 		m := p.EffectDispatched
 		inter := m.GetInteraction()
 		if inter == nil {
@@ -161,20 +194,32 @@ func ApplyInteractionEvent(changes InteractionChanges, seq uint64, e *v1.Event) 
 		if inter.GetDeadline() != nil {
 			row.Deadline = inter.GetDeadline().AsTime()
 		}
-		changes.Open(row)
+		applier.Open(row)
 	case *v1.Event_EffectEvidenceRecorded:
+		if applier.Settle == nil {
+			return
+		}
 		m := p.EffectEvidenceRecorded
 		if m.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION {
 			return
 		}
-		changes.Settle(m.GetEffectId(), m.GetReceiverReceiptId(), m.GetEvidenceSha256(), seq, true)
+		applier.Settle(m.GetEffectId(), m.GetReceiverReceiptId(), m.GetEvidenceSha256(), seq, true)
 	case *v1.Event_EffectCancelRequested:
-		changes.Settle(p.EffectCancelRequested.GetEffectId(), "", "", seq, false)
+		if applier.Settle == nil {
+			return
+		}
+		applier.Settle(p.EffectCancelRequested.GetEffectId(), "", "", seq, false)
 	case *v1.Event_InputAccepted:
+		if applier.Invalidate == nil {
+			return
+		}
 		if old := p.InputAccepted.GetRedoOf(); old != "" {
-			changes.Invalidate(old, "", seq)
+			applier.Invalidate(old, "", seq)
 		}
 	case *v1.Event_SessionClosed:
-		changes.Invalidate("", "", seq)
+		if applier.Invalidate == nil {
+			return
+		}
+		applier.Invalidate("", "", seq)
 	}
 }

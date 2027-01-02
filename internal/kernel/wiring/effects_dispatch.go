@@ -294,7 +294,7 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 	a := compositeAdapter{kernel: k, fallback: adapter}
 	return effect.Reconciler{
 		Clock:   k.Store.Clock,
-		Effects: k.Stores.Effects,
+		Effects: k.Effects,
 		Adapter: a,
 		Tracer:  k.opts.Observability.Tracer,
 		CheckBeforePoll: func(ctx context.Context, key effect.Key) error {

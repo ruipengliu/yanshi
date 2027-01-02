@@ -1,5 +1,4 @@
-// Package effecttest 是效果账本与提案回执的存储一致性套件。
-package effecttest
+package pgeffect_test
 
 import (
 	"encoding/json"
@@ -18,7 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
-type Stores struct {
+type effectTestStores struct {
 	Effects   effect.Effects
 	Proposals effect.ProposalReceipts
 	Deletions lifecycle.Deletions
@@ -28,7 +27,7 @@ const session = "ses_v1_000_000_effecttest"
 
 var digest = strings.Repeat("a", 64)
 
-func run(t *testing.T, factory func(*testing.T, clock.Clock) Stores, name string, test func(*testing.T, Stores, *clock.Fake)) {
+func runEffectCase(t *testing.T, factory func(*testing.T, clock.Clock) effectTestStores, name string, test func(*testing.T, effectTestStores, *clock.Fake)) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
 		c := clock.NewFake(time.Unix(1700000000, 0))
@@ -36,19 +35,19 @@ func run(t *testing.T, factory func(*testing.T, clock.Clock) Stores, name string
 	})
 }
 
-func Run(t *testing.T, newStores func(*testing.T, clock.Clock) Stores) {
+func runEffectConformance(t *testing.T, newStores func(*testing.T, clock.Clock) effectTestStores) {
 	t.Helper()
-	run(t, newStores, "proposal", proposals)
-	run(t, newStores, "cancel", cancellation)
-	run(t, newStores, "late_evidence", lateEvidence)
-	run(t, newStores, "receipt_identity", receiptIdentity)
-	run(t, newStores, "complete_output", completeOutput)
-	run(t, newStores, "claim", claim)
-	run(t, newStores, "tombstone", tombstone)
-	run(t, newStores, "approved_execution", approvedExecution)
-	run(t, newStores, "execution_race", executionRace)
-	run(t, newStores, "execution_guards", executionGuards)
-	run(t, newStores, "prepare", prepare)
+	runEffectCase(t, newStores, "proposal", proposals)
+	runEffectCase(t, newStores, "cancel", cancellation)
+	runEffectCase(t, newStores, "late_evidence", lateEvidence)
+	runEffectCase(t, newStores, "receipt_identity", receiptIdentity)
+	runEffectCase(t, newStores, "complete_output", completeOutput)
+	runEffectCase(t, newStores, "claim", claim)
+	runEffectCase(t, newStores, "tombstone", tombstone)
+	runEffectCase(t, newStores, "approved_execution", approvedExecution)
+	runEffectCase(t, newStores, "execution_race", executionRace)
+	runEffectCase(t, newStores, "execution_guards", executionGuards)
+	runEffectCase(t, newStores, "prepare", prepare)
 }
 
 func proposal(t *testing.T) effect.ProposalReceipt {
@@ -58,7 +57,7 @@ func proposal(t *testing.T) effect.ProposalReceipt {
 	return effect.ProposalReceipt{SessionID: session, ProposalID: id, ProposalDigest: digest, AcceptedSeq: 7, ResultJSON: json.RawMessage(`{"ok":true}`)}
 }
 
-func proposals(t *testing.T, s Stores, c *clock.Fake) {
+func proposals(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	in := proposal(t)
 	const writers = 8
@@ -104,7 +103,7 @@ func evidence(e effect.Effect, receipt string, outcome effect.OutcomeKnowledge) 
 		AdapterID: e.AdapterID, Recipient: e.Recipient, ParamsSHA256: e.ParamsSHA256}
 }
 
-func cancellation(t *testing.T, s Stores, c *clock.Fake) {
+func cancellation(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	for _, stage := range []effect.DispatchStage{effect.Planned, effect.AwaitingApproval, effect.Ready} {
 		in := newEffect(t, c, string(stage))
@@ -146,7 +145,7 @@ func cancellation(t *testing.T, s Stores, c *clock.Fake) {
 	}
 }
 
-func receiptIdentity(t *testing.T, s Stores, c *clock.Fake) {
+func receiptIdentity(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	in := newEffect(t, c, "identity")
 	_, err := s.Effects.Create(ctx, in)
@@ -186,7 +185,7 @@ func receiptIdentity(t *testing.T, s Stores, c *clock.Fake) {
 	}
 }
 
-func lateEvidence(t *testing.T, s Stores, c *clock.Fake) {
+func lateEvidence(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	in := newEffect(t, c, "late")
 	_, err := s.Effects.Create(ctx, in)
@@ -245,7 +244,7 @@ func lateEvidence(t *testing.T, s Stores, c *clock.Fake) {
 	wantError(t, err, effect.ErrTransition)
 }
 
-func claim(t *testing.T, s Stores, c *clock.Fake) {
+func claim(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	in := newEffect(t, c, "claim")
 	in.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
@@ -297,7 +296,7 @@ func claim(t *testing.T, s Stores, c *clock.Fake) {
 	}
 }
 
-func tombstone(t *testing.T, s Stores, c *clock.Fake) {
+func tombstone(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	in := newEffect(t, c, "delete")
 	p := proposal(t)
@@ -413,7 +412,7 @@ func (i issuer) permit(t *testing.T, e effect.Effect) effect.VerifiedExecution {
 	return permit
 }
 
-func approvedExecution(t *testing.T, s Stores, c *clock.Fake) {
+func approvedExecution(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	i := newIssuer(t, c)
 	e := newEffect(t, c, "approved")
@@ -477,7 +476,7 @@ func approvedExecution(t *testing.T, s Stores, c *clock.Fake) {
 	consume(i.permit(t, retry), 2)
 }
 
-func executionRace(t *testing.T, s Stores, c *clock.Fake) {
+func executionRace(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	i := newIssuer(t, c)
 	e, err := s.Effects.Create(ctx, newEffect(t, c, "concurrent"))
@@ -519,7 +518,7 @@ func executionRace(t *testing.T, s Stores, c *clock.Fake) {
 	}
 }
 
-func executionGuards(t *testing.T, s Stores, c *clock.Fake) {
+func executionGuards(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	i := newIssuer(t, c)
 	start := func(name string, ttl time.Duration) effect.Effect {
@@ -573,7 +572,7 @@ func executionGuards(t *testing.T, s Stores, c *clock.Fake) {
 	wantError(t, err, auth.ErrExecutionExpired)
 }
 
-func prepare(t *testing.T, s Stores, c *clock.Fake) {
+func prepare(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	for _, name := range []string{"cancel", "complete"} {
 		in := newEffect(t, c, name)
@@ -608,7 +607,7 @@ func prepare(t *testing.T, s Stores, c *clock.Fake) {
 	}
 }
 
-func completeOutput(t *testing.T, s Stores, c *clock.Fake) {
+func completeOutput(t *testing.T, s effectTestStores, c *clock.Fake) {
 	ctx := t.Context()
 	create := func(id, adapter string) effect.Effect {
 		t.Helper()

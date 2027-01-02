@@ -28,6 +28,7 @@ func TestSealedArchivePruneHydrateCorruptAndPurge(t *testing.T) {
 
 	store := &session.Store{
 		Log:       log,
+		SessionTx: cores.SessionTx,
 		IDs:       ids.Sequential("ev"),
 		Clock:     clk,
 		Snapshots: snaps,
@@ -81,9 +82,12 @@ func TestSealedArchivePruneHydrateCorruptAndPurge(t *testing.T) {
 	seg0 := manifest.Segments[0]
 
 	// 1. 热库应已裁剪 seq < 5，仅保留 seq=5,6,7。
-	hot, err := log.Read(ctx, sid, 0, 100)
+	if _, err := log.Read(ctx, sid, 0, 100); !errors.Is(err, storage.ErrInvalidPage) {
+		t.Fatalf("hot Read(after=0) after prune = %v, want ErrInvalidPage", err)
+	}
+	hot, err := log.Read(ctx, sid, 4, 100)
 	if err != nil {
-		t.Fatalf("hot Read: %v", err)
+		t.Fatalf("hot Read(after=4): %v", err)
 	}
 	if len(hot) != 3 || hot[0].GetSeq() != 5 || hot[2].GetSeq() != 7 {
 		t.Fatalf("hot events after prune = %d (first=%d), want 3 starting at 5", len(hot), hot[0].GetSeq())
@@ -157,7 +161,7 @@ func TestArchiveLostCommitReply(t *testing.T) {
 	cores := memstore.New(memstore.Options{CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
 	log, archives := cores.Log, cores.Archives
 	blobs := artifact.NewMemBlobs()
-	store := session.Store{Log: log, Archives: lostArchiveReply{archives}, Blobs: blobs, Clock: clock.Real{}, IDs: ids.Sequential("ev")}
+	store := session.Store{Log: log, SessionTx: cores.SessionTx, Archives: lostArchiveReply{archives}, Blobs: blobs, Clock: clock.Real{}, IDs: ids.Sequential("ev")}
 	const sid = "lost-reply"
 	if err := store.Commit(ctx, &session.State{SessionID: sid},
 		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v1.TargetRef{TargetId: "t", Version: "1"}}}},
@@ -213,7 +217,7 @@ func TestArchiveIncrementalMultiSegmentZeroRewriteAndBinarySearch(t *testing.T) 
 		gets:               map[string]int{},
 	}
 	store := &session.Store{
-		Log: cores.Log, IDs: ids.Sequential("ev"), Clock: clk,
+		Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("ev"), Clock: clk,
 		Snapshots: cores.Snapshots, Deletions: cores.Deletions,
 		Archives: cores.Archives, Blobs: blobs,
 	}
@@ -310,5 +314,239 @@ func TestArchiveIncrementalMultiSegmentZeroRewriteAndBinarySearch(t *testing.T) 
 	store.MaxArchiveSegmentBytes = 100
 	if _, _, err := store.ArchiveSession(ctx, sidSplit, 7); !errors.Is(err, session.ErrArchiveTooLarge) {
 		t.Fatalf("oversized single event archive = %v, want ErrArchiveTooLarge", err)
+	}
+}
+
+type countingArchiveStore struct {
+	storage.ArchiveStore
+	getSegments int
+	getManifest int
+}
+
+func (c *countingArchiveStore) GetSegments(ctx context.Context, sessionID string) ([]storage.ArchiveSegment, error) {
+	c.getSegments++
+	return c.ArchiveStore.GetSegments(ctx, sessionID)
+}
+
+func (c *countingArchiveStore) GetManifest(ctx context.Context, sessionID string) (storage.ArchiveManifest, bool, error) {
+	c.getManifest++
+	return c.ArchiveStore.GetManifest(ctx, sessionID)
+}
+
+func TestReadHistoryPageHotPathZeroArchiveQueries(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC))
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	arch := &countingArchiveStore{ArchiveStore: cores.Archives}
+	blobs := artifact.NewMemBlobs()
+	store := &session.Store{
+		Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("ev"), Clock: clk,
+		Snapshots: cores.Snapshots, Deletions: cores.Deletions, Archives: arch, Blobs: blobs,
+	}
+
+	const sid = "ses-hot-zero-arch"
+	st := &session.State{SessionID: sid}
+	if err := store.Commit(ctx, st,
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "acme", EndUser: "alice", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "m1"}}}}}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Steered: true, Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "m2"}}}}}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Steered: true, Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "m3"}}}}}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Steered: true, Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "m4"}}}}}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// 热会话读取：0 次归档查询（GetSegments=0, GetManifest=0）。
+	if rows, err := store.ReadHistoryPage(ctx, sid, 0, 10); err != nil || len(rows) != 5 {
+		t.Fatalf("hot ReadHistoryPage(0,10) = (%d, %v), want 5", len(rows), err)
+	}
+	if rows, err := store.ReadHistoryPage(ctx, sid, 2, 10); err != nil || len(rows) != 3 {
+		t.Fatalf("hot ReadHistoryPage(2,10) = (%d, %v), want 3", len(rows), err)
+	}
+	if arch.getSegments != 0 || arch.getManifest != 0 {
+		t.Fatalf("hot path queried archive: segments=%d manifest=%d, want 0/0", arch.getSegments, arch.getManifest)
+	}
+
+	// 归档裁剪前 3 条（保留锚点 3 及热尾 4,5）后：
+	if _, ok, err := store.ArchiveSession(ctx, sid, 3); err != nil || !ok {
+		t.Fatalf("ArchiveSession(3) = (%v, %v)", ok, err)
+	}
+	arch.getSegments, arch.getManifest = 0, 0
+
+	// 读未裁剪热尾：仍为 0 次归档查询。
+	if rows, err := store.ReadHistoryPage(ctx, sid, 3, 10); err != nil || len(rows) != 2 || rows[0].GetSeq() != 4 {
+		t.Fatalf("hot tail ReadHistoryPage(3,10) = (%d, %v), want 2 starting at 4", len(rows), err)
+	}
+	if arch.getSegments != 0 || arch.getManifest != 0 {
+		t.Fatalf("hot tail queried archive: segments=%d manifest=%d, want 0/0", arch.getSegments, arch.getManifest)
+	}
+
+	// 读已裁剪前缀：仅调用轻量 GetSegments，绝不调用重型 GetManifest。
+	if rows, err := store.ReadHistoryPage(ctx, sid, 0, 10); err != nil || len(rows) != 5 || rows[0].GetSeq() != 1 || rows[4].GetSeq() != 5 {
+		t.Fatalf("cold+hot ReadHistoryPage(0,10) = (%d, %v), want 5 (1..5)", len(rows), err)
+	}
+	if arch.getSegments != 1 || arch.getManifest != 0 {
+		t.Fatalf("cold prefix archive calls: segments=%d manifest=%d, want 1/0", arch.getSegments, arch.getManifest)
+	}
+}
+
+type hookPutSnapshots struct {
+	session.Snapshots
+	afterPut func(ctx context.Context)
+}
+
+func (s *hookPutSnapshots) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
+	if err := s.Snapshots.Put(ctx, snap); err != nil {
+		return err
+	}
+	if fn := s.afterPut; fn != nil {
+		s.afterPut = nil
+		fn(ctx)
+	}
+	return nil
+}
+
+func TestEndUserTombstonePreventsColdHydrationSnapshotResurrection(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Date(2026, 8, 11, 12, 0, 0, 0, time.UTC))
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	blobs := artifact.NewMemBlobs()
+	hookedSnaps := &hookPutSnapshots{Snapshots: cores.Snapshots}
+	store := &session.Store{
+		Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("ev"), Clock: clk,
+		Snapshots: hookedSnaps, Deletions: cores.Deletions, Archives: cores.Archives, Blobs: blobs,
+		SnapshotEvery: 1,
+	}
+
+	const sid = "ses-eu-tombstone-cold"
+	st := &session.State{SessionID: sid}
+	if err := store.Commit(ctx, st,
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "acme", EndUser: "alice", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "hello"}}}}}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Steered: true, Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "world"}}}}}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Steered: true, Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "tail"}}}}}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.ArchiveSession(ctx, sid, 3); err != nil || !ok {
+		t.Fatalf("ArchiveSession(3) = (%v, %v)", ok, err)
+	}
+
+	// 场景 1：归档后删除快照并标记 EndUser 墓碑，冷区水合必须在写回快照前被拦截并返回 ErrGone。
+	if err := cores.Snapshots.Delete(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cores.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+		BusinessLine: "acme", EndUser: "alice", RequestID: "eu-erase-1", RequestedAt: clk.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.LoadLive(ctx, sid, cores.Deletions); !errors.Is(err, session.ErrGone) || got != nil {
+		t.Fatalf("LoadLive after EndUser tombstone = (%v, %v), want (nil, ErrGone)", got != nil, err)
+	}
+	if cached, err := cores.Snapshots.Get(ctx, sid); err != nil || cached != nil {
+		t.Fatalf("EndUser tombstone allowed snapshot resurrection: cached=%v err=%v", cached != nil, err)
+	}
+
+	// 场景 2：写入快照与 EndUser 墓碑并发交错（写后立即落盘墓碑），RecheckEndUser 必须删除刚写入的快照。
+	cores2 := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	hookedSnaps2 := &hookPutSnapshots{Snapshots: cores2.Snapshots}
+	store2 := &session.Store{
+		Log: cores2.Log, SessionTx: cores2.SessionTx, IDs: ids.Sequential("ev2"), Clock: clk,
+		Snapshots: hookedSnaps2, Deletions: cores2.Deletions, Archives: cores2.Archives, Blobs: artifact.NewMemBlobs(),
+		SnapshotEvery: 1,
+	}
+	const sid2 = "ses-eu-tombstone-race"
+	st2 := &session.State{SessionID: sid2}
+	if err := store2.Commit(ctx, st2,
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "acme", EndUser: "bob", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}}},
+		&v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e1", Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "hi"}}}}}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := cores2.Snapshots.Delete(ctx, sid2); err != nil {
+		t.Fatal(err)
+	}
+	hookedSnaps2.afterPut = func(c context.Context) {
+		_, _ = cores2.Deletions.MarkEndUser(c, &lifecycle.EndUserTombstone{
+			BusinessLine: "acme", EndUser: "bob", RequestID: "eu-erase-race", RequestedAt: clk.Now(),
+		})
+	}
+	// Load 写回快照后触发 RecheckEndUser 删除刚写入的快照。
+	if _, err := store2.Load(ctx, sid2); err != nil {
+		t.Fatal(err)
+	}
+	if cached, err := cores2.Snapshots.Get(ctx, sid2); err != nil || cached != nil {
+		t.Fatalf("concurrent EndUser tombstone left snapshot behind: cached=%v err=%v", cached != nil, err)
+	}
+}
+
+type failNthPutBlobStore struct {
+	*customErrBlobStore
+	puts    int
+	failNth int
+	failErr error
+}
+
+func (b *failNthPutBlobStore) Put(ctx context.Context, key string, r io.Reader) error {
+	b.puts++
+	if b.puts == b.failNth {
+		return b.failErr
+	}
+	return b.customErrBlobStore.Put(ctx, key, r)
+}
+
+func TestArchiveSessionPartialMultiSubsegmentFailureReportsCommittedProgress(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC))
+	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
+	putBoom := errors.New("blob store put failed on subsegment 2")
+	blobs := &failNthPutBlobStore{
+		customErrBlobStore: &customErrBlobStore{data: map[string][]byte{}},
+		failNth:            2,
+		failErr:            putBoom,
+	}
+	store := &session.Store{
+		Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("ev"), Clock: clk,
+		Snapshots: cores.Snapshots, Deletions: cores.Deletions, Archives: cores.Archives, Blobs: blobs,
+		MaxArchiveSegmentBytes: 1500,
+	}
+
+	const sid = "ses-partial-subseg"
+	st := &session.State{SessionID: sid}
+	if err := store.Commit(ctx, st, &v1.Event{
+		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "acme", EndUser: "alice", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bigText := string(bytes.Repeat([]byte("Z"), 600))
+	for i := 1; i <= 6; i++ {
+		if err := store.Commit(ctx, st, &v1.Event{
+			Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+				ExecId: "exec-1", Steered: i > 1,
+				Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: bigText}}}},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	manifest, archived, err := store.ArchiveSession(ctx, sid, 6)
+	if !errors.Is(err, putBoom) {
+		t.Fatalf("ArchiveSession err = %v, want %v", err, putBoom)
+	}
+	if !archived || manifest.ArchivedThroughSeq == 0 || manifest.ArchivedThroughSeq >= 6 {
+		t.Fatalf("partial ArchiveSession = (archived=%v, thru=%d), want (true, 1..5)", archived, manifest.ArchivedThroughSeq)
+	}
+	if len(manifest.Segments) != 1 || manifest.Segments[0].ToSeq != manifest.ArchivedThroughSeq || manifest.Segments[0].SizeBytes <= 0 {
+		t.Fatalf("partial manifest segments = %+v, want 1 committed segment ending at %d", manifest.Segments, manifest.ArchivedThroughSeq)
 	}
 }

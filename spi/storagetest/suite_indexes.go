@@ -1,6 +1,7 @@
 package storagetest
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -55,22 +56,49 @@ func testSessionIndex(t *testing.T, factory Factory) {
 	if err := core.Index.Touch(ctx, "alice", sid1, now.Add(5*time.Minute)); err != nil {
 		t.Fatalf("Touch: %v", err)
 	}
-	list, _, err := core.Index.List(ctx, "acme", "alice", "", 10)
+	list, _, err := core.Index.List(ctx, storage.SessionListQuery{
+		BusinessLine: "acme",
+		EndUser:      "alice",
+		Limit:        10,
+	})
 	if err != nil || len(list) != 1 || list[0].ID != sid1 {
 		t.Fatalf("List visible = (%+v, %v), want only sid1", list, err)
 	}
-	allStable, _, err := core.Index.ListStable(ctx, "acme", "alice", "", 10)
+	allStable, _, err := core.Index.List(ctx, storage.SessionListQuery{
+		BusinessLine:  "acme",
+		EndUser:       "alice",
+		Limit:         10,
+		OrderByID:     true,
+		IncludeHidden: true,
+	})
 	if err != nil || len(allStable) != 2 {
-		t.Fatalf("ListStable = (%d, %v), want 2", len(allStable), err)
+		t.Fatalf("List(OrderByID, IncludeHidden) = (%d, %v), want 2", len(allStable), err)
 	}
-	due, err := core.Index.DueBefore(ctx, "acme", now.Add(3*time.Hour), 10)
+	visibleStable, _, err := core.Index.List(ctx, storage.SessionListQuery{
+		BusinessLine: "acme",
+		EndUser:      "alice",
+		Limit:        10,
+		OrderByID:    true,
+	})
+	if err != nil || len(visibleStable) != 1 || visibleStable[0].ID != sid1 {
+		t.Fatalf("List(OrderByID, visible) = (%+v, %v), want only sid1", visibleStable, err)
+	}
+	idle, err := core.Index.IdleBefore(ctx, "acme", storage.TargetFilter{}, now.Add(10*time.Minute), "", 10)
+	if err != nil || len(idle) != 2 {
+		t.Fatalf("IdleBefore = (%v, %v), want 2", idle, err)
+	}
+	idleAfter, err := core.Index.IdleBefore(ctx, "acme", storage.TargetFilter{}, now.Add(10*time.Minute), idle[0], 10)
+	if err != nil || len(idleAfter) != 1 || idleAfter[0] != idle[1] {
+		t.Fatalf("IdleBefore(afterID=%s) = (%v, %v), want [%s]", idle[0], idleAfter, err, idle[1])
+	}
+	due, err := core.Index.DueBefore(ctx, "acme", now.Add(3*time.Hour), "", 10)
 	if err != nil || len(due) != 1 || due[0] != sid1 {
 		t.Fatalf("DueBefore = (%v, %v), want [%s]", due, err, sid1)
 	}
 	if err := core.Index.MarkClosed(ctx, "alice", sid1, now.Add(10*time.Minute)); err != nil {
 		t.Fatalf("MarkClosed: %v", err)
 	}
-	closed, err := core.Index.ClosedBefore(ctx, "acme", storage.TargetFilter{}, now.Add(15*time.Minute), 10)
+	closed, err := core.Index.ClosedBefore(ctx, "acme", storage.TargetFilter{}, now.Add(15*time.Minute), "", 10)
 	if err != nil || len(closed) != 1 || closed[0] != sid1 {
 		t.Fatalf("ClosedBefore = (%v, %v), want [%s]", closed, err, sid1)
 	}
@@ -184,14 +212,18 @@ func testDeletionLifecycle(t *testing.T, factory Factory) {
 	if err != nil || got.Reason != "erasure" || got.RequestID != "req-1" {
 		t.Fatalf("Get = (%+v, %v)", got, err)
 	}
-	pending, err := dl.Pending(ctx, 10)
+	pending, err := dl.Pending(ctx, "", 10)
 	if err != nil || len(pending) != 1 || pending[0] != sid {
 		t.Fatalf("Pending = (%v, %v), want [%s]", pending, err, sid)
+	}
+	pendingAfter, err := dl.Pending(ctx, sid, 10)
+	if err != nil || len(pendingAfter) != 0 {
+		t.Fatalf("Pending(afterID=sid) = (%v, %v), want empty", pendingAfter, err)
 	}
 	if err := dl.Complete(ctx, sid, now.Add(time.Minute)); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
-	pending, err = dl.Pending(ctx, 10)
+	pending, err = dl.Pending(ctx, "", 10)
 	if err != nil || len(pending) != 0 {
 		t.Fatalf("Pending after complete = (%v, %v), want empty", pending, err)
 	}
@@ -284,8 +316,8 @@ func testNodeDirectoryAndInbox(t *testing.T, factory Factory) {
 	// Inbox put, pending, remove, and session cleanup.
 	sid := h.sessionID("nodeinbox")
 	inv := &v1.DispatchInvoke{CallId: "call-1", SessionId: sid, ExecId: "exec-1", Capability: "clipboard.read"}
-	if err := core.Inbox.Put(ctx, scope.EndUser, "node-1", inv); err != nil {
-		t.Fatalf("Inbox.Put: %v", err)
+	if err := core.Inbox.PutItem(ctx, scope.EndUser, "node-1", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}}); err != nil {
+		t.Fatalf("Inbox.PutItem: %v", err)
 	}
 	items, ver, err := core.Inbox.PendingItems(ctx, scope.EndUser, "node-1")
 	if err != nil || len(items) != 1 || ver == 0 {
@@ -305,6 +337,20 @@ func testNodeDirectoryAndInbox(t *testing.T, factory Factory) {
 	}
 	if _, err := core.Nodes.Get(ctx, scope.EndUser, "node-1"); !errors.Is(err, storage.ErrNodeNotFound) {
 		t.Fatalf("Get after DeleteScope = %v, want ErrNodeNotFound", err)
+	}
+	// Remove on an unregistered node must drop empty inbox version record (zero end-user residue).
+	forget := &v1.InboxItem{Item: &v1.InboxItem_ForgetSession{ForgetSession: &v1.ForgetSession{
+		CallId: "forget-1", SessionId: sid,
+	}}}
+	if err := core.Inbox.PutItem(ctx, scope.EndUser, "node-1", forget); err != nil {
+		t.Fatalf("PutItem ForgetSession: %v", err)
+	}
+	if err := core.Inbox.Remove(ctx, scope.EndUser, "node-1", "forget-1"); err != nil {
+		t.Fatalf("Remove ForgetSession: %v", err)
+	}
+	items, ver, err = core.Inbox.PendingItems(ctx, scope.EndUser, "node-1")
+	if err != nil || len(items) != 0 || ver != 0 {
+		t.Fatalf("PendingItems after unregistered Remove = (%d, ver=%d, %v), want (0, 0, nil)", len(items), ver, err)
 	}
 }
 
@@ -341,9 +387,9 @@ func testInputIndex(t *testing.T, factory Factory) {
 	if err != nil || len(hits) != 1 || hits[0].ExecID != "exec-1" || hits[0].AcceptedSeq != 2 || hits[0].CausalRootSeq != 2 {
 		t.Fatalf("Lookup(in-1) = (%+v, %v)", hits, err)
 	}
-	st, err := core.InputIndex.State(ctx, sid)
-	if err != nil || st.IndexedThroughSeq != 2 || st.CurrentExecID != "exec-1" {
-		t.Fatalf("State = (%+v, %v)", st, err)
+	wm, err := core.InputIndex.Watermark(ctx, sid)
+	if err != nil || wm != 2 {
+		t.Fatalf("Watermark = (%d, %v), want (2, nil)", wm, err)
 	}
 	// Non-contiguous backfill rejects with ErrGap.
 	if err := core.InputIndex.BackfillPage(ctx, sid, 5, []*v1.Event{{Id: "e6", SessionId: sid, Seq: 6}}); !errors.Is(err, storage.ErrGap) {
@@ -437,12 +483,15 @@ func testArchiveStore(t *testing.T, factory Factory) {
 
 	sid := h.sessionID("arch")
 	scope := storage.Scope{SessionID: sid, BusinessLine: "acme", EndUser: "alice"}
-	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("acme", "alice"), outputEvent("e1"), outputEvent("e2")); err != nil {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 0, nil, nil, sessionCreatedEvent("acme", "alice"), outputEvent("e1"), outputEvent("e2")); err != nil {
 		t.Fatalf("seed log: %v", err)
 	}
 
-	// Before any segment is committed, GetManifest returns ok=false while still
-	// reporting SessionID and SafeThroughSeq.
+	// Before any segment is committed, GetSegments returns empty and GetManifest returns ok=false
+	// while still reporting SessionID and SafeThroughSeq.
+	if segs, err := ledger.GetSegments(ctx, sid); err != nil || len(segs) != 0 {
+		t.Fatalf("initial GetSegments = (%+v, %v), want empty", segs, err)
+	}
 	initial, ok, err := ledger.GetManifest(ctx, sid)
 	if err != nil || ok || initial.SessionID != sid || initial.SafeThroughSeq != 3 || len(initial.Segments) != 0 {
 		t.Fatalf("initial GetManifest = (%+v, %v, %v), want ok=false safe=3", initial, ok, err)
@@ -484,6 +533,18 @@ func testArchiveStore(t *testing.T, factory Factory) {
 	if err != nil || !ok || got.ArchivedThroughSeq != 2 || got.SafeThroughSeq != 3 || len(got.Segments) != 1 || got.Segments[0].BlobKey != k1 {
 		t.Fatalf("GetManifest after seg1 = (%+v, %v, %v)", got, ok, err)
 	}
+	if segs, err := ledger.GetSegments(ctx, sid); err != nil || len(segs) != 1 || segs[0].BlobKey != k1 {
+		t.Fatalf("GetSegments after seg1 = (%+v, %v), want [%s]", segs, err, k1)
+	}
+	if _, err := core.SessionTx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		segs, err := view.ArchiveSegments(txCtx)
+		if err != nil || len(segs) != 1 || segs[0].BlobKey != k1 {
+			t.Fatalf("view.ArchiveSegments after seg1 = (%+v, %v), want [%s]", segs, err, k1)
+		}
+		return storage.SessionCommit{}, nil
+	}); err != nil {
+		t.Fatalf("Transact view.ArchiveSegments seg1: %v", err)
+	}
 	// Anchor event at seq=2 and tail event at seq=3 must remain readable.
 	tail, err := core.Log.Read(ctx, sid, 1, 0)
 	if err != nil || len(tail) != 2 || tail[0].GetSeq() != 2 || tail[1].GetSeq() != 3 {
@@ -508,7 +569,7 @@ func testArchiveStore(t *testing.T, factory Factory) {
 		t.Fatalf("inverted segment range commit = %v, want ErrInvalid", err)
 	}
 	// Cleanly add a 4th event so we can test a true in-range gap [4..4] against prevThrough=2 -> ErrConflict.
-	if _, err := core.Log.Append(ctx, scope, 3, nil, outputEvent("e3")); err != nil {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 3, nil, nil, outputEvent("e3")); err != nil {
 		t.Fatalf("append seq 4: %v", err)
 	}
 	snap4 := &v1.SessionSnapshot{Version: 62, SessionId: sid, Seq: 4, Created: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}}
@@ -538,6 +599,18 @@ func testArchiveStore(t *testing.T, factory Factory) {
 		got.Segments[0].FromSeq != 1 || got.Segments[0].ToSeq != 2 || got.Segments[0].BlobKey != k1 ||
 		got.Segments[1].FromSeq != 3 || got.Segments[1].ToSeq != 3 || got.Segments[1].BlobKey != k2 {
 		t.Fatalf("GetManifest after seg2 = (%+v, %v, %v)", got, ok, err)
+	}
+	if segs, err := ledger.GetSegments(ctx, sid); err != nil || len(segs) != 2 || segs[0].BlobKey != k1 || segs[1].BlobKey != k2 {
+		t.Fatalf("GetSegments after seg2 = (%+v, %v), want [%s, %s]", segs, err, k1, k2)
+	}
+	if _, err := core.SessionTx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		segs, err := view.ArchiveSegments(txCtx)
+		if err != nil || len(segs) != 2 || segs[0].BlobKey != k1 || segs[1].BlobKey != k2 {
+			t.Fatalf("view.ArchiveSegments after seg2 = (%+v, %v), want [%s, %s]", segs, err, k1, k2)
+		}
+		return storage.SessionCommit{}, nil
+	}); err != nil {
+		t.Fatalf("Transact view.ArchiveSegments seg2: %v", err)
 	}
 	// Anchor at seq=3 and live event seq=4 must remain readable.
 	tail, err = core.Log.Read(ctx, sid, 2, 0)

@@ -73,6 +73,47 @@ func safeArchiveThroughSeq(ctx context.Context, q pgQuerier, sessionID string) (
 	return uint64(safe), nil
 }
 
+func (l *Log) querySegments(ctx context.Context, q pgQuerier, sessionID string) ([]storage.ArchiveSegment, uint64, error) {
+	rows, err := q.Query(ctx, `SELECT from_seq, to_seq, blob_key, sha256, size_bytes, sealed_at FROM session_archives WHERE session_id = $1 ORDER BY from_seq ASC`, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var segs []storage.ArchiveSegment
+	var archivedThrough uint64
+	for rows.Next() {
+		var fromSeq, toSeq, sizeBytes int64
+		var seg storage.ArchiveSegment
+		if err := rows.Scan(&fromSeq, &toSeq, &seg.BlobKey, &seg.SHA256, &sizeBytes, &seg.SealedAt); err != nil {
+			return nil, 0, err
+		}
+		wantFrom := archivedThrough + 1
+		if fromSeq <= 0 || toSeq <= 0 || toSeq < fromSeq || sizeBytes <= 0 || seg.BlobKey == "" || seg.SHA256 == "" || uint64(fromSeq) != wantFrom {
+			return nil, 0, fmt.Errorf("pglog: corrupt archive segments")
+		}
+		seg.FromSeq, seg.ToSeq, seg.SizeBytes = uint64(fromSeq), uint64(toSeq), sizeBytes
+		segs = append(segs, seg)
+		archivedThrough = seg.ToSeq
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return segs, archivedThrough, nil
+}
+
+// GetSegments 仅查询已提交冷归档分段元信息，不扫描对象账本也不计算 Outbox 安全水位。
+func (l *Log) GetSegments(ctx context.Context, sessionID string) ([]storage.ArchiveSegment, error) {
+	if sessionID == "" {
+		return nil, fmt.Errorf("%w: empty session id", storage.ErrInvalid)
+	}
+	q, err := l.querier(ctx)
+	if err != nil {
+		return nil, err
+	}
+	segs, _, err := l.querySegments(ctx, q, sessionID)
+	return segs, err
+}
+
 func (l *Log) GetManifest(ctx context.Context, sessionID string) (storage.ArchiveManifest, bool, error) {
 	if sessionID == "" {
 		return storage.ArchiveManifest{}, false, fmt.Errorf("%w: empty session id", storage.ErrInvalid)
@@ -81,31 +122,15 @@ func (l *Log) GetManifest(ctx context.Context, sessionID string) (storage.Archiv
 	if err != nil {
 		return storage.ArchiveManifest{}, false, err
 	}
-	rows, err := q.Query(ctx, `SELECT from_seq, to_seq, blob_key, sha256, size_bytes, sealed_at FROM session_archives WHERE session_id = $1 ORDER BY from_seq ASC`, sessionID)
+	segs, archivedThrough, err := l.querySegments(ctx, q, sessionID)
 	if err != nil {
 		return storage.ArchiveManifest{}, false, err
 	}
-	m := storage.ArchiveManifest{SessionID: sessionID}
-	for rows.Next() {
-		var fromSeq, toSeq, sizeBytes int64
-		var seg storage.ArchiveSegment
-		if err := rows.Scan(&fromSeq, &toSeq, &seg.BlobKey, &seg.SHA256, &sizeBytes, &seg.SealedAt); err != nil {
-			rows.Close()
-			return storage.ArchiveManifest{}, false, err
-		}
-		wantFrom := m.ArchivedThroughSeq + 1
-		if fromSeq <= 0 || toSeq <= 0 || toSeq < fromSeq || sizeBytes <= 0 || seg.BlobKey == "" || seg.SHA256 == "" || uint64(fromSeq) != wantFrom {
-			rows.Close()
-			return storage.ArchiveManifest{}, false, fmt.Errorf("pglog: corrupt archive segments")
-		}
-		seg.FromSeq, seg.ToSeq, seg.SizeBytes = uint64(fromSeq), uint64(toSeq), sizeBytes
-		m.Segments, m.ArchivedThroughSeq = append(m.Segments, seg), seg.ToSeq
+	m := storage.ArchiveManifest{
+		SessionID:          sessionID,
+		ArchivedThroughSeq: archivedThrough,
+		Segments:           segs,
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return storage.ArchiveManifest{}, false, err
-	}
-	rows.Close()
 	objRows, err := q.Query(ctx, `SELECT blob_key, session_id, state, expires_at, created_at, updated_at FROM session_archive_objects WHERE session_id = $1 ORDER BY blob_key ASC`, sessionID)
 	if err != nil {
 		return storage.ArchiveManifest{}, false, err

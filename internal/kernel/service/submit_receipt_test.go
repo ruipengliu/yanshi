@@ -5,16 +5,16 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type lookupTrace struct {
-	eventlog.InputIndexStore
+	storage.InputIndexStore
 	through []uint64
 }
 
-func (i *lookupTrace) Lookup(ctx context.Context, sid, id string, through uint64) ([]eventlog.InputAcceptance, error) {
+func (i *lookupTrace) Lookup(ctx context.Context, sid, id string, through uint64) ([]storage.InputAcceptance, error) {
 	i.through = append(i.through, through)
 	return i.InputIndexStore.Lookup(ctx, sid, id, through)
 }
@@ -38,7 +38,7 @@ func TestSubmitReadsReceiptOncePerProjection(t *testing.T) {
 			want := []uint64{st.Seq}
 			var winner *service.SubmitResult
 			if scenario != "new" {
-				s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: func() {
+				s.Store.SessionTx = &hookedTx{SessionTx: s.Store.SessionTx, before: func() {
 					if scenario == "interrupted" {
 						if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
 							t.Fatal(err)

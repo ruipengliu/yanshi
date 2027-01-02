@@ -257,7 +257,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		if w.deciderErrors >= w.cfg.MaxDeciderErrors {
 			return w.failExecution(ctx, exec, "decider_failed")
 		}
-		return sanitizeV2Error(err)
+		return sanitizeDeciderError(err)
 	}
 	if proposal == nil {
 		return nil
@@ -436,7 +436,7 @@ func needsStreamBuffer(labels []string) bool {
 // ErrExternalExecutionFailed 表示外部决策端点执行步骤失败（受控零敏感信息哨兵）。
 var ErrExternalExecutionFailed = tracing.NewError("external_execution_failed", "external execution loop step failed")
 
-func sanitizeV2Error(err error) error {
+func sanitizeDeciderError(err error) error {
 	if err == nil {
 		return nil
 	}

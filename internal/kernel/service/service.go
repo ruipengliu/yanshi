@@ -71,8 +71,8 @@ type Service struct {
 	// 输入、审批与回答须在写日志的同一事务中唤醒会话。
 	Store                *session.Store
 	Targets              TargetSelector
-	InputAcceptances     eventlog.InputIndexStore
-	Interactions         eventlog.InteractionIndexStore
+	InputAcceptances     storage.InputIndexStore
+	Interactions         storage.InteractionIndexStore
 	DisableInputBackfill bool
 	Artifacts            ArtifactStore
 	Tracer               *tracing.Tracer
@@ -191,7 +191,7 @@ func (s *Service) checkLiveHead(ctx context.Context, st *session.State) error {
 	if !hasSessionAccess(ctx, st) {
 		return ErrNotFound
 	}
-	deleted, err := eventlog.CheckLiveHead(ctx, s.Store.Log, s.Deletions, session.LifecycleScope(st), st.Seq)
+	deleted, err := eventlog.CheckLiveHead(ctx, s.Store.Log, s.Deletions, s.Store.DeletionsIntegrated(s.Deletions), session.LifecycleScope(st), st.Seq)
 	if err != nil {
 		if errors.Is(err, eventlog.ErrConflict) {
 			return errors.Join(ErrConflict, err)
@@ -282,16 +282,29 @@ type DomainCapabilities struct {
 	ExternalPolicy    bool
 }
 
+func (s *Service) sessionTx() storage.SessionTx {
+	if s == nil {
+		return nil
+	}
+	if s.SessionTx != nil {
+		return s.SessionTx
+	}
+	if s.Store != nil {
+		return s.Store.SessionTx
+	}
+	return nil
+}
+
 // ValidateCoreDependencies 校验 Service 启动或执行前必须具备的最小内核依赖（Fail-Closed）。
 func (s *Service) ValidateCoreDependencies() error {
-	if s == nil || s.Store == nil || s.Store.Log == nil || s.Store.Waking == nil {
+	if s == nil || s.Store == nil || s.Store.Log == nil || s.sessionTx() == nil {
 		return ErrExecutionConfiguration
 	}
 	return nil
 }
 
 func (s *Service) canWriteEffects() bool {
-	return s != nil && s.Store != nil && s.Store.Log != nil && s.Store.Clock != nil && s.Effects != nil && s.SessionTx != nil
+	return s != nil && s.Store != nil && s.Store.Log != nil && s.Store.Clock != nil && s.Effects != nil && s.sessionTx() != nil
 }
 
 // ValidateRuntimeDependencies 在运行时发布前检查写入、授权与删除屏障。只读投影不要求完整装配。

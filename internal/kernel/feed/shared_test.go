@@ -11,10 +11,10 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // countingLog 统计读取日志的次数。
@@ -36,11 +36,11 @@ type slowSink struct {
 
 func (s slowSink) Event(e *v1.Event) error { <-s.gate; return s.chanSink.Event(e) }
 
-func appendN(t *testing.T, l eventlog.Log, from, n int) {
+func appendN(t *testing.T, tx storage.SessionTx, from, n int) {
 	t.Helper()
 	for i := range n {
 		e := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: fmt.Sprint(from + i)}}}
-		if _, err := l.Append(context.Background(), lifecycle.SessionOnly("ses_v1_000_000_s1"), uint64(from+i-1), nil, e); err != nil {
+		if err := appendEvents(context.Background(), tx, "ses_v1_000_000_s1", uint64(from+i-1), e); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -68,8 +68,9 @@ func TestHubSharesOneReader(t *testing.T) {
 
 func checkSharedReader(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	log := &countingLog{Log: memstore.New(memstore.Options{}).CoreStores().Log}
-	appendN(t, log.Log, 1, 3)
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := &countingLog{Log: cores.Log}
+	appendN(t, cores.SessionTx, 1, 3)
 	hub := &Hub{Log: log}
 	src := Source{Log: log, Live: live.Discard{}, Hub: hub}
 
@@ -95,7 +96,7 @@ func checkSharedReader(t *testing.T) {
 	before := log.reads.Load()
 	const fresh = max(100, followerBuffer+1)
 	for i := range fresh {
-		appendN(t, log.Log, 4+i, 1)
+		appendN(t, cores.SessionTx, 4+i, 1)
 		for _, s := range sinks {
 			receive(t, s, uint64(4+i), uint64(4+i))
 		}
@@ -112,7 +113,7 @@ func checkSharedReader(t *testing.T) {
 	if reads := log.reads.Load() - blocked; reads != 1 {
 		t.Fatalf("slow subscriber made %d catch-up reads, want 1", reads)
 	}
-	appendN(t, log.Log, 4+fresh, 1)
+	appendN(t, cores.SessionTx, 4+fresh, 1)
 	receive(t, slow.chanSink, 4+fresh, 4+fresh)
 	for _, s := range sinks {
 		receive(t, s, 4+fresh, 4+fresh)
@@ -129,8 +130,9 @@ func checkSharedReader(t *testing.T) {
 func TestHubIgnoresCursorBeyondHead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	log := memstore.New(memstore.Options{}).CoreStores().Log
-	appendN(t, log, 1, 3)
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := cores.Log
+	appendN(t, cores.SessionTx, 1, 3)
 	hub := &Hub{Log: log}
 	src := Source{Log: log, Live: live.Discard{}, Hub: hub}
 	st := &session.State{SessionID: "ses_v1_000_000_s1", Seq: 3}
@@ -146,7 +148,7 @@ func TestHubIgnoresCursorBeyondHead(t *testing.T) {
 	normal := chanSink{events: make(chan *v1.Event, 16)}
 	wg.Go(func() { _ = src.Stream(ctx, st, 0, normal) })
 	receive(t, normal, 1, 3)
-	appendN(t, log, 4, 1)
+	appendN(t, cores.SessionTx, 4, 1)
 	receive(t, normal, 4, 4)
 	select {
 	case e := <-ahead.events:
@@ -156,7 +158,8 @@ func TestHubIgnoresCursorBeyondHead(t *testing.T) {
 }
 
 func TestHubIndependentSessions(t *testing.T) {
-	log := memstore.New(memstore.Options{}).CoreStores().Log
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := cores.Log
 	h := &Hub{Log: log}
 	_, leave := h.join("blocked", 0)
 	defer leave()
@@ -172,7 +175,7 @@ func TestHubIndependentSessions(t *testing.T) {
 		f, stop := h.join("other", 0)
 		// 拿住映射锁期间读者也应能扇出。
 		h.mu.Lock()
-		_, err := log.Append(ctx, lifecycle.SessionOnly("other"), 0, nil, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}})
+		err := appendEvents(ctx, cores.SessionTx, "other", 0, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}})
 		if err == nil {
 			select {
 			case batch := <-f.batches:
@@ -193,8 +196,8 @@ func TestHubIndependentSessions(t *testing.T) {
 }
 
 func TestHubConcurrentJoinLeave(t *testing.T) {
-	log := memstore.New(memstore.Options{}).CoreStores().Log
-	h := &Hub{Log: log}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	h := &Hub{Log: cores.Log}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -213,7 +216,7 @@ func TestHubConcurrentJoinLeave(t *testing.T) {
 			for seq := uint64(1); seq <= 50; seq++ {
 				f, leave := h.join(id, seq-1)
 				e := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{}}}
-				if _, err := log.Append(ctx, lifecycle.SessionOnly(id), seq-1, nil, e); err != nil {
+				if err := appendEvents(ctx, cores.SessionTx, id, seq-1, e); err != nil {
 					t.Error(err)
 					leave()
 					return

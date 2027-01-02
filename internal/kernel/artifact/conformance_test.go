@@ -1,5 +1,4 @@
-// Package artifacttest 是 artifact.BlobStore 与 artifact.MetaStore 实现的一致性测试套件。
-package artifacttest
+package artifact_test
 
 import (
 	"bytes"
@@ -13,7 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 )
 
-func RunBlob(t *testing.T, newStore func(t *testing.T) artifact.BlobStore) {
+func runBlobConformance(t *testing.T, newStore func(t *testing.T) artifact.BlobStore) {
 	ctx := context.Background()
 	t.Run("PutGetDelete", func(t *testing.T) {
 		s := newStore(t)
@@ -92,7 +91,7 @@ type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
 
-func RunMeta(t *testing.T, newStore func(t *testing.T) artifact.MetaStore) {
+func runMetaConformance(t *testing.T, newStore func(t *testing.T) artifact.MetaStore) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	// Session 与工件 ID 都须带版本，存储按其中的槽位定位。

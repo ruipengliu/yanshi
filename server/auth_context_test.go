@@ -242,3 +242,52 @@ func TestSPIAuthPreservesVerifiedClaimsAcrossHTTPAndNode(t *testing.T) {
 		t.Fatal("service token must be rejected by node auth")
 	}
 }
+
+func TestUnauthenticatedDevModeUsesInsecureDevNodeAuth(t *testing.T) {
+	reg := NewRegistry()
+	Auth.MustRegister(reg, "dev-none", StrategyMeta{
+		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
+			return spi.Capabilities{Authenticated: false}, nil
+		},
+	}, func(context.Context, spi.RawConfig, spiauth.BuildOptions) (spiauth.Result, error) {
+		return spiauth.Result{
+			Authenticator: staticSPIAuth{p: spiauth.Principal{Unrestricted: true}},
+		}, nil
+	})
+	cfg := &Config{
+		Version: SchemaVersion,
+		Runtime: RuntimeConfig{Addr: "127.0.0.1:8080"},
+		Strategies: StrategiesConfig{
+			Auth: StrategySpec{Provider: "dev-none"},
+		},
+	}
+	mgr := &LifecycleManager{}
+	authz, _, _, _, err := prepareAuthStrategy(t.Context(), reg, cfg, spi.ProductionMode(false), false, nil, nil, nil, mgr, nil, false)
+	if err != nil {
+		t.Fatalf("prepareAuthStrategy dev: %v", err)
+	}
+	id, err := authz.Authenticate(t.Context(), &v1.Hello{
+		BusinessLine: "dev",
+		EndUser:      "u-ws",
+		NodeId:       "node-1",
+	})
+	if err != nil {
+		t.Fatalf("dev WebSocket Hello Authenticate failed: %v", err)
+	}
+	if id.BusinessLine != "dev" || id.EndUser != "u-ws" {
+		t.Fatalf("unexpected dev node identity: %+v", id)
+	}
+
+	// Production mode must never fall back to InsecureDevAuth.
+	prodAuthz, _, _, _, err := prepareAuthStrategy(t.Context(), reg, cfg, spi.ProductionMode(true), false, nil, nil, nil, mgr, nil, false)
+	if err != nil {
+		t.Fatalf("prepareAuthStrategy prod: %v", err)
+	}
+	if _, err := prodAuthz.Authenticate(t.Context(), &v1.Hello{
+		BusinessLine: "dev",
+		EndUser:      "u-ws",
+		NodeId:       "node-1",
+	}); !errors.Is(err, auth.ErrUnauthenticated) {
+		t.Fatalf("production unauthenticated Hello err = %v, want ErrUnauthenticated", err)
+	}
+}

@@ -13,7 +13,7 @@ import (
 
 // ProposalReceipts is the proposal-receipt subset satisfied by storage.EffectBackend.
 type ProposalReceipts interface {
-	storage.SessionChecker
+	HasSession(ctx context.Context, sessionID string) (bool, error)
 	GetProposalReceipt(ctx context.Context, sessionID, proposalID string) (ProposalReceipt, error)
 	PutProposalReceipt(ctx context.Context, receipt ProposalReceipt) (ProposalReceipt, error)
 	DeleteSession(ctx context.Context, sessionID string) error
@@ -21,7 +21,7 @@ type ProposalReceipts interface {
 
 type Effects interface {
 	ReconcileStats(context.Context) (ReconcileStats, error)
-	SessionChecker
+	HasSession(ctx context.Context, sessionID string) (bool, error)
 	Create(context.Context, Effect) (Effect, error)
 	Get(context.Context, Key) (Effect, error)
 	Approve(context.Context, Key, VerifiedApproval) (Effect, error)
@@ -39,9 +39,6 @@ type Effects interface {
 	FinishReconcile(ctx context.Context, key Key, claim int64, next time.Time) (Effect, error)
 	DeleteSession(context.Context, string) error
 }
-
-// SessionChecker 直接检查物理账本记录，删除墓碑不能掩盖残留。
-type SessionChecker = storage.SessionChecker
 
 // Backend 将转移与证据插入放在同一把行锁或内存锁下。Update 的回调失败时须回滚。
 type Backend = storage.EffectBackend

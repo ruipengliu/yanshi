@@ -31,7 +31,7 @@ type CreateRequest struct {
 	IdempotencyKey string
 	// HiddenFromList 为 true 时，该 Session 不出现在默认 GET /v1/sessions 列表中；直达 ID 与服务恢复分页仍可见。
 	HiddenFromList bool
-	// SessionID 只供内部调用指定（委托派生与测试）；HTTP / Connection 不接受指定 ID。
+	// SessionID 只供内部调用指定（委托派生与测试）；HTTP / WebSocket 不接受指定 ID。
 	// Parent 记录委托来处。
 	SessionID string
 	Parent    *v1.ParentRef
@@ -254,6 +254,17 @@ func (s *Service) persistCreation(ctx context.Context, c *sessionCreation) (stri
 	}
 
 	if err != nil {
+		if errors.Is(err, session.ErrGone) {
+			// 存储层因墓碑拦截而未写入事件日志。未写入索引或指定 ID 属于他人时，绝不可撤回他人会话。
+			if s.Index == nil {
+				c.progress = creationUnbound
+			} else if req.SessionID != "" {
+				if existing, loadErr := s.Store.Load(ctx, st.SessionID); loadErr == nil &&
+					existing.Created != nil && !createOwnerMatches(req, existing.Created) {
+					c.progress = creationUnbound
+				}
+			}
+		}
 		if keyed {
 			// 除明确的冲突与校验失败外，存储报错也可能已经提交。
 			if !errors.Is(err, session.ErrInvalid) {

@@ -23,6 +23,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
@@ -59,7 +60,7 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 			if scope.BusinessLine != "biz" || scope.EndUser != "user" {
 				t.Fatal("cold session ownership lost")
 			}
-			executionMust(t, stores.InputAcceptances.DeleteSession(ctx, present))
+			executionMust(t, stores.InputIndex.DeleteSession(ctx, present))
 			status, err := k.Service.InputStatus(ctx, present, "first")
 			executionMust(t, err)
 			if !status.Found || status.AcceptedSeq != 2 {
@@ -145,8 +146,8 @@ type brokenRecoveryIndex struct {
 	mode, sid string
 }
 
-func (x brokenRecoveryIndex) ListStable(_ context.Context, line, owner, _ string, _ int) ([]*lifecycle.Session, string, error) {
-	one := &lifecycle.Session{ID: x.sid, BusinessLine: line, EndUser: owner}
+func (x brokenRecoveryIndex) List(_ context.Context, q storage.SessionListQuery) ([]*lifecycle.Session, string, error) {
+	one := &lifecycle.Session{ID: x.sid, BusinessLine: q.BusinessLine, EndUser: q.EndUser}
 	page := []*lifecycle.Session{one}
 	var next string
 	switch x.mode {

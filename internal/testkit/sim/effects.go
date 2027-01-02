@@ -223,7 +223,7 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 		ParamsJson: params, SafetyProjection: &v1.SafetyProjection{Recipient: "alice", PayloadSha256: digest},
 	}
 	if e.scenario == effectNodeReceipt {
-		_, _, err := w.stores.Dir.Register(ctx, node.Info{
+		_, _, err := w.stores.Nodes.Register(ctx, node.Info{
 			Scope: node.Scope{BusinessLine: simEffectBusinessLine, EndUser: user}, NodeID: intent.Recipient, Label: "sim",
 			Capabilities: []*v1.CapabilitySpec{{Name: intent.CapabilityId, Risk: v1.Risk_RISK_HIGH}},
 		})
@@ -254,7 +254,7 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	}
 	w.Stats.EffectsProposed++
 	key := effect.Key{SessionID: sid, EffectID: e.accepted.EffectIdsByIntent[intent.IntentId]}
-	row, err := w.stores.Effects.Get(ctx, key)
+	row, err := w.effectSim.core.Effects.Get(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -281,7 +281,7 @@ func (w *World) runCancelledEffect(ctx context.Context, key effect.Key) error {
 	if err := svc.CancelEffect(ctx, key.SessionID, key.EffectID); err != nil {
 		return err
 	}
-	row, err := w.stores.Effects.Get(ctx, key)
+	row, err := w.effectSim.core.Effects.Get(ctx, key)
 	if err != nil || row.CancelDisposition != effect.CancelledBeforeDispatch || row.DispatchStage == effect.DispatchStarted {
 		return fmt.Errorf("invariant: effect cancelled before dispatch: %+v, %w", row, err)
 	}
@@ -349,7 +349,7 @@ func (w *World) dispatchSimEffect(ctx context.Context, e *simEffect, key effect.
 	w.Stats.EffectsDispatched++
 	w.Stats.EffectsRepliesLost++
 	if e.scenario == effectPolled || e.scenario == effectUnknown {
-		row, err := w.stores.Effects.RequestCancel(ctx, key)
+		row, err := w.effectSim.core.Effects.RequestCancel(ctx, key)
 		if err != nil {
 			return err
 		}
@@ -367,7 +367,7 @@ func (w *World) dispatchSimEffect(ctx context.Context, e *simEffect, key effect.
 			return err
 		}
 	}
-	row, err := w.stores.Effects.Get(ctx, key)
+	row, err := w.effectSim.core.Effects.Get(ctx, key)
 	if err != nil {
 		return err
 	}

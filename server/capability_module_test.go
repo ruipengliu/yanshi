@@ -24,6 +24,9 @@ type testCapabilityModule struct {
 func (m *testCapabilityModule) Name() string { return m.name }
 
 func (m *testCapabilityModule) Register(_ context.Context, env server.ModuleContext) error {
+	if env.Stores.Log == nil || env.Blobs == nil || env.Secrets == nil || env.Logger == nil {
+		return http.ErrNotSupported
+	}
 	m.registered.Store(true)
 	env.MountHTTP("GET /x/module-ping", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -81,7 +84,7 @@ decider:
 	}
 	cfg.Sources.Targets = server.SourceSpec{
 		Provider: "file",
-		Config:   server.RawYAMLFromValue(map[string]any{"dirs": []string{targetsDir}}),
+		Config:   server.RawYAMLFromValue(map[string]any{"dir": targetsDir}),
 	}
 
 	app := server.NewApp(reg)

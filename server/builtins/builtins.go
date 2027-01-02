@@ -5,7 +5,6 @@ package builtins
 import (
 	"errors"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/ruipengliu/yanshi/server"
@@ -48,8 +47,6 @@ func LocalProfile() server.Profile {
 			},
 			Strategies: server.StrategiesConfig{
 				Storage:   server.StrategySpec{Provider: "memory"},
-				EventBus:  server.StrategySpec{Provider: "memory"},
-				LiveBus:   server.StrategySpec{Provider: "memory"},
 				Blob:      server.StrategySpec{Provider: "fs", Config: server.RawYAMLFromValue(FSBlobConfig{Dir: "data/artifacts"})},
 				Auth:      server.StrategySpec{Provider: "none", Config: server.RawYAMLFromValue(AuthConfig{Audience: "yanshi"})},
 				KMS:       server.StrategySpec{Provider: "dev-ephemeral"},
@@ -93,8 +90,6 @@ func SelfhostProfile() server.Profile {
 					Provider: "postgres",
 					Config:   server.RawYAMLFromValue(PostgresStorageConfig{MigrateOnStart: server.BoolPtr(false)}),
 				},
-				EventBus:  server.StrategySpec{Provider: "pg-listen"},
-				LiveBus:   server.StrategySpec{Provider: "pg-live"},
 				Blob:      server.StrategySpec{Provider: "s3"},
 				Auth:      server.StrategySpec{Provider: "jwt", Config: server.RawYAMLFromValue(AuthConfig{Audience: "yanshi"})},
 				KMS:       server.StrategySpec{Provider: "pem-files"},
@@ -117,7 +112,7 @@ func SelfhostProfile() server.Profile {
 type PostgresStorageConfig struct {
 	DSN            string `yaml:"dsn"`
 	ListenDSN      string `yaml:"listen_dsn"`
-	NotifyShards   int    `yaml:"notify_shards"`
+	Shards         int    `yaml:"shards"`
 	MigrateOnStart *bool  `yaml:"migrate_on_start"`
 }
 
@@ -132,25 +127,22 @@ type FSBlobConfig struct {
 }
 
 type S3BlobConfig struct {
-	Endpoint        string `yaml:"endpoint"`
-	Region          string `yaml:"region"`
-	Bucket          string `yaml:"bucket"`
-	Prefix          string `yaml:"prefix"`
-	PathStyle       *bool  `yaml:"path_style"`
-	Timeout         string `yaml:"timeout"`
-	AccessKeyEnv    string `yaml:"access_key_env"`
-	SecretKeyEnv    string `yaml:"secret_key_env"`
-	SessionTokenEnv string `yaml:"session_token_env"`
+	Endpoint     string `yaml:"endpoint"`
+	Region       string `yaml:"region"`
+	Bucket       string `yaml:"bucket"`
+	Prefix       string `yaml:"prefix"`
+	PathStyle    *bool  `yaml:"path_style"`
+	Timeout      string `yaml:"timeout"`
+	AccessKey    string `yaml:"access_key"`
+	SecretKey    string `yaml:"secret_key"`
+	SessionToken string `yaml:"session_token"`
 }
 
 type OTLPTracingConfig struct {
-	Endpoint      string `yaml:"endpoint"`
-	ServiceName   string `yaml:"service_name"`
-	TokenEnv      string `yaml:"token_env"`
-	Timeout       string `yaml:"timeout"`
-	BatchSize     int    `yaml:"batch_size"`
-	FlushInterval string `yaml:"flush_interval"`
-	QueueSize     int    `yaml:"queue_size"`
+	Endpoint    string `yaml:"endpoint"`
+	ServiceName string `yaml:"service_name"`
+	Token       string `yaml:"token"`
+	Timeout     string `yaml:"timeout"`
 }
 
 type AuthConfig struct {
@@ -158,19 +150,18 @@ type AuthConfig struct {
 }
 
 type PEMKMSConfig struct {
-	StepDir      string `yaml:"step_dir"`
-	ApprovalDir  string `yaml:"approval_dir"`
-	ExecutionDir string `yaml:"execution_dir"`
+	Dir string `yaml:"dir"`
 }
 
 type FileEnvSecretsConfig struct {
-	SessionKeyFile string `yaml:"session_key_file"`
-	OutboxKeysFile string `yaml:"outbox_keys_file"`
+	Dir        string `yaml:"dir"`
+	SessionKey string `yaml:"session_key"`
+	OutboxKeys string `yaml:"outbox_keys"`
 }
 
 type PolicyHTTPConfig struct {
-	URL      string `yaml:"url"`
-	TokenEnv string `yaml:"token_env"`
+	Endpoint string `yaml:"endpoint"`
+	Token    string `yaml:"token"`
 	Timeout  string `yaml:"timeout"`
 }
 
@@ -191,37 +182,43 @@ type MemoryRateLimitConfig struct {
 
 func registerBuiltinStrategies(reg *server.Registry) {
 	// Storage: memory (ephemeral), file (single-dir durable), & postgres (single-DB durable)
-	reg.MustRegisterStorage("memory", server.StrategyMeta{
+	server.Storage.MustRegister(reg, "memory", server.StrategyMeta{
+		DefaultEventBus: "memory",
+		DefaultLiveBus:  "memory",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: false}, nil
+			return spi.Capabilities{Durable: false, Archive: true, BackendKind: "memory"}, nil
 		},
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var empty struct{}
 			return raw.Decode(&empty)
 		},
 	}, MemoryStorageProvider{})
-	reg.MustRegisterStorage("file", server.StrategyMeta{
+	server.Storage.MustRegister(reg, "file", server.StrategyMeta{
+		DefaultEventBus: "memory",
+		DefaultLiveBus:  "memory",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: true}, nil
+			return spi.Capabilities{Durable: true, Archive: true, BackendKind: "file"}, nil
 		},
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			_, err := decodeFileStorageConfig(raw)
 			return err
 		},
 	}, FileStorageProvider{})
-	reg.MustRegisterStorage("postgres", server.StrategyMeta{
+	server.Storage.MustRegister(reg, "postgres", server.StrategyMeta{
+		DefaultEventBus: "pg-listen",
+		DefaultLiveBus:  "pg-live",
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: true}, nil
+			return spi.Capabilities{Durable: true, Archive: true, BackendKind: "postgres"}, nil
 		},
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg PostgresStorageConfig
 			if err := raw.Decode(&cfg); err != nil {
 				return err
 			}
-			if cfg.NotifyShards < 0 {
-				return errors.New("notify_shards must be non-negative")
+			if cfg.Shards < 0 {
+				return errors.New("shards must be non-negative")
 			}
-			if prod && cfg.explicitDSN() == "" {
+			if bool(prod) && !server.HasStaticCredential(cfg.DSN, "YANSHI_PG_DSN") {
 				return errors.New("production postgres storage requires dsn in config or YANSHI_PG_DSN")
 			}
 			return nil
@@ -229,13 +226,28 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	}, PostgresStorageProvider{})
 
 	// EventBus: memory & pg-listen
-	reg.MustRegisterEventBus("memory", server.StrategyMeta{}, memoryEventBusFactory)
-	reg.MustRegisterEventBus("pg-listen", server.StrategyMeta{}, pgListenEventBusFactory)
+	server.EventBus.MustRegister(reg, "memory", server.StrategyMeta{}, memoryEventBusFactory)
+	server.EventBus.MustRegister(reg, "pg-listen", server.StrategyMeta{
+		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
+			return spi.Capabilities{RequiresStorage: "postgres"}, nil
+		},
+	}, pgListenEventBusFactory)
 
 	// LiveBus: memory & pg-live (cross-instance PostgreSQL LISTEN/NOTIFY)
-	reg.MustRegisterLiveBus("memory", server.StrategyMeta{}, memoryLiveBusFactory)
-	reg.MustRegisterLiveBus("pg-live", server.StrategyMeta{
-		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
+	server.LiveBus.MustRegister(reg, "memory", server.StrategyMeta{}, memoryLiveBusFactory)
+	server.LiveBus.MustRegister(reg, "pg-live", server.StrategyMeta{
+		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
+			var cfg PGLiveBusConfig
+			if err := raw.Decode(&cfg); err != nil {
+				return spi.Capabilities{}, err
+			}
+			req := "postgres"
+			if strings.TrimSpace(cfg.DSN) != "" {
+				req = ""
+			}
+			return spi.Capabilities{RequiresStorage: req}, nil
+		},
+		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg PGLiveBusConfig
 			if err := raw.Decode(&cfg); err != nil {
 				return err
@@ -243,13 +255,12 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			if cfg.Shards < 0 {
 				return errors.New("pg-live shards must be non-negative")
 			}
-			_ = prod
 			return nil
 		},
 	}, pgLiveBusFactory)
 
 	// Blob: fs (local filesystem) & s3 (zero-SDK S3-compatible object store)
-	reg.MustRegisterBlob("fs", server.StrategyMeta{
+	server.Blob.MustRegister(reg, "fs", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: false, EncryptedTransit: false}, nil
 		},
@@ -258,7 +269,7 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			return raw.Decode(&cfg)
 		},
 	}, fsBlobFactory)
-	reg.MustRegisterBlob("s3", server.StrategyMeta{
+	server.Blob.MustRegister(reg, "s3", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg S3BlobConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -289,24 +300,16 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			if prod && u.Scheme != "https" {
 				return errors.New("production blob s3 requires https endpoint")
 			}
-			accessEnv := strings.TrimSpace(cfg.AccessKeyEnv)
-			if accessEnv == "" {
-				accessEnv = "YANSHI_S3_ACCESS_KEY_ID"
-			}
-			secretEnv := strings.TrimSpace(cfg.SecretKeyEnv)
-			if secretEnv == "" {
-				secretEnv = "YANSHI_S3_SECRET_ACCESS_KEY" //nolint:gosec // G101: environment variable name, not a secret
-			}
-			if prod && (strings.TrimSpace(os.Getenv(accessEnv)) == "" || strings.TrimSpace(os.Getenv(secretEnv)) == "") {
-				return errors.New("production blob s3 requires access and secret key environment variables")
+			if bool(prod) && (!server.HasStaticCredential(cfg.AccessKey, "YANSHI_S3_ACCESS_KEY_ID") ||
+				!server.HasStaticCredential(cfg.SecretKey, "YANSHI_S3_SECRET_ACCESS_KEY")) {
+				return errors.New("production blob s3 requires access_key and secret_key (or YANSHI_S3_ACCESS_KEY_ID / YANSHI_S3_SECRET_ACCESS_KEY)")
 			}
 			return nil
 		},
 	}, s3BlobFactory)
 
-	// Auth: none & jwt (built-in runtime path; custom SSO registers via RegisterAuth)
-	reg.MustRegisterStrategy(server.DomainAuth, server.StrategyMeta{
-		Name: "none",
+	// Auth: none & jwt (standard spi/auth.Factory dogfooding)
+	server.Auth.MustRegister(reg, "none", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Authenticated: false}, nil
 		},
@@ -314,9 +317,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			var cfg AuthConfig
 			return raw.Decode(&cfg)
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainAuth, server.StrategyMeta{
-		Name: "jwt",
+	}, noneAuthFactory)
+	server.Auth.MustRegister(reg, "jwt", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Authenticated: true}, nil
 		},
@@ -324,10 +326,10 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			var cfg AuthConfig
 			return raw.Decode(&cfg)
 		},
-	})
+	}, jwtAuthFactory)
 
 	// KMS: dev-ephemeral & pem-files
-	reg.MustRegisterKMS("dev-ephemeral", server.StrategyMeta{
+	server.KMS.MustRegister(reg, "dev-ephemeral", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{ControlledKeys: false}, nil
 		},
@@ -336,14 +338,13 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			return raw.Decode(&empty)
 		},
 	}, devEphemeralKMSFactory)
-	reg.MustRegisterKMS("pem-files", server.StrategyMeta{
+	server.KMS.MustRegister(reg, "pem-files", server.StrategyMeta{
 		Capabilities: func(raw spi.RawConfig) (spi.Capabilities, error) {
 			var cfg PEMKMSConfig
 			if err := raw.Decode(&cfg); err != nil {
 				return spi.Capabilities{}, err
 			}
-			controlled := strings.TrimSpace(cfg.ApprovalDir) != "" || strings.TrimSpace(cfg.ExecutionDir) != ""
-			return spi.Capabilities{ControlledKeys: controlled}, nil
+			return spi.Capabilities{ControlledKeys: strings.TrimSpace(cfg.Dir) != ""}, nil
 		},
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg PEMKMSConfig
@@ -352,8 +353,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	}, pemFilesKMSFactory)
 
 	// Secrets: dev & file-env
-	reg.MustRegisterSecrets("dev", server.StrategyMeta{}, devSecretsFactory)
-	reg.MustRegisterSecrets("file-env", server.StrategyMeta{
+	server.Secrets.MustRegister(reg, "dev", server.StrategyMeta{}, devSecretsFactory)
+	server.Secrets.MustRegister(reg, "file-env", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg FileEnvSecretsConfig
 			return raw.Decode(&cfg)
@@ -361,8 +362,8 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	}, fileEnvSecretsFactory)
 
 	// Unified Fail-Closed Policy: none & http
-	reg.MustRegisterPolicy("none", server.StrategyMeta{}, nonePolicyFactory)
-	reg.MustRegisterPolicy("http", server.StrategyMeta{
+	server.Policy.MustRegister(reg, "none", server.StrategyMeta{}, nonePolicyFactory)
+	server.Policy.MustRegister(reg, "http", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg PolicyHTTPConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -371,29 +372,24 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			if _, err := server.ParseDuration(cfg.Timeout, 0); err != nil {
 				return err
 			}
-			u, err := url.Parse(strings.TrimSpace(cfg.URL))
+			u, err := url.Parse(strings.TrimSpace(cfg.Endpoint))
 			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
-				return errors.New("policy http requires a valid http(s) url")
+				return errors.New("policy http requires a valid http(s) endpoint")
 			}
 			if prod {
 				if u.Scheme != "https" {
-					return errors.New("production policy http requires https url")
+					return errors.New("production policy http requires https endpoint")
 				}
-				tokEnv := strings.TrimSpace(cfg.TokenEnv)
-				if tokEnv == "" {
-					tokEnv = "YANSHI_POLICY_TOKEN" //nolint:gosec // G101: environment variable name, not a secret
-				}
-				if strings.TrimSpace(os.Getenv(tokEnv)) == "" {
-					return errors.New("production policy http requires bearer token env")
+				if !server.HasStaticCredential(cfg.Token, "YANSHI_POLICY_TOKEN") {
+					return errors.New("production policy http requires bearer token (token or YANSHI_POLICY_TOKEN)")
 				}
 			}
 			return nil
 		},
 	}, httpPolicyFactory)
 
-	// Admission: queue (built-in runtime path; custom overload controllers register via RegisterAdmission)
-	reg.MustRegisterStrategy(server.DomainAdmission, server.StrategyMeta{
-		Name: "queue",
+	// Admission: queue (standard spi/policy.AdmissionFactory dogfooding)
+	server.Admission.MustRegister(reg, "queue", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg QueueAdmissionConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -413,10 +409,10 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			return nil
 		},
-	})
+	}, queueAdmissionFactory)
 
 	// RateLimit: memory
-	reg.MustRegisterRateLimit("memory", server.StrategyMeta{
+	server.RateLimit.MustRegister(reg, "memory", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, _ spi.ProductionMode) error {
 			var cfg MemoryRateLimitConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -433,10 +429,10 @@ func registerBuiltinStrategies(reg *server.Registry) {
 	}, memoryRateLimitFactory)
 
 	// Observability: slog-text, slog-json, noop/otlp-http tracing, prometheus-http metrics
-	reg.MustRegisterLogging("slog-text", server.StrategyMeta{}, slogTextFactory)
-	reg.MustRegisterLogging("slog-json", server.StrategyMeta{}, slogJSONFactory)
-	reg.MustRegisterTracing("noop", server.StrategyMeta{}, noopTracingFactory)
-	reg.MustRegisterTracing("otlp-http", server.StrategyMeta{
+	server.Logging.MustRegister(reg, "slog-text", server.StrategyMeta{}, slogTextFactory)
+	server.Logging.MustRegister(reg, "slog-json", server.StrategyMeta{}, slogJSONFactory)
+	server.Tracing.MustRegister(reg, "noop", server.StrategyMeta{}, noopTracingFactory)
+	server.Tracing.MustRegister(reg, "otlp-http", server.StrategyMeta{
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg OTLPTracingConfig
 			if err := raw.Decode(&cfg); err != nil {
@@ -444,12 +440,6 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			}
 			if _, err := server.ParseDuration(cfg.Timeout, 0); err != nil {
 				return err
-			}
-			if _, err := server.ParseDuration(cfg.FlushInterval, 0); err != nil {
-				return err
-			}
-			if cfg.BatchSize < 0 || cfg.QueueSize < 0 {
-				return errors.New("otlp-http batch_size and queue_size must be non-negative")
 			}
 			u, err := url.Parse(strings.TrimSpace(cfg.Endpoint))
 			if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
@@ -461,5 +451,5 @@ func registerBuiltinStrategies(reg *server.Registry) {
 			return nil
 		},
 	}, otlpHTTPTracingFactory)
-	reg.MustRegisterMetrics("prometheus-http", server.StrategyMeta{}, prometheusMetricsFactory)
+	server.Metrics.MustRegister(reg, "prometheus-http", server.StrategyMeta{}, prometheusMetricsFactory)
 }

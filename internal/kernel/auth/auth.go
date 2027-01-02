@@ -445,6 +445,13 @@ func (v *JWT) Verify(ctx context.Context, token string) (Principal, error) {
 	if err := ctx.Err(); err != nil {
 		return Principal{}, err
 	}
+	if v == nil || token == "" {
+		return Principal{}, ErrUnauthenticated
+	}
+	now := clock.Real{}.Now
+	if v.clock != nil {
+		now = v.clock.Now
+	}
 	var c claims
 	var key *verifyKey
 	parser := jwt.NewParser(
@@ -453,7 +460,7 @@ func (v *JWT) Verify(ctx context.Context, token string) (Principal, error) {
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
 		jwt.WithLeeway(Leeway),
-		jwt.WithTimeFunc(v.clock.Now),
+		jwt.WithTimeFunc(now),
 	)
 	_, err := parser.ParseWithClaims(token, &c, func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
@@ -533,21 +540,13 @@ func writeUnauthorized(w http.ResponseWriter, wwwAuth, msg string) {
 func Middleware(v Verifier, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := BearerToken(r)
-		cur := v
-		for {
-			u, wrapped := cur.(VerifierUnwrapper)
-			if !wrapped || u == nil {
-				break
-			}
-			cur = u.UnwrapVerifier()
-		}
-		if _, insecure := cur.(Insecure); !insecure && token == "" {
-			writeUnauthorized(w, "Bearer", "missing bearer token")
-			return
-		}
 		p, err := v.Verify(r.Context(), token)
 		if err != nil {
-			writeUnauthorized(w, `Bearer error="invalid_token"`, "invalid token")
+			if token == "" {
+				writeUnauthorized(w, "Bearer", "missing bearer token")
+			} else {
+				writeUnauthorized(w, `Bearer error="invalid_token"`, "invalid token")
+			}
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))

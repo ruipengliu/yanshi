@@ -13,10 +13,10 @@ import (
 
 func TestServiceCoreDependenciesAndCapabilities(t *testing.T) {
 	for name, svc := range map[string]*service.Service{
-		"nil":       nil,
-		"empty":     {},
-		"no log":    {Store: &session.Store{}},
-		"no waking": {Store: &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log}},
+		"nil":           nil,
+		"empty":         {},
+		"no log":        {Store: &session.Store{}},
+		"no session tx": {Store: &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := svc.ValidateCoreDependencies(); !errors.Is(err, service.ErrExecutionConfiguration) {
@@ -39,6 +39,7 @@ func TestServiceCoreDependenciesAndCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.Service.SessionTx = nil
+	k.Store.SessionTx = nil
 	if k.Service.Capabilities().Effects || !errors.Is(k.Service.ValidateRuntimeDependencies(), service.ErrExecutionConfiguration) {
 		t.Fatal("missing transaction still permits effect writes")
 	}

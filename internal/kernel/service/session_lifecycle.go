@@ -31,7 +31,7 @@ func (s *Service) Interrupt(ctx context.Context, sessionID, execID string) error
 }
 
 // InterruptExecution 中断执行，by 是中断方（如 "user"、委托级联的 "parent"）。
-// 中断之后撤回该执行中已派发、未完成的节点/沙箱效果；撤回失败时返回错误，重试会再次撤回。
+// 中断之后撤回该执行中已派发、未完成的外部效果；撤回失败时返回错误，重试会再次撤回。
 func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by string) error {
 	st, err := s.Load(ctx, sessionID)
 	if err != nil {
@@ -67,8 +67,8 @@ func (s *Service) traceInterrupted(st *session.State, e *v1.Event) {
 	}
 }
 
-// afterClose 是关闭之后的步骤：撤回已派发未了结的节点/沙箱效果、在索引中记下关闭、
-// 交给 Janitor 销毁沙箱工作区。每一步都幂等；任一步失败时返回错误，重试 Close 会再做一遍。
+// afterClose 是关闭之后的步骤：撤回已派发未了结的外部效果、在索引中记下关闭、
+// 交给 Janitor 触发后续清理与归档。每一步都幂等；任一步失败时返回错误，重试 Close 会再做一遍。
 func (s *Service) afterClose(ctx context.Context, st *session.State) error {
 	if s.Effects != nil && (s.Nodes != nil || s.CancelChild != nil) {
 		for effID, track := range st.EffectStates.All {
@@ -102,7 +102,7 @@ func (s *Service) afterClose(ctx context.Context, st *session.State) error {
 	return s.enqueueJanitor(ctx, st.SessionID, st.Created.GetBusinessLine())
 }
 
-// Close 关闭 Session（终态，不可逆）：中断活跃的执行，追加 SessionClosed，由 Janitor 销毁沙箱工作区。
+// Close 关闭 Session（终态，不可逆）：中断活跃的执行，追加 SessionClosed，交由 Janitor 推进后续生命周期动作。
 // 已关闭时无操作。
 func (s *Service) Close(ctx context.Context, sessionID, by, reason string) error {
 	st, err := s.Load(ctx, sessionID)

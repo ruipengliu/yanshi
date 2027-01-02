@@ -97,7 +97,7 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		KernelJWKS:    jwks,
 		Ready:         ready,
 		Live:          kopts.Observability.Live,
-		Nodes:         k.Stores.Dir,
+		Nodes:         k.Stores.Nodes,
 		Artifacts:     k.Artifacts,
 		Targets:       kopts.Targets,
 		Feeds:         feeds,

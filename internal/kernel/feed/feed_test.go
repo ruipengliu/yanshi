@@ -15,7 +15,15 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
+
+func appendEvents(ctx context.Context, tx storage.SessionTx, sid string, expectedSeq uint64, events ...*v1.Event) error {
+	_, err := tx.Transact(ctx, lifecycle.SessionOnly(sid), func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{ExpectedSeq: expectedSeq, Events: events}, nil
+	})
+	return err
+}
 
 // flakyWait 的前 n 次 Wait 立即失败（数据库短暂不可用）。
 type flakyWait struct {
@@ -47,11 +55,12 @@ func TestStreamRecoversFromWaitErrors(t *testing.T) {
 	waitRetryMin, waitRetryMax = time.Millisecond, 5*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	log := &flakyWait{Log: memstore.New(memstore.Options{}).CoreStores().Log, n: 3}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := &flakyWait{Log: cores.Log, n: 3}
 	ev := func(i int) *v1.Event {
 		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r" + string(rune('0'+i))}}}
 	}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s1"), 0, nil, ev(1)); err != nil {
+	if err := appendEvents(ctx, cores.SessionTx, "ses_v1_000_000_s1", 0, ev(1)); err != nil {
 		t.Fatal(err)
 	}
 	sink := chanSink{events: make(chan *v1.Event, 8)}
@@ -63,7 +72,7 @@ func TestStreamRecoversFromWaitErrors(t *testing.T) {
 	defer func() { cancel(); <-stopped }() // 先于下一个用例修改退避参数结束
 	for i := 1; i <= 3; i++ {
 		if i > 1 {
-			if _, err := log.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s1"), uint64(i-1), nil, ev(i)); err != nil {
+			if err := appendEvents(ctx, cores.SessionTx, "ses_v1_000_000_s1", uint64(i-1), ev(i)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -83,7 +92,8 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const sid = "ses_v1_000_000_s1"
-	log := &streamCursorLog{Log: memstore.New(memstore.Options{}).CoreStores().Log, reads: make(chan uint64, 4)}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := &streamCursorLog{Log: cores.Log, reads: make(chan uint64, 4)}
 	visible := func() *v1.Event {
 		return &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}}
 	}
@@ -92,7 +102,7 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 			ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
 		}}}
 	}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, visible(), hidden()); err != nil {
+	if err := appendEvents(ctx, cores.SessionTx, sid, 0, visible(), hidden()); err != nil {
 		t.Fatal(err)
 	}
 	sink := chanSink{events: make(chan *v1.Event, 8)}
@@ -114,7 +124,7 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 			t.Fatalf("no log read after %d: %v", want, ctx.Err())
 		}
 	}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 2, nil, hidden(), visible()); err != nil {
+	if err := appendEvents(ctx, cores.SessionTx, sid, 2, hidden(), visible()); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []uint64{1, 4} {
@@ -153,7 +163,8 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const sid, run = "ses_v1_000_000_s1", "r"
-	log := &streamCursorLog{Log: memstore.New(memstore.Options{}).CoreStores().Log, reads: make(chan uint64, 8)}
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := &streamCursorLog{Log: cores.Log, reads: make(chan uint64, 8)}
 	tracer, recorder := tracing.NewRecorder()
 	hub := &Hub{Log: sharedGapLog{Log: log.Log, skip: 3}, Tracer: tracer}
 	bus := bufferedLive{deltas: make(chan live.Delta, 2)}
@@ -184,7 +195,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	started := &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 		ExecId: run, BizVersion: "v1", ExecEpoch: 1,
 	}}}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, started, hidden()); err != nil {
+	if err := appendEvents(ctx, cores.SessionTx, sid, 0, started, hidden()); err != nil {
 		t.Fatal(err)
 	}
 	if got := receiveStreamValue(ctx, t, received.events); got.GetSeq() != 1 ||
@@ -193,7 +204,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	}
 
 	// Hub 只发来 seq 4，订阅者须从已读的隐藏事件 seq 2 之后补读。
-	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 2, nil, hidden(), hidden()); err != nil {
+	if err := appendEvents(ctx, cores.SessionTx, sid, 2, hidden(), hidden()); err != nil {
 		t.Fatal(err)
 	}
 	if got := receiveStreamValue(ctx, t, log.reads); got != 2 {
@@ -210,7 +221,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	}
 
 	completed := &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 4, nil, completed); err != nil {
+	if err := appendEvents(ctx, cores.SessionTx, sid, 4, completed); err != nil {
 		t.Fatal(err)
 	}
 	if got := receiveStreamValue(ctx, t, received.events); got.GetSeq() != 5 || got.GetSessionClosed() == nil {
@@ -291,7 +302,8 @@ func TestLiveStreamTrace(t *testing.T) {
 			defer cancel()
 			tracer, recorder := tracing.NewRecorder()
 			const sid, run = "ses_v1_000_000_s1", "run_1"
-			log := memstore.New(memstore.Options{}).CoreStores().Log
+			cores := memstore.New(memstore.Options{}).CoreStores()
+			log := cores.Log
 			bus := bufferedLive{deltas: make(chan live.Delta, 3)}
 			bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, Text: "private"}
 			bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, End: true}
@@ -310,10 +322,9 @@ func TestLiveStreamTrace(t *testing.T) {
 					case "canceled":
 						cancel()
 					case "done":
-						_, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v1.Event{Payload: &v1.Event_SessionClosed{
+						return appendEvents(ctx, cores.SessionTx, sid, 0, &v1.Event{Payload: &v1.Event_SessionClosed{
 							SessionClosed: &v1.SessionClosed{},
 						}})
-						return err
 					}
 					return nil
 				},

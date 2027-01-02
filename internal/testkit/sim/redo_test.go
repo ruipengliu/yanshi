@@ -8,10 +8,8 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestRedoWithFaults(t *testing.T) {
@@ -51,26 +49,30 @@ func TestRedoSeed24DoesWork(t *testing.T) {
 	}
 }
 
-type redoLostWaking struct {
-	eventlog.WakingLog
-	lost bool
-}
-
-func (w *redoLostWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	n, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
-	if err == nil && !w.lost {
-		w.lost = true
-		return n, &storeFault{written: true}
-	}
-	return n, err
-}
-
 func TestRunCoverageSurvivesLostResponseAndDeletion(t *testing.T) {
 	w, err := New(Options{Seed: 24, Workers: 1, Sessions: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.store.Waking = &redoLostWaking{WakingLog: w.stores.Waking}
+	baseTx := w.svc.SessionTx
+	lost := false
+	lostTx := storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		woke := false
+		res, err := baseTx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			commit, err := fn(txCtx, view)
+			if err == nil && commit.Wake != nil && len(commit.Events) > 0 {
+				woke = true
+			}
+			return commit, err
+		})
+		if err == nil && woke && !lost {
+			lost = true
+			return res, &storeFault{written: true}
+		}
+		return res, err
+	})
+	w.svc.SessionTx = lostTx
+	w.store.SessionTx = lostTx
 	sid := w.sessions[0]
 	input := textBlocks("lost response")
 	_, err = w.svc.SubmitWithID(t.Context(), sid, "lost", input)

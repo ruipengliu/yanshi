@@ -10,13 +10,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // RunHeadRepair 验证静止会话在升级后只需一次全量重放。没有新事件可用于推进快照序号。
-func RunHeadRepair(t *testing.T, log eventlog.Log, snaps session.Snapshots, corrupt func(*testing.T, string)) {
+func RunHeadRepair(t *testing.T, log eventlog.Log, tx storage.SessionTx, snaps session.Snapshots, corrupt func(*testing.T, string)) {
 	t.Helper()
 	ctx := t.Context()
-	store := session.Store{Log: log, Clock: clock.Real{}, IDs: ids.Sequential("e"), Snapshots: snaps, SnapshotEvery: 1}
+	store := session.Store{Log: log, SessionTx: tx, Clock: clock.Real{}, IDs: ids.Sequential("e"), Snapshots: snaps, SnapshotEvery: 1}
 	for _, name := range []string{"Old", "Invalid", "Corrupt"} {
 		t.Run(name, func(t *testing.T) {
 			sid, err := ids.SessionID(name, "u")

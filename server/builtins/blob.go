@@ -2,7 +2,7 @@ package builtins
 
 import (
 	"context"
-	"os"
+	"fmt"
 	"strings"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/fsblob"
@@ -26,7 +26,7 @@ func fsBlobFactory(_ context.Context, raw spi.RawConfig, _ spiblob.BuildOptions)
 }
 
 // s3BlobFactory constructs the zero-SDK S3-compatible blob store.
-func s3BlobFactory(_ context.Context, raw spi.RawConfig, _ spiblob.BuildOptions) (spiblob.Store, error) {
+func s3BlobFactory(ctx context.Context, raw spi.RawConfig, opts spiblob.BuildOptions) (spiblob.Store, error) {
 	var cfg S3BlobConfig
 	if err := raw.Decode(&cfg); err != nil {
 		return nil, err
@@ -35,27 +35,25 @@ func s3BlobFactory(_ context.Context, raw spi.RawConfig, _ spiblob.BuildOptions)
 	if err != nil {
 		return nil, err
 	}
-	accessEnv := strings.TrimSpace(cfg.AccessKeyEnv)
-	if accessEnv == "" {
-		accessEnv = "YANSHI_S3_ACCESS_KEY_ID"
+	accessKey, err := server.ResolveCredential(ctx, opts.Secrets, cfg.AccessKey, "env:YANSHI_S3_ACCESS_KEY_ID")
+	if err != nil {
+		return nil, fmt.Errorf("blob s3 access_key: %w", err)
 	}
-	secretEnv := strings.TrimSpace(cfg.SecretKeyEnv)
-	if secretEnv == "" {
-		secretEnv = "YANSHI_S3_SECRET_ACCESS_KEY" //nolint:gosec // G101: environment variable name, not a secret
+	secretKey, err := server.ResolveCredential(ctx, opts.Secrets, cfg.SecretKey, "env:YANSHI_S3_SECRET_ACCESS_KEY")
+	if err != nil {
+		return nil, fmt.Errorf("blob s3 secret_key: %w", err)
 	}
-	var sessionToken string
-	if tokEnv := strings.TrimSpace(cfg.SessionTokenEnv); tokEnv != "" {
-		sessionToken = os.Getenv(tokEnv)
-	} else {
-		sessionToken = os.Getenv("YANSHI_S3_SESSION_TOKEN")
+	sessionToken, err := server.ResolveCredential(ctx, opts.Secrets, cfg.SessionToken, "env:YANSHI_S3_SESSION_TOKEN")
+	if err != nil {
+		return nil, fmt.Errorf("blob s3 session_token: %w", err)
 	}
 	return s3blob.New(s3blob.Config{
 		Endpoint:        cfg.Endpoint,
 		Region:          cfg.Region,
 		Bucket:          cfg.Bucket,
 		Prefix:          cfg.Prefix,
-		AccessKeyID:     os.Getenv(accessEnv),
-		SecretAccessKey: os.Getenv(secretEnv),
+		AccessKeyID:     accessKey,
+		SecretAccessKey: secretKey,
 		SessionToken:    sessionToken,
 		PathStyle:       cfg.PathStyle,
 		Timeout:         timeout,

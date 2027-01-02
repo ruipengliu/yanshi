@@ -1,4 +1,4 @@
-package lifecycletest
+package pglifecycle_test
 
 import (
 	"context"

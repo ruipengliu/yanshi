@@ -25,6 +25,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type indexWriter interface {
@@ -35,8 +36,8 @@ type indexWriter interface {
 type Log struct {
 	pool         *pgxpool.Pool
 	notifier     *pg.Notifier
-	inputs       eventlog.InputIndexStore
-	interactions eventlog.InteractionIndexStore
+	inputs       storage.InputIndexStore
+	interactions storage.InteractionIndexStore
 }
 
 func New(pool *pgxpool.Pool, n *pg.Notifier) *Log {
@@ -45,19 +46,15 @@ func New(pool *pgxpool.Pool, n *pg.Notifier) *Log {
 }
 
 // WithInputIndex 在装配日志时设置索引。
-func (l *Log) WithInputIndex(inputs eventlog.InputIndexStore) *Log {
+func (l *Log) WithInputIndex(inputs storage.InputIndexStore) *Log {
 	l.inputs = inputs
 	return l
 }
 
-func (l *Log) WithInteractionIndex(index eventlog.InteractionIndexStore) *Log {
+func (l *Log) WithInteractionIndex(index storage.InteractionIndexStore) *Log {
 	l.interactions = index
 	return l
 }
-
-func (l *Log) InputIndex() eventlog.InputIndexStore { return l.inputs }
-
-func (l *Log) InteractionIndex() eventlog.InteractionIndexStore { return l.interactions }
 
 // Pools returns the underlying SQL and notification pools so built-in
 // strategies such as pg-live can share connections without opening duplicates.
@@ -105,26 +102,26 @@ func (l *Log) noteCommitted(ctx context.Context, joined bool, sessionID string, 
 
 var _ eventlog.Log = (*Log)(nil)
 
-func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	return l.appendBatch(ctx, appendBatch{scope: scope, expected: expectedSeq, events: events, envelopes: envelopes})
-}
-
-// Waking 将日志、入队、到期表恢复与通知绑定到同一个事务。
-func (l *Log) Waking(q *pgqueue.Queue) eventlog.WakingLog { return waking{l: l, q: q} }
-
-type waking struct {
-	l *Log
-	q *pgqueue.Queue
-}
-
-func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if err := wake.Validate(); err != nil {
-		return 0, err
+// CommitBatch 是 pglog 内部及 pgwiring 单会话事务的唯一事件写入入口，原子完成日志追加、
+// 衍生索引维护、可选 Outbox 信封与工作队列唤醒。
+func (l *Log) CommitBatch(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, queue *pgqueue.Queue, wake *workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	batch := appendBatch{
+		scope:     scope,
+		expected:  expectedSeq,
+		events:    events,
+		envelopes: envelopes,
 	}
-	if w.q == nil || !w.q.UsesPool(w.l.pool) {
-		return 0, fmt.Errorf("pglog: waking queue belongs to another pool")
+	if wake != nil {
+		if err := wake.Validate(); err != nil {
+			return 0, err
+		}
+		if queue == nil || !queue.UsesPool(l.pool) {
+			return 0, fmt.Errorf("pglog: waking queue belongs to another pool")
+		}
+		batch.queue = queue
+		batch.wake = *wake
 	}
-	return w.l.appendBatch(ctx, appendBatch{scope: scope, expected: expectedSeq, events: events, envelopes: envelopes, queue: w.q, wake: wake})
+	return l.appendBatch(ctx, batch)
 }
 
 type appendBatch struct {

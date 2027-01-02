@@ -14,15 +14,15 @@ import (
 
 type pushOnlyExporter struct{}
 
-func (pushOnlyExporter) Handler() http.Handler          { return nil }
-func (pushOnlyExporter) Shutdown(context.Context) error { return nil }
+func (pushOnlyExporter) Handler() http.Handler       { return nil }
+func (pushOnlyExporter) Close(context.Context) error { return nil }
 
 func TestMetricsExposure(t *testing.T) {
 	for _, provider := range []string{"push-only", "prometheus-http"} {
 		t.Run(provider, func(t *testing.T) {
 			reg := newDefaultServerRegistry()
 			source := make(chan http.Handler, 1)
-			reg.MustRegisterMetrics("push-only", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, opts spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
+			server.Metrics.MustRegister(reg, "push-only", server.StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, opts spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
 				source <- opts.Source
 				return pushOnlyExporter{}, nil
 			})

@@ -80,7 +80,7 @@ func TestUpdateExecutionSnapshot(t *testing.T) {
 	cores := memstore.New(memstore.Options{}).CoreStores()
 	log := &executionSnapshotLog{Log: cores.Log}
 	snaps := &executionSnapshots{Snapshots: cores.Snapshots, t: t}
-	store := &session.Store{Log: log, IDs: ids.Sequential("e"), Clock: clock.Real{}, Snapshots: snaps, SnapshotEvery: 8}
+	store := &session.Store{Log: log, SessionTx: cores.SessionTx, IDs: ids.Sequential("e"), Clock: clock.Real{}, Snapshots: snaps, SnapshotEvery: 8}
 	effects := effect.NewLedger(cores.Effects, store.Clock, cores.Deletions)
 	proposals := effect.NewProposals(cores.Effects, store.Clock, cores.Deletions)
 	baseTx := cores.SessionTx

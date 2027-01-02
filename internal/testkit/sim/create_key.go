@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // keyedCreateCheck 保留一个 (业务线, EndUser, 键) 的创建历史，日志清除后仍能发现重复写入。
@@ -21,46 +19,52 @@ type keyedCreateCheck struct {
 	wantWrites int
 }
 
-type keyedCreateLog struct {
-	eventlog.Log
-	check        *keyedCreateCheck
-	beforeAppend func(string) error
-	afterAppend  func(string) error
-}
-
-func (l keyedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	sid := scope.SessionID
-
-	for _, e := range events {
-		if e.GetSessionCreated() == nil {
-			continue
+func wrapKeyedCreateTx(base storage.SessionTx, check *keyedCreateCheck, beforeAppend, afterAppend func(string) error) storage.SessionTx {
+	return storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		sid := scope.SessionID
+		if check.sid != sid {
+			return storage.SessionCommitResult{}, fmt.Errorf("invariant: keyed create switched session")
 		}
-		if l.check.sid != sid {
-			return 0, fmt.Errorf("invariant: keyed create switched session")
-		}
-		if l.beforeAppend != nil {
-			if err := l.beforeAppend(sid); err != nil {
-				return 0, err
+		if beforeAppend != nil {
+			if err := beforeAppend(sid); err != nil {
+				return storage.SessionCommitResult{}, err
 			}
 		}
-		seq, err := l.Log.Append(ctx, scope, expected, envelopes, events...)
-		if err == nil {
-			l.check.writes++
-			if l.afterAppend != nil {
-				if err := l.afterAppend(sid); err != nil {
-					return seq, err
+		hasCreated := false
+		res, err := base.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			commit, err := fn(txCtx, view)
+			if err != nil {
+				return commit, err
+			}
+			for _, e := range commit.Events {
+				if e.GetSessionCreated() != nil {
+					hasCreated = true
+					break
+				}
+			}
+			return commit, nil
+		})
+		if err == nil && hasCreated {
+			check.writes++
+			if afterAppend != nil {
+				if aerr := afterAppend(sid); aerr != nil {
+					return res, aerr
 				}
 			}
 		}
-		return seq, err
-	}
-	return l.Log.Append(ctx, scope, expected, envelopes, events...)
+		return res, err
+	})
 }
 
 func (w *World) attemptKeyedCreate(check *keyedCreateCheck, beforeAppend, afterAppend func(string) error) (string, error) {
-	log := w.store.Log
-	w.store.Log = keyedCreateLog{Log: log, check: check, beforeAppend: beforeAppend, afterAppend: afterAppend}
-	defer func() { w.store.Log = log }()
+	storeTx, svcTx := w.store.SessionTx, w.svc.SessionTx
+	wrapped := wrapKeyedCreateTx(storeTx, check, beforeAppend, afterAppend)
+	w.store.SessionTx = wrapped
+	w.svc.SessionTx = wrapped
+	defer func() {
+		w.store.SessionTx = storeTx
+		w.svc.SessionTx = svcTx
+	}()
 	return w.svc.Create(context.Background(), check.request)
 }
 

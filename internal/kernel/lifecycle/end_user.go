@@ -17,7 +17,17 @@ type EndUserTombstone = storage.EndUserTombstone
 
 // EndUserDeleted 报告该业务线的 EndUser 屏障是否仍在（执行期或宽限期）。
 func EndUserDeleted(ctx context.Context, d TombstoneReader, businessLine, endUser string) (bool, error) {
-	return storage.EndUserDeleted(ctx, d, businessLine, endUser)
+	if d == nil || endUser == "" {
+		return false, nil
+	}
+	_, err := d.GetEndUser(ctx, businessLine, endUser)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // RecheckEndUser 是按 EndUser 写入的“先写、后查”：查到屏障后用不随请求取消的上下文撤回。

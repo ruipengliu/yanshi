@@ -57,7 +57,7 @@ func TestAdmissionRejectsNewRunsOnly(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Unix(1000, 0))
 	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
-	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clk}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clk}
 	stats := &fakeStats{}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"),
 		AdmissionOptions: service.AdmissionOptions{Admission: &service.QueueAdmission{Stats: stats, MaxWait: 10 * time.Second, ResumeWait: 5 * time.Second, Clock: clk}}}
@@ -85,7 +85,7 @@ func TestAdmissionRejectsNewRunsOnly(t *testing.T) {
 func TestTrimmedRunsKeepTheirAnswers(t *testing.T) {
 	ctx := context.Background()
 	cores := memstore.New(memstore.Options{}).CoreStores()
-	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clock.Real{}}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	if err != nil {
@@ -130,7 +130,7 @@ func TestSubmitRechecksAdmissionWhenSteerBecomesRun(t *testing.T) {
 			}
 			s.Admission = &service.QueueAdmission{Stats: &fakeStats{depths: interactiveWait("bl", time.Minute)}, MaxWait: time.Second, ResumeWait: time.Millisecond, Clock: clk}
 			// 第一次决策是插话，追加前原 Execution 被中断。冲突重算才决定是否开启新 Execution。
-			s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: func() {
+			s.Store.SessionTx = &hookedTx{SessionTx: s.Store.SessionTx, before: func() {
 				if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
 					t.Fatal(err)
 				}
@@ -270,7 +270,7 @@ func TestAdmissionFullRetryAndSteer(t *testing.T) {
 	s.MaxReadyPerClass = 1
 	var first *service.SubmitResult
 	// 交错两次同 ID 提交，后一次在队列检查时才发现第一次已经写入。
-	s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: func() {
+	s.Store.SessionTx = &hookedTx{SessionTx: s.Store.SessionTx, before: func() {
 		var err error
 		first, err = s.SubmitWithID(ctx, sid, "same", testTextBlocks("first"))
 		if err != nil {

@@ -16,7 +16,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -43,7 +42,7 @@ func TestOutputAuthorizationRace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			s, sid, _ := executionService(t)
+			s, sid, wake := executionService(t)
 			denied := false
 			s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 				if denied {
@@ -56,7 +55,7 @@ func TestOutputAuthorizationRace(t *testing.T) {
 			params := []byte(`{"text":"ok"}`)
 			var refs []string
 			if tc.name == "attachment and new input" {
-				arts := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(),
+				arts := &artifact.Service{Meta: wake.artifactMeta, Blobs: artifact.NewMemBlobs(),
 					IDs: s.Store.IDs, Clock: s.Store.Clock, Deletions: s.Deletions}
 				s.Artifacts = arts
 				s.EffectApproval.Artifacts = arts.Meta

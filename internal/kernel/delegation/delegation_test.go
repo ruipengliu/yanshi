@@ -321,7 +321,7 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := core.Stores.Effects.MarkDispatchStarted(ctx, effect.Key{SessionID: parent.SessionID, EffectID: req.EffectID}, effect.Dispatch{
+			if _, err := core.Effects.MarkDispatchStarted(ctx, effect.Key{SessionID: parent.SessionID, EffectID: req.EffectID}, effect.Dispatch{
 				ReconcileAt: clk.Now().Add(time.Minute),
 			}); err != nil {
 				t.Fatal(err)

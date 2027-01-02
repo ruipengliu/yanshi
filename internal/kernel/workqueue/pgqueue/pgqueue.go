@@ -129,7 +129,7 @@ func (q *Queue) UsesSessionsTable() bool { return q.table == Sessions }
 // Now 是队列的当前时间（入队时刻，UpsertSQL 的 ready_at）。
 func (q *Queue) Now() time.Time { return q.clock.Now() }
 
-// UpsertSQL 是入队的数据修改语句（RETURNING claimable），供其他写入在同一语句中入队（pglog 的 eventlog.WakingLog）。
+// UpsertSQL 是入队的数据修改语句（RETURNING claimable），供 pglog 在同一事件提交 CTE 中原子入队。
 // 调用前须在同一事务中调用 JoinOrBeginEnqueue，串行化两张表之间的搬移。
 // rows 返回会话、业务线、优先级、当前时间、事件末序号及用户标记。普通入队的后两项为 NULL。
 // 已租出的项在归还时才可认领，挂起中的项从现在起算等待，已可认领的项保持原来的时刻。

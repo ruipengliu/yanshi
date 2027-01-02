@@ -502,19 +502,36 @@ func (s *Service) PutExactSnapshot(ctx context.Context, sid string, data []byte)
 	return URI(m.ID), nil
 }
 
-// StatSnapshot 仅用于执行快照引用，兼容外部循环原有的普通工件。
-func (s *Service) StatSnapshot(ctx context.Context, sid, id string) (*Meta, error) {
-	m, err := s.stat(ctx, sid, id)
-	if err != nil || !reservedMediaType(m.MimeType) {
-		return m, err
+// IsReservedMediaType 报告媒体类型是否为内核内部保留类型（禁止作为普通用户工件读取或引用）。
+func IsReservedMediaType(mediaType string) bool { return reservedMediaType(mediaType) }
+
+// ValidateSnapshotMeta 校验快照工件元数据（归属、封读状态与内核保留快照身份约束），零 I/O。
+func ValidateSnapshotMeta(sid, id string, m *Meta) error {
+	if m == nil || m.SessionID != sid || m.ID != id || m.Blocked() {
+		return ErrNotFound
+	}
+	if !reservedMediaType(m.MimeType) {
+		return nil
 	}
 	digest, err := hex.DecodeString(m.SHA256)
 	if err != nil || len(digest) != sha256.Size || m.Name != exactSnapshotName || m.MimeType != exactSnapshotType || m.Size <= 0 || m.Size > DefaultMaxSize {
-		return nil, ErrNotFound
+		return ErrNotFound
 	}
 	want, err := immutableID(sid, exactSnapshotName, exactSnapshotType, [sha256.Size]byte(digest))
 	if err != nil || want != id {
-		return nil, ErrNotFound
+		return ErrNotFound
+	}
+	return nil
+}
+
+// StatSnapshot 仅用于执行快照引用，兼容外部循环原有的普通工件。
+func (s *Service) StatSnapshot(ctx context.Context, sid, id string) (*Meta, error) {
+	m, err := s.stat(ctx, sid, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateSnapshotMeta(sid, id, m); err != nil {
+		return nil, err
 	}
 	return m, nil
 }

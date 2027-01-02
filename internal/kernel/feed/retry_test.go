@@ -34,8 +34,9 @@ func (l *delayedLog) Read(ctx context.Context, sid string, after uint64, limit i
 
 func TestHubEmptyReadBacksOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := &delayedLog{Log: memstore.New(memstore.Options{}).CoreStores().Log}
-		appendN(t, l.Log, 1, 2)
+		cores := memstore.New(memstore.Options{}).CoreStores()
+		l := &delayedLog{Log: cores.Log}
+		appendN(t, cores.SessionTx, 1, 2)
 		h := &Hub{Log: l}
 		f, leave := h.join("ses_v1_000_000_s1", 0)
 		defer leave()
@@ -94,9 +95,10 @@ func TestHubLastLeaveDrainsOutsideLock(t *testing.T) {
 // 慢端写第一条时已收到删除通知，不能继续发送同一批里的第二条。
 func TestDeletionStopsSlowBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := memstore.New(memstore.Options{}).CoreStores().Log
-		appendN(t, l, 1, 2)
-		dels := memstore.New(memstore.Options{}).CoreStores().Deletions
+		cores := memstore.New(memstore.Options{}).CoreStores()
+		l := cores.Log
+		appendN(t, cores.SessionTx, 1, 2)
+		dels := cores.Deletions
 		src := Source{Log: l, Hub: &Hub{Log: l}, Live: live.Discard{}, Deletions: dels}
 		const sid = "ses_v1_000_000_s1"
 		sink := slowSink{chanSink: chanSink{events: make(chan *v1.Event, 2)}, gate: make(chan struct{})}

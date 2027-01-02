@@ -107,8 +107,7 @@ func (InsecureDevAuth) Authenticate(_ context.Context, h *v1.Hello) (Identity, e
 	return Identity{BusinessLine: h.GetBusinessLine(), EndUser: h.GetEndUser()}, nil
 }
 
-// Reserved 报告 Node ID 是否属于平台。设备不能以这些 ID 接入：否则持有合法令牌的设备可以收到他人沙箱的调用
-// （含参数）并回写伪造的结果，或让自己声明的能力被当作沙箱调用执行，读到他人的工作区。
+// Reserved 报告 Node ID 是否属于平台。设备不能以这些 ID 接入，防止冒充平台保留节点。
 func Reserved(nodeID string) bool { return IsReservedNode(nodeID) }
 
 var labelInvalid = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -239,20 +238,4 @@ func (p InboxPayload) ShouldReplace(next *v1.InboxItem) (bool, error) {
 		return CompareControlledUpdate(curInv, nextInv)
 	}
 	return Extends(curInv, nextInv), nil
-}
-
-// DirectPending 只返回非受控的裸调用项，拒绝混合或受控条目以免返回不完整快照。
-func DirectPending(items []*v1.InboxItem, version uint64, err error) ([]*v1.DispatchInvoke, uint64, error) {
-	if err != nil {
-		return nil, 0, err
-	}
-	var out []*v1.DispatchInvoke
-	for _, it := range items {
-		inv := it.GetInvoke()
-		if inv == nil || inv.GetDispatch() != nil {
-			return nil, 0, ErrUnsupportedPayload
-		}
-		out = append(out, inv)
-	}
-	return out, version, nil
 }

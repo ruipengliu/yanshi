@@ -15,6 +15,8 @@ import (
 
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
+	"github.com/ruipengliu/yanshi/spi/livebus"
+	"github.com/ruipengliu/yanshi/spi/secrets"
 )
 
 // Controlled zero-PII storage sentinel errors shared across spi/storage and internal/kernel/*.
@@ -62,28 +64,28 @@ type OpenOptions struct {
 	Now func() time.Time
 	// EventBus optionally supplies a pre-configured control-plane EventBus.
 	EventBus eventbus.Bus
+	// Secrets optionally resolves secret references (such as DSN credentials).
+	Secrets secrets.SecretStore
 	// Production reports whether the server is running in production mode.
 	Production spi.ProductionMode
 }
 
 // Backend represents an opened storage runtime instance managed by the server.
 type Backend interface {
-	// Close releases all backend connections and background loops.
-	Close() error
+	spi.Closer
 
 	// Health returns the readiness checker exposed on /readyz.
 	Health() HealthChecker
 
-	// EventBus returns the control-plane notification bus associated with this backend.
-	EventBus() eventbus.Bus
-
-	// IsUnavailable classifies backend-specific transient connection errors
-	// without leaking DSNs or SQL details.
-	IsUnavailable(err error) bool
-
 	// CoreStores returns the canonical store contracts consumed directly by the
 	// kernel and validated by spi/storagetest.
 	CoreStores() CoreStores
+}
+
+// LiveBusProvider is optionally implemented by a Backend that natively
+// provides a cross-instance data-plane LiveBus sharing its connection pool.
+type LiveBusProvider interface {
+	OpenLiveBus(ctx context.Context, local livebus.Bus, shards int) (livebus.Bus, error)
 }
 
 // Provider is the pluggable storage strategy contract registered in server.Registry.

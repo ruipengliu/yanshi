@@ -124,18 +124,23 @@ func archiveSegmentBlobKey(sessionID string, fromSeq, toSeq uint64) string {
 	return fmt.Sprintf("archives/%s/%d-%d-%s.yseg", hex.EncodeToString(sum[:16]), fromSeq, toSeq, rand.Text())
 }
 
+func validateArchiveSegments(segs []storage.ArchiveSegment) (uint64, error) {
+	var through uint64
+	for _, seg := range segs {
+		if seg.FromSeq != through+1 || seg.ToSeq < seg.FromSeq || seg.BlobKey == "" || seg.SHA256 == "" || seg.SizeBytes <= 0 {
+			return 0, ErrArchiveCorrupt
+		}
+		through = seg.ToSeq
+	}
+	return through, nil
+}
+
 func validateArchiveManifest(m storage.ArchiveManifest, sessionID string) error {
 	if m.SessionID != sessionID || (len(m.Segments) == 0 && m.ArchivedThroughSeq != 0) {
 		return ErrArchiveCorrupt
 	}
-	var through uint64
-	for _, seg := range m.Segments {
-		if seg.FromSeq != through+1 || seg.ToSeq < seg.FromSeq || seg.BlobKey == "" || seg.SHA256 == "" || seg.SizeBytes <= 0 {
-			return ErrArchiveCorrupt
-		}
-		through = seg.ToSeq
-	}
-	if through != m.ArchivedThroughSeq {
+	through, err := validateArchiveSegments(m.Segments)
+	if err != nil || through != m.ArchivedThroughSeq {
 		return ErrArchiveCorrupt
 	}
 	return nil
@@ -186,34 +191,55 @@ func (s *Store) ArchiveSession(ctx context.Context, sessionID string, throughSeq
 		return storage.ArchiveManifest{}, false, err
 	}
 	maxBytes, committedAny := s.maxArchiveSegmentBytes(), false
+	committedManifest := storage.ArchiveManifest{
+		SessionID:          sessionID,
+		ArchivedThroughSeq: prev.ArchivedThroughSeq,
+		SafeThroughSeq:     prev.SafeThroughSeq,
+		Segments:           slices.Clone(prev.Segments),
+	}
 	for pos := 0; pos < len(deltaEvents); {
 		now := s.nowUTC()
 		n, raw, err := packArchiveSubSegment(sessionID, deltaEvents[pos:], baseState, now, maxBytes)
 		if err != nil {
+			if committedAny {
+				return committedManifest, true, err
+			}
 			return storage.ArchiveManifest{}, false, err
 		}
 		sub := deltaEvents[pos : pos+n]
 		subFrom, subTo := sub[0].GetSeq(), sub[len(sub)-1].GetSeq()
 		anchorSnap, err := resolveAnchorSnapshot(baseState, existingSnap, aheadSnap, sub, subTo)
 		if err != nil {
+			if committedAny {
+				return committedManifest, true, err
+			}
 			return storage.ArchiveManifest{}, false, err
 		}
 		if anchorSnap == nil {
 			break
 		}
-		if err := s.stageUploadAndCommitSegment(ctx, sessionID, subFrom, subTo, raw, now, anchorSnap); err != nil {
+		segMeta, err := s.stageUploadAndCommitSegment(ctx, sessionID, subFrom, subTo, raw, now, anchorSnap)
+		if err != nil {
+			if committedAny {
+				return committedManifest, true, err
+			}
 			return storage.ArchiveManifest{}, false, err
 		}
+		committedManifest.Segments = append(committedManifest.Segments, segMeta)
+		committedManifest.ArchivedThroughSeq = segMeta.ToSeq
 		committedAny, pos = true, pos+n
 	}
 	if !committedAny {
 		return storage.ArchiveManifest{}, false, nil
 	}
 	finalManifest, _, err := s.Archives.GetManifest(ctx, sessionID)
-	return finalManifest, err == nil, err
+	if err != nil {
+		return committedManifest, true, err
+	}
+	return finalManifest, true, nil
 }
 
-func (s *Store) stageUploadAndCommitSegment(ctx context.Context, sessionID string, subFrom, subTo uint64, raw []byte, now time.Time, anchorSnap *v1.SessionSnapshot) error {
+func (s *Store) stageUploadAndCommitSegment(ctx context.Context, sessionID string, subFrom, subTo uint64, raw []byte, now time.Time, anchorSnap *v1.SessionSnapshot) (storage.ArchiveSegment, error) {
 	cleanup := func(key string) {
 		post := context.WithoutCancel(ctx)
 		if delErr := s.Blobs.Delete(post, key); delErr == nil || isBlobNotFound(delErr) {
@@ -227,27 +253,27 @@ func (s *Store) stageUploadAndCommitSegment(ctx context.Context, sessionID strin
 	sum := sha256.Sum256(raw)
 	digest, blobKey := hex.EncodeToString(sum[:]), archiveSegmentBlobKey(sessionID, subFrom, subTo)
 	if err := s.Archives.StageArchiveObject(ctx, sessionID, blobKey, now, now.Add(ttl)); err != nil {
-		return err
+		return storage.ArchiveSegment{}, err
 	}
 	if err := s.Blobs.Put(ctx, blobKey, bytes.NewReader(raw)); err != nil {
 		cleanup(blobKey)
-		return fmt.Errorf("%w: put blob: %w", ErrArchiveUnavailable, err)
+		return storage.ArchiveSegment{}, fmt.Errorf("%w: put blob: %w", ErrArchiveUnavailable, err)
 	}
 	if err := s.verifyArchiveBlob(ctx, blobKey, digest, int64(len(raw))); err != nil {
 		cleanup(blobKey)
-		return err
+		return storage.ArchiveSegment{}, err
 	}
 	segMeta := storage.ArchiveSegment{FromSeq: subFrom, ToSeq: subTo, BlobKey: blobKey, SHA256: digest, SizeBytes: int64(len(raw)), SealedAt: now}
 	if commitErr := s.Archives.CommitStagedArchiveAndPrune(ctx, sessionID, segMeta, anchorSnap); commitErr != nil {
 		if isArchiveCommitRejected(commitErr) {
 			post := context.WithoutCancel(ctx)
-			if cur, found, cerr := s.Archives.GetManifest(post, sessionID); cerr == nil && (!found || !slices.ContainsFunc(cur.Segments, func(g storage.ArchiveSegment) bool { return g.BlobKey == blobKey })) {
+			if segs, cerr := s.Archives.GetSegments(post, sessionID); cerr == nil && !slices.ContainsFunc(segs, func(g storage.ArchiveSegment) bool { return g.BlobKey == blobKey }) {
 				cleanup(blobKey)
 			}
 		}
-		return commitErr
+		return storage.ArchiveSegment{}, commitErr
 	}
-	return nil
+	return segMeta, nil
 }
 
 func resolveAnchorSnapshot(baseState *State, existingSnap, aheadSnap *v1.SessionSnapshot, sub []*v1.Event, subTo uint64) (*v1.SessionSnapshot, error) {
@@ -311,7 +337,7 @@ func (s *Store) prepareArchiveAnchorState(ctx context.Context, sessionID string,
 		}
 	}
 	st := &State{SessionID: sessionID}
-	if _, err := s.walkArchiveSegments(ctx, prev, 0, 0, func(evs []*v1.Event) error { return replay(st, evs) }); err != nil {
+	if _, err := s.walkArchiveSegments(ctx, sessionID, prev.Segments, 0, 0, func(evs []*v1.Event) error { return replay(st, evs) }); err != nil {
 		return nil, nil, nil, err
 	}
 	if st.Seq != prev.ArchivedThroughSeq {
@@ -371,16 +397,16 @@ func (h historyLog) Read(ctx context.Context, sid string, after uint64, limit in
 
 func (h historyLog) ReadCreations(ctx context.Context, ids []string) ([]*v1.Event, error) {
 	if _, ok := h.Log.(eventlog.CreationReader); ok {
-		if rows, err := eventlog.Creations(ctx, h.Log, ids); !errors.Is(err, eventlog.ErrPruned) {
+		if rows, err := eventlog.Creations(ctx, h.Log, ids); !errors.Is(err, eventlog.ErrPruned) && !errors.Is(err, storage.ErrGap) {
 			return rows, err
 		}
 	}
 	return eventlog.Creations(ctx, struct{ eventlog.Log }{h}, ids)
 }
 
-func (s *Store) readColdPrefix(ctx context.Context, manifest storage.ArchiveManifest, after uint64, limit int) ([]*v1.Event, *v1.Event, error) {
+func (s *Store) readColdPrefix(ctx context.Context, sessionID string, segs []storage.ArchiveSegment, after uint64, limit int) ([]*v1.Event, *v1.Event, error) {
 	var cold []*v1.Event
-	anchorEv, err := s.walkArchiveSegments(ctx, manifest, after, limit, func(evs []*v1.Event) error {
+	anchorEv, err := s.walkArchiveSegments(ctx, sessionID, segs, after, limit, func(evs []*v1.Event) error {
 		cold = append(cold, evs...)
 		return nil
 	})
@@ -392,48 +418,58 @@ func (s *Store) PrefetchColdHistory(ctx context.Context, sessionID string, after
 	if s.Archives == nil {
 		return ctx, ErrArchiveNotConfigured
 	}
-	manifest, found, err := s.lookupValidManifest(ctx, sessionID)
+	segs, err := s.Archives.GetSegments(ctx, sessionID)
 	if err != nil {
 		return ctx, err
 	}
-	if !found || manifest.ArchivedThroughSeq <= after {
+	archivedThrough, err := validateArchiveSegments(segs)
+	if err != nil {
+		return ctx, err
+	}
+	if len(segs) == 0 || archivedThrough <= after {
 		return ctx, eventlog.ErrInvalidPage
 	}
-	cold, anchorEv, err := s.readColdPrefix(ctx, manifest, after, limit)
+	cold, anchorEv, err := s.readColdPrefix(ctx, sessionID, segs, after, limit)
 	if err != nil {
 		return ctx, err
 	}
-	return addPrefetchedCold(ctx, prefetchedColdPage{sessionID, after, limit, manifest.ArchivedThroughSeq, cold, anchorEv}), nil
+	return addPrefetchedCold(ctx, prefetchedColdPage{sessionID, after, limit, archivedThrough, cold, anchorEv}), nil
 }
 
-// ReadHistoryPage 读取会话事件页；after < archived_through_seq 时二分定位按需回源冷段并校验 SHA-256。
+// ReadHistoryPage 优先零额外开销直读热库；仅当热读因裁剪前缀返回 ErrInvalidPage 时，
+// 才轻量查询冷段元信息并按需回源拼接热尾。
 func (s *Store) ReadHistoryPage(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error) {
-	if s.Archives == nil {
-		return eventlog.ReadPage(ctx, s.Log, sessionID, after, limit)
+	rows, err := eventlog.ReadPage(ctx, s.Log, sessionID, after, limit)
+	if err == nil || !errors.Is(err, eventlog.ErrInvalidPage) || s.Archives == nil {
+		return rows, err
 	}
-	manifest, ok, err := s.lookupValidManifest(ctx, sessionID)
-	if err != nil {
+	segs, segErr := s.Archives.GetSegments(ctx, sessionID)
+	if segErr != nil {
+		return nil, segErr
+	}
+	archivedThrough, valErr := validateArchiveSegments(segs)
+	if valErr != nil {
+		return nil, valErr
+	}
+	if len(segs) == 0 || after >= archivedThrough {
 		return nil, err
 	}
-	if !ok || after >= manifest.ArchivedThroughSeq {
-		return eventlog.ReadPage(ctx, s.Log, sessionID, after, limit)
-	}
-	cold, lastSegLast, err := s.readColdPrefix(ctx, manifest, after, limit)
-	if err != nil {
-		return nil, err
+	cold, lastSegLast, coldErr := s.readColdPrefix(ctx, sessionID, segs, after, limit)
+	if coldErr != nil {
+		return nil, coldErr
 	}
 	return spliceColdWithHotTail(func(cur uint64, lim int) ([]*v1.Event, error) {
 		return eventlog.ReadPage(ctx, s.Log, sessionID, cur, lim)
-	}, cold, manifest.ArchivedThroughSeq, lastSegLast, limit)
+	}, cold, archivedThrough, lastSegLast, limit)
 }
 
-func (s *Store) walkArchiveSegments(ctx context.Context, manifest storage.ArchiveManifest, after uint64, limit int, fn func([]*v1.Event) error) (*v1.Event, error) {
-	idx := sort.Search(len(manifest.Segments), func(i int) bool { return manifest.Segments[i].ToSeq > after })
+func (s *Store) walkArchiveSegments(ctx context.Context, sessionID string, segs []storage.ArchiveSegment, after uint64, limit int, fn func([]*v1.Event) error) (*v1.Event, error) {
+	idx := sort.Search(len(segs), func(i int) bool { return segs[i].ToSeq > after })
 	var lastSegLast *v1.Event
 	taken, cur := 0, after
-	for i := idx; i < len(manifest.Segments) && (limit <= 0 || taken < limit); i++ {
-		segMeta := manifest.Segments[i]
-		seg, err := s.loadArchiveSegment(ctx, manifest.SessionID, segMeta)
+	for i := idx; i < len(segs) && (limit <= 0 || taken < limit); i++ {
+		segMeta := segs[i]
+		seg, err := s.loadArchiveSegment(ctx, sessionID, segMeta)
 		if err != nil {
 			return nil, err
 		}
@@ -446,7 +482,7 @@ func (s *Store) walkArchiveSegments(ctx context.Context, manifest storage.Archiv
 			return nil, err
 		}
 		taken, cur = taken+len(sub), cur+uint64(len(sub))
-		if i == len(manifest.Segments)-1 {
+		if i == len(segs)-1 {
 			lastSegLast = evs[len(evs)-1]
 		}
 	}
@@ -500,19 +536,16 @@ func streamHotTail(readHot func(uint64, int) ([]*v1.Event, error), anchor uint64
 	}
 }
 
-func (s *Store) hydrateStateFromArchive(ctx context.Context, manifest storage.ArchiveManifest) (*State, int, error) {
-	if err := validateArchiveManifest(manifest, manifest.SessionID); err != nil {
-		return nil, 0, err
-	}
-	st, count := &State{SessionID: manifest.SessionID}, 0
+func (s *Store) hydrateStateFromArchive(ctx context.Context, sessionID string, segs []storage.ArchiveSegment, archivedThrough uint64) (*State, int, error) {
+	st, count := &State{SessionID: sessionID}, 0
 	apply := func(evs []*v1.Event) error { count += len(evs); return replay(st, evs) }
-	lastSegLast, err := s.walkArchiveSegments(ctx, manifest, 0, 0, apply)
+	lastSegLast, err := s.walkArchiveSegments(ctx, sessionID, segs, 0, 0, apply)
 	if err != nil {
 		return nil, 0, err
 	}
 	err = streamHotTail(func(cur uint64, lim int) ([]*v1.Event, error) {
-		return eventlog.ReadPage(ctx, s.Log, manifest.SessionID, cur, lim)
-	}, manifest.ArchivedThroughSeq, lastSegLast, 0, 0, apply)
+		return eventlog.ReadPage(ctx, s.Log, sessionID, cur, lim)
+	}, archivedThrough, lastSegLast, 0, 0, apply)
 	return st, count, err
 }
 
@@ -526,14 +559,14 @@ func (s *Store) PurgeArchive(ctx context.Context, sessionID string) error {
 	if err != nil {
 		return err
 	}
-	manifest, _, err := s.Archives.GetManifest(ctx, sessionID)
+	segs, err := s.Archives.GetSegments(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	if (len(objs) > 0 || len(manifest.Segments) > 0) && s.Blobs == nil {
+	if (len(objs) > 0 || len(segs) > 0) && s.Blobs == nil {
 		return ErrArchiveNotConfigured
 	}
-	deleted := make(map[string]bool, len(objs)+len(manifest.Segments))
+	deleted := make(map[string]bool, len(objs)+len(segs))
 	var completable []string
 	delBlob := func(key string) error {
 		if key == "" || deleted[key] {
@@ -553,7 +586,7 @@ func (s *Store) PurgeArchive(ctx context.Context, sessionID string) error {
 			completable = append(completable, obj.BlobKey)
 		}
 	}
-	for _, seg := range manifest.Segments {
+	for _, seg := range segs {
 		if err := delBlob(seg.BlobKey); err != nil {
 			return err
 		}

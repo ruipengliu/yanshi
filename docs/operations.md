@@ -11,7 +11,7 @@ yanshi migrate -config yanshi.yaml
 ```
 
 - 业务连接池建立连接时会核验主库可写、`fsync` 与 `full_page_writes` 已开启，并要求 `synchronous_commit` 等待本地 WAL 刷盘。若经由连接代理访问，须保证全部后端连接满足相同条件；建连检查无法覆盖后续动态变更。副本容灾请按 [PostgreSQL 的提交语义](https://www.postgresql.org/docs/16/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT) 核对同步副本与故障域。
-- 投影快照仅为恢复加速缓存；未启用封存冷归档时，历史输出与已结算效果的披露证据依赖完整热事件日志，禁止手动裁剪旧事件。启用封存冷归档（[archive.proto](../proto/yanshi/v1/archive.proto)）后，系统先将前缀事件与快照封存至对象存储并回读校验 SHA-256，再在会话咨询锁事务内更新 `session_archives` 并仅裁剪 `seq < archived_through_seq`（保留锚点事件）；显式全量回放自动透明回源并 Fail-Closed 校验摘要。
+- 投影快照仅为恢复加速缓存；未启用封存冷归档时，历史输出与已结算效果的披露证据依赖完整热事件日志，禁止手动裁剪旧事件。启用封存冷归档（[archive.proto](../proto/yanshi/v1/archive.proto)）后，系统先将连续不可变事件页（不含快照，快照仅保存在热表 `session_snapshots` 作为重放锚点）封存至对象存储并回读校验 SHA-256，再在会话咨询锁事务内向 `session_archives` 追加新冷段、推进热表锚点快照并仅裁剪 `seq < segment.to_seq`（保留锚点事件）；显式全量回放自动透明回源并 Fail-Closed 校验摘要。
 
 ## 启动、配置与热更新
 
@@ -42,14 +42,20 @@ yanshi doctor -config yanshi.yaml [-profile local|selfhost|<custom>] [-roles gat
 
 ### 封存冷归档启用边界与对象对账
 
-- **策略驱动自动封存与对象生命周期账本**：除了显式调用 `Store.ArchiveSession` 外，业务线保留策略支持配置 `archive_after_idle`、`archive_after_close` 与 `archive_hot_tail`（默认保留尾部 200 条事件，单次增量阈值 200 条），由 `janitor` 自动分批执行冷归档压缩，同时受 Outbox 安全水位钳制；在 `production: true` 下若配置了冷归档保留策略但缺少对象存储或归档账本，启动、热重载与 `yanshi doctor` 均 Fail-Closed 拒绝。持久化冷对象生命周期账本 `session_archive_objects`（`ArchiveObjectLedger`，由 `0003_archive_objects.sql` 引入）保证上传前先在单会话咨询锁内检查墓碑并登记 `staging` 租约（默认 `DefaultArchiveStageTTL` = 15 分钟）；提交时原子将新段转为 `active`、将旧段转为 `obsolete` 并拒绝已被围栏的迟到提交。
-- **崩溃回收与物理清除闭环**：`PurgeArchive` 会先对会话全部已追踪对象（`active` / `staging` / `obsolete`）执行原子围栏并逐一物理删除；若删除瞬间仍有未过期的并发 `staging` 上传，系统会立即尝试删除一次并保留围栏行，待租约到期后由 `Janitor.Sweep` 周期调用 `Store.ReconcileArchiveObjects` 完成二次清扫与账本摘除。上传中途崩溃、旧段删除失败与提交回包丢失（已提交保留 `active`，已回滚在租约到期后围栏回收）均由 `janitor` 自动收敛，并暴露 `yanshi_archive_compactions_total`、`yanshi_archive_compacted_events_total`、`yanshi_archive_compacted_bytes_total`、`yanshi_archive_compaction_duration_seconds`、`yanshi_archive_objects`、`yanshi_archive_objects_reclaimed_total`、`yanshi_archive_reconcile_errors_total` 指标与 `yanshi doctor` 巡检。
-- **冷段大小硬上限与升级盘点**：`Store.ArchiveSession` 与透明回放默认强制执行 `DefaultMaxArchiveSegmentBytes`（64 MiB，可通过 `Store.MaxArchiveSegmentBytes` 调整）硬上限并核验清单 `size_bytes` 与实测字节数。上线或收紧上限前，请先盘点既有冷段大小：
+- **策略驱动自动封存与对象生命周期账本**：除了显式调用 `Store.ArchiveSession` 外，业务线保留策略支持配置 `archive_after_idle`、`archive_after_close` 与 `archive_hot_tail`（默认保留尾部 200 条事件，单次增量阈值 200 条），由 `janitor` 自动分批执行冷归档压缩，同时受 `SafeThroughSeq` 钳制（`SafeThroughSeq` 守护 PostgreSQL MVCC 活跃事务水位 `pg_snapshot_xmin` 下的 Outbox 与事件无空洞可见性）；在 `production: true` 下若配置了冷归档保留策略但缺少对象存储或归档账本，启动、热重载与 `yanshi doctor` 均 Fail-Closed 拒绝。冷段仅存储连续不可变事件页（不含快照，快照仅存于热表 `session_snapshots` 作为重放锚点）；持久化冷对象生命周期账本 `session_archive_objects`（由 `0003_archive_objects.sql` 引入）保证上传前先在单会话咨询锁内检查墓碑并登记 `staging` 租约（默认 `DefaultArchiveStageTTL` = 15 分钟）；追加提交新冷段时，仅原子激活新段为 `active` 并保持先前冷段继续为 `active`（拒绝已被围栏的迟到提交），仅在会话删除/擦除时才将全部已追踪段围栏为 `obsolete` 执行物理回收。
+- **崩溃回收与物理清除闭环**：`PurgeArchive` 会先对会话全部已追踪对象（`active` / `staging` / `obsolete`）执行原子围栏转为 `obsolete` 并逐一物理删除；若删除瞬间仍有未过期的并发 `staging` 上传，系统会立即尝试删除一次并保留围栏行，待租约到期后由 `Janitor.Sweep` 周期调用 `Store.ReconcileArchiveObjects` 完成二次清扫与账本摘除。上传中途崩溃、删除重试与提交回包丢失（已提交保留 `active`，已回滚在租约到期后围栏回收）均由 `janitor` 自动收敛，并暴露 `yanshi_archive_compactions_total`、`yanshi_archive_compacted_events_total`、`yanshi_archive_compacted_bytes_total`、`yanshi_archive_compaction_duration_seconds`、`yanshi_archive_objects`、`yanshi_archive_objects_reclaimed_total`、`yanshi_archive_reconcile_errors_total` 指标与 `yanshi doctor` 巡检。
+- **冷段大小硬上限与升级盘点**：`Store.ArchiveSession` 与透明回放默认强制执行 `DefaultMaxArchiveSegmentBytes`（64 MiB，可通过 `Store.MaxArchiveSegmentBytes` 调整）硬上限并核验清单 `size_bytes` 与实测字节数。上线或收紧上限前，请按多段表结构 `(session_id, from_seq, to_seq, size_bytes)` 盘点既有冷段大小：
 
 ```sql
-SELECT session_id, archived_through_seq, size_bytes
+SELECT session_id,
+       COUNT(*) AS segments,
+       MAX(to_seq) AS archived_through_seq,
+       SUM(size_bytes) AS total_bytes,
+       MAX(size_bytes) AS max_segment_bytes
 FROM session_archives
-ORDER BY size_bytes DESC LIMIT 20;
+GROUP BY session_id
+ORDER BY max_segment_bytes DESC
+LIMIT 20;
 ```
 
   超限冷段会显式返回 `ErrArchiveTooLarge`（同时匹配 `ErrArchiveUnavailable`），绝不截断读取或自动删除旧段；如需读取超限历史段，应通过离线迁移重分段或临时提高上限处理。

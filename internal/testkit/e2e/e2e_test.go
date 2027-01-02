@@ -42,6 +42,7 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 	nodesdk "github.com/ruipengliu/yanshi/sdk/go/node"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func textBlocks(s string) []*v1.ContentBlock {
@@ -112,9 +113,9 @@ func bearer(req *http.Request) {
 	req.Header.Set("Authorization", "Bearer "+t)
 }
 
-// stores 是一个实例使用的纯 L0 存储（wiring.Stores）与测试替身；多个实例共享 PostgreSQL 即构成分布式部署。
+// stores 是一个实例使用的纯 L0 存储（storage.CoreStores）与测试替身；多个实例共享 PostgreSQL 即构成分布式部署。
 type stores struct {
-	wiring.Stores
+	storage.CoreStores
 	keys           *auth.KernelKeyring
 	blobs          artifact.BlobStore
 	artifacts      *artifact.Service
@@ -140,7 +141,7 @@ func deploymentKeys(clk clock.Clock) *auth.KernelKeyring {
 
 func memStores() stores {
 	clk := clock.Real{}
-	s := stores{keys: deploymentKeys(clk), Stores: wiring.Memory(clk), blobs: artifact.NewMemBlobs()}
+	s := stores{keys: deploymentKeys(clk), CoreStores: wiring.Memory(clk), blobs: artifact.NewMemBlobs()}
 	s.artifacts = &artifact.Service{Meta: s.ArtifactMeta, Blobs: s.blobs, IDs: ids.Random(), Clock: clk, Deletions: s.Deletions}
 	return s
 }
@@ -155,7 +156,7 @@ func sharedStores(pool *pgxpool.Pool, n *pg.Notifier) func() stores {
 	keys, blobs := deploymentKeys(clk), artifact.NewMemBlobs()
 	sharedLive := live.NewMemBus()
 	return func() stores {
-		s := stores{keys: keys, Stores: pgwiring.Postgres(pool, n, clk), blobs: blobs, live: sharedLive}
+		s := stores{keys: keys, CoreStores: pgwiring.Postgres(pool, n, clk), blobs: blobs, live: sharedLive}
 		s.artifacts = &artifact.Service{Meta: s.ArtifactMeta, Blobs: s.blobs, IDs: ids.Random(), Clock: clk, Deletions: s.Deletions}
 		return s
 	}
@@ -218,7 +219,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	if extPol == nil {
 		extPol = allowRelayPolicy("bl")
 	}
-	core := wiring.New(st.Stores, wiring.Options{
+	core := wiring.New(st.CoreStores, wiring.Options{
 		Clock:      clk,
 		Targets:    targets,
 		HTTPClient: &http.Client{Transport: dec},

@@ -51,6 +51,7 @@ func TestPGSealedArchiveAndPrune(t *testing.T) {
 
 	store := &session.Store{
 		Log:       log,
+		SessionTx: batchSessionTx(log, nil),
 		IDs:       ids.Sequential("ev"),
 		Clock:     clk,
 		Snapshots: snaps,
@@ -178,6 +179,7 @@ func TestPGArchiveObjectLedgerReconciliation(t *testing.T) {
 
 	store := &session.Store{
 		Log:             log,
+		SessionTx:       batchSessionTx(log, nil),
 		IDs:             ids.Sequential("ev"),
 		Clock:           clk,
 		Snapshots:       snaps,
@@ -267,7 +269,7 @@ func TestPGArchiveMultiSegmentAndOutboxWatermark(t *testing.T) {
 	blobs := artifact.NewMemBlobs()
 
 	store := &session.Store{
-		Log: log, IDs: ids.Sequential("ev"), Clock: clk,
+		Log: log, SessionTx: batchSessionTx(log, nil), IDs: ids.Sequential("ev"), Clock: clk,
 		Snapshots: snaps, Deletions: dels, Archives: log, Blobs: blobs,
 	}
 

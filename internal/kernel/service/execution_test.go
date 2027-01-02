@@ -44,9 +44,10 @@ func (v readOverrideView) ReadEvents(ctx context.Context, after uint64, limit in
 }
 
 type executionWake struct {
-	eventlog.WakingLog
-	queue workqueue.Queue
-	count int
+	queue        workqueue.Queue
+	artifactMeta storage.ArtifactMetaStore
+	outbox       storage.OutboxStore
+	count        int
 }
 
 func (w *executionWake) Has(sid string) bool {
@@ -56,11 +57,6 @@ func (w *executionWake) Has(sid string) bool {
 	}
 	_ = w.queue.Release(context.Background(), lease, false)
 	return true
-}
-
-func (w *executionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	w.count++
-	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
 
 func executionService(t *testing.T) (*service.Service, string, *executionWake) {
@@ -73,28 +69,29 @@ func executionService(t *testing.T) (*service.Service, string, *executionWake) {
 		t.Fatal(err)
 	}
 	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
-	wake := &executionWake{WakingLog: cores.Waking, queue: cores.Queue}
+	wake := &executionWake{queue: cores.Queue, artifactMeta: cores.ArtifactMeta, outbox: cores.Outbox}
 	ledger := effect.NewLedger(cores.Effects, clk, cores.Deletions)
 	receipts := effect.NewProposals(cores.Effects, clk, cores.Deletions)
-	store := &session.Store{Log: cores.Log, IDs: gen, Clock: clk, Waking: wake, Outbox: cores.Outbox, Deletions: cores.Deletions}
 	baseTx := cores.SessionTx
+	countingTx := storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		var woke bool
+		res, err := baseTx.Transact(ctx, scope, func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			c, err := fn(ctx, view)
+			woke = err == nil && c.Wake != nil
+			return c, err
+		})
+		if err == nil && woke {
+			wake.count++
+		}
+		return res, err
+	})
+	store := &session.Store{Log: cores.Log, SessionTx: countingTx, IDs: gen, Clock: clk, Deletions: cores.Deletions}
 	s := &service.Service{
 		Store: store, Deletions: cores.Deletions,
 		AuthorityDependencies: service.AuthorityDependencies{EffectApproval: effect.Approval{Clock: clk, IDs: gen}},
 		ExecutionDependencies: service.ExecutionDependencies{
 			Effects: ledger, ProposalReceipts: receipts,
-			SessionTx: storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
-				var woke bool
-				res, err := baseTx.Transact(ctx, scope, func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
-					c, err := fn(ctx, view)
-					woke = err == nil && c.Wake != nil
-					return c, err
-				})
-				if err == nil && woke {
-					wake.count++
-				}
-				return res, err
-			}),
+			SessionTx: countingTx,
 		},
 	}
 	st := &session.State{SessionID: sid}
@@ -395,7 +392,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	if wake.count != beforeWake {
 		t.Fatal("late evidence woke the session")
 	}
-	envelopes, err := s.Store.Outbox.List(ctx, "biz")
+	envelopes, err := wake.outbox.List(ctx, "biz")
 	if err != nil || len(envelopes) != 3 || envelopes[0].Kind != outbox.ApprovalRequested || envelopes[0].EffectID != id || envelopes[1].Kind != outbox.SessionClosed || envelopes[2].Kind != outbox.EffectReconciledAfterClose || envelopes[2].EffectID != id {
 		t.Fatalf("outbox = %+v, %v", envelopes, err)
 	}
@@ -419,15 +416,10 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 func TestExecutionMissingTransactionFailsClosed(t *testing.T) {
 	s, sid, _ := executionService(t)
 	s.SessionTx = nil
+	s.Store.SessionTx = nil
 	if _, err := s.SubmitProposal(context.Background(), sid, baseProposal(), nil); !errors.Is(err, service.ErrExecutionConfiguration) {
 		t.Fatalf("submit without transaction = %v", err)
 	}
-}
-
-type conflictingExecutionWaking struct{ eventlog.WakingLog }
-
-func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, lifecycle.Scope, uint64, workqueue.Wake, []outbox.Envelope, ...*v1.Event) (uint64, error) {
-	return 0, eventlog.ErrConflict
 }
 
 func TestExecutionProposalRetriesFromNewTransaction(t *testing.T) {
@@ -1052,7 +1044,7 @@ func interactionEvidence(row effect.Effect) effect.Evidence {
 func TestInteractionResponseArtifactBinding(t *testing.T) {
 	ctx := t.Context()
 	s, sid, wake := executionService(t)
-	artifacts := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(),
+	artifacts := &artifact.Service{Meta: wake.artifactMeta, Blobs: artifact.NewMemBlobs(),
 		IDs: s.Store.IDs, Clock: s.Store.Clock, Deletions: s.Deletions}
 	s.Artifacts = artifacts
 	in, resp := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)

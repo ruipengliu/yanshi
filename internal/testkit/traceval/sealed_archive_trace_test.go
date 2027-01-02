@@ -14,11 +14,9 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/session/pgsnapshot"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -384,7 +382,7 @@ func TestTraceSealedArchive(t *testing.T) {
 	dels, log, snaps, archives := cores.Deletions, cores.Log, cores.Snapshots, cores.Archives
 	blobs := newTrackedMemBlobs()
 	store := &session.Store{
-		Log: log, IDs: ids.Sequential("ev"), Clock: clk,
+		Log: log, SessionTx: cores.SessionTx, IDs: ids.Sequential("ev"), Clock: clk,
 		Snapshots: snaps, Deletions: dels, Archives: archives, Blobs: blobs,
 	}
 	memRecords := runSealedArchiveTraceScenario(t, store, log, dels, archives, blobs, clk, memEng.HoldOutboxWatermark, "trace-arch-mem")
@@ -418,15 +416,13 @@ func TestTraceSealedArchive(t *testing.T) {
 			}
 		}
 		pgClk := clock.NewFake(time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC))
-		pLog := pglog.New(pool, notifier)
-		pSnaps := pgsnapshot.Store{Pool: pool}
-		pDels := pglifecycle.Deletions{Pool: pool, Notifier: notifier}
+		pCores := pgwiring.Postgres(pool, notifier, pgClk)
 		pBlobs := newTrackedMemBlobs()
 		pStore := &session.Store{
-			Log: pLog, IDs: ids.Sequential("ev"), Clock: pgClk,
-			Snapshots: pSnaps, Deletions: pDels, Archives: pLog, Blobs: pBlobs,
+			Log: pCores.Log, SessionTx: pCores.SessionTx, IDs: ids.Sequential("ev"), Clock: pgClk,
+			Snapshots: pCores.Snapshots, Deletions: pCores.Deletions, Archives: pCores.Archives, Blobs: pBlobs,
 		}
-		pgRecords := runSealedArchiveTraceScenario(t, pStore, pLog, pDels, pLog, pBlobs, pgClk, pgHoldWatermark, "trace-arch-pg")
+		pgRecords := runSealedArchiveTraceScenario(t, pStore, pCores.Log, pCores.Deletions, pCores.Archives, pBlobs, pgClk, pgHoldWatermark, "trace-arch-pg")
 		if len(pgRecords) != len(memRecords) {
 			t.Fatalf("PG trace len %d != mem trace len %d", len(pgRecords), len(memRecords))
 		}

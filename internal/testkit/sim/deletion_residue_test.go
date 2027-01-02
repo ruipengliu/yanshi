@@ -21,7 +21,7 @@ func TestDeletionResidueInterleavings(t *testing.T) {
 		}
 	}
 	sid, user := w.sessions[0], w.users[0]
-	must(w.stores.Inbox.Put(ctx, user, "dev-1", &v1.DispatchInvoke{SessionId: sid, CallId: "call"}))
+	must(w.stores.Inbox.PutItem(ctx, user, "dev-1", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{SessionId: sid, CallId: "call"}}}))
 	must(w.stores.Inbox.Remove(ctx, user, "dev-1", "call"))
 	must(w.svc.Delete(ctx, sid, "end_user", ""))
 	if did, err := w.janitors[0].Step(ctx); !did || err != nil {
@@ -35,9 +35,9 @@ func TestDeletionResidueInterleavings(t *testing.T) {
 	must(err)
 	must(w.janitors[0].Sweep(ctx))
 	// 写方已提交数据就退出，屏障仍在宽限期内。
-	_, _, err = w.stores.Dir.Register(ctx, node.Info{NodeID: "late", Scope: node.Scope{BusinessLine: "bl", EndUser: eu}})
+	_, _, err = w.stores.Nodes.Register(ctx, node.Info{NodeID: "late", Scope: node.Scope{BusinessLine: "bl", EndUser: eu}})
 	must(err)
-	must(w.stores.Inbox.Put(ctx, eu, "late", &v1.DispatchInvoke{CallId: "late"}))
+	must(w.stores.Inbox.PutItem(ctx, eu, "late", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{CallId: "late"}}}))
 	w.deletedUsers = append(w.deletedUsers, eu)
 	must(w.expireEndUserBarriers())
 	must(w.checkDeleted(true))

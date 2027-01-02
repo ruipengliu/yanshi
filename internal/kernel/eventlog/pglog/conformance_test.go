@@ -1,6 +1,4 @@
-// Package eventlogtest 是 eventlog.Log 实现的一致性测试套件。
-// 每个实现都应在自己的测试中调用 Run。
-package eventlogtest
+package pglog_test
 
 import (
 	"context"
@@ -19,7 +17,7 @@ func ev(id string) *v1.Event {
 	return &v1.Event{Id: id, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r"}}}
 }
 
-func ids(es []*v1.Event) []string {
+func eventIDs(es []*v1.Event) []string {
 	out := make([]string, len(es))
 	for i, e := range es {
 		out[i] = e.GetId()
@@ -27,16 +25,40 @@ func ids(es []*v1.Event) []string {
 	return out
 }
 
-func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
+func appendEvents(ctx context.Context, tx storage.SessionTx, scope storage.Scope, expected uint64, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
+	res, err := tx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: expected,
+			Events:      events,
+			Outbox:      envelopes,
+		}, nil
+	})
+	return res.HeadSeq, err
+}
+
+func appendAndEnqueue(ctx context.Context, tx storage.SessionTx, scope storage.Scope, expected uint64, wake storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
+	w := wake
+	res, err := tx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: expected,
+			Events:      events,
+			Outbox:      envelopes,
+			Wake:        &w,
+		}, nil
+	})
+	return res.HeadSeq, err
+}
+
+func runEventLogConformance(t *testing.T, newStores func(t *testing.T) (eventlog.Log, storage.SessionTx)) {
 	ctx := context.Background()
 
 	t.Run("AppendAssignsContiguousSeq", func(t *testing.T) {
-		l := newLog(t)
-		head, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), ev("b"))
+		l, tx := newStores(t)
+		head, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), ev("b"))
 		if err != nil || head != 2 {
 			t.Fatalf("append = %d, %v", head, err)
 		}
-		head, err = l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 2, nil, ev("c"))
+		head, err = appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 2, nil, ev("c"))
 		if err != nil || head != 3 {
 			t.Fatalf("append = %d, %v", head, err)
 		}
@@ -49,41 +71,41 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 				t.Fatalf("event %d has seq %d session %q", i, e.GetSeq(), e.GetSessionId())
 			}
 		}
-		if g := ids(got); len(g) != 3 || g[0] != "a" || g[2] != "c" {
+		if g := eventIDs(got); len(g) != 3 || g[0] != "a" || g[2] != "c" {
 			t.Fatalf("read %v", g)
 		}
 	})
 
 	t.Run("AppendConflictIsAtomic", func(t *testing.T) {
-		l := newLog(t)
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
+		l, tx := newStores(t)
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		for _, expected := range []uint64{0, 2} {
-			if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), expected, nil, ev("x"), ev("y")); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
+			if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), expected, nil, ev("x"), ev("y")); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 				t.Fatalf("expected=%d: err = %v, want ErrConflict", expected, err)
 			}
 		}
 		got, _ := eventlog.ReadAll(ctx, l, "ses_v1_000_000_s", 0)
 		if len(got) != 1 {
-			t.Fatalf("conflicting append leaked events: %v", ids(got))
+			t.Fatalf("conflicting append leaked events: %v", eventIDs(got))
 		}
 	})
 
 	// 冲突的追加不改动调用方的事件：调用方同步后以同一批事件重试（session.Store 的冲突重试）。
 	t.Run("ConflictLeavesEventsUntouched", func(t *testing.T) {
-		l := newLog(t)
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
+		_, tx := newStores(t)
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		x := ev("x")
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, x); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, x); !errors.Is(err, eventlog.ErrConflict) && !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("err = %v, want ErrConflict", err)
 		}
 		if x.GetSeq() != 0 || x.GetSessionId() != "" {
 			t.Fatalf("failed append set seq %d session %q", x.GetSeq(), x.GetSessionId())
 		}
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, nil, x); err != nil {
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, nil, x); err != nil {
 			t.Fatal(err)
 		}
 		if x.GetSeq() != 2 || x.GetSessionId() != "ses_v1_000_000_s" {
@@ -92,42 +114,42 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 	})
 
 	t.Run("SessionsAreIndependent", func(t *testing.T) {
-		l := newLog(t)
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s1"), 0, nil, ev("a")); err != nil {
+		l, tx := newStores(t)
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s1"), 0, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s2"), 0, nil, ev("b")); err != nil {
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s2"), 0, nil, ev("b")); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := eventlog.ReadAll(ctx, l, "ses_v1_000_000_s2", 0)
-		if g := ids(got); len(g) != 1 || g[0] != "b" {
+		if g := eventIDs(got); len(g) != 1 || g[0] != "b" {
 			t.Fatalf("s2 = %v", g)
 		}
 	})
 
 	t.Run("ReadAfterAndLimit", func(t *testing.T) {
-		l := newLog(t)
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), ev("b"), ev("c"), ev("d")); err != nil {
+		l, tx := newStores(t)
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), ev("b"), ev("c"), ev("d")); err != nil {
 			t.Fatal(err)
 		}
 		got, _ := l.Read(ctx, "ses_v1_000_000_s", 1, 2)
-		if g := ids(got); len(g) != 2 || g[0] != "b" || g[1] != "c" {
+		if g := eventIDs(got); len(g) != 2 || g[0] != "b" || g[1] != "c" {
 			t.Fatalf("read = %v", g)
 		}
 		got, _ = l.Read(ctx, "ses_v1_000_000_s", 4, 0)
 		if len(got) != 0 {
-			t.Fatalf("read past head = %v", ids(got))
+			t.Fatalf("read past head = %v", eventIDs(got))
 		}
 		got, _ = l.Read(ctx, "ses_v1_000_000_missing", 0, 0)
 		if len(got) != 0 {
-			t.Fatalf("read missing session = %v", ids(got))
+			t.Fatalf("read missing session = %v", eventIDs(got))
 		}
 	})
 
 	t.Run("AppendedEventsAreNotAliased", func(t *testing.T) {
-		l := newLog(t)
+		l, tx := newStores(t)
 		e := ev("a")
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, e); err != nil {
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, e); err != nil {
 			t.Fatal(err)
 		}
 		e.Id = "mutated"
@@ -138,7 +160,7 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 	})
 
 	t.Run("WaitWakesOnAppend", func(t *testing.T) {
-		l := newLog(t)
+		l, tx := newStores(t)
 		var wg sync.WaitGroup
 		wg.Add(1)
 		var head uint64
@@ -150,7 +172,7 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 			head, werr = l.Wait(c, "ses_v1_000_000_s", 0)
 		}()
 		time.Sleep(10 * time.Millisecond)
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		wg.Wait()
@@ -160,8 +182,8 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 	})
 
 	t.Run("WaitReturnsImmediatelyWhenBehind", func(t *testing.T) {
-		l := newLog(t)
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
+		l, tx := newStores(t)
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		head, err := l.Wait(ctx, "ses_v1_000_000_s", 0)
@@ -171,9 +193,9 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 	})
 
 	t.Run("RejectsUnserializableEvents", func(t *testing.T) {
-		l := newLog(t)
+		l, tx := newStores(t)
 		bad := &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "r\xff"}}}
-		if _, err := l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), bad); err == nil {
+		if _, err := appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), bad); err == nil {
 			t.Fatal("accepted an event with invalid UTF-8")
 		}
 		if got, _ := eventlog.ReadAll(ctx, l, "ses_v1_000_000_s", 0); len(got) != 0 {
@@ -182,9 +204,9 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 	})
 
 	t.Run("DeleteRemovesOnlyThatSession", func(t *testing.T) {
-		l := newLog(t)
-		_, _ = l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), ev("b"))
-		_, _ = l.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_other"), 0, nil, ev("x"))
+		l, tx := newStores(t)
+		_, _ = appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, nil, ev("a"), ev("b"))
+		_, _ = appendEvents(ctx, tx, lifecycle.SessionOnly("ses_v1_000_000_other"), 0, nil, ev("x"))
 		if err := l.Delete(ctx, "ses_v1_000_000_s"); err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +222,7 @@ func Run(t *testing.T, newLog func(t *testing.T) eventlog.Log) {
 	})
 
 	t.Run("WaitHonorsContext", func(t *testing.T) {
-		l := newLog(t)
+		l, _ := newStores(t)
 		c, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 		defer cancel()
 		if _, err := l.Wait(c, "ses_v1_000_000_s", 0); !errors.Is(err, context.DeadlineExceeded) {

@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var (
@@ -388,7 +389,14 @@ func (s *Server) outboxAbsence(r *http.Request, line, sid string) error {
 
 func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner string) (*v1.RecoverOutboxResponse, error) {
 	after, limit := r.URL.Query().Get("after_session"), min(req.Limit, 200)
-	page, next, err := s.Service.Index.ListStable(r.Context(), req.BusinessLine, owner, after, limit)
+	page, next, err := s.Service.Index.List(r.Context(), storage.SessionListQuery{
+		BusinessLine:  req.BusinessLine,
+		EndUser:       owner,
+		Cursor:        after,
+		Limit:         limit,
+		OrderByID:     true,
+		IncludeHidden: true,
+	})
 	if err != nil {
 		return nil, err
 	}

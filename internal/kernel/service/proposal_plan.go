@@ -67,7 +67,9 @@ func (s *Service) planEffects(ctx context.Context, st *session.State, p *v1.Prop
 	if err != nil {
 		return nil, nil, err
 	}
-	if conflict, err := checkCommitBarrier(ctx, s.Store.History(), st, exec, p); err != nil {
+	if conflict, err := checkCommitBarrier(st, exec, p, func(after uint64, limit int) ([]*v1.Event, error) {
+		return s.Store.ReadHistoryPage(ctx, st.SessionID, after, limit)
+	}); err != nil {
 		return nil, conflict, err
 	}
 	checked, err := s.checkProposalIntents(ctx, st, exec, p, digest, mandatory)

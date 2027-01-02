@@ -40,7 +40,7 @@ func TestDeletionWaitsForSessionCommit(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			sid := deletingSession + path
 			blocked := func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := log.Append(pg.WithTx(ctx, pool, tx), lifecycle.SessionOnly(sid), 0, nil, &v1.Event{Id: "event"}); err != nil {
+				if _, err := log.CommitBatch(pg.WithTx(ctx, pool, tx), lifecycle.SessionOnly(sid), 0, nil, nil, nil, &v1.Event{Id: "event"}); err != nil {
 					return err
 				}
 				if err := mark(sid + "2"); err != nil {
@@ -88,7 +88,7 @@ func TestAppendRechecksAfterWaitingForDeletion(t *testing.T) {
 	pid := writer.Conn().PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
-		_, err := log.Append(pg.WithTx(ctx, pool, writer), lifecycle.SessionOnly(deletingSession), 0, nil, &v1.Event{Id: "late"})
+		_, err := log.CommitBatch(pg.WithTx(ctx, pool, writer), lifecycle.SessionOnly(deletingSession), 0, nil, nil, nil, &v1.Event{Id: "late"})
 		if err == nil {
 			err = writer.Commit(ctx)
 		} else {
@@ -114,7 +114,7 @@ func TestAppendRechecksAfterWaitingForDeletion(t *testing.T) {
 	if err := <-done; !errors.Is(err, session.ErrGone) {
 		t.Fatalf("late append = %v, want gone", err)
 	}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly(deletingSession), 0, nil, &v1.Event{Id: "late"}); !errors.Is(err, session.ErrGone) {
+	if _, err := log.CommitBatch(ctx, lifecycle.SessionOnly(deletingSession), 0, nil, nil, nil, &v1.Event{Id: "late"}); !errors.Is(err, session.ErrGone) {
 		t.Fatalf("standalone append = %v, want gone", err)
 	}
 	if events, err := log.Read(ctx, deletingSession, 0, 0); err != nil || len(events) != 0 {
@@ -145,7 +145,7 @@ func TestLiveAppendRechecksOwnerAfterLockWait(t *testing.T) {
 	pid := writer.Conn().PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
-		_, err := log.Append(pg.WithTx(ctx, pool, writer), scope, 0, nil, &v1.Event{Id: "late"})
+		_, err := log.CommitBatch(pg.WithTx(ctx, pool, writer), scope, 0, nil, nil, nil, &v1.Event{Id: "late"})
 		if err == nil {
 			err = writer.Commit(ctx)
 		} else {
@@ -173,7 +173,7 @@ func TestLiveAppendRechecksOwnerAfterLockWait(t *testing.T) {
 	if err := <-done; !errors.Is(err, eventlog.ErrGone) {
 		t.Fatalf("late append: %v", err)
 	}
-	if _, err := log.Append(ctx, scope, 0, nil, &v1.Event{Id: "retry"}); !errors.Is(err, eventlog.ErrGone) {
+	if _, err := log.CommitBatch(ctx, scope, 0, nil, nil, nil, &v1.Event{Id: "retry"}); !errors.Is(err, eventlog.ErrGone) {
 		t.Fatalf("standalone retry: %v", err)
 	}
 	if events, err := log.Read(ctx, scope.SessionID, 0, 0); err != nil || len(events) != 0 {

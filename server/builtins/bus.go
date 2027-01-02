@@ -1,15 +1,14 @@
 package builtins
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/live/pglive"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/server"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
 	"github.com/ruipengliu/yanshi/spi/livebus"
@@ -25,33 +24,42 @@ func pgListenEventBusFactory(_ context.Context, _ spi.RawConfig, _ eventbus.Open
 	return nil, nil
 }
 
-func memoryLiveBusFactory(_ context.Context, _ spi.RawConfig, opts livebus.BuildOptions) (livebus.BuildResult, error) {
-	return livebus.BuildResult{Bus: opts.Local}, nil
+func memoryLiveBusFactory(_ context.Context, _ spi.RawConfig, opts livebus.BuildOptions) (livebus.Bus, error) {
+	return opts.Local, nil
 }
 
-func pgLiveBusFactory(ctx context.Context, raw spi.RawConfig, opts livebus.BuildOptions) (livebus.BuildResult, error) {
+func pgLiveBusFactory(ctx context.Context, raw spi.RawConfig, opts livebus.BuildOptions) (livebus.Bus, error) {
 	var cfg PGLiveBusConfig
 	if err := raw.Decode(&cfg); err != nil {
-		return livebus.BuildResult{}, err
+		return nil, err
 	}
-	dsn := cmp.Or(strings.TrimSpace(cfg.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")))
-	listenDSN := cmp.Or(strings.TrimSpace(cfg.ListenDSN), strings.TrimSpace(os.Getenv("YANSHI_PG_LISTEN_DSN")))
+	if strings.TrimSpace(cfg.DSN) == "" && strings.TrimSpace(cfg.ListenDSN) == "" && opts.OpenFromStorage != nil {
+		return opts.OpenFromStorage(ctx, opts.Local, cfg.Shards)
+	}
+	dsn, err := server.ResolveCredential(ctx, opts.Secrets, cfg.DSN, "env:YANSHI_PG_DSN")
+	if err != nil {
+		return nil, fmt.Errorf("pglive resolve dsn: %w", err)
+	}
+	listenDSN, err := server.ResolveCredential(ctx, opts.Secrets, cfg.ListenDSN, "env:YANSHI_PG_LISTEN_DSN")
+	if err != nil {
+		return nil, fmt.Errorf("pglive resolve listen_dsn: %w", err)
+	}
 	if dsn == "" {
 		if bool(opts.Production) {
-			return livebus.BuildResult{}, errors.New("production pg-live requires dsn in config or YANSHI_PG_DSN")
+			return nil, errors.New("production pg-live requires dsn in config or YANSHI_PG_DSN")
 		}
 		dsn = DevPGDSN
 	}
 	pool, err := pg.Open(ctx, dsn, "")
 	if err != nil {
-		return livebus.BuildResult{}, fmt.Errorf("pglive connect postgres: %w", err)
+		return nil, fmt.Errorf("pglive connect postgres: %w", err)
 	}
 	listenPool := pool
 	if listenDSN != "" && listenDSN != dsn {
 		listenPool, err = pg.OpenDirect(ctx, listenDSN)
 		if err != nil {
 			pool.Close()
-			return livebus.BuildResult{}, fmt.Errorf("pglive connect postgres (listen): %w", err)
+			return nil, fmt.Errorf("pglive connect postgres (listen): %w", err)
 		}
 	}
 	bus, err := pglive.New(ctx, pglive.Config{
@@ -67,10 +75,7 @@ func pgLiveBusFactory(ctx context.Context, raw spi.RawConfig, opts livebus.Build
 		if listenPool != pool {
 			listenPool.Close()
 		}
-		return livebus.BuildResult{}, err
+		return nil, err
 	}
-	return livebus.BuildResult{
-		Bus:   bus,
-		Close: bus.Close,
-	}, nil
+	return bus, nil
 }

@@ -68,9 +68,9 @@ func seedArchiveStore(t *testing.T, blobs blob.Store) (*session.Store, storage.A
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
 	cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
-	log := cores.Log
 	st := &session.Store{
 		Log:       cores.Log,
+		SessionTx: cores.SessionTx,
 		Clock:     clk,
 		Snapshots: cores.Snapshots,
 		Deletions: cores.Deletions,
@@ -79,7 +79,7 @@ func seedArchiveStore(t *testing.T, blobs blob.Store) (*session.Store, storage.A
 	}
 	sid := "ses_arch_bound"
 	scope := lifecycle.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u1"}
-	_, err := log.Append(t.Context(), scope, 0, nil,
+	err := seedSessionEvents(t.Context(), cores.SessionTx, scope,
 		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
 			BusinessLine: "bl", EndUser: "u1", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
 		}}},

@@ -220,6 +220,9 @@ func checkArchitecture(root string) ([]string, error) {
 				if !isTest && (source == wiring || source == "server") && strings.HasPrefix(importPath, "github.com/jackc/pgx") {
 					violations = append(violations, fmt.Sprintf("%s:%d: 核心装配包不得直接依赖 pgx/PostgreSQL 驱动（%s/%s 导入 %s）", rel, line, rootModule, source, importPath))
 				}
+				if !isTest && inTree(source, "internal/gateway") && strings.HasPrefix(importPath, "github.com/jackc/pgx") {
+					violations = append(violations, fmt.Sprintf("%s:%d: 网关不得直接依赖 pgx/PostgreSQL 驱动（%s/%s 导入 %s）", rel, line, rootModule, source, importPath))
+				}
 				if inTree(source, pureCore) && !isTest {
 					if reason := forbiddenCoreExternalImport(importPath); reason != "" {
 						violations = append(violations, fmt.Sprintf("%s:%d: %s（%s/%s 导入 %s）", rel, line, reason, rootModule, source, importPath))
@@ -351,6 +354,7 @@ func forbiddenImport(source, target string, isTest bool) string {
 		}
 		if inTree(source,
 			"internal/kernel/core",
+			"internal/kernel/session",
 			"internal/kernel/effect",
 			"internal/kernel/policy",
 			"internal/kernel/eventlog",
@@ -386,6 +390,9 @@ func forbiddenImport(source, target string, isTest bool) string {
 		if srcLayer == "gateway" && (source != "internal/gateway" || target != wiring) &&
 			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/effect/pgeffect") {
 			return "网关不得依赖内核装配、执行或效果存储实现"
+		}
+		if srcLayer == "gateway" && (inTree(target, "internal/platform/pg") || (inTree(target, "internal/kernel") && hasPGSegment(target))) {
+			return "网关不得依赖 PostgreSQL 实现"
 		}
 	}
 	return ""

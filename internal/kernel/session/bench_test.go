@@ -9,11 +9,10 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func benchState(b *testing.B, execs int) *State {
@@ -78,21 +77,25 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 	}
 }
 
-// commitBenchLog 省去网络和序列化，只测一次成功提交的投影、校验和信封组装。
-type commitBenchLog struct{ eventlog.Log }
+// commitBenchTx 省去网络和序列化，只测一次成功提交的投影、校验和信封组装。
+type commitBenchTx struct{}
 
-func (commitBenchLog) Append(_ context.Context, _ lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if len(envelopes) != 1 || envelopes[0].Kind != outbox.ExecutionCompleted {
-		return 0, fmt.Errorf("missing completion envelope")
+func (commitBenchTx) Transact(ctx context.Context, _ storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+	commit, err := fn(ctx, nil)
+	if err != nil {
+		return storage.SessionCommitResult{}, err
 	}
-	return seq + uint64(len(events)), nil
+	if len(commit.Outbox) != 1 || commit.Outbox[0].Kind != outbox.ExecutionCompleted {
+		return storage.SessionCommitResult{}, fmt.Errorf("missing completion envelope")
+	}
+	return storage.SessionCommitResult{HeadSeq: commit.ExpectedSeq + uint64(len(commit.Events))}, nil
 }
 
 func BenchmarkCommitProjection(b *testing.B) {
 	for _, n := range []int{100, 1000, 10000} {
 		b.Run(fmt.Sprint(n, "execs"), func(b *testing.B) {
 			base := benchState(b, n)
-			store := Store{Log: commitBenchLog{}, IDs: ids.Sequential("e"), Clock: clock.Real{}}
+			store := Store{SessionTx: commitBenchTx{}, IDs: ids.Sequential("e"), Clock: clock.Real{}}
 			b.ReportAllocs()
 			for b.Loop() {
 				st := base.Clone()

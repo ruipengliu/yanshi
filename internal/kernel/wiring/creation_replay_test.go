@@ -1,6 +1,7 @@
 package wiring_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestCreationReplayAndWithdrawal(t *testing.T) {
@@ -35,7 +37,9 @@ func TestCreationReplayAndWithdrawal(t *testing.T) {
 				sid := fmt.Sprintf("ses_v1_000_000_replay%d", i)
 				appendOne := func(seq uint64) {
 					t.Helper()
-					if _, err := stores.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, &v1.Event{Id: fmt.Sprintf("e%d", seq)}); err != nil {
+					if _, err := stores.SessionTx.Transact(ctx, lifecycle.SessionOnly(sid), func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+						return storage.SessionCommit{ExpectedSeq: seq, Events: []*v1.Event{{Id: fmt.Sprintf("e%d", seq)}}}, nil
+					}); err != nil {
 						t.Fatal(err)
 					}
 				}

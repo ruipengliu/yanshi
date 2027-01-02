@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"net"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,18 +14,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 )
-
-func isLoopbackAddr(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return false
-	}
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
 
 // authzBundle 保存某一代业务线热更新的不可变授权快照：
 // verifier、nodeAuth、clientAccess、identityDomains 与每条业务线的最小有效版本
@@ -109,7 +96,7 @@ func (d *dynamicAuthz) Publish(verifier auth.Verifier, nodeAuth node.Authenticat
 	return d.publish(verifier, nodeAuth, clientAccess, allowAll, trackLines, lines)
 }
 
-// UpdateDomains 仅在非 JWT 模式下原子刷新身份域映射。
+// UpdateDomains 仅在无自管理 BusinessLineReloader 时原子刷新身份域映射。
 func (d *dynamicAuthz) UpdateDomains(lines []auth.BusinessLine) {
 	if d == nil {
 		return
@@ -119,6 +106,44 @@ func (d *dynamicAuthz) UpdateDomains(lines []auth.BusinessLine) {
 		return
 	}
 	d.publish(prev.verifier, prev.nodeAuth, prev.clientAccess, prev.allowAllDomains, prev.trackLines, lines)
+}
+
+// NotifyReload 在 SPI BusinessLineReloader 完成原子重载后递增授权版本并通知长连接监听器。
+func (d *dynamicAuthz) NotifyReload(changed map[string]bool) {
+	if d == nil || len(changed) == 0 {
+		return
+	}
+	prev := d.bundle.Load()
+	if prev == nil {
+		return
+	}
+	nextVer := prev.version + 1
+	minVer := make(map[string]uint64, len(prev.blMinVersion)+len(changed))
+	maps.Copy(minVer, prev.blMinVersion)
+	for bl, ok := range changed {
+		if ok {
+			minVer[bl] = nextVer
+		}
+	}
+	next := &authzBundle{
+		version:         nextVer,
+		verifier:        prev.verifier,
+		nodeAuth:        prev.nodeAuth,
+		clientAccess:    prev.clientAccess,
+		identityDomains: prev.identityDomains,
+		allowAllDomains: prev.allowAllDomains,
+		trackLines:      prev.trackLines,
+		blFingerprints:  prev.blFingerprints,
+		blMinVersion:    minVer,
+	}
+	d.bundle.Store(next)
+
+	d.mu.Lock()
+	ls := slices.Clone(d.listeners)
+	d.mu.Unlock()
+	for _, fn := range ls {
+		fn(changed)
+	}
 }
 
 func (d *dynamicAuthz) publish(verifier auth.Verifier, nodeAuth node.Authenticator, clientAccess auth.ClientAccessPolicy, allowAllDomains bool, trackLines bool, lines []auth.BusinessLine) map[string]bool {
@@ -189,8 +214,10 @@ func (d *dynamicAuthz) isCurrent(b *authzBundle, p auth.Principal) bool {
 	if p.AuthzVersion() == 0 {
 		return true
 	}
-	if _, exists := b.blFingerprints[p.BusinessLine]; !exists {
-		return false
+	if len(b.blFingerprints) > 0 {
+		if _, exists := b.blFingerprints[p.BusinessLine]; !exists {
+			return false
+		}
 	}
 	return p.AuthzVersion() >= b.blMinVersion[p.BusinessLine]
 }

@@ -54,7 +54,7 @@ func TestIndexTouchedAtMostEveryMinute(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC))
 	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
-	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clk}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clk}
 	index := memstore.New(memstore.Options{}).CoreStores().Index
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"), Index: index}
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})

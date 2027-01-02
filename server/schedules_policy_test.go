@@ -130,8 +130,7 @@ version: 1
 profile: local
 runtime:
   addr: "`+addr+`"
-  features:
-    schedules: false
+  schedules: false
 `)
 	defer stop()
 	sid := createTestSession(t, base)
@@ -164,7 +163,7 @@ strategies:
   policy:
     provider: http
     config:
-      url: "`+policySrv.URL+`"
+      endpoint: "`+policySrv.URL+`"
 `)
 	defer stop()
 	sid := createTestSession(t, base)

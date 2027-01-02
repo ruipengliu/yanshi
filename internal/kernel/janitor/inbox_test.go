@@ -59,7 +59,7 @@ func TestForgetDoesNotFollowNodeReusedByAnotherBusinessLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
-	if _, _, err := e.stors.Dir.Register(ctx, node.Info{Scope: scope, NodeID: id}); err != nil {
+	if _, _, err := e.stors.Nodes.Register(ctx, node.Info{Scope: scope, NodeID: id}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.core.Service.Delete(ctx, sid, "end_user", ""); err != nil {
@@ -68,17 +68,17 @@ func TestForgetDoesNotFollowNodeReusedByAnotherBusinessLine(t *testing.T) {
 	j := e.core.Janitor("j", nil)
 	reused := false
 	j.Inbox = reusedNodeInbox{Inbox: j.Inbox, beforePut: func() {
-		if _, err := e.stors.Dir.DeleteScope(ctx, scope); err != nil {
+		if _, err := e.stors.Nodes.DeleteScope(ctx, scope); err != nil {
 			t.Fatal(err)
 		}
 		other := node.Scope{BusinessLine: "other", EndUser: scope.EndUser}
-		if _, _, err := e.stors.Dir.Register(ctx, node.Info{Scope: other, NodeID: id}); err != nil {
+		if _, _, err := e.stors.Nodes.Register(ctx, node.Info{Scope: other, NodeID: id}); err != nil {
 			t.Fatal(err)
 		}
 		reused = true
 	}}
 	drain(t, j)
-	if items, version, err := e.stors.Inbox.Pending(ctx, scope.EndUser, id); !reused || len(items) != 0 || version == 0 || err != nil {
+	if items, version, err := e.stors.Inbox.PendingItems(ctx, scope.EndUser, id); !reused || len(items) != 0 || version == 0 || err != nil {
 		t.Fatalf("reused=%v, pending=%v, version=%d, err=%v", reused, items, version, err)
 	}
 }
@@ -112,10 +112,10 @@ func TestInboxDeletionWithAndWithoutSessionIndex(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := in.Put(ctx, "u", "same", &v1.DispatchInvoke{SessionId: sid, CallId: "c"}); err != nil {
+				if err := in.PutItem(ctx, "u", "same", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{SessionId: sid, CallId: "c"}}}); err != nil {
 					t.Fatal(err)
 				}
-				if err := in.Put(ctx, "other", "same", &v1.DispatchInvoke{SessionId: "ses_v1_000_000_keep", CallId: "c"}); err != nil {
+				if err := in.PutItem(ctx, "other", "same", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{SessionId: "ses_v1_000_000_keep", CallId: "c"}}}); err != nil {
 					t.Fatal(err)
 				}
 				if err := core.Service.Delete(ctx, sid, "end_user", ""); err != nil {
@@ -138,7 +138,7 @@ func TestInboxDeletionWithAndWithoutSessionIndex(t *testing.T) {
 				j.BeforeStage = func(ctx context.Context, stage string) {
 					if stage == "sweep" {
 						// 第一遍清扫后到达的投递仍须由第二遍撤回。
-						if err := in.Put(ctx, "u", "same", &v1.DispatchInvoke{SessionId: sid, CallId: "late"}); err != nil {
+						if err := in.PutItem(ctx, "u", "same", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{SessionId: sid, CallId: "late"}}}); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -151,10 +151,10 @@ func TestInboxDeletionWithAndWithoutSessionIndex(t *testing.T) {
 				if !slices.Equal(in.users, want) {
 					t.Fatalf("sweep users = %v, want %v", in.users, want)
 				}
-				if items, _, err := in.Pending(ctx, "u", "same"); err != nil || len(items) != 0 {
+				if items, _, err := in.PendingItems(ctx, "u", "same"); err != nil || len(items) != 0 {
 					t.Fatalf("deleted session inbox: %v, %v", items, err)
 				}
-				if items, _, err := in.Pending(ctx, "other", "same"); err != nil || len(items) != 1 || items[0].GetSessionId() != "ses_v1_000_000_keep" {
+				if items, _, err := in.PendingItems(ctx, "other", "same"); err != nil || len(items) != 1 || items[0].GetInvoke().GetSessionId() != "ses_v1_000_000_keep" {
 					t.Fatalf("other end user inbox: %v, %v", items, err)
 				}
 				if tomb, err := stores.Deletions.Get(ctx, sid); err != nil || tomb.CompletedAt.IsZero() {

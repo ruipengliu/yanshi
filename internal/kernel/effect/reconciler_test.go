@@ -426,7 +426,7 @@ func TestReconcileSlowBatch(t *testing.T) {
 			r, e, c, a := reconcilerFixture(t)
 			if pg {
 				pool, _ := pgtest.FreshDatabase(t)
-				r.Effects, _ = pgeffect.New(pool, c, nil)
+				r.Effects = effect.NewLedger(pgeffect.New(pool), c, nil)
 			}
 			gen := ids.Sequential("batch")
 			e.ReconcileUntil = c.Now().Add(time.Hour)

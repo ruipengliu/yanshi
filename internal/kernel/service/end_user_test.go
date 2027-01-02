@@ -6,10 +6,8 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -17,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type duringEndUserDeletion func(context.Context) error
@@ -31,7 +30,7 @@ func TestEndUserBarrierWithdrawsSessionAndAllowsReuseAfterGrace(t *testing.T) {
 	cores := memstore.New(memstore.Options{Now: c.Now}).CoreStores()
 	log, d, x := cores.Log, cores.Deletions, cores.Index
 	svc := &service.Service{
-		Store:   &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: c, Deletions: d},
+		Store:   &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: c, Deletions: d},
 		Targets: serviceTargets(t, "a"), Index: x, Deletions: d, Janitor: cores.JanitorQueue,
 	}
 	create := func() (string, error) {
@@ -104,18 +103,18 @@ func TestEndUserBarrierWithdrawsSessionAndAllowsReuseAfterGrace(t *testing.T) {
 }
 
 type delayedSessionCreation struct {
-	eventlog.Log
+	storage.SessionTx
 	beforeAppend func() error
 }
 
-func (l *delayedSessionCreation) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+func (l *delayedSessionCreation) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 	if hook := l.beforeAppend; hook != nil {
 		l.beforeAppend = nil
 		if err := hook(); err != nil {
-			return 0, err
+			return storage.SessionCommitResult{}, err
 		}
 	}
-	return l.Log.Append(ctx, scope, expected, envelopes, events...)
+	return l.SessionTx.Transact(ctx, scope, fn)
 }
 
 func TestEndUserDeletionCompletesBeforeInFlightSessionAppend(t *testing.T) {
@@ -129,11 +128,11 @@ func TestEndUserDeletionCompletesBeforeInFlightSessionAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 	stores := wiring.Memory(c)
-	log := &delayedSessionCreation{Log: stores.Log}
-	stores.Log = log
+	tx := &delayedSessionCreation{SessionTx: stores.SessionTx}
+	stores.SessionTx = tx
 	core := wiring.New(stores, wiring.Options{Clock: c, Targets: reg})
 	j := core.Janitor("j", nil)
-	log.beforeAppend = func() error {
+	tx.beforeAppend = func() error {
 		if _, err := core.Service.DeleteEndUser(ctx, "bl", "u"); err != nil {
 			return err
 		}

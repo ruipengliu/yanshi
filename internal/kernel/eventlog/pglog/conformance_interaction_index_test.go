@@ -1,4 +1,4 @@
-package eventlogtest
+package pglog_test
 
 import (
 	"errors"
@@ -16,7 +16,7 @@ import (
 )
 
 // RunInteractionIndex 运行交互索引实现共用的一致性套件。
-func RunInteractionIndex(t *testing.T, fresh func(*testing.T) eventlog.InteractionIndexStore) {
+func runInteractionIndexConformance(t *testing.T, fresh func(*testing.T) storage.InteractionIndexStore) {
 	t.Helper()
 	for _, cold := range []bool{false, true} {
 		name := "append"
@@ -47,7 +47,7 @@ func RunInteractionIndex(t *testing.T, fresh func(*testing.T) eventlog.Interacti
 			for i, e := range events {
 				e.SessionId, e.Seq = sid, uint64(i+1)
 			}
-			lookup := func(id string, through uint64) eventlog.InteractionRecord {
+			lookup := func(id string, through uint64) storage.InteractionRecord {
 				t.Helper()
 				row, err := s.Lookup(ctx, sid, id, through)
 				if err != nil {

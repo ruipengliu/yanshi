@@ -25,8 +25,9 @@ func restrictedStream(t *testing.T) (*clock.Fake, workqueue.Queue, *session.Stor
 	t.Helper()
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))
-	q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
-	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("id"), Clock: clk}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	q := cores.Queue
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clk}
 	st := &session.State{SessionID: "ses_v1_s1"}
 	if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{
 		Envelope: &v1.EventEnvelope{ArtifactRefs: []string{"artifact://art_v1_1"}},
@@ -227,9 +228,10 @@ func TestStreamFirstFrameWithPlainInput(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(100, 0))
-			q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
-			deletions := memstore.New(memstore.Options{}).CoreStores().Deletions
-			store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Deletions: deletions, Clock: clk, IDs: ids.Sequential("id")}
+			cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+			q := cores.Queue
+			deletions := cores.Deletions
+			store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, Deletions: deletions, Clock: clk, IDs: ids.Sequential("id")}
 			st := &session.State{SessionID: "ses_v1_stream"}
 			if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{
 				InputAccepted: &v1.InputAccepted{ExecId: "exec", Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "plain"}}}}},

@@ -143,8 +143,8 @@ func (e *Exporter) ExportSpan(span spiobs.SpanRecord) {
 	e.mu.Unlock()
 }
 
-// Shutdown 停止接收新 Span 并在 ctx 截止前排空已有队列。
-func (e *Exporter) Shutdown(ctx context.Context) error {
+// Close 停止接收新 Span 并在 ctx 截止前排空已有队列。
+func (e *Exporter) Close(ctx context.Context) error {
 	e.mu.Lock()
 	if !e.closed {
 		e.closed = true

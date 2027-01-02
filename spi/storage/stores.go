@@ -10,30 +10,32 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/eventbus"
 )
 
 // CoreStores is the single flat store contract exposed by built-in and
 // third-party storage backends.
 type CoreStores struct {
 	// Required for all server roles.
-	Log          EventLog
-	Waking       WakingLog
-	Queue        WorkQueue
-	Deletions    DeletionStore
-	Outbox       OutboxStore
-	Effects      EffectBackend
-	SessionTx    SessionTx
-	Index        SessionIndex
-	ArtifactMeta ArtifactMetaStore
+	Log       EventLog
+	Queue     WorkQueue
+	Deletions DeletionStore
+	Effects   EffectBackend
+	SessionTx SessionTx
+	Index     SessionIndex
 
 	// Optional or required by production mode and role selection.
-	Nodes        NodeDirectory         // paired with Inbox for device registration and discovery
-	Inbox        NodeInbox             // paired with Nodes for durable invocation delivery
-	InputIndex   InputIndexStore       // required in production for idempotent input submission
-	Interactions InteractionIndexStore // required in production for interaction responses
-	Snapshots    SnapshotStore         // optional projection cache; EventLog replay is used when nil
-	JanitorQueue WorkQueue             // optional; required when RoleJanitor runs in production
-	Archives     ArchiveStore          // optional; enables sealed cold log compaction & hydration
+	Outbox        OutboxStore           // optional; enables transactional outbox streaming
+	ArtifactMeta  ArtifactMetaStore     // optional; enables managed artifact metadata and blocking
+	Nodes         NodeDirectory         // paired with Inbox for device registration and discovery
+	Inbox         NodeInbox             // paired with Nodes for durable invocation delivery
+	InputIndex    InputIndexStore       // required in production for idempotent input submission
+	Interactions  InteractionIndexStore // required in production for interaction responses
+	Snapshots     SnapshotStore         // optional projection cache; EventLog replay is used when nil
+	JanitorQueue  WorkQueue             // optional; required when RoleJanitor runs in production
+	Archives      ArchiveStore          // optional; enables sealed cold log compaction & hydration
+	EventBus      eventbus.Bus          // optional control-plane notification bus associated with this backend
+	IsUnavailable func(error) bool      // optional backend-specific transient unavailability classifier
 }
 
 // ValidateForRoles checks store availability, not transaction semantics.
@@ -46,12 +48,22 @@ func (c CoreStores) ValidateForRoles(prod spi.ProductionMode, roles map[spi.Role
 		store    any
 		required bool
 	}{
-		{"Log", c.Log, true}, {"Waking", c.Waking, true}, {"SessionTx", c.SessionTx, true},
-		{"Effects", c.Effects, true}, {"Deletions", c.Deletions, true},
-		{"Queue", c.Queue, true}, {"JanitorQueue", c.JanitorQueue, bool(prod) && roles[spi.RoleJanitor]},
-		{"Index", c.Index, true}, {"InputIndex", c.InputIndex, bool(prod)}, {"Interactions", c.Interactions, bool(prod)}, {"Snapshots", c.Snapshots, false},
-		{"Archives", c.Archives, false}, {"ArtifactMeta", c.ArtifactMeta, true},
-		{"Outbox", c.Outbox, true}, {"Nodes", c.Nodes, c.Inbox != nil}, {"Inbox", c.Inbox, c.Nodes != nil},
+		{"Log", c.Log, true},
+		{"SessionTx", c.SessionTx, true},
+		{"Effects", c.Effects, true},
+		{"Deletions", c.Deletions, true},
+		{"Queue", c.Queue, true},
+		{"Index", c.Index, true},
+		{"JanitorQueue", c.JanitorQueue, bool(prod) && roles[spi.RoleJanitor]},
+		{"InputIndex", c.InputIndex, bool(prod)},
+		{"Interactions", c.Interactions, bool(prod)},
+		{"Nodes", c.Nodes, c.Inbox != nil},
+		{"Inbox", c.Inbox, c.Nodes != nil},
+		{"Outbox", c.Outbox, false},
+		{"ArtifactMeta", c.ArtifactMeta, false},
+		{"Snapshots", c.Snapshots, false},
+		{"Archives", c.Archives, false},
+		{"EventBus", c.EventBus, false},
 	} {
 		if (req.required || req.store != nil) && missing(req.store) {
 			return fmt.Errorf("%w: missing CoreStores.%s", ErrInvalid, req.name)
@@ -72,14 +84,9 @@ func missing(store any) bool {
 	}
 }
 
-// EventLog is the append-only per-session event log contract.
+// EventLog is the read and physical erasure contract for per-session event logs.
+// All durable event appends flow through SessionTx.Transact via SessionCommit.
 type EventLog interface {
-	// Append atomically appends non-empty events and derived outbox envelopes
-	// only if the session's current head seq equals expectedSeq and no deletion
-	// tombstone exists for the session or scope.EndUser.
-	// Implementations set session_id and monotonic seq on events and return the new head.
-	Append(ctx context.Context, scope Scope, expectedSeq uint64, envelopes []OutboxEnvelope, events ...*v1.Event) (uint64, error)
-
 	// Read returns events with seq > after in ascending order (limit <= 0 means unbounded).
 	Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error)
 
@@ -130,7 +137,8 @@ func (t UserTag) Bytes() []byte {
 	return t[:]
 }
 
-// Admission configures optional atomic admission checks on WakingLog.AppendAndEnqueue.
+// Admission configures optional atomic admission checks on session wakeups
+// committed through SessionTx.Transact.
 type Admission struct {
 	MaxReady         int
 	MaxActivePerUser int
@@ -142,7 +150,7 @@ func (a Admission) Enabled() bool {
 	return a.MaxReady > 0 || a.MaxActivePerUser > 0
 }
 
-// Wake describes the workqueue enqueue paired atomically with an event append.
+// Wake describes the workqueue enqueue paired atomically with a SessionCommit.
 type Wake struct {
 	Class WorkClass
 	Admission
@@ -157,12 +165,6 @@ func (w Wake) Validate() error {
 		return errors.New("workqueue: user limit and tag must be set together")
 	}
 	return nil
-}
-
-// WakingLog atomically appends events and enqueues the session into WorkQueue
-// within a single transaction.
-type WakingLog interface {
-	AppendAndEnqueue(ctx context.Context, scope Scope, expectedSeq uint64, wake Wake, envelopes []OutboxEnvelope, events ...*v1.Event) (uint64, error)
 }
 
 // WorkPool filters which WorkClass entries a worker claims.
@@ -218,7 +220,17 @@ type SessionView interface {
 	GetEffectReceipt(ctx context.Context, effectID, receiptID string) (EffectReceipt, bool, error)
 	GetProposalReceipt(ctx context.Context, proposalID string) (ProposalReceipt, error)
 	LookupInteraction(ctx context.Context, interactionID string, throughSeq uint64) (InteractionRecord, error)
-	Blocked(ctx context.Context) (bool, error)
+	// Blocked reports whether the session or owner has an active deletion tombstone.
+	// When owner is zero, the transaction's own Scope is verified. When non-zero,
+	// owner.SessionID must be empty or equal to Scope().SessionID and both the
+	// session and (owner.BusinessLine, owner.EndUser) tombstones are checked.
+	Blocked(ctx context.Context, owner Scope) (bool, error)
+	// ArchiveSegments returns the session's committed cold-archive segments in
+	// ascending order without computing SafeThroughSeq or scanning the object ledger.
+	ArchiveSegments(ctx context.Context) ([]ArchiveSegment, error)
+	// GetArtifactMeta returns metadata for artifactID owned by this session, or
+	// ErrNotFound when absent or belonging to another session.
+	GetArtifactMeta(ctx context.Context, artifactID string) (*ArtifactMeta, error)
 }
 
 // ProposalCommit atomically writes an idempotent proposal receipt alongside its
@@ -228,21 +240,10 @@ type ProposalCommit struct {
 	Effects []Effect
 }
 
-// EffectFastCAS describes a single-RTT compare-and-swap completion for an output
-// effect verified outside the lock (skipping an extra row read in Postgres).
-type EffectFastCAS struct {
-	Expected  Effect
-	Updated   Effect
-	ReceiptID string
-	Receipt   EffectReceipt
-	Now       time.Time
-}
-
-// EffectMutation applies either a FastCAS transition or a locked row-level
-// mutation function to a single effect within a SessionCommit.
+// EffectMutation applies a locked row-level mutation function to a single
+// effect within a SessionCommit.
 type EffectMutation struct {
 	EffectID string
-	FastCAS  *EffectFastCAS
 	Apply    func(row *Effect, put PutEffectReceipt) error
 }
 

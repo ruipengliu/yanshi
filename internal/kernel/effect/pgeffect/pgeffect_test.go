@@ -10,21 +10,34 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/effect/effecttest"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
+
+func TestMemory(t *testing.T) {
+	runEffectConformance(t, func(_ *testing.T, c clock.Clock) effectTestStores {
+		cores := memstore.New(memstore.Options{Now: c.Now}).CoreStores()
+		d := cores.Deletions
+		e, p := effect.NewLedger(cores.Effects, c, d), effect.NewProposals(cores.Effects, c, d)
+		return effectTestStores{Effects: e, Proposals: p, Deletions: d}
+	})
+}
 
 func TestPostgres(t *testing.T) {
 	pgtest.DSN(t)
-	effecttest.Run(t, func(t *testing.T, clk clock.Clock) effecttest.Stores {
+	runEffectConformance(t, func(t *testing.T, clk clock.Clock) effectTestStores {
 		pool, notifier := pgtest.Fresh(t)
 		d := pglifecycle.Deletions{Pool: pool, Notifier: notifier}
-		e, p := pgeffect.New(pool, clk, d)
-		return effecttest.Stores{Effects: e, Proposals: p, Deletions: d}
+		b := pgeffect.New(pool)
+		return effectTestStores{
+			Effects:   effect.NewLedger(b, clk, d),
+			Proposals: effect.NewProposals(b, clk, d),
+			Deletions: d,
+		}
 	})
 }
 
@@ -32,7 +45,7 @@ func TestProposalJoinsTransaction(t *testing.T) {
 	ctx := t.Context()
 	pool, notifier := pgtest.Fresh(t)
 	d := pglifecycle.Deletions{Pool: pool, Notifier: notifier}
-	_, p := pgeffect.New(pool, clock.NewFake(time.Unix(1700000000, 0)), d)
+	p := effect.NewProposals(pgeffect.New(pool), clock.NewFake(time.Unix(1700000000, 0)), d)
 	gen := ids.Sequential("tx")
 	sid, err := gen.Session("user")
 	if err != nil {
@@ -68,7 +81,8 @@ func TestReconcileStats(t *testing.T) {
 	pool, notifier := pgtest.Fresh(t)
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	d := pglifecycle.Deletions{Pool: pool, Notifier: notifier}
-	ledger, proposals := pgeffect.New(pool, clk, d)
+	b := pgeffect.New(pool)
+	ledger, proposals := effect.NewLedger(b, clk, d), effect.NewProposals(b, clk, d)
 	gen := ids.Sequential("sf")
 	sid, err := gen.Session("user")
 	if err != nil {

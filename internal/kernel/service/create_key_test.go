@@ -7,16 +7,15 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func keyedCreateService(t *testing.T) (*service.Service, *clock.Fake, service.CreateRequest) {
@@ -31,9 +30,10 @@ func keyedCreateService(t *testing.T) (*service.Service, *clock.Fake, service.Cr
 	if err != nil {
 		t.Fatal(err)
 	}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
 	svc := &service.Service{
-		Store:   &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clk, IDs: ids.Sequential("id")},
-		Targets: testTargets{reg}, Index: memstore.New(memstore.Options{}).CoreStores().Index, Deletions: memstore.New(memstore.Options{}).CoreStores().Deletions,
+		Store:   &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, Clock: clk, IDs: ids.Sequential("id")},
+		Targets: testTargets{reg}, Index: cores.Index, Deletions: cores.Deletions,
 		SessionKeySecret: []byte("yanshi-test-session-key-secret-v1"),
 	}
 	return svc, clk, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", IdempotencyKey: "intent-1"}
@@ -263,21 +263,21 @@ func TestSpecifiedCreateDoesNotWithdrawForeignSession(t *testing.T) {
 	}
 }
 
-type hookedCreateLog struct {
-	eventlog.Log
+type hookedCreateTx struct {
+	storage.SessionTx
 	before, after func()
 }
 
-func (l *hookedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+func (l *hookedCreateTx) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 	if run := l.before; run != nil {
 		l.before = nil
 		run()
 	}
-	seq, err := l.Log.Append(ctx, scope, expected, envelopes, events...)
+	res, err := l.SessionTx.Transact(ctx, scope, fn)
 	if err == nil && l.after != nil {
 		l.after()
 	}
-	return seq, err
+	return res, err
 }
 
 func TestConcurrentKeyedCreate(t *testing.T) {
@@ -293,11 +293,11 @@ func TestConcurrentKeyedCreate(t *testing.T) {
 			if different {
 				other.TargetID = "b"
 			}
-			log := &hookedCreateLog{Log: svc.Store.Log}
-			svc.Store.Log = log
+			tx := &hookedCreateTx{SessionTx: svc.Store.SessionTx}
+			svc.Store.SessionTx = tx
 			var otherID string
 			// 第二次创建也读到空日志，但第一次已写索引。相同参数时让第二次先提交。
-			log.before = func() {
+			tx.before = func() {
 				var err error
 				otherID, err = svc.Create(ctx, other)
 				if different && !errors.Is(err, service.ErrConflict) || !different && err != nil {
@@ -308,7 +308,7 @@ func TestConcurrentKeyedCreate(t *testing.T) {
 			if err != nil || id == "" || replay == different || (!different && id != otherID) {
 				t.Fatalf("first request = %q, %v, %v; second ID = %q", id, replay, err, otherID)
 			}
-			events, err := eventlog.ReadAll(ctx, log, id, 0)
+			events, err := eventlog.ReadAll(ctx, svc.Store.Log, id, 0)
 			if err != nil || len(events) != 1 || events[0].GetSessionCreated().GetTarget().GetTargetId() != req.TargetID {
 				t.Fatalf("Event log = %v, %v", events, err)
 			}
@@ -368,10 +368,10 @@ func TestKeyedCreateConflictCannotWithdrawWinner(t *testing.T) {
 	loser.TargetVersion = "2" // 版本只在日志里绑定，两个请求都能通过索引检查。
 	deletions := svc.Deletions
 	readErr := errors.New("cannot read EndUser deletion barrier")
-	log := &hookedCreateLog{Log: svc.Store.Log}
-	svc.Store.Log = log
+	tx := &hookedCreateTx{SessionTx: svc.Store.SessionTx}
+	svc.Store.SessionTx = tx
 	var id string
-	log.before = func() {
+	tx.before = func() {
 		var err error
 		id, err = svc.Create(ctx, winner)
 		if err != nil {
@@ -392,19 +392,19 @@ func TestKeyedCreateConflictCannotWithdrawWinner(t *testing.T) {
 	}
 }
 
-type failedCreateAppend struct {
-	eventlog.Log
+type failedCreateTx struct {
+	storage.SessionTx
 	before func()
 	err    error
 }
 
-func (l *failedCreateAppend) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+func (l *failedCreateTx) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 	if run := l.before; run != nil {
 		l.before = nil
 		run()
-		return 0, l.err
+		return storage.SessionCommitResult{}, l.err
 	}
-	return l.Log.Append(ctx, scope, expected, envelopes, events...)
+	return l.SessionTx.Transact(ctx, scope, fn)
 }
 
 func TestKeyedCreateUnknownAppendCannotWithdrawWinner(t *testing.T) {
@@ -412,10 +412,10 @@ func TestKeyedCreateUnknownAppendCannotWithdrawWinner(t *testing.T) {
 	svc, _, req := keyedCreateService(t)
 	deletions := svc.Deletions
 	readErr := errors.New("owner store unavailable")
-	log := &failedCreateAppend{Log: svc.Store.Log, err: readErr}
-	svc.Store.Log = log
+	tx := &failedCreateTx{SessionTx: svc.Store.SessionTx, err: readErr}
+	svc.Store.SessionTx = tx
 	var id string
-	log.before = func() {
+	tx.before = func() {
 		// 同键请求先补写并获得确认。本次追加在异库前查即失败，未进入会话库。
 		var err error
 		id, err = svc.Create(ctx, req)
@@ -440,11 +440,11 @@ func TestKeyedCreateCannotWithdrawAcknowledgedReplay(t *testing.T) {
 	ctx := t.Context()
 	svc, _, req := keyedCreateService(t)
 	deletions := svc.Deletions
-	log := &hookedCreateLog{Log: svc.Store.Log}
-	svc.Store.Log = log
+	tx := &hookedCreateTx{SessionTx: svc.Store.SessionTx}
+	svc.Store.SessionTx = tx
 	readErr := errors.New("owner store unavailable")
 	var acknowledged string
-	log.after = func() {
+	tx.after = func() {
 		// 首次写入已经提交，原请求尚未复查。另一请求看见了事实并成功重放。
 		id, replay, err := svc.CreateWithReplay(ctx, req)
 		if id == "" || !replay || err != nil {
@@ -503,7 +503,7 @@ func TestKeyedCreateDisconnectAfterAppend(t *testing.T) {
 	svc, _, req := keyedCreateService(t)
 	ctx, disconnect := context.WithCancel(context.Background())
 	defer disconnect()
-	svc.Store.Log = &hookedCreateLog{Log: svc.Store.Log, after: disconnect}
+	svc.Store.SessionTx = &hookedCreateTx{SessionTx: svc.Store.SessionTx, after: disconnect}
 	svc.Deletions = createBarrierReads{Deletions: svc.Deletions}
 	_, _ = svc.Create(ctx, req) // 连接已断，首次创建结果无法送达。
 	id, replay, err := svc.CreateWithReplay(context.Background(), req)
@@ -512,24 +512,24 @@ func TestKeyedCreateDisconnectAfterAppend(t *testing.T) {
 	}
 }
 
-// ambiguousCreateLog 写入成功后仍报告失败：提交结果未知，st.Created 无法据此确认本次写入。
-type ambiguousCreateLog struct {
-	eventlog.Log
+// ambiguousCreateTx 写入成功后仍报告失败：提交结果未知，st.Created 无法据此确认本次写入。
+type ambiguousCreateTx struct {
+	storage.SessionTx
 	err error
 }
 
-func (l ambiguousCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if _, err := l.Log.Append(ctx, scope, expected, envelopes, events...); err != nil {
-		return 0, err
+func (l ambiguousCreateTx) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+	if _, err := l.SessionTx.Transact(ctx, scope, fn); err != nil {
+		return storage.SessionCommitResult{}, err
 	}
-	return 0, l.err
+	return storage.SessionCommitResult{}, l.err
 }
 
 func TestKeyedCreateAmbiguousAppendWithdrawsOnBarrierFailure(t *testing.T) {
 	ctx := context.Background()
 	svc, _, req := keyedCreateService(t)
 	appendErr, readErr := errors.New("append outcome unknown"), errors.New("cannot read EndUser deletion barrier")
-	svc.Store.Log = ambiguousCreateLog{Log: svc.Store.Log, err: appendErr}
+	svc.Store.SessionTx = ambiguousCreateTx{SessionTx: svc.Store.SessionTx, err: appendErr}
 	deletions := svc.Deletions
 	svc.Deletions = createBarrierReads{Deletions: deletions, err: readErr}
 	if _, err := svc.Create(ctx, req); err == nil {

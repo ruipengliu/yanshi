@@ -192,18 +192,18 @@ func TestGatewayAssemblyEndToEnd(t *testing.T) {
 	}
 }
 
-// TestGatewayAssemblyWithoutNodeHubFailsClosed 验证最小存储剖面（Dir == nil && Inbox == nil，
+// TestGatewayAssemblyWithoutNodeHubFailsClosed 验证最小存储剖面（Nodes == nil && Inbox == nil，
 // 即 k.Hub == nil）下，rt.WS 保持 nil，且对 /v1/connect 与 /v1/nodes/connect 的 HTTP/WS 请求
 // 均不 panic，安全返回 501 unimplemented。
 func TestGatewayAssemblyWithoutNodeHubFailsClosed(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	stores := wiring.Memory(clk)
-	stores.Dir = nil
+	stores.Nodes = nil
 	stores.Inbox = nil
 	k := wiring.New(stores, wiring.Options{Clock: clk})
 	if k.Hub != nil {
-		t.Fatalf("expected nil Hub when Dir and Inbox are nil, got %v", k.Hub)
+		t.Fatalf("expected nil Hub when Nodes and Inbox are nil, got %v", k.Hub)
 	}
 	rt := gateway.New(k, gateway.Options{})
 	if rt.WS != nil {

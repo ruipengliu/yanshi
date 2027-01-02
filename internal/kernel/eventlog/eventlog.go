@@ -1,7 +1,7 @@
 // Package eventlog 定义 Session Event 日志的存储契约。
 //
 // 每个 Session 一条只追加日志，seq 从 1 开始连续递增。实现必须通过
-// eventlogtest.Run 的一致性测试。
+// storage.EventLog / SessionTx 契约一致性测试。
 package eventlog
 
 import (
@@ -26,6 +26,17 @@ var ErrPruned = tracing.NewError("eventlog_pruned", "eventlog: pruned prefix")
 
 // ErrGone 表示会话已被删除，不能再追加新事件。
 var ErrGone = storage.ErrGone
+
+var (
+	// ErrInputIndexGap 表示输入索引回填页存在序号缺口或归属错误。
+	ErrInputIndexGap error = spi.NewError("input_index_gap", "input index: non-contiguous backfill", storage.ErrGap)
+	// ErrInputIndexNotReady 表示输入接受索引尚未追平请求的日志序号。
+	ErrInputIndexNotReady error = spi.NewError("input_index_not_ready", "input acceptance index not ready", storage.ErrNotReady)
+	// ErrInteractionIndexNotReady 表示交互索引尚未追平请求的日志序号。
+	ErrInteractionIndexNotReady error = spi.NewError("interaction_index_not_ready", "interaction index not ready", storage.ErrNotReady)
+	// ErrInteractionIndexGap 表示交互索引回填页存在序号缺口或归属错误。
+	ErrInteractionIndexGap error = spi.NewError("interaction_index_gap", "interaction index: non-contiguous backfill", storage.ErrGap)
+)
 
 type Log = storage.EventLog
 
@@ -117,6 +128,3 @@ type Projection = storage.LogProjection
 
 // ProjectionLoader 是 Log 的可选单 RTT 读取扩展，公开定义于 spi/storage。
 type ProjectionLoader = storage.ProjectionLoader
-
-// WakingLog 在追加的同一事务中把 Session 放入工作队列。
-type WakingLog = storage.WakingLog

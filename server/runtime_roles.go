@@ -33,15 +33,11 @@ import (
 	"github.com/ruipengliu/yanshi/spi/livebus"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	spiratelimit "github.com/ruipengliu/yanshi/spi/ratelimit"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
+	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 )
 
-const (
-	defaultHTTPShutdownTimeout = 5 * time.Second
-
-	defaultProdAdmissionMaxReady         = 2000
-	defaultProdAdmissionMaxActivePerUser = 32
-	defaultProdAdmissionMaxWait          = 30 * time.Second
-)
+const defaultHTTPShutdownTimeout = 5 * time.Second
 
 func httpShutdownTimeout(drain time.Duration) time.Duration {
 	return max(defaultHTTPShutdownTimeout, drain)
@@ -111,29 +107,38 @@ func serveRolesWithTimeout(ctx context.Context, stop context.CancelFunc, timeout
 	return errors.Join(errs...)
 }
 
-func buildLiveBus(ctx context.Context, reg *Registry, cfg *Config, local livebus.Bus, logger *slog.Logger) (live.Bus, func(context.Context) error, error) {
+func buildLiveBus(ctx context.Context, reg *Registry, cfg *Config, local livebus.Bus, backend spistorage.Backend, secretsStore spisecrets.SecretStore, logger *slog.Logger) (live.Bus, error) {
 	providerName := strings.TrimSpace(cfg.Strategies.LiveBus.Provider)
 	if providerName == "" {
-		providerName = "memory"
-	}
-	var res livebus.BuildResult
-	if factory, ok := reg.LiveBusFactory(providerName); ok {
-		var err error
-		res, err = factory(ctx, cfg.Strategies.LiveBus.Config.AsRawConfig(), livebus.BuildOptions{
-			Local:      local,
-			Production: spi.ProductionMode(cfg.IsProduction()),
-			Logger:     logger,
-		})
-		if err != nil {
-			return nil, nil, fmt.Errorf("open strategies.livebus %q: %w", providerName, err)
+		if meta, ok := reg.Strategy(DomainStorage, cfg.Strategies.Storage.Provider); ok && meta.DefaultLiveBus != "" {
+			providerName = meta.DefaultLiveBus
 		}
-	} else {
-		res.Bus = local
 	}
-	if res.Bus == nil {
-		res.Bus = local
+	if providerName == "" {
+		return local, nil
 	}
-	return res.Bus, res.Close, nil
+	factory, ok := LiveBus.Lookup(reg, providerName)
+	if !ok {
+		return nil, fmt.Errorf("unknown strategies.livebus provider %q", providerName)
+	}
+	var openFromStorage func(context.Context, livebus.Bus, int) (livebus.Bus, error)
+	if lbp, ok := backend.(spistorage.LiveBusProvider); ok {
+		openFromStorage = lbp.OpenLiveBus
+	}
+	bus, err := factory(ctx, cfg.Strategies.LiveBus.Config.AsRawConfig(), livebus.BuildOptions{
+		Local:           local,
+		Production:      spi.ProductionMode(cfg.IsProduction()),
+		Logger:          logger,
+		Secrets:         secretsStore,
+		OpenFromStorage: openFromStorage,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open strategies.livebus %q: %w", providerName, err)
+	}
+	if bus == nil {
+		return local, nil
+	}
+	return bus, nil
 }
 
 func buildMetricsServer(ctx context.Context, ready http.Handler, metricsHandler http.Handler) *http.Server {
@@ -152,10 +157,7 @@ func buildMetricsServer(ctx context.Context, ready http.Handler, metricsHandler 
 }
 
 func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel *wiring.Kernel, ready http.Handler, clk clock.Clock, logger *slog.Logger, extraRoutes ...map[string]http.Handler) (*http.Server, *gateway.Runtime, any, error) {
-	extensions, err := reg.HTTPExtensions(cfg)
-	if err != nil {
-		return nil, nil, nil, err
-	}
+	var extensions map[string]http.Handler
 	for _, routes := range extraRoutes {
 		if len(routes) == 0 {
 			continue
@@ -175,8 +177,8 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 	})
 	var rlComp any
 	rlProvider := strings.TrimSpace(cfg.Strategies.RateLimit.Provider)
-	if rlProvider != "" && reg != nil {
-		factory, ok := reg.RateLimitFactory(rlProvider)
+	if rlProvider != "" {
+		factory, ok := RateLimit.Lookup(reg, rlProvider)
 		if !ok {
 			return nil, nil, nil, fmt.Errorf("unknown strategies.ratelimit provider %q", rlProvider)
 		}
@@ -207,69 +209,42 @@ func buildGatewayServer(ctx context.Context, reg *Registry, cfg *Config, kernel 
 	return srv, rt, rlComp, nil
 }
 
-func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, queue workqueue.Queue, clk clock.Clock, logger *slog.Logger) (service.AdmissionOptions, any, error) {
+func buildAdmission(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, queue spistorage.WorkQueue, clk clock.Clock, secretsStore spisecrets.SecretStore, logger *slog.Logger) (service.AdmissionOptions, any, error) {
+	provider := strings.TrimSpace(cfg.Strategies.Admission.Provider)
+	if provider == "" {
+		return service.AdmissionOptions{}, nil, nil
+	}
+	factory, ok := Admission.Lookup(reg, provider)
+	if !ok {
+		return service.AdmissionOptions{}, nil, fmt.Errorf("unknown strategies.admission provider %q", provider)
+	}
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
+	}
+	var queueDepths func(context.Context) ([]spistorage.WorkDepth, error)
+	if queue != nil {
+		queueDepths = queue.Depths
+	}
+	ctrl, err := factory(ctx, cfg.Strategies.Admission.Config.AsRawConfig(), spipolicy.BuildOptions{
+		Production:  spi.ProductionMode(cfg.IsProduction()),
+		Roles:       roles,
+		Now:         nowFn,
+		Logger:      logger,
+		Secrets:     secretsStore,
+		QueueDepths: queueDepths,
+	})
+	if err != nil {
+		return service.AdmissionOptions{}, nil, fmt.Errorf("strategies.admission %q: %w", provider, err)
+	}
 	var opts service.AdmissionOptions
-	if reg != nil {
-		if factory, ok := reg.AdmissionFactory(cfg.Strategies.Admission.Provider); ok {
-			var nowFn func() time.Time
-			if clk != nil {
-				nowFn = clk.Now
-			}
-			ctrl, err := factory(ctx, cfg.Strategies.Admission.Config.AsRawConfig(), spipolicy.BuildOptions{
-				Production: spi.ProductionMode(cfg.IsProduction()),
-				Now:        nowFn,
-				Logger:     logger,
-			})
-			if err != nil {
-				return service.AdmissionOptions{}, nil, fmt.Errorf("strategies.admission %q: %w", cfg.Strategies.Admission.Provider, err)
-			}
-			if ctrl != nil {
-				opts.Admission = ctrl
-			}
-			return opts, ctrl, nil
+	if ctrl != nil {
+		opts.Admission = ctrl
+		if ql, ok := ctrl.(spipolicy.QueueLimiter); ok {
+			opts.MaxReadyPerClass, opts.MaxActivePerUser = ql.QueueLimits()
 		}
 	}
-
-	var ac queueAdmissionConfig
-	if cfg.Strategies.Admission.Provider == "" || cfg.Strategies.Admission.Provider == "queue" {
-		if err := cfg.Strategies.Admission.Config.AsRawConfig().Decode(&ac); err != nil {
-			return service.AdmissionOptions{}, nil, err
-		}
-	}
-	maxReady := 0
-	if ac.MaxReady != nil {
-		maxReady = *ac.MaxReady
-	} else if cfg.IsProduction() && roles[spi.RoleGateway] {
-		maxReady = defaultProdAdmissionMaxReady
-	}
-	maxActive := 0
-	if ac.MaxActivePerUser != nil {
-		maxActive = *ac.MaxActivePerUser
-	} else if cfg.IsProduction() && roles[spi.RoleGateway] {
-		maxActive = defaultProdAdmissionMaxActivePerUser
-	}
-	maxWait, err := ParseDuration(ac.MaxWait, 0)
-	if err != nil {
-		return service.AdmissionOptions{}, nil, err
-	}
-	resumeWait, err := ParseDuration(ac.ResumeWait, 0)
-	if err != nil {
-		return service.AdmissionOptions{}, nil, err
-	}
-	if cfg.IsProduction() && roles[spi.RoleGateway] && ac.MaxWait == "" && ac.ResumeWait == "" {
-		maxWait = defaultProdAdmissionMaxWait
-	}
-
-	opts.MaxReadyPerClass = maxReady
-	opts.MaxActivePerUser = maxActive
-	if maxWait > 0 {
-		st, ok := queue.(workqueue.Stats)
-		if !ok {
-			return service.AdmissionOptions{}, nil, fmt.Errorf("admission.max_wait: storage %s work queue does not report its backlog", cfg.Strategies.Storage.Provider)
-		}
-		opts.Admission = &workqueue.QueueAdmission{Stats: st, MaxWait: maxWait, ResumeWait: resumeWait, Clock: clk}
-	}
-	return opts, nil, nil
+	return opts, ctrl, nil
 }
 
 func resolvedWorkers(cfg *Config, roles map[spi.Role]bool) (workers, interactive int) {
@@ -450,12 +425,19 @@ func (e catalogEntry) registration(remote *httpadapter.Client) (wiring.AdapterRe
 	return r, nil
 }
 
-func configureAdapterCatalog(ctx context.Context, cfg *Config, roles map[spi.Role]bool, cs *catalogSources, opts *wiring.Options) ([]wiring.AdapterRegistration, map[string]*httpadapter.Client, error) {
+func configureAdapterCatalog(ctx context.Context, cfg *Config, roles map[spi.Role]bool, cs *catalogSources, secretsStore spisecrets.SecretStore, opts *wiring.Options) ([]wiring.AdapterRegistration, map[string]*httpadapter.Client, error) {
 	var externalClients map[string]*httpadapter.Client
-	if len(cfg.Strategies.Adapters.Endpoints) > 0 && (roles[spi.RoleGateway] || roles[spi.RoleWorker]) {
-		externalClients = make(map[string]*httpadapter.Client, len(cfg.Strategies.Adapters.Endpoints))
-		for id, rawURL := range cfg.Strategies.Adapters.Endpoints {
-			cl, err := httpadapter.New(id, rawURL, adapterEndpointToken(id), nil)
+	if len(cfg.Strategies.Adapters) > 0 && (roles[spi.RoleGateway] || roles[spi.RoleWorker]) {
+		externalClients = make(map[string]*httpadapter.Client, len(cfg.Strategies.Adapters))
+		for id, ep := range cfg.Strategies.Adapters {
+			tok, err := ResolveCredential(ctx, secretsStore, ep.Token, "")
+			if err != nil {
+				return nil, nil, fmt.Errorf("adapter %q token: %w", id, err)
+			}
+			if cfg.IsProduction() && tok == "" {
+				return nil, nil, fmt.Errorf("production requires strategies.adapters[%q].token", id)
+			}
+			cl, err := httpadapter.New(id, ep.Endpoint, tok, nil)
 			if err != nil {
 				return nil, nil, fmt.Errorf("adapter endpoint %q: %w", id, err)
 			}

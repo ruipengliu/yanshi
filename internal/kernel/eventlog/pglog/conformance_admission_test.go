@@ -1,4 +1,4 @@
-package eventlogtest
+package pglog_test
 
 import (
 	"errors"
@@ -13,7 +13,7 @@ import (
 )
 
 // runUserAdmission 让所有存储重复同一批交错，防止用户额度依赖网关或单一内存实例。
-func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, WakingStores)) {
+func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, wakingStores)) {
 	ctx := t.Context()
 	class := workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}
 	wake := func(user byte, limit int) workqueue.Wake {
@@ -35,7 +35,7 @@ func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, WakingS
 				w := wake(byte(u+1), 2)
 				w.MaxReady = 3
 				<-start
-				_, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(fmt.Sprintf("%s%d", prefix, i)), 0, w, nil, ev("input"))
+				_, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(fmt.Sprintf("%s%d", prefix, i)), 0, w, nil, ev("input"))
 				results <- outcome{u, err}
 			}()
 		}
@@ -60,7 +60,7 @@ func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, WakingS
 		user := wake(1, 1)
 		add := func(id string, seq uint64, w workqueue.Wake, want error) {
 			t.Helper()
-			_, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(id), seq, w, nil, ev("input"))
+			_, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(id), seq, w, nil, ev("input"))
 			if !errors.Is(err, want) {
 				t.Fatalf("%s at %d: got %v, want %v", id, seq, err, want)
 			}
@@ -110,7 +110,7 @@ func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, WakingS
 			clk, s := setup(t)
 			user := wake(1, 1)
 			const first, second = prefix + "first", prefix + "second"
-			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(first), 0, user, nil, ev("one")); err != nil {
+			if _, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(first), 0, user, nil, ev("one")); err != nil {
 				t.Fatal(err)
 			}
 			lease, err := s.Queue.Claim(ctx, "worker", time.Minute, workqueue.Pool{})
@@ -120,17 +120,17 @@ func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, WakingS
 			if err := s.Queue.Park(ctx, lease, clk.Now().Add(duration)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(second), 0, user, nil, ev("two")); err != nil {
+			if _, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(second), 0, user, nil, ev("two")); err != nil {
 				t.Fatalf("park retained quota: %v", err)
 			}
 			// 满额拒绝不能唤醒原本停放的任务，普通事件恢复已有工作仍须畅通。
-			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(first), 1, user, nil, ev("three")); !errors.Is(err, workqueue.ErrFull) {
+			if _, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(first), 1, user, nil, ev("three")); !errors.Is(err, workqueue.ErrFull) {
 				t.Fatalf("capacity: %v", err)
 			}
 			if _, err := s.Queue.Claim(ctx, "worker", time.Minute, workqueue.Pool{SessionID: first}); !errors.Is(err, workqueue.ErrEmpty) {
 				t.Fatalf("rejection woke parked work: %v", err)
 			}
-			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(first), 1, workqueue.Wake{Class: class}, nil, ev("resume")); err != nil {
+			if _, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(first), 1, workqueue.Wake{Class: class}, nil, ev("resume")); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.Queue.Claim(ctx, "worker", time.Minute, workqueue.Pool{SessionID: first}); err != nil {
@@ -142,11 +142,11 @@ func runUserAdmission(t *testing.T, setup func(*testing.T) (*clock.Fake, WakingS
 	t.Run("UserAdmissionInvalid", func(t *testing.T) {
 		_, s := setup(t)
 		for _, w := range []workqueue.Wake{wake(0, 1), wake(1, -1), wake(1, 0)} {
-			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(prefix+"invalid"), 0, w, nil, ev("invalid")); err == nil {
+			if _, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(prefix+"invalid"), 0, w, nil, ev("invalid")); err == nil {
 				t.Fatal("accepted incomplete user limit")
 			}
 		}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(prefix+"invalid"), 0, wake(1, 1), nil); err == nil {
+		if _, err := appendAndEnqueue(ctx, s.SessionTx, lifecycle.SessionOnly(prefix+"invalid"), 0, wake(1, 1), nil); err == nil {
 			t.Fatal("accepted empty bounded append")
 		}
 		if rows, err := s.Log.Read(ctx, prefix+"invalid", 0, 1); err != nil || len(rows) > 0 {

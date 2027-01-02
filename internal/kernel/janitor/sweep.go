@@ -98,12 +98,13 @@ func (j *Janitor) recordArchiveOutcome(trigger, result string, start time.Time, 
 func (j *Janitor) compactArchiveSession(ctx context.Context, trigger, sid string, prevSeq, throughSeq uint64, start time.Time) {
 	manifest, ok, err := j.Store.ArchiveSession(ctx, sid, throughSeq)
 	if err != nil {
+		partial := ok && manifest.ArchivedThroughSeq > prevSeq
 		if errors.Is(err, session.ErrArchiveTooLarge) || errors.Is(err, session.ErrGone) || errors.Is(err, eventlog.ErrConflict) || errors.Is(err, storage.ErrNotReady) {
-			j.recordArchiveOutcome(trigger, "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
+			j.recordArchiveOutcome(trigger, "skipped", start, prevSeq, manifest, partial)
 			return
 		}
 		j.Logger.Warn("archive compaction failed", "trigger", trigger, "err_code", tracing.ErrorCode(err))
-		j.recordArchiveOutcome(trigger, "error", start, prevSeq, storage.ArchiveManifest{}, false)
+		j.recordArchiveOutcome(trigger, "error", start, prevSeq, manifest, partial)
 		return
 	}
 	if !ok {
@@ -113,8 +114,8 @@ func (j *Janitor) compactArchiveSession(ctx context.Context, trigger, sid string
 	j.recordArchiveOutcome(trigger, "compacted", start, prevSeq, manifest, true)
 }
 
-func (j *Janitor) sweepArchive(ctx context.Context, trigger string, cursors map[string]string, key string, cutoff time.Time, scan func(context.Context, time.Time) ([]string, error), fastSkip func(string, storage.ArchiveManifest, bool) bool, plan func(*session.State, storage.ArchiveManifest, uint64) uint64) {
-	ids, err := scan(storage.WithScanAfter(ctx, cursors[key]), cutoff)
+func (j *Janitor) sweepArchive(ctx context.Context, trigger string, cursors map[string]string, key string, cutoff time.Time, scan func(context.Context, string, time.Time) ([]string, error), fastSkip func(string, storage.ArchiveManifest, bool) bool, plan func(*session.State, storage.ArchiveManifest, uint64) uint64) {
+	ids, err := scan(ctx, cursors[key], cutoff)
 	if err != nil {
 		j.Logger.Warn("archive scan failed", "trigger", trigger, "err_code", tracing.ErrorCode(err))
 		return
@@ -166,8 +167,8 @@ func (j *Janitor) sweepArchiveClosed(ctx context.Context, bl string, r lifecycle
 		return
 	}
 	j.sweepArchive(ctx, "closed", j.archiveClosedCursors, key, cutoff,
-		func(ctx context.Context, c time.Time) ([]string, error) {
-			return j.Index.ClosedBefore(ctx, bl, r.Targets, c, archiveSweepBatch)
+		func(ctx context.Context, afterID string, c time.Time) ([]string, error) {
+			return j.Index.ClosedBefore(ctx, bl, r.Targets, c, afterID, archiveSweepBatch)
 		},
 		func(id string, prev storage.ArchiveManifest, hasPrev bool) bool {
 			return hasPrev && prev.ArchivedThroughSeq > 0 && eventlog.CheckHead(ctx, j.Store.Log, id, prev.ArchivedThroughSeq) == nil
@@ -195,8 +196,8 @@ func (j *Janitor) sweepArchiveIdle(ctx context.Context, bl string, r lifecycle.R
 		return
 	}
 	j.sweepArchive(ctx, "idle", j.archiveIdleCursors, key, cutoff,
-		func(ctx context.Context, c time.Time) ([]string, error) {
-			return j.Index.IdleBefore(ctx, bl, r.Targets, c, archiveSweepBatch)
+		func(ctx context.Context, afterID string, c time.Time) ([]string, error) {
+			return j.Index.IdleBefore(ctx, bl, r.Targets, c, afterID, archiveSweepBatch)
 		},
 		nil,
 		func(st *session.State, prev storage.ArchiveManifest, prevSeq uint64) uint64 {
@@ -272,7 +273,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		return err
 	}
 	if j.Index != nil {
-		due, err := j.Index.DueBefore(ctx, "", now, 100)
+		due, err := j.Index.DueBefore(ctx, "", now, "", 100)
 		if err != nil {
 			return err
 		}
@@ -292,7 +293,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 			// 第一遍：先执行 CloseAfterIdle 与 DeleteAfterClose，避免无谓归档即将删除的会话。
 			for _, r := range retention.Rules() {
 				if r.CloseAfterIdle > 0 {
-					ids, err := j.Index.IdleBefore(ctx, bl, r.Targets, now.Add(-r.CloseAfterIdle-lifecycle.TouchEvery), 100)
+					ids, err := j.Index.IdleBefore(ctx, bl, r.Targets, now.Add(-r.CloseAfterIdle-lifecycle.TouchEvery), "", 100)
 					if err != nil {
 						return err
 					}
@@ -313,7 +314,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 					}
 				}
 				if r.DeleteAfterClose > 0 {
-					ids, err := j.Index.ClosedBefore(ctx, bl, r.Targets, now.Add(-r.DeleteAfterClose), 100)
+					ids, err := j.Index.ClosedBefore(ctx, bl, r.Targets, now.Add(-r.DeleteAfterClose), "", 100)
 					if err != nil {
 						return err
 					}
@@ -341,7 +342,7 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		pruneCursorMap(j.archiveIdleCursors, activeIdleKeys)
 	}
 	if j.Deletions != nil && j.Queue != nil {
-		pending, err := j.Deletions.Pending(ctx, 100)
+		pending, err := j.Deletions.Pending(ctx, "", 100)
 		if err != nil {
 			return err
 		}

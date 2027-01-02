@@ -11,21 +11,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/effect/effecttest"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/spi/memstore"
 )
-
-func TestMemory(t *testing.T) {
-	effecttest.Run(t, func(_ *testing.T, c clock.Clock) effecttest.Stores {
-		cores := memstore.New(memstore.Options{Now: c.Now}).CoreStores()
-		d := cores.Deletions
-		e, p := effect.NewLedger(cores.Effects, c, d), effect.NewProposals(cores.Effects, c, d)
-		return effecttest.Stores{Effects: e, Proposals: p, Deletions: d}
-	})
-}
 
 func approvalFixture(t *testing.T) (effect.Approval, *auth.KernelKeyring, effect.ApprovalInput, *clock.Fake) {
 	t.Helper()

@@ -15,7 +15,15 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
+
+func seedSessionEvents(ctx context.Context, tx storage.SessionTx, scope storage.Scope, events ...*v1.Event) error {
+	_, err := tx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{Events: events}, nil
+	})
+	return err
+}
 
 func sampleContractEvents() []*v1.Event {
 	return []*v1.Event{
@@ -55,7 +63,8 @@ func applyNext(st *session.State, e *v1.Event) error {
 func TestP0EventReplay(t *testing.T) {
 	// 将新事件混入含有 Run、Attempt、上下文与后台调用的旧日志。
 	ctx := context.Background()
-	log := memstore.New(memstore.Options{}).CoreStores().Log
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := cores.Log
 	legacy := richLog()
 	added := append(sampleContractEvents(), &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
 	for _, event := range added {
@@ -67,18 +76,18 @@ func TestP0EventReplay(t *testing.T) {
 	events = append(events, legacy[:beforeClose]...)
 	events = append(events, added...)
 	events = append(events, legacy[beforeClose])
-	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, events...); err != nil {
+	if err := seedSessionEvents(ctx, cores.SessionTx, lifecycle.SessionOnly("s"), events...); err != nil {
 		t.Fatal(err)
 	}
 	st, err := (&session.Store{Log: log}).Load(ctx, "s")
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacyLog := memstore.New(memstore.Options{}).CoreStores().Log
-	if _, err := legacyLog.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, legacy...); err != nil {
+	legacyCores := memstore.New(memstore.Options{}).CoreStores()
+	if err := seedSessionEvents(ctx, legacyCores.SessionTx, lifecycle.SessionOnly("s"), legacy...); err != nil {
 		t.Fatal(err)
 	}
-	legacyState, err := (&session.Store{Log: legacyLog}).Load(ctx, "s")
+	legacyState, err := (&session.Store{Log: legacyCores.Log}).Load(ctx, "s")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +230,8 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 		t.Fatalf("projection version = %d, want > 29", session.ProjectionVersion)
 	}
 	ctx := context.Background()
-	log := memstore.New(memstore.Options{}).CoreStores().Log
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	log := cores.Log
 	events := richLog()
 	closeEvent := events[len(events)-1]
 	events[len(events)-1] = sampleContractEvents()[2]
@@ -229,7 +239,7 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 	late := &v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 		EffectId: "effect", FactId: "late",
 	}}}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, append(events, late)...); err != nil {
+	if err := seedSessionEvents(ctx, cores.SessionTx, lifecycle.SessionOnly("s"), append(events, late)...); err != nil {
 		t.Fatal(err)
 	}
 	snapshots := memstore.New(memstore.Options{}).CoreStores().Snapshots

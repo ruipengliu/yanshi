@@ -1,5 +1,4 @@
-// Package lifecycletest 是 lifecycle.Index 与 lifecycle.Deletions 实现的一致性测试套件。
-package lifecycletest
+package pglifecycle_test
 
 import (
 	"context"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -25,7 +25,7 @@ func sids(toks ...string) []string {
 	return out
 }
 
-func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
+func runIndexConformance(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 	t.Run("EndUserKeys", func(t *testing.T) { indexEndUserKeys(t, newIndex(t)) })
 	t.Run("ConcurrentBinding", func(t *testing.T) { indexConcurrentBinding(t, newIndex(t)) })
 	t.Run("StableRecovery", func(t *testing.T) { runStableIndex(t, newIndex(t)) })
@@ -52,7 +52,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		if err != nil || !row.NextDue.Equal(t0.Add(time.Hour)) {
 			t.Fatalf("next due %v %v", row, err)
 		}
-		page, next, err := x.List(ctx, "bl", "", "", 10)
+		page, next, err := x.List(ctx, storage.SessionListQuery{BusinessLine: "bl", Limit: 10})
 		if err != nil || next != "" || len(page) != 3 {
 			t.Fatalf("list %v %q %v", page, next, err)
 		}
@@ -61,7 +61,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 				t.Fatal("list lost next due")
 			}
 		}
-		idle, err := x.IdleBefore(ctx, "bl", lifecycle.TargetFilter{}, t0.Add(2*time.Hour), 10)
+		idle, err := x.IdleBefore(ctx, "bl", lifecycle.TargetFilter{}, t0.Add(2*time.Hour), "", 10)
 		if err != nil || !slices.Equal(idle, sids("c")) {
 			t.Fatalf("idle %v %v", idle, err)
 		}
@@ -83,7 +83,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		if err != nil || len(remaining) != 0 {
 			t.Fatalf("remaining %v %v", remaining, err)
 		}
-		idle, err = x.IdleBefore(ctx, "bl", lifecycle.TargetFilter{}, t0.Add(2*time.Hour), 10)
+		idle, err = x.IdleBefore(ctx, "bl", lifecycle.TargetFilter{}, t0.Add(2*time.Hour), "", 10)
 		if err != nil || !slices.Equal(idle, sids("a", "c")) {
 			t.Fatalf("idle after clear %v %v", idle, err)
 		}
@@ -134,7 +134,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 			{"", t0.Add(2 * time.Hour), 10, sids("a", "c")},
 			{"", t0.Add(2 * time.Hour), 1, sids("a")},
 		} {
-			got, err := x.DueBefore(ctx, tc.bl, tc.at, tc.limit)
+			got, err := x.DueBefore(ctx, tc.bl, tc.at, "", tc.limit)
 			if err != nil || !slices.Equal(got, tc.want) {
 				t.Fatalf("due = %v, %v\nwant %v", got, err, tc.want)
 			}
@@ -142,7 +142,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		if err := x.Delete(ctx, "u", sid("a")); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := x.DueBefore(ctx, "bl", t0.Add(2*time.Hour), 10); err != nil || len(got) != 0 {
+		if got, err := x.DueBefore(ctx, "bl", t0.Add(2*time.Hour), "", 10); err != nil || len(got) != 0 {
 			t.Fatalf("deleted = %v, %v", got, err)
 		}
 	})
@@ -174,7 +174,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		var got []string
 		cursor := ""
 		for range 10 {
-			page, next, err := x.List(ctx, "bl", "u1", cursor, 3)
+			page, next, err := x.List(ctx, storage.SessionListQuery{BusinessLine: "bl", EndUser: "u1", Cursor: cursor, Limit: 3})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -190,11 +190,11 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		if !slices.Equal(got, want) {
 			t.Fatalf("pages = %v, want %v", got, want)
 		}
-		all, _, _ := x.List(ctx, "bl", "", "", 100)
+		all, _, _ := x.List(ctx, storage.SessionListQuery{BusinessLine: "bl", Limit: 100})
 		if len(all) != 8 || all[0].ID != sid("x") {
 			t.Fatalf("whole business line = %d, first %s", len(all), all[0].ID)
 		}
-		if _, _, err := x.List(ctx, "bl", "u1", "garbage", 3); err == nil {
+		if _, _, err := x.List(ctx, storage.SessionListQuery{BusinessLine: "bl", EndUser: "u1", Cursor: "garbage", Limit: 3}); err == nil {
 			t.Fatal("accepted an invalid cursor")
 		}
 	})
@@ -211,14 +211,14 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		_ = x.MarkClosed(ctx, "u2", sid("closed"), t0.Add(5*time.Hour)) // 已关闭：不变
 
 		all := lifecycle.TargetFilter{}
-		idle, _ := x.IdleBefore(ctx, "bl", all, t0.Add(24*time.Hour), 10)
+		idle, _ := x.IdleBefore(ctx, "bl", all, t0.Add(24*time.Hour), "", 10)
 		if !slices.Equal(idle, sids("old")) {
 			t.Fatalf("idle = %v", idle)
 		}
-		if c, _ := x.ClosedBefore(ctx, "bl", all, t0.Add(2*time.Hour), 10); !slices.Equal(c, sids("closed")) {
+		if c, _ := x.ClosedBefore(ctx, "bl", all, t0.Add(2*time.Hour), "", 10); !slices.Equal(c, sids("closed")) {
 			t.Fatalf("closed before = %v", c)
 		}
-		if c, _ := x.ClosedBefore(ctx, "bl", all, t0.Add(30*time.Minute), 10); len(c) != 0 {
+		if c, _ := x.ClosedBefore(ctx, "bl", all, t0.Add(30*time.Minute), "", 10); len(c) != 0 {
 			t.Fatalf("closed before (too early) = %v", c)
 		}
 		// 顺序也是契约：调用方按它逐个删除，内存与 PG 不同序会让模拟测试的差分分叉。
@@ -261,18 +261,18 @@ func runRetentionByTarget(t *testing.T, x lifecycle.Index) {
 		{lifecycle.TargetFilter{Only: "missing"}, nil, nil},
 	}
 	for _, c := range cases {
-		idle, err := x.IdleBefore(ctx, "bl", c.f, later, 10)
+		idle, err := x.IdleBefore(ctx, "bl", c.f, later, "", 10)
 		if err != nil || !slices.Equal(idle, c.idle) {
 			t.Errorf("idle %+v = %v, %v; want %v", c.f, idle, err, c.idle)
 		}
-		closed, err := x.ClosedBefore(ctx, "bl", c.f, later, 10)
+		closed, err := x.ClosedBefore(ctx, "bl", c.f, later, "", 10)
 		if err != nil || !slices.Equal(closed, c.closed) {
 			t.Errorf("closed %+v = %v, %v; want %v", c.f, closed, err, c.closed)
 		}
 	}
 }
 
-func RunDeletions(t *testing.T, newDeletions func(t *testing.T) lifecycle.Deletions) {
+func runDeletionsConformance(t *testing.T, newDeletions func(t *testing.T) lifecycle.Deletions) {
 	runEndUserDeletions(t, newDeletions)
 	ctx := context.Background()
 	t.Run("MarkOnceCompleteAndPending", func(t *testing.T) {
@@ -289,14 +289,14 @@ func RunDeletions(t *testing.T, newDeletions func(t *testing.T) lifecycle.Deleti
 		if err != nil || tb.Reason != "end_user" || !tb.RequestedAt.Equal(t0) || !tb.CompletedAt.IsZero() {
 			t.Fatalf("get = %+v, %v", tb, err)
 		}
-		if p, _ := d.Pending(ctx, 10); !slices.Equal(p, []string{sid("s1")}) {
+		if p, _ := d.Pending(ctx, "", 10); !slices.Equal(p, []string{sid("s1")}) {
 			t.Fatalf("pending = %v", p)
 		}
 		_ = d.Complete(ctx, sid("s1"), t0.Add(time.Minute))
 		if tb, _ := d.Get(ctx, sid("s1")); !tb.CompletedAt.Equal(t0.Add(time.Minute)) {
 			t.Fatalf("completed at = %v", tb.CompletedAt)
 		}
-		if p, _ := d.Pending(ctx, 10); len(p) != 0 {
+		if p, _ := d.Pending(ctx, "", 10); len(p) != 0 {
 			t.Fatalf("pending after completion = %v", p)
 		}
 		if ok, _ := lifecycle.Deleted(ctx, d, sid("s1")); !ok {

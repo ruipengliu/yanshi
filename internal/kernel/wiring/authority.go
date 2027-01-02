@@ -87,7 +87,7 @@ func (k *Kernel) serviceAuthority(svc *service.Service) service.AuthorityDepende
 	k.Authority = &authority.Resolver{
 		Clock: opts.Clock, Catalog: k.Catalog, AdapterCatalog: opts.AdapterCatalog,
 		Targets: k.targets, TargetRegistry: opts.Targets, Policy: k.disclosurePolicy(svc),
-		CurrentScope: svc.CurrentCapabilityScope, Effects: k.Stores.Effects,
+		CurrentScope: svc.CurrentCapabilityScope, Effects: k.Effects,
 	}
 	// 配有工厂时也须收紧策略，即使客户端尚未构造。
 	hasAdapters := opts.EffectAdapters != nil || len(opts.EffectAdapterFactories) > 0

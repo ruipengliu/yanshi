@@ -1,6 +1,7 @@
 package traceval
 
 import (
+	"context"
 	"errors"
 	"os"
 	"strconv"
@@ -8,12 +9,12 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func tlaSeq(vals []int) string {
@@ -38,9 +39,15 @@ func joinComma(parts []string) string {
 	return out
 }
 
-func runEventLogTombstoneScenario(t *testing.T, stores wiring.Stores, clk *clock.Fake, prefix string) []string {
+func runEventLogTombstoneScenario(t *testing.T, stores storage.CoreStores, clk *clock.Fake, prefix string) []string {
 	t.Helper()
 	ctx := t.Context()
+	appendEvent := func(sc storage.Scope, exp uint64, ev *v1.Event) error {
+		_, err := stores.SessionTx.Transact(ctx, sc, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+			return storage.SessionCommit{ExpectedSeq: exp, Events: []*v1.Event{ev}}, nil
+		})
+		return err
+	}
 
 	realSID := map[string]string{
 		"s1": prefix + "-s1",
@@ -150,12 +157,12 @@ func runEventLogTombstoneScenario(t *testing.T, stores wiring.Stores, clk *clock
 			return
 		}
 		exp := uint64(wExp[w])
-		_, err = stores.Log.Append(ctx, scope(s), exp, nil, makeEvent(s, exp+1))
+		err = appendEvent(scope(s), exp, makeEvent(s, exp+1))
 		switch {
 		case err == nil:
 			wState[w] = "appended_unverified"
 			wExp[w] = 0
-		case errors.Is(err, eventlog.ErrConflict):
+		case errors.Is(err, storage.ErrConflict):
 			wState[w] = "idle"
 			wSess[w] = "none"
 			wExp[w] = 0
@@ -167,8 +174,8 @@ func runEventLogTombstoneScenario(t *testing.T, stores wiring.Stores, clk *clock
 	optimisticAppendConflict := func(w string) {
 		s := wSess[w]
 		exp := uint64(wExp[w])
-		_, err := stores.Log.Append(ctx, scope(s), exp, nil, makeEvent(s, exp+1))
-		if !errors.Is(err, eventlog.ErrConflict) {
+		err := appendEvent(scope(s), exp, makeEvent(s, exp+1))
+		if !errors.Is(err, storage.ErrConflict) {
 			t.Fatalf("OptimisticAppend(%s,%s): got %v, want ErrConflict", w, s, err)
 		}
 		wState[w] = "idle"

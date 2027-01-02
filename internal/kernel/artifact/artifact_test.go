@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/artifact/artifacttest"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/fsblob"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/pgartifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -24,22 +23,22 @@ import (
 )
 
 func TestMemMeta(t *testing.T) {
-	artifacttest.RunMeta(t, func(*testing.T) artifact.MetaStore { return memstore.New(memstore.Options{}).CoreStores().ArtifactMeta })
+	runMetaConformance(t, func(*testing.T) artifact.MetaStore { return memstore.New(memstore.Options{}).CoreStores().ArtifactMeta })
 }
 
 func TestPGMeta(t *testing.T) {
-	artifacttest.RunMeta(t, func(t *testing.T) artifact.MetaStore {
+	runMetaConformance(t, func(t *testing.T) artifact.MetaStore {
 		pool, _ := pgtest.Fresh(t)
 		return pgartifact.Meta{Pool: pool}
 	})
 }
 
 func TestMemBlobs(t *testing.T) {
-	artifacttest.RunBlob(t, func(*testing.T) artifact.BlobStore { return artifact.NewMemBlobs() })
+	runBlobConformance(t, func(*testing.T) artifact.BlobStore { return artifact.NewMemBlobs() })
 }
 
 func TestFSBlob(t *testing.T) {
-	artifacttest.RunBlob(t, func(t *testing.T) artifact.BlobStore { return fsblob.Store{Dir: t.TempDir()} })
+	runBlobConformance(t, func(t *testing.T) artifact.BlobStore { return fsblob.Store{Dir: t.TempDir()} })
 }
 
 func service(t *testing.T, max int64) *artifact.Service {

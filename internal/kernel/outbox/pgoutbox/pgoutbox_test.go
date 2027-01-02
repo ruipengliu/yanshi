@@ -37,9 +37,10 @@ func TestTransactionMetadata(t *testing.T) {
 		}
 		var err error
 		if wake {
-			_, err = log.Waking(queue).AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl"}}, envelopes, events...)
+			w := workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl"}}
+			_, err = log.CommitBatch(ctx, lifecycle.SessionOnly(sid), 0, queue, &w, envelopes, events...)
 		} else {
-			_, err = log.Append(ctx, lifecycle.SessionOnly(sid), 0, envelopes, events...)
+			_, err = log.CommitBatch(ctx, lifecycle.SessionOnly(sid), 0, nil, nil, envelopes, events...)
 		}
 		if err != nil {
 			t.Fatal(err)

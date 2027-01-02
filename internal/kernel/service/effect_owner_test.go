@@ -28,7 +28,7 @@ func (unavailableOwner) Blocked(context.Context, lifecycle.Scope) (bool, error) 
 
 type unavailableOwnerView struct{ storage.SessionView }
 
-func (unavailableOwnerView) Blocked(context.Context) (bool, error) {
+func (unavailableOwnerView) Blocked(context.Context, storage.Scope) (bool, error) {
 	return false, errOwnerUnavailable
 }
 

@@ -1,5 +1,4 @@
-// Package workqueuetest 是 workqueue.Queue 实现的一致性测试套件。
-package workqueuetest
+package pgqueue_test
 
 import (
 	"context"
@@ -17,9 +16,9 @@ var (
 	anyWork     = workqueue.Pool{}
 )
 
-// Run 对 newQueue 返回的实现运行全部用例；每个用例获得全新的队列与虚拟时钟。用例中的顺序断言都在一个分片内：
+// runWorkqueueConformance 对 newQueue 返回的实现运行全部用例；每个用例获得全新的队列与虚拟时钟。用例中的顺序断言都在一个分片内：
 // 分片的实现按键路由时，以同一分片的键运行本套件（契约是分片内有序）。
-func Run(t *testing.T, newQueue func(t *testing.T, c clock.Clock) workqueue.Queue) {
+func runWorkqueueConformance(t *testing.T, newQueue func(t *testing.T, c clock.Clock) workqueue.Queue) {
 	ctx := context.Background()
 	advance := func(t *testing.T, c *clock.Fake, q workqueue.Queue, d time.Duration) {
 		c.Advance(d)

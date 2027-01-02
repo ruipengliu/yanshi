@@ -12,6 +12,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // InputIndex 是输入接受索引的 PostgreSQL 实现。
@@ -23,13 +24,13 @@ func NewInputIndex(pool *pgxpool.Pool) InputIndex { return InputIndex{Pool: pool
 // UsesPool 报告索引是否与给定连接池共库，供 pglog 单条 CTE 原子写入判断。
 func (s InputIndex) UsesPool(pool *pgxpool.Pool) bool { return s.Pool == pool }
 
-var _ eventlog.InputIndexStore = InputIndex{}
+var _ storage.InputIndexStore = InputIndex{}
 
 const inputStateSQL = `SELECT indexed_through_seq, current_exec_id, current_exec_seq, updated_at
 	FROM input_acceptance_state WHERE session_id = $1`
 
-func scanInputState(r pgx.Row) (eventlog.InputIndexState, error) {
-	var st eventlog.InputIndexState
+func scanInputState(r pgx.Row) (storage.InputIndexState, error) {
+	var st storage.InputIndexState
 	err := r.Scan(&st.IndexedThroughSeq, &st.CurrentExecID, &st.CurrentExecSeq, &st.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
@@ -37,18 +38,21 @@ func scanInputState(r pgx.Row) (eventlog.InputIndexState, error) {
 	return st, err
 }
 
-func (s InputIndex) State(ctx context.Context, sid string) (eventlog.InputIndexState, error) {
+func (s InputIndex) Watermark(ctx context.Context, sid string) (uint64, error) {
 	tx, joined, err := pg.Tx(ctx, s.Pool)
 	if err != nil {
-		return eventlog.InputIndexState{}, err
+		return 0, err
 	}
+	var st storage.InputIndexState
 	if joined {
-		return scanInputState(tx.QueryRow(ctx, inputStateSQL, sid))
+		st, err = scanInputState(tx.QueryRow(ctx, inputStateSQL, sid))
+	} else {
+		st, err = scanInputState(s.Pool.QueryRow(ctx, inputStateSQL, sid))
 	}
-	return scanInputState(s.Pool.QueryRow(ctx, inputStateSQL, sid))
+	return st.IndexedThroughSeq, err
 }
 
-func (s InputIndex) Lookup(ctx context.Context, sid, id string, through uint64) ([]eventlog.InputAcceptance, error) {
+func (s InputIndex) Lookup(ctx context.Context, sid, id string, through uint64) ([]storage.InputAcceptance, error) {
 	tx, joined, err := pg.Tx(ctx, s.Pool)
 	if err != nil {
 		return nil, err
@@ -78,8 +82,8 @@ func (s InputIndex) Lookup(ctx context.Context, sid, id string, through uint64) 
 	if err != nil {
 		return nil, err
 	}
-	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (eventlog.InputAcceptance, error) {
-		a := eventlog.InputAcceptance{SessionID: sid, InputID: id}
+	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (storage.InputAcceptance, error) {
+		a := storage.InputAcceptance{SessionID: sid, InputID: id}
 		var at *time.Time
 		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.ExecID, &a.Kind, &a.CausalRootSeq, &at)
 		if at != nil {
@@ -104,7 +108,10 @@ func (s InputIndex) IndexAppend(ctx context.Context, sid string, expected uint64
 }
 
 func (s InputIndex) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
-	if err := eventlog.ValidateInputPage(sid, after, events); err != nil {
+	if _, _, err := storage.ApplyInputPage(storage.InputIndexState{IndexedThroughSeq: after}, sid, after, events); err != nil {
+		if errors.Is(err, storage.ErrGap) {
+			return eventlog.ErrInputIndexGap
+		}
 		return err
 	}
 	return s.write(ctx, sid, after, events, false)
@@ -130,7 +137,10 @@ func (s InputIndex) write(ctx context.Context, sid string, after uint64, events 
 		if err != nil || (appendOnly && st.IndexedThroughSeq != after) {
 			return err
 		}
-		next, rows, err := eventlog.ApplyInputPage(st, sid, after, events)
+		next, rows, err := storage.ApplyInputPage(st, sid, after, events)
+		if errors.Is(err, storage.ErrGap) {
+			return eventlog.ErrInputIndexGap
+		}
 		if err != nil || next.IndexedThroughSeq == st.IndexedThroughSeq {
 			return err
 		}
@@ -154,7 +164,10 @@ func (s InputIndex) write(ctx context.Context, sid string, after uint64, events 
 }
 
 func appendInputIndependent(ctx context.Context, tx pgx.Tx, sid string, after uint64, events []*v1.Event) (bool, error) {
-	next, rows, err := eventlog.ApplyInputPage(eventlog.InputIndexState{IndexedThroughSeq: after}, sid, after, events)
+	next, rows, err := storage.ApplyInputPage(storage.InputIndexState{IndexedThroughSeq: after}, sid, after, events)
+	if errors.Is(err, storage.ErrGap) {
+		return false, eventlog.ErrInputIndexGap
+	}
 	if err != nil {
 		return false, err
 	}

@@ -301,7 +301,7 @@ func TestDelegationOrphanStops(t *testing.T) {
 		}
 	}
 
-	store := &session.Store{Log: st.Log, IDs: ids.Random(), Clock: clock.Real{}}
+	store := &session.Store{Log: st.Log, SessionTx: st.SessionTx, IDs: ids.Random(), Clock: clock.Real{}}
 	parent, err := store.Load(context.Background(), sid)
 	if err != nil {
 		t.Fatal(err)

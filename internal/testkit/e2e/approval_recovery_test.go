@@ -122,7 +122,7 @@ func TestExpiredApprovalCompensation(t *testing.T) {
 			}
 			clk.Advance(effect.MaxApprovalTTL)
 			tx := svc.SessionTx
-			svc.SessionTx = overrideSessionTxLog(tx, nil, crashApprovalWake{})
+			svc.SessionTx = failWakingCommit(tx, errors.New("wake failed"))
 			if err := svc.CancelExpiredApproval(ctx, key); err == nil {
 				t.Fatal("missing wake failure")
 			}

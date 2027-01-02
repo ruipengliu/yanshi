@@ -11,13 +11,11 @@ import (
 )
 
 func TestBuildRejectsIncompleteServiceBeforeAdapters(t *testing.T) {
-	for name, damage := range map[string]func(*Stores, *Options){
-		"waking":                     func(s *Stores, _ *Options) { s.Waking = nil },
-		"transaction":                func(s *Stores, _ *Options) { s.SessionTx = nil },
-		"receipts":                   func(s *Stores, _ *Options) { s.ProposalReceipts = nil },
-		"ledger":                     func(s *Stores, _ *Options) { s.Effects = nil },
-		"deletions":                  func(s *Stores, _ *Options) { s.Deletions = nil },
-		"user admission without key": func(_ *Stores, o *Options) { o.Admission.MaxActivePerUser = 1 },
+	for name, damage := range map[string]func(*storage.CoreStores, *Options){
+		"transaction":                func(s *storage.CoreStores, _ *Options) { s.SessionTx = nil },
+		"ledger":                     func(s *storage.CoreStores, _ *Options) { s.Effects = nil },
+		"deletions":                  func(s *storage.CoreStores, _ *Options) { s.Deletions = nil },
+		"user admission without key": func(_ *storage.CoreStores, o *Options) { o.Admission.MaxActivePerUser = 1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			stores := Memory(clock.Real{})
@@ -35,9 +33,9 @@ func TestBuildRejectsIncompleteServiceBeforeAdapters(t *testing.T) {
 	}
 }
 
-func TestSessionTxRejectsMissingWakingAndInvalidWake(t *testing.T) {
+func TestSessionTxRejectsInvalidWake(t *testing.T) {
 	scope := storage.Scope{SessionID: "ses_v1_000_000_test"}
-	if err := storage.ValidateSessionCommit(scope, storage.SessionCommit{Wake: &storage.Wake{}}); !errors.Is(err, storage.ErrInvalid) {
+	if _, err := storage.ValidateSessionCommit(scope, storage.SessionCommit{Wake: &storage.Wake{}}); !errors.Is(err, storage.ErrInvalid) {
 		t.Fatalf("wake without events: %v", err)
 	}
 }

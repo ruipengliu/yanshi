@@ -39,7 +39,7 @@ func TestAppendRollsBackAfterIndexFailure(t *testing.T) {
 	env := []outbox.Envelope{{EnvelopeID: outbox.ID(id, 1, outbox.ExecutionCompleted), BusinessLine: "biz", SessionID: id, Seq: 1, Kind: outbox.ExecutionCompleted}}
 	event := &v1.Event{Id: "event"}
 	appendOnce := func() error {
-		_, err := log.Waking(queue).AppendAndEnqueue(ctx, lifecycle.SessionOnly(id), 0, wake, env, event)
+		_, err := log.CommitBatch(ctx, lifecycle.SessionOnly(id), 0, queue, &wake, env, event)
 		return err
 	}
 	check := func(want int) {

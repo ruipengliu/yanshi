@@ -9,6 +9,7 @@ import (
 	"log/slog"
 
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/secrets"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -35,6 +36,7 @@ type Prober interface {
 type BuildOptions struct {
 	Production spi.ProductionMode
 	Logger     *slog.Logger
+	Secrets    secrets.SecretStore
 }
 
 // Factory constructs a blob Store from YAML strategies.blob configuration.

@@ -45,11 +45,17 @@ func (a *App) MigrateConfig(ctx context.Context, cfg *Config) error {
 	if cfg == nil {
 		return errors.New("migrate: config is required")
 	}
-	provider, ok := a.reg.StorageProvider(cfg.Strategies.Storage.Provider)
+	provider, ok := Storage.Lookup(a.reg, cfg.Strategies.Storage.Provider)
 	if !ok {
 		return fmt.Errorf("migrate: storage provider %q is not registered", cfg.Strategies.Storage.Provider)
 	}
+	roles, _ := ParseRoleSet(cfg.Roles)
+	secretsStore, err := openSecretsStore(ctx, a.reg, cfg, roles, nil)
+	if err != nil {
+		return err
+	}
 	return provider.Migrate(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
+		Secrets:    secretsStore,
 		Production: spi.ProductionMode(cfg.IsProduction()),
 	}, a.stdout)
 }
@@ -104,11 +110,17 @@ func (a *App) RotateOutboxEpoch(ctx context.Context, cfg *Config, confirmed bool
 	if cfg == nil {
 		return errors.New("outbox rotate-epoch requires a configuration")
 	}
-	provider, ok := a.reg.StorageProvider(cfg.Strategies.Storage.Provider)
+	provider, ok := Storage.Lookup(a.reg, cfg.Strategies.Storage.Provider)
 	if !ok {
 		return fmt.Errorf("outbox rotate-epoch: storage provider %q is not registered", cfg.Strategies.Storage.Provider)
 	}
+	roles, _ := ParseRoleSet(cfg.Roles)
+	secretsStore, err := openSecretsStore(ctx, a.reg, cfg, roles, nil)
+	if err != nil {
+		return err
+	}
 	return provider.RotateOutboxEpoch(ctx, cfg.Strategies.Storage.Config.AsRawConfig(), spistorage.OpenOptions{
+		Secrets:    secretsStore,
 		Production: spi.ProductionMode(cfg.IsProduction()),
 	}, out)
 }

@@ -126,15 +126,7 @@ const reconcileDueSQL = `FROM effects
 			AND (reconcile_lease_until IS NULL OR reconcile_lease_until <= $1)
 		ORDER BY next_reconcile_at, session_id COLLATE "C", effect_id COLLATE "C"`
 
-func (b backend) GetProposalReceipt(ctx context.Context, sid, id string) (effect.ProposalReceipt, error) {
-	return (proposals{b}).GetProposalReceipt(ctx, sid, id)
-}
-
-func (b backend) PutProposalReceipt(ctx context.Context, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {
-	return (proposals{b}).PutProposalReceipt(ctx, in)
-}
-
-func (b backend) Claim(ctx context.Context, now, until time.Time, limit int) ([]effect.Effect, error) {
+func (b *Backend) Claim(ctx context.Context, now, until time.Time, limit int) ([]effect.Effect, error) {
 	// 扫描仅用于候选认领，所有履约写入仍按单个 Session 路由。
 	if txscope.RequireOutside(ctx) != nil {
 		return nil, fmt.Errorf("pgeffect: reconciliation scan requires a standalone transaction")
@@ -152,7 +144,7 @@ func (b backend) Claim(ctx context.Context, now, until time.Time, limit int) ([]
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (effect.Effect, error) { return scanEffect(row) })
 }
 
-func (b backend) ReconcileStats(ctx context.Context) (effect.ReconcileStats, error) {
+func (b *Backend) ReconcileStats(ctx context.Context) (effect.ReconcileStats, error) {
 	var out effect.ReconcileStats
 	var oldest *time.Time
 	err := b.pool.QueryRow(ctx, `SELECT p.pending,

@@ -42,7 +42,7 @@ func TestLateInboxRemoveDoesNotRecreateVersion(t *testing.T) {
 	if err := in.Remove(ctx, "u", "n", "call"); err != nil {
 		t.Fatal(err)
 	}
-	if items, v, err := in.Pending(ctx, "u", "n"); err != nil || len(items) != 0 || v != 0 {
+	if items, v, err := in.PendingItems(ctx, "u", "n"); err != nil || len(items) != 0 || v != 0 {
 		t.Fatalf("late removal left %d calls, version %d, %v", len(items), v, err)
 	}
 }

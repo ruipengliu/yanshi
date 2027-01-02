@@ -59,7 +59,6 @@ runtime:
     pool: "mixed"
 
 sources:
-  default_provider: file
   targets:
     provider: file
     config:
@@ -101,7 +100,6 @@ runtime:
     pool: "mixed"
 
 sources:
-  default_provider: file
   targets:
     provider: file
     config:
@@ -118,16 +116,9 @@ strategies:
   storage:
     provider: postgres
     config:
-      dsn: "${YANSHI_PG_DSN}"
-      listen_dsn: "${YANSHI_PG_LISTEN_DSN}"
+      dsn: "env:YANSHI_PG_DSN"
+      listen_dsn: "env:YANSHI_PG_LISTEN_DSN"
       migrate_on_start: false
-  eventbus:
-    provider: pg-listen
-  livebus:
-    provider: pg-live
-    config:
-      dsn: "${YANSHI_PG_DSN}"
-      listen_dsn: "${YANSHI_PG_LISTEN_DSN}"
   blob:
     provider: s3
     config:
@@ -135,8 +126,8 @@ strategies:
       region: "${YANSHI_S3_REGION}"
       bucket: "${YANSHI_S3_BUCKET}"
       prefix: "yanshi"
-      access_key_env: "YANSHI_S3_ACCESS_KEY_ID"
-      secret_key_env: "YANSHI_S3_SECRET_ACCESS_KEY"
+      access_key: "env:YANSHI_S3_ACCESS_KEY_ID"
+      secret_key: "env:YANSHI_S3_SECRET_ACCESS_KEY"
   auth:
     provider: jwt
     config:
@@ -144,9 +135,7 @@ strategies:
   kms:
     provider: pem-files
     config:
-      step_dir: "keys/step"
-      approval_dir: "keys/approval"
-      execution_dir: "keys/execution"
+      dir: "keys"
   secrets:
     provider: file-env
   observability:

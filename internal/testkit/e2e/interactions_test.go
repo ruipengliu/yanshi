@@ -20,7 +20,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -28,7 +27,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -37,16 +35,6 @@ import (
 
 var errInteractionReplyLost = errors.New("transaction committed but reply was lost")
 
-type lostInputReply struct{ eventlog.WakingLog }
-
-func (w lostInputReply) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	n, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
-	if err == nil {
-		err = errInteractionReplyLost
-	}
-	return n, err
-}
-
 func TestPersistentInteractionAcceptance(t *testing.T) {
 	for _, mode := range []string{"memory", "postgres"} {
 		t.Run(mode, func(t *testing.T) {
@@ -54,7 +42,7 @@ func TestPersistentInteractionAcceptance(t *testing.T) {
 			gen := ids.Sequential("persistent-interactions")
 			sid, err := gen.Session("user")
 			executionMust(t, err)
-			var stores wiring.Stores
+			var stores storage.CoreStores
 			awaitXmin := func() {}
 			switch mode {
 			case "memory":
@@ -103,7 +91,7 @@ func TestPersistentInteractionAcceptance(t *testing.T) {
 	}
 }
 
-func checkPersistentInput(t *testing.T, stores wiring.Stores, sid string, clk clock.Clock, gen ids.Generator) {
+func checkPersistentInput(t *testing.T, stores storage.CoreStores, sid string, clk clock.Clock, gen ids.Generator) {
 	t.Helper()
 	ctx := t.Context()
 	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz", ID: "a", Version: "1"})
@@ -116,11 +104,21 @@ func checkPersistentInput(t *testing.T, stores wiring.Stores, sid string, clk cl
 	}}}))
 	submit := core.Service.SubmitWithID
 	text := textBlocks("提交")
-	core.Store.Waking = lostInputReply{stores.Waking}
+	origTx := core.Service.SessionTx
+	lostTx := storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		res, err := origTx.Transact(ctx, scope, fn)
+		if err == nil {
+			return res, errInteractionReplyLost
+		}
+		return res, err
+	})
+	core.Service.SessionTx = lostTx
+	core.Store.SessionTx = lostTx
 	if res, err := submit(ctx, sid, "first", text); res != nil || !errors.Is(err, errInteractionReplyLost) {
 		t.Fatalf("lost input reply: %+v, %v", res, err)
 	}
-	core.Store.Waking = stores.Waking
+	core.Service.SessionTx = origTx
+	core.Store.SessionTx = origTx
 	first, err := submit(ctx, sid, "first", text)
 	if err != nil || first == nil || !first.Duplicate || first.Steered {
 		t.Fatalf("first retry: %+v, %v", first, err)
@@ -222,7 +220,7 @@ func checkConcurrentRedo(t *testing.T, core *wiring.Kernel, sid string) {
 }
 
 type ambiguousInteractionBackfill struct {
-	eventlog.InteractionIndexStore
+	storage.InteractionIndexStore
 	before func()
 	after  func()
 }
@@ -234,7 +232,7 @@ func (x ambiguousInteractionBackfill) BackfillPage(ctx context.Context, sid stri
 	return errors.Join(err, errInteractionReplyLost)
 }
 
-func proposeInteraction(t *testing.T, stores wiring.Stores, sid, sourceRun string, clk *clock.Fake, gen ids.Generator) (*wiring.Kernel, string) {
+func proposeInteraction(t *testing.T, stores storage.CoreStores, sid, sourceRun string, clk *clock.Fake, gen ids.Generator) (*wiring.Kernel, string) {
 	t.Helper()
 	ctx := t.Context()
 	core, proposal, _ := newExecutionCore(t, stores, clk, gen)
@@ -251,7 +249,7 @@ func proposeInteraction(t *testing.T, stores wiring.Stores, sid, sourceRun strin
 	if legacyNUL {
 		// 模拟 0044 之前的 Run 日志，旧文本输入索引保持冷态。
 		executionMust(t, core.Store.Commit(ctx, st, events...))
-		executionMust(t, stores.InputAcceptances.DeleteSession(ctx, sid))
+		executionMust(t, stores.InputIndex.DeleteSession(ctx, sid))
 		events = nil
 	}
 	if sourceRun != "" {
@@ -289,7 +287,7 @@ func proposeInteraction(t *testing.T, stores wiring.Stores, sid, sourceRun strin
 	return core, result.GetEffectIdsByIntent()[intent.GetIntentId()]
 }
 
-func checkExpiredFirstResponse(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator) {
+func checkExpiredFirstResponse(t *testing.T, stores storage.CoreStores, sid string, clk *clock.Fake, gen ids.Generator) {
 	t.Helper()
 	ctx := t.Context()
 	core, id := proposeInteraction(t, stores, sid, "", clk, gen)
@@ -312,7 +310,7 @@ func checkExpiredFirstResponse(t *testing.T, stores wiring.Stores, sid string, c
 	}
 }
 
-func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator, awaitXmin func()) {
+func checkPersistentResponse(t *testing.T, stores storage.CoreStores, sid string, clk *clock.Fake, gen ids.Generator, awaitXmin func()) {
 	t.Helper()
 	ctx := t.Context()
 	core, id := proposeInteraction(t, stores, sid, "", clk, gen)
@@ -416,7 +414,7 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	}
 }
 
-func checkNULBackfillAndUnknownQuestion(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator) {
+func checkNULBackfillAndUnknownQuestion(t *testing.T, stores storage.CoreStores, sid string, clk *clock.Fake, gen ids.Generator) {
 	t.Helper()
 	ctx := t.Context()
 	core, _, _ := newExecutionCore(t, stores, clk, gen)
@@ -443,7 +441,7 @@ func checkNULBackfillAndUnknownQuestion(t *testing.T, stores wiring.Stores, sid 
 	}
 }
 
-func checkOpenWithNULSourceRun(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator) {
+func checkOpenWithNULSourceRun(t *testing.T, stores storage.CoreStores, sid string, clk *clock.Fake, gen ids.Generator) {
 	t.Helper()
 	ctx := t.Context()
 	const sourceExec = "legacy\x00exec"
@@ -468,7 +466,7 @@ func checkOpenWithNULSourceRun(t *testing.T, stores wiring.Stores, sid string, c
 	}
 }
 
-func checkLongKeysColdBackfill(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator) {
+func checkLongKeysColdBackfill(t *testing.T, stores storage.CoreStores, sid string, clk *clock.Fake, gen ids.Generator) {
 	t.Helper()
 	ctx := t.Context()
 	longID := func() string {
@@ -526,17 +524,7 @@ func checkLongKeysColdBackfill(t *testing.T, stores wiring.Stores, sid string, c
 	}
 }
 
-type countedInteractionWake struct {
-	eventlog.WakingLog
-	calls *int
-}
-
-func (w countedInteractionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	*w.calls++
-	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
-}
-
-func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator) {
+func checkLegacyResponseAfterRedo(t *testing.T, stores storage.CoreStores, sid string, clk *clock.Fake, gen ids.Generator) {
 	t.Helper()
 	ctx := t.Context()
 	const sourceExec = "original"
@@ -557,7 +545,15 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 		Responder: "user/phone", ResponseSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("已确认")))}
 	tx := s.SessionTx
 	wakes := 0
-	s.SessionTx = overrideSessionTxLog(tx, nil, countedInteractionWake{WakingLog: stores.Waking, calls: &wakes})
+	s.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return tx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			commit, err := fn(txCtx, view)
+			if err == nil && commit.Wake != nil {
+				wakes++
+			}
+			return commit, err
+		})
+	})
 	txStore := s.Store.TransactionView()
 	_, txErr := s.SessionTx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
 		projection, _, err := txStore.LoadOrSyncInTx(txCtx, lifecycle.Scope{SessionID: sid}, view, nil)

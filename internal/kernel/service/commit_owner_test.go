@@ -25,9 +25,11 @@ func TestCommitRechecksOwnerAfterDecision(t *testing.T) {
 			cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
 			d := cores.Deletions
 			s := &service.Service{
-				Store:     &session.Store{Log: cores.Log, Waking: cores.Waking, Deletions: d, Clock: clk, IDs: ids.Sequential("s")},
-				Deletions: d,
-				Targets:   serviceTargets(t, "a"),
+				Store:            &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, Deletions: d, Clock: clk, IDs: ids.Sequential("s")},
+				InputAcceptances: cores.InputIndex,
+				Interactions:     cores.Interactions,
+				Deletions:        d,
+				Targets:          serviceTargets(t, "a"),
 			}
 			sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 			if err != nil {

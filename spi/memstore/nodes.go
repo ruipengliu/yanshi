@@ -91,7 +91,7 @@ func (d nodeDirectory) SetOffline(ctx context.Context, endUser, nodeID string, g
 		d.e.mu.Unlock()
 		return storage.ErrNodeNotFound
 	}
-	if d.e.nodeGens[k] != gen {
+	if d.e.nodeGens[k] != gen || !n.Online {
 		d.e.mu.Unlock()
 		return nil
 	}
@@ -151,6 +151,17 @@ func (d nodeDirectory) DeleteScope(ctx context.Context, scope storage.NodeScope)
 		return nil, err
 	}
 	d.e.mu.Lock()
+	hasNodes := false
+	for _, n := range d.e.nodes {
+		if n.Scope.BusinessLine == scope.BusinessLine && n.Scope.EndUser == scope.EndUser {
+			hasNodes = true
+			break
+		}
+	}
+	if !hasNodes {
+		d.e.mu.Unlock()
+		return nil, nil
+	}
 	if err := d.e.persistLocked(walOpDeleteNodesEU, [2]string{scope.BusinessLine, scope.EndUser}); err != nil {
 		d.e.mu.Unlock()
 		return nil, err
@@ -210,10 +221,6 @@ func (in nodeInbox) notifyLocked(k nodeKey) {
 		close(w.changed)
 		w.changed = make(chan struct{})
 	}
-}
-
-func (in nodeInbox) Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error {
-	return in.PutItem(ctx, endUser, nodeID, &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}})
 }
 
 func (in nodeInbox) PutItem(ctx context.Context, endUser, nodeID string, item *v1.InboxItem) error {
@@ -321,14 +328,6 @@ func shouldReplaceInboxItem(cur, next *v1.InboxItem) (bool, error) {
 }
 
 func (in nodeInbox) Remove(ctx context.Context, endUser, nodeID, callID string) error {
-	return in.remove(ctx, endUser, nodeID, callID, false)
-}
-
-func (in nodeInbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error {
-	return in.remove(ctx, endUser, nodeID, callID, true)
-}
-
-func (in nodeInbox) remove(ctx context.Context, endUser, nodeID, callID string, dropEmpty bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -339,21 +338,43 @@ func (in nodeInbox) remove(ctx context.Context, endUser, nodeID, callID string, 
 		in.e.mu.Unlock()
 		return nil
 	}
-	if err := in.e.persistLocked(walOpAckInbox, walAckInbox{EndUser: endUser, NodeID: nodeID, CallID: callID, DropEmpty: dropEmpty}); err != nil {
+	found := false
+	for _, r := range b.items {
+		if r.callID == callID {
+			found = true
+			break
+		}
+	}
+	if !found && (len(b.items) > 0 || in.e.nodes[k] != nil) {
+		in.e.mu.Unlock()
+		return nil
+	}
+	if err := in.e.persistLocked(walOpAckInbox, walAckInbox{EndUser: endUser, NodeID: nodeID, CallID: callID}); err != nil {
 		in.e.mu.Unlock()
 		return err
 	}
-	b.items = slices.DeleteFunc(b.items, func(r inboxRow) bool { return r.callID == callID })
-	if dropEmpty && len(b.items) == 0 {
-		delete(in.e.inbox, k)
-	} else {
-		b.version++
-	}
-	in.notifyLocked(k)
+	in.e.applyAckInboxLocked(k, callID)
 	compact := in.e.prepareCompactLocked()
 	in.e.mu.Unlock()
 	compact.run()
 	return nil
+}
+
+func (e *Engine) applyAckInboxLocked(k nodeKey, callID string) {
+	b := e.inbox[k]
+	if b == nil {
+		return
+	}
+	b.items = slices.DeleteFunc(b.items, func(r inboxRow) bool { return r.callID == callID })
+	if len(b.items) == 0 && e.nodes[k] == nil {
+		delete(e.inbox, k)
+	} else {
+		b.version++
+	}
+	if w := e.inboxWaiters[k]; w != nil {
+		close(w.changed)
+		w.changed = make(chan struct{})
+	}
 }
 
 func (in nodeInbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error) {
@@ -376,22 +397,6 @@ func (in nodeInbox) PendingItems(ctx context.Context, endUser, nodeID string) ([
 		out[i] = item
 	}
 	return out, b.version, nil
-}
-
-func (in nodeInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error) {
-	items, ver, err := in.PendingItems(ctx, endUser, nodeID)
-	if err != nil {
-		return nil, 0, err
-	}
-	var out []*v1.DispatchInvoke
-	for _, it := range items {
-		inv := it.GetInvoke()
-		if inv == nil || inv.GetDispatch() != nil {
-			return nil, 0, storage.ErrNodeUnsupportedPayload
-		}
-		out = append(out, inv)
-	}
-	return out, ver, nil
 }
 
 func (in nodeInbox) Wait(ctx context.Context, endUser, nodeID string, version uint64) error {
@@ -430,6 +435,25 @@ func (in nodeInbox) RemoveSession(ctx context.Context, endUser, sessionID string
 		return err
 	}
 	in.e.mu.Lock()
+	hasMatch := false
+	for k, b := range in.e.inbox {
+		if endUser != "" && k.endUser != endUser {
+			continue
+		}
+		for _, r := range b.items {
+			if r.sessionID == sessionID {
+				hasMatch = true
+				break
+			}
+		}
+		if hasMatch {
+			break
+		}
+	}
+	if !hasMatch {
+		in.e.mu.Unlock()
+		return nil
+	}
 	if err := in.e.persistLocked(walOpRemoveInboxSession, walRemoveInboxSession{EndUser: endUser, SessionID: sessionID}); err != nil {
 		in.e.mu.Unlock()
 		return err
@@ -449,7 +473,11 @@ func (e *Engine) applyRemoveInboxSessionLocked(endUser, sessionID string) {
 		before := len(b.items)
 		b.items = slices.DeleteFunc(b.items, func(r inboxRow) bool { return r.sessionID == sessionID })
 		if len(b.items) != before {
-			b.version++
+			if len(b.items) == 0 && e.nodes[k] == nil {
+				delete(e.inbox, k)
+			} else {
+				b.version++
+			}
 			if w := e.inboxWaiters[k]; w != nil {
 				close(w.changed)
 				w.changed = make(chan struct{})
@@ -458,12 +486,12 @@ func (e *Engine) applyRemoveInboxSessionLocked(endUser, sessionID string) {
 	}
 }
 
-// HasEndUser reports whether any inbox item remains for endUser.
+// HasEndUser reports whether any inbox item or orphaned version record remains for endUser.
 func (in nodeInbox) HasEndUser(_ context.Context, endUser string) (bool, error) {
 	in.e.mu.Lock()
 	defer in.e.mu.Unlock()
 	for k, b := range in.e.inbox {
-		if k.endUser == endUser && len(b.items) > 0 {
+		if k.endUser == endUser && (len(b.items) > 0 || in.e.nodes[k] == nil) {
 			return true, nil
 		}
 	}

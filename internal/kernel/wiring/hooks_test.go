@@ -24,10 +24,6 @@ func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 		return storage.SessionCommitResult{}, nil
 	})
 	watchCalled := false
-	stores.AuthorityWatch = func(context.Context, string, string) policy.AuthorityWatch {
-		watchCalled = true
-		return policy.AuthorityWatch{Poll: func() bool { return false }, Stop: func() {}, Trusted: true}
-	}
 
 	reg, err := target.NewRegistry(&target.Target{
 		BusinessLine: "bl",
@@ -40,7 +36,16 @@ func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	k := New(stores, Options{Clock: clk, Targets: reg})
+	k := New(stores, Options{
+		Clock:   clk,
+		Targets: reg,
+		Security: SecurityOptions{
+			WatchAuthority: func(context.Context, string, string) policy.AuthorityWatch {
+				watchCalled = true
+				return policy.AuthorityWatch{Poll: func() bool { return false }, Stop: func() {}, Trusted: true}
+			},
+		},
+	})
 
 	if k.Service.SessionTx == nil {
 		t.Fatal("expected SessionTx hook to be wired")

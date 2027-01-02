@@ -21,7 +21,6 @@ import (
 type FileSourceConfig struct {
 	Path         string   `yaml:"path"`
 	Dir          string   `yaml:"dir"`
-	Dirs         []string `yaml:"dirs"`
 	Extensions   []string `yaml:"extensions"`
 	Optional     bool     `yaml:"optional"`
 	Watch        string   `yaml:"watch"`
@@ -34,21 +33,13 @@ func FileSourceFactory(_ context.Context, raw spi.RawConfig) (spiconfig.ByteSour
 	if err := raw.Decode(&cfg); err != nil {
 		return nil, err
 	}
-	var dirs []string
-	if strings.TrimSpace(cfg.Dir) != "" {
-		dirs = append(dirs, strings.TrimSpace(cfg.Dir))
-	}
-	for _, d := range cfg.Dirs {
-		if d = strings.TrimSpace(d); d != "" {
-			dirs = append(dirs, d)
-		}
-	}
+	dir := strings.TrimSpace(cfg.Dir)
 	path := strings.TrimSpace(cfg.Path)
-	if path != "" && len(dirs) > 0 {
-		return nil, errors.New("file source accepts either path or dir/dirs, not both")
+	if path != "" && dir != "" {
+		return nil, errors.New("file source accepts either path or dir, not both")
 	}
-	if path == "" && len(dirs) == 0 {
-		return nil, errors.New("file source requires path, dir, or dirs")
+	if path == "" && dir == "" {
+		return nil, errors.New("file source requires path or dir")
 	}
 	var poll time.Duration
 	if strings.TrimSpace(cfg.PollInterval) != "" {
@@ -80,7 +71,7 @@ func FileSourceFactory(_ context.Context, raw spi.RawConfig) (spiconfig.ByteSour
 	}
 	return &fileByteSource{
 		path:       path,
-		dirs:       dirs,
+		dir:        dir,
 		extensions: exts,
 		optional:   cfg.Optional,
 		watchHUP:   watchMode == "sighup" || watchMode == "sighup+poll",
@@ -90,7 +81,7 @@ func FileSourceFactory(_ context.Context, raw spi.RawConfig) (spiconfig.ByteSour
 
 type fileByteSource struct {
 	path       string
-	dirs       []string
+	dir        string
 	extensions []string
 	optional   bool
 	watchHUP   bool
@@ -115,53 +106,42 @@ func (f *fileByteSource) Load(_ context.Context) (spiconfig.DocumentSnapshot, er
 		return doc, nil
 	}
 
-	entries := make(map[string][]byte)
-	foundAnyDir := false
-	for idx, dir := range f.dirs {
-		clean := filepath.Clean(dir)
-		if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-			clean = resolved
-		}
-		info, err := os.Stat(clean) //nolint:gosec // G703: operator-configured local config source directory
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) && f.optional {
-				continue
-			}
-			return spiconfig.DocumentSnapshot{}, err
-		}
-		if !info.IsDir() {
-			return spiconfig.DocumentSnapshot{}, fmt.Errorf("file source: %q is not a directory", dir)
-		}
-		foundAnyDir = true
-		dirEntries, err := os.ReadDir(clean)
-		if err != nil {
-			return spiconfig.DocumentSnapshot{}, err
-		}
-		for _, de := range dirEntries {
-			if de.IsDir() {
-				continue
-			}
-			name := de.Name()
-			if len(f.extensions) > 0 && !slices.Contains(f.extensions, strings.ToLower(filepath.Ext(name))) {
-				continue
-			}
-			full := filepath.Join(clean, name)
-			if resolved, err := filepath.EvalSymlinks(full); err == nil {
-				full = resolved
-			}
-			data, err := os.ReadFile(full) //nolint:gosec // G703: operator-configured local config source file
-			if err != nil {
-				return spiconfig.DocumentSnapshot{}, err
-			}
-			key := name
-			if len(f.dirs) > 1 {
-				key = fmt.Sprintf("%d/%s", idx, name)
-			}
-			entries[key] = data
-		}
+	clean := filepath.Clean(f.dir)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = resolved
 	}
-	if !foundAnyDir && f.optional {
-		return spiconfig.DocumentSnapshot{}, spiconfig.ErrNotFound
+	info, err := os.Stat(clean) //nolint:gosec // G703: operator-configured local config source directory
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) && f.optional {
+			return spiconfig.DocumentSnapshot{}, spiconfig.ErrNotFound
+		}
+		return spiconfig.DocumentSnapshot{}, err
+	}
+	if !info.IsDir() {
+		return spiconfig.DocumentSnapshot{}, fmt.Errorf("file source: %q is not a directory", f.dir)
+	}
+	dirEntries, err := os.ReadDir(clean)
+	if err != nil {
+		return spiconfig.DocumentSnapshot{}, err
+	}
+	entries := make(map[string][]byte, len(dirEntries))
+	for _, de := range dirEntries {
+		if de.IsDir() {
+			continue
+		}
+		name := de.Name()
+		if len(f.extensions) > 0 && !slices.Contains(f.extensions, strings.ToLower(filepath.Ext(name))) {
+			continue
+		}
+		full := filepath.Join(clean, name)
+		if resolved, err := filepath.EvalSymlinks(full); err == nil {
+			full = resolved
+		}
+		data, err := os.ReadFile(full) //nolint:gosec // G703: operator-configured local config source file
+		if err != nil {
+			return spiconfig.DocumentSnapshot{}, err
+		}
+		entries[name] = data
 	}
 	doc := spiconfig.DocumentSnapshot{Entries: entries}
 	doc.Version = doc.ComputeDigest()

@@ -177,20 +177,23 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		limit = 50
 	}
 	includeHidden := p.Service() || p.Unrestricted
-	list := s.Service.Index.List
+	orderByID := false
 	switch q.Get("order") {
 	case "", "recent":
 	case "session_id":
-		if includeHidden {
-			list = s.Service.Index.ListStable
-		} else {
-			list = s.Service.Index.ListStableVisible
-		}
+		orderByID = true
 	default:
 		s.fail(w, fmt.Errorf("%w: unknown session order", service.ErrInvalid))
 		return
 	}
-	page, next, err := list(r.Context(), bl, eu, q.Get("cursor"), int(limit))
+	page, next, err := s.Service.Index.List(r.Context(), storage.SessionListQuery{
+		BusinessLine:  bl,
+		EndUser:       eu,
+		Cursor:        q.Get("cursor"),
+		Limit:         int(limit),
+		OrderByID:     orderByID,
+		IncludeHidden: orderByID && includeHidden,
+	})
 	if err != nil {
 		if errors.Is(err, storage.ErrInvalid) {
 			s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))

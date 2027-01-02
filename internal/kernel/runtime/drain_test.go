@@ -55,12 +55,13 @@ func newDrainSetup(t *testing.T, drain time.Duration) *drainSetup {
 	t.Helper()
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
 	d := &drainSetup{
-		q:    testQueue{memstore.New(memstore.Options{Now: clk.Now}).CoreStores().Queue},
+		q:    testQueue{cores.Queue},
 		loop: &blockingLoop{started: make(chan struct{}), release: make(chan struct{})},
 		sid:  "ses_v1_000_000_s1",
 	}
-	d.store = &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("id"), Clock: clk}
+	d.store = &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clk}
 	d.w = New(Config{
 		ID: "w1", Store: d.store, Queue: d.q, Targets: testTargetRegistry(t),
 		ExecutionLoops:   fakeLoops{loop: d.loop},

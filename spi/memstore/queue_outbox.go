@@ -36,8 +36,7 @@ func (w workQueue) Ready() <-chan struct{} { return w.q().ready }
 func (w workQueue) Contains(_ context.Context, sessionID string) (bool, error) {
 	w.e.mu.Lock()
 	defer w.e.mu.Unlock()
-	_, it := w.q().find(sessionID)
-	return it != nil, nil
+	return w.q().find(sessionID) != nil, nil
 }
 
 func returnedClass(queued, lease storage.WorkClass, dirty bool) storage.WorkClass {
@@ -47,12 +46,12 @@ func returnedClass(queued, lease storage.WorkClass, dirty bool) storage.WorkClas
 	return lease
 }
 
-func (q *memQueue) heldLocked(lease *storage.WorkLease, now time.Time) (int, *queueItem) {
-	i, it := q.find(lease.SessionID)
+func (q *memQueue) heldLocked(lease *storage.WorkLease, now time.Time) *queueItem {
+	it := q.find(lease.SessionID)
 	if it == nil || !it.leased || it.token != lease.Token || !now.Before(it.expires) {
-		return -1, nil
+		return nil
 	}
-	return i, it
+	return it
 }
 
 // Peek returns the next claimable work item without acquiring a lease.
@@ -77,7 +76,7 @@ func (w workQueue) Horizon(_ context.Context) (time.Time, error) {
 	defer w.e.mu.Unlock()
 	now := w.e.now()
 	var earliest time.Time
-	for _, it := range w.q().items {
+	for it := w.q().head; it != nil; it = it.next {
 		if !it.leased && now.Before(it.parkedUntil) && (earliest.IsZero() || it.parkedUntil.Before(earliest)) {
 			earliest = it.parkedUntil
 		}
@@ -94,7 +93,7 @@ func (e *Engine) checkAdmissionLocked(q *memQueue, sessionID string, wake storag
 	}
 	now := e.now()
 	ready, active := 0, 0
-	for _, it := range q.items {
+	for it := q.head; it != nil; it = it.next {
 		if it.class != wake.Class {
 			continue
 		}
@@ -116,7 +115,7 @@ func (e *Engine) checkAdmissionLocked(q *memQueue, sessionID string, wake storag
 
 func (e *Engine) enqueueLocked(q *memQueue, sessionID string, wake storage.Wake, wakeSeq uint64) {
 	now := e.now()
-	if _, it := q.find(sessionID); it != nil {
+	if it := q.find(sessionID); it != nil {
 		if wake.MaxActivePerUser > 0 {
 			it.user = wake.UserTag
 		}
@@ -142,7 +141,7 @@ func (e *Engine) enqueueLocked(q *memQueue, sessionID string, wake storage.Wake,
 
 func (e *Engine) bestClaimableLocked(q *memQueue, now time.Time, pool storage.WorkPool) *queueItem {
 	var best *queueItem
-	for _, it := range q.items {
+	for it := q.head; it != nil; it = it.next {
 		if !pool.Admits(it.class) || (pool.SessionID != "" && it.sessionID != pool.SessionID) || !it.claimable(now) {
 			continue
 		}
@@ -181,8 +180,8 @@ func (w workQueue) Remove(ctx context.Context, sessionID string) error {
 	}
 	w.e.mu.Lock()
 	q := w.q()
-	i, _ := q.find(sessionID)
-	if i < 0 {
+	it := q.find(sessionID)
+	if it == nil {
 		w.e.mu.Unlock()
 		return nil
 	}
@@ -190,7 +189,7 @@ func (w workQueue) Remove(ctx context.Context, sessionID string) error {
 		w.e.mu.Unlock()
 		return err
 	}
-	q.removeAt(i)
+	q.remove(it)
 	compact := w.e.prepareCompactLocked()
 	w.e.mu.Unlock()
 	compact.run()
@@ -239,7 +238,7 @@ func (w workQueue) Renew(ctx context.Context, lease *storage.WorkLease, ttl time
 	}
 	w.e.mu.Lock()
 	now := w.e.now()
-	_, it := w.q().heldLocked(lease, now)
+	it := w.q().heldLocked(lease, now)
 	if it == nil {
 		w.e.mu.Unlock()
 		return storage.ErrLeaseLost
@@ -264,7 +263,7 @@ func (w workQueue) Park(ctx context.Context, lease *storage.WorkLease, until tim
 	w.e.mu.Lock()
 	q := w.q()
 	now := w.e.now()
-	i, it := q.heldLocked(lease, now)
+	it := q.heldLocked(lease, now)
 	if it == nil {
 		w.e.mu.Unlock()
 		return storage.ErrLeaseLost
@@ -275,14 +274,14 @@ func (w workQueue) Park(ctx context.Context, lease *storage.WorkLease, until tim
 		w.e.mu.Unlock()
 		return err
 	}
-	w.e.applyQueueParkLocked(q, i, it, lease.Class, until, now)
+	w.e.applyQueueParkLocked(q, it, lease.Class, until, now)
 	compact := w.e.prepareCompactLocked()
 	w.e.mu.Unlock()
 	compact.run()
 	return nil
 }
 
-func (e *Engine) applyQueueParkLocked(q *memQueue, i int, it *queueItem, class storage.WorkClass, until, now time.Time) {
+func (e *Engine) applyQueueParkLocked(q *memQueue, it *queueItem, class storage.WorkClass, until, now time.Time) {
 	it.leased, it.holder, it.expires, it.class = false, "", time.Time{}, returnedClass(it.class, class, it.dirty)
 	if it.dirty {
 		it.dirty, it.parkedUntil, it.readyAt = false, time.Time{}, now
@@ -292,7 +291,7 @@ func (e *Engine) applyQueueParkLocked(q *memQueue, i int, it *queueItem, class s
 		it.parkedUntil, it.readyAt = until, until
 	}
 	// Rotate to tail for fairness.
-	q.rotateToTail(i)
+	q.rotateToTail(it)
 }
 
 func (w workQueue) Release(ctx context.Context, lease *storage.WorkLease, done bool) error {
@@ -302,7 +301,7 @@ func (w workQueue) Release(ctx context.Context, lease *storage.WorkLease, done b
 	w.e.mu.Lock()
 	q := w.q()
 	now := w.e.now()
-	i, it := q.heldLocked(lease, now)
+	it := q.heldLocked(lease, now)
 	if it == nil {
 		w.e.mu.Unlock()
 		return storage.ErrLeaseLost
@@ -314,21 +313,21 @@ func (w workQueue) Release(ctx context.Context, lease *storage.WorkLease, done b
 		w.e.mu.Unlock()
 		return err
 	}
-	w.e.applyQueueReleaseLocked(q, i, it, lease.Class, done, lease.HandledThrough, now)
+	w.e.applyQueueReleaseLocked(q, it, lease.Class, done, lease.HandledThrough, now)
 	compact := w.e.prepareCompactLocked()
 	w.e.mu.Unlock()
 	compact.run()
 	return nil
 }
 
-func (e *Engine) applyQueueReleaseLocked(q *memQueue, i int, it *queueItem, class storage.WorkClass, done bool, handledThrough uint64, now time.Time) {
+func (e *Engine) applyQueueReleaseLocked(q *memQueue, it *queueItem, class storage.WorkClass, done bool, handledThrough uint64, now time.Time) {
 	if done && (!it.dirty || (it.wakeSeq != 0 && it.wakeSeq <= handledThrough && handledThrough <= math.MaxInt64)) {
-		q.removeAt(i)
+		q.remove(it)
 		return
 	}
 	it.class = returnedClass(it.class, class, it.dirty)
 	it.leased, it.holder, it.expires, it.dirty, it.parkedUntil, it.readyAt = false, "", time.Time{}, false, time.Time{}, now
-	q.rotateToTail(i)
+	q.rotateToTail(it)
 	q.signal()
 }
 
@@ -337,7 +336,7 @@ func (w workQueue) Depths(_ context.Context) ([]storage.WorkDepth, error) {
 	defer w.e.mu.Unlock()
 	now := w.e.now()
 	byClass := map[storage.WorkClass]*storage.WorkDepth{}
-	for _, it := range w.q().items {
+	for it := w.q().head; it != nil; it = it.next {
 		d := byClass[it.class]
 		if d == nil {
 			d = &storage.WorkDepth{Class: it.class}
@@ -444,6 +443,10 @@ func (o outboxStore) Maintain(ctx context.Context, nowFn func() time.Time, batch
 		now = o.e.now()
 	}
 	o.e.mu.Lock()
+	if !o.e.outboxMaintainWouldMutateLocked(now) {
+		o.e.mu.Unlock()
+		return nil
+	}
 	if err := o.e.persistLocked(walOpOutboxMaintain, walOutboxMaintain{Now: now, Batch: batch}); err != nil {
 		o.e.mu.Unlock()
 		return err
@@ -455,10 +458,30 @@ func (o outboxStore) Maintain(ctx context.Context, nowFn func() time.Time, batch
 	return nil
 }
 
+func (e *Engine) outboxMaintainWouldMutateLocked(now time.Time) bool {
+	safeWM := e.outboxNextWM + 1
+	if e.outboxNextWM > 0 && safeWM > e.outboxState.Floor.Watermark {
+		if len(e.outboxCheckpoints) == 0 || e.outboxCheckpoints[len(e.outboxCheckpoints)-1].safeWatermark != safeWM {
+			return true
+		}
+	}
+	if e.outboxState.Target.Watermark != 0 {
+		return true
+	}
+	for _, cp := range e.outboxCheckpoints {
+		if !cp.at.After(now.Add(-outboxRetention)) && cp.safeWatermark > e.outboxState.Floor.Watermark {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) applyOutboxMaintainLocked(now time.Time, batch int) {
 	safeWM := e.outboxNextWM + 1
-	if len(e.outboxCheckpoints) == 0 || e.outboxCheckpoints[len(e.outboxCheckpoints)-1].safeWatermark != safeWM {
-		e.outboxCheckpoints = append(e.outboxCheckpoints, outboxCheckpoint{safeWatermark: safeWM, at: now})
+	if e.outboxNextWM > 0 && safeWM > e.outboxState.Floor.Watermark {
+		if len(e.outboxCheckpoints) == 0 || e.outboxCheckpoints[len(e.outboxCheckpoints)-1].safeWatermark != safeWM {
+			e.outboxCheckpoints = append(e.outboxCheckpoints, outboxCheckpoint{safeWatermark: safeWM, at: now})
+		}
 	}
 	if e.outboxState.Target.Watermark == 0 {
 		for _, cp := range e.outboxCheckpoints {
@@ -545,6 +568,17 @@ func (o outboxStore) DeleteSession(ctx context.Context, sessionID string) error 
 		return err
 	}
 	o.e.mu.Lock()
+	hasOrdinary := false
+	for _, r := range o.e.outboxRows {
+		if r.SessionID == sessionID && r.Kind != storage.OutboxSessionDeleted {
+			hasOrdinary = true
+			break
+		}
+	}
+	if !hasOrdinary {
+		o.e.mu.Unlock()
+		return nil
+	}
 	if err := o.e.persistLocked(walOpOutboxDeleteSession, sessionID); err != nil {
 		o.e.mu.Unlock()
 		return err

@@ -34,8 +34,9 @@ func (streamingFakeLoop) Debounce() time.Duration { return 0 }
 func TestWorkerGenerationMonotonicityAndNonEmptyEnd(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))
-	q := memstore.New(memstore.Options{Now: (clk).Now}).CoreStores().Queue
-	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Sequential("id"), Clock: clk}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	q := cores.Queue
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clk}
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
 	if err := store.Commit(ctx, st, sessionCreated(), &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec1"}}}); err != nil {
 		t.Fatal(err)

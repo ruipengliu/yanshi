@@ -13,6 +13,7 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // InteractionIndex 将交互索引与事件、信封和唤醒写在同一个 PostgreSQL 事务内。
@@ -24,7 +25,7 @@ func NewInteractionIndex(pool *pgxpool.Pool) InteractionIndex { return Interacti
 // UsesPool 报告索引是否与给定连接池共库，供 pglog 单条 CTE 原子写入判断。
 func (s InteractionIndex) UsesPool(pool *pgxpool.Pool) bool { return s.Pool == pool }
 
-var _ eventlog.InteractionIndexStore = InteractionIndex{}
+var _ storage.InteractionIndexStore = InteractionIndex{}
 
 const interSessionMatch = `session_id = $1`
 const interWatermarkSQL = `SELECT indexed_through_seq FROM interaction_index_state WHERE ` + interSessionMatch
@@ -42,12 +43,12 @@ func (s InteractionIndex) Watermark(ctx context.Context, sid string) (uint64, er
 	return seq, err
 }
 
-func (s InteractionIndex) Lookup(ctx context.Context, sid, id string, through uint64) (eventlog.InteractionRecord, error) {
+func (s InteractionIndex) Lookup(ctx context.Context, sid, id string, through uint64) (storage.InteractionRecord, error) {
 	query, err := s.queryRow(ctx)
 	if err != nil {
-		return eventlog.InteractionRecord{}, err
+		return storage.InteractionRecord{}, err
 	}
-	var r eventlog.InteractionRecord
+	var r storage.InteractionRecord
 	var deadline *time.Time
 	var ns int64
 	var version string
@@ -66,12 +67,12 @@ func (s InteractionIndex) Lookup(ctx context.Context, sid, id string, through ui
 			&r.OpenedSeq, &r.RespondedSeq, &r.InvalidatedSeq, &responseID, &digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if through == 0 {
-			return eventlog.InteractionRecord{}, nil
+			return storage.InteractionRecord{}, nil
 		}
-		return eventlog.InteractionRecord{}, eventlog.ErrInteractionIndexNotReady
+		return storage.InteractionRecord{}, eventlog.ErrInteractionIndexNotReady
 	}
 	if err != nil {
-		return eventlog.InteractionRecord{}, err
+		return storage.InteractionRecord{}, err
 	}
 	r.Version, err = strconv.ParseUint(version, 10, 64)
 	r.ID, r.ExecID, r.Kind, r.SourceExecID = string(interactionID), string(execID), string(kind), string(sourceRunID)
@@ -90,7 +91,10 @@ func (s InteractionIndex) IndexAppend(ctx context.Context, sid string, after uin
 }
 
 func (s InteractionIndex) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
-	if err := eventlog.ValidateInteractionPage(sid, after, events); err != nil {
+	if _, err := storage.ApplyInteractionPage(storage.InteractionApplier{}, after, sid, after, events); err != nil {
+		if errors.Is(err, storage.ErrGap) {
+			return eventlog.ErrInteractionIndexGap
+		}
 		return err
 	}
 	return s.write(ctx, sid, after, events, false)
@@ -109,7 +113,7 @@ func (s InteractionIndex) write(ctx context.Context, sid string, after uint64, e
 				return err
 			}
 			if !updated {
-				if eventlog.InteractionRequiresWatermark(events) {
+				if storage.InteractionRequiresWatermark(events) {
 					return eventlog.ErrInteractionIndexNotReady
 				}
 				return nil
@@ -130,8 +134,17 @@ func (s InteractionIndex) write(ctx context.Context, sid string, after uint64, e
 			}
 		}
 		changes := &interBatchChanges{sid: sid}
-		for seq := start + 1; seq <= end; seq++ {
-			eventlog.ApplyInteractionEvent(changes, seq, events[seq-after-1])
+		applier := storage.InteractionApplier{
+			BindRun:    changes.BindRun,
+			Open:       changes.Open,
+			Settle:     changes.Settle,
+			Invalidate: changes.Invalidate,
+		}
+		if _, err := storage.ApplyInteractionPage(applier, start, sid, after, events); err != nil {
+			if errors.Is(err, storage.ErrGap) {
+				return eventlog.ErrInteractionIndexGap
+			}
+			return err
 		}
 		if !appendOnly {
 			changes.batch.Queue(`UPDATE interaction_index_state SET indexed_through_seq = $2 WHERE `+interSessionMatch, sid, end)
@@ -170,7 +183,7 @@ func (b *interBatchChanges) BindRun(execID, runID string) {
 		b.sid, []byte(runID), []byte(execID))
 }
 
-func (b *interBatchChanges) Open(r eventlog.InteractionRecord) {
+func (b *interBatchChanges) Open(r storage.InteractionRecord) {
 	var deadline *time.Time
 	if !r.Deadline.IsZero() {
 		deadline = &r.Deadline

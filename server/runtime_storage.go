@@ -7,53 +7,58 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/spi"
 	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type storageRuntime struct {
 	backend spistorage.Backend
-	wiring.Stores
+	stores  spistorage.CoreStores
 }
 
-// storesFromBackend assembles wiring.Stores uniformly from spistorage.Backend
-// without any built-in privilege backdoors. Both built-in (memory, postgres)
-// and third-party drivers execute the exact same assembly path.
-func storesFromBackend(backend spistorage.Backend, clk clock.Clock, prod spi.ProductionMode, roles map[spi.Role]bool) (wiring.Stores, error) {
+// storesFromBackend validates spistorage.CoreStores uniformly from
+// spistorage.Backend without any built-in privilege backdoors.
+func storesFromBackend(backend spistorage.Backend, prod spi.ProductionMode, roles map[spi.Role]bool) (spistorage.CoreStores, error) {
 	if backend == nil {
-		return wiring.Stores{}, errors.New("server: storage backend is nil")
-	}
-	if clk == nil {
-		clk = clock.Real{}
+		return spistorage.CoreStores{}, errors.New("server: storage backend is nil")
 	}
 	core := backend.CoreStores()
 	if err := core.ValidateForRoles(prod, roles); err != nil {
-		return wiring.Stores{}, fmt.Errorf("server: storage backend: %w", err)
+		return spistorage.CoreStores{}, fmt.Errorf("server: storage backend: %w", err)
 	}
-	return wiring.FromCoreStores(core, clk, backend.EventBus(), backend.IsUnavailable), nil
+	return core, nil
 }
 
-func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, clk clock.Clock, logger *slog.Logger) (*storageRuntime, func(), error) {
-	provider, ok := reg.StorageProvider(cfg.Strategies.Storage.Provider)
+func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, clk clock.Clock, secretsStore spisecrets.SecretStore, logger *slog.Logger) (*storageRuntime, func(), error) {
+	provider, ok := Storage.Lookup(reg, cfg.Strategies.Storage.Provider)
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown strategies.storage provider %q", cfg.Strategies.Storage.Provider)
 	}
 	var customBus eventbus.Bus
-	if ebName := cfg.Strategies.EventBus.Provider; ebName != "" {
-		if ebFactory, ok := reg.EventBusFactory(ebName); ok {
-			bus, err := ebFactory(ctx, cfg.Strategies.EventBus.Config.AsRawConfig(), eventbus.OpenOptions{Logger: logger})
-			if err != nil {
-				return nil, nil, fmt.Errorf("open strategies.eventbus %q: %w", ebName, err)
-			}
-			customBus = bus
+	ebName := strings.TrimSpace(cfg.Strategies.EventBus.Provider)
+	if ebName == "" {
+		if meta, ok := reg.Strategy(DomainStorage, cfg.Strategies.Storage.Provider); ok {
+			ebName = meta.DefaultEventBus
 		}
+	}
+	if ebName != "" {
+		ebFactory, ok := EventBus.Lookup(reg, ebName)
+		if !ok {
+			return nil, nil, fmt.Errorf("unknown strategies.eventbus provider %q", ebName)
+		}
+		bus, err := ebFactory(ctx, cfg.Strategies.EventBus.Config.AsRawConfig(), eventbus.OpenOptions{Logger: logger})
+		if err != nil {
+			return nil, nil, fmt.Errorf("open strategies.eventbus %q: %w", ebName, err)
+		}
+		customBus = bus
 	}
 	var nowFn func() time.Time
 	if clk != nil {
@@ -63,17 +68,16 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles m
 		Logger:     logger,
 		Now:        nowFn,
 		EventBus:   customBus,
+		Secrets:    secretsStore,
 		Production: spi.ProductionMode(cfg.IsProduction()),
 	})
 	if err != nil {
 		closeCustomBus(customBus)
 		return nil, nil, err
 	}
-	stores, err := storesFromBackend(backend, clk, spi.ProductionMode(cfg.IsProduction()), roles)
+	stores, err := storesFromBackend(backend, spi.ProductionMode(cfg.IsProduction()), roles)
 	if err != nil {
-		if backend != nil {
-			_ = backend.Close()
-		}
+		closeStorageBackend(backend)
 		closeCustomBus(customBus)
 		return nil, nil, err
 	}
@@ -82,38 +86,48 @@ func openRuntimeStorage(ctx context.Context, reg *Registry, cfg *Config, roles m
 	}
 	rt := &storageRuntime{
 		backend: backend,
-		Stores:  stores,
+		stores:  stores,
 	}
 	cleanup := func() {
-		_ = backend.Close()
+		closeStorageBackend(backend)
 		closeCustomBus(customBus)
 	}
 	return rt, cleanup, nil
+}
+
+func closeStorageBackend(backend spistorage.Backend) {
+	if backend == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = backend.Close(cctx)
 }
 
 func closeCustomBus(bus eventbus.Bus) {
 	if bus == nil {
 		return
 	}
-	if c, ok := bus.(io.Closer); ok {
-		_ = c.Close()
-		return
-	}
 	if c, ok := bus.(spi.Closer); ok {
 		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = c.Close(cctx)
+		return
+	}
+	if c, ok := bus.(io.Closer); ok {
+		_ = c.Close()
 	}
 }
 
-func openArtifacts(ctx context.Context, reg *Registry, cfg *Config, logger *slog.Logger) (artifact.BlobStore, error) {
-	blobFactory, ok := reg.BlobFactory(cfg.Strategies.Blob.Provider)
+func openArtifacts(ctx context.Context, reg *Registry, cfg *Config, secretsStore spisecrets.SecretStore, logger *slog.Logger) (artifact.BlobStore, error) {
+	blobFactory, ok := Blob.Lookup(reg, cfg.Strategies.Blob.Provider)
 	if !ok {
 		return nil, fmt.Errorf("unknown strategies.blob provider %q", cfg.Strategies.Blob.Provider)
 	}
 	st, err := blobFactory(ctx, cfg.Strategies.Blob.Config.AsRawConfig(), spiblob.BuildOptions{
 		Production: spi.ProductionMode(cfg.IsProduction()),
 		Logger:     logger,
+		Secrets:    secretsStore,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("strategies.blob %q: %w", cfg.Strategies.Blob.Provider, err)

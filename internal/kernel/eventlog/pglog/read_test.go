@@ -36,7 +36,7 @@ func TestReadRetainsEventBytes(t *testing.T) {
 	for i, e := range want {
 		e.ProtoReflect().SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 50000, protowire.BytesType), bytes.Repeat([]byte{byte(i)}, 128)))
 	}
-	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, want...); err != nil {
+	if _, err := log.CommitBatch(ctx, lifecycle.SessionOnly("s"), 0, nil, nil, nil, want...); err != nil {
 		t.Fatal(err)
 	}
 	got, err := log.Read(ctx, "s", 0, len(want))
@@ -76,7 +76,7 @@ func BenchmarkReadEvents(b *testing.B) {
 	log := pglog.New(pgtest.Fresh(b))
 	for _, tc := range []struct{ n, size int }{{1, 128}, {128, 256}, {128, 8192}} {
 		sid := fmt.Sprintf("%dx%d", tc.n, tc.size)
-		if _, err := log.Append(b.Context(), lifecycle.SessionOnly(sid), 0, nil, messageBatch(tc.n, tc.size)...); err != nil {
+		if _, err := log.CommitBatch(b.Context(), lifecycle.SessionOnly(sid), 0, nil, nil, nil, messageBatch(tc.n, tc.size)...); err != nil {
 			b.Fatal(err)
 		}
 		b.Run(sid, func(b *testing.B) {
@@ -100,7 +100,7 @@ func TestReadersRejectBrokenEventIdentity(t *testing.T) {
 	for _, name := range []string{"session", "sequence", "row", "gap"} {
 		t.Run(name, func(t *testing.T) {
 			batch := messageBatch(3, 17)
-			if _, err := log.Append(ctx, lifecycle.SessionOnly(name), 0, nil, batch...); err != nil {
+			if _, err := log.CommitBatch(ctx, lifecycle.SessionOnly(name), 0, nil, nil, nil, batch...); err != nil {
 				t.Fatal(err)
 			}
 			bad := proto.CloneOf(batch[2])

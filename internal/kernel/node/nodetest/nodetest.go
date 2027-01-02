@@ -222,6 +222,20 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 	inv := func(id string) *v1.DispatchInvoke {
 		return &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s", ExecId: "r", CallId: id, Capability: "read_file"}
 	}
+	putInvoke := func(in node.Inbox, endUser, nodeID string, di *v1.DispatchInvoke) error {
+		return in.PutItem(ctx, endUser, nodeID, &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: di}})
+	}
+	pendingInvokes := func(in node.Inbox, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error) {
+		items, v, err := in.PendingItems(ctx, endUser, nodeID)
+		if err != nil {
+			return nil, 0, err
+		}
+		out := make([]*v1.DispatchInvoke, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.GetInvoke())
+		}
+		return out, v, nil
+	}
 	ids := func(items []*v1.DispatchInvoke) []string {
 		var out []string
 		for _, i := range items {
@@ -262,11 +276,8 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 				t.Fatalf("conflict=%v", err)
 			}
 		}
-		if err := in.Put(ctx, "u", "pc", inv("call")); !errors.Is(err, node.ErrConflict) {
+		if err := putInvoke(in, "u", "pc", inv("call")); !errors.Is(err, node.ErrConflict) {
 			t.Fatal(err)
-		}
-		if items, _, err := in.Pending(ctx, "u", "pc"); items != nil || !errors.Is(err, node.ErrUnsupportedPayload) {
-			t.Fatal(items, err)
 		}
 		check(2, 2)
 		next := ControlledCall(1)
@@ -283,7 +294,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		if err := in.RemoveSession(ctx, "u", "s"); err != nil {
 			t.Fatal(err)
 		}
-		if err := in.Put(ctx, "u", "pc", inv("call")); err != nil {
+		if err := putInvoke(in, "u", "pc", inv("call")); err != nil {
 			t.Fatal(err)
 		}
 		if err := put(ControlledCall(1)); !errors.Is(err, node.ErrConflict) {
@@ -296,21 +307,21 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		for _, user := range []string{"alice", "bob"} {
 			i := inv("same-call")
 			i.SessionId = "ses_v1_000_000_" + user + "-session"
-			if err := in.Put(ctx, user, "same-node", i); err != nil {
+			if err := putInvoke(in, user, "same-node", i); err != nil {
 				t.Fatal(err)
 			}
 		}
-		_, bobVersion, err := in.Pending(ctx, "bob", "same-node")
+		_, bobVersion, err := pendingInvokes(in, "bob", "same-node")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := in.Remove(ctx, "alice", "same-node", "same-call"); err != nil {
 			t.Fatal(err)
 		}
-		if items, _, err := in.Pending(ctx, "alice", "same-node"); err != nil || len(items) != 0 {
+		if items, _, err := pendingInvokes(in, "alice", "same-node"); err != nil || len(items) != 0 {
 			t.Fatalf("alice: %v, %v", items, err)
 		}
-		items, version, err := in.Pending(ctx, "bob", "same-node")
+		items, version, err := pendingInvokes(in, "bob", "same-node")
 		if err != nil || len(items) != 1 || items[0].GetSessionId() != "ses_v1_000_000_bob-session" || version != bobVersion {
 			t.Fatalf("bob: %v, version %d/%d, %v", items, version, bobVersion, err)
 		}
@@ -318,13 +329,13 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		if err := in.RemoveSession(ctx, "alice", "ses_v1_000_000_bob-session"); err != nil {
 			t.Fatal(err)
 		}
-		if items, _, err := in.Pending(ctx, "bob", "same-node"); err != nil || len(items) != 1 {
+		if items, _, err := pendingInvokes(in, "bob", "same-node"); err != nil || len(items) != 1 {
 			t.Fatalf("scoped sweep crossed users: %v, %v", items, err)
 		}
 		if err := in.RemoveSession(ctx, "bob", "ses_v1_000_000_bob-session"); err != nil {
 			t.Fatal(err)
 		}
-		if items, _, err := in.Pending(ctx, "bob", "same-node"); err != nil || len(items) != 0 {
+		if items, _, err := pendingInvokes(in, "bob", "same-node"); err != nil || len(items) != 0 {
 			t.Fatalf("scoped sweep left calls: %v, %v", items, err)
 		}
 	})
@@ -332,10 +343,10 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 	t.Run("RemoveSessionRecoversEndUsers", func(t *testing.T) {
 		in := newInbox(t)
 		for _, user := range []string{"alice", "bob"} {
-			if err := in.Put(ctx, user, "n", inv("a")); err != nil {
+			if err := putInvoke(in, user, "n", inv("a")); err != nil {
 				t.Fatal(err)
 			}
-			if err := in.Put(ctx, user, "n", &v1.DispatchInvoke{SessionId: "ses_v1_000_000_keep", CallId: "b"}); err != nil {
+			if err := putInvoke(in, user, "n", &v1.DispatchInvoke{SessionId: "ses_v1_000_000_keep", CallId: "b"}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -343,7 +354,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 			t.Fatal(err)
 		}
 		for _, user := range []string{"alice", "bob"} {
-			items, version, err := in.Pending(ctx, user, "n")
+			items, version, err := pendingInvokes(in, user, "n")
 			if err != nil || len(items) != 1 || items[0].GetSessionId() != "ses_v1_000_000_keep" || version != 3 {
 				t.Fatalf("sweep %s: %v, version %d, %v", user, items, version, err)
 			}
@@ -354,7 +365,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		in := newInbox(t)
 		// 包含分隔符与数字结尾，防止复合通知键被歧义拆分或被误当作版本。
 		user, other, id := "a:b", "a", "node:12"
-		_, version, err := in.Pending(ctx, user, id)
+		_, version, err := pendingInvokes(in, user, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -362,13 +373,13 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- in.Wait(c, user, id, version) }()
-		if err := in.Put(ctx, other, id, inv("a")); err != nil {
+		if err := putInvoke(in, other, id, inv("a")); err != nil {
 			t.Fatal(err)
 		}
 		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("another end user woke Wait: %v", err)
 		}
-		if err := in.Put(ctx, user, id, inv("a")); err != nil {
+		if err := putInvoke(in, user, id, inv("a")); err != nil {
 			t.Fatal(err)
 		}
 		c2, cancel2 := context.WithTimeout(ctx, 5*time.Second)
@@ -380,11 +391,11 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 
 	t.Run("PutIsIdempotentAndOrdered", func(t *testing.T) {
 		in := newInbox(t)
-		_ = in.Put(ctx, "u", "n", inv("a"))
-		_ = in.Put(ctx, "u", "n", inv("b"))
-		_, v1, _ := in.Pending(ctx, "u", "n")
-		_ = in.Put(ctx, "u", "n", inv("a"))
-		items, v2, err := in.Pending(ctx, "u", "n")
+		_ = putInvoke(in, "u", "n", inv("a"))
+		_ = putInvoke(in, "u", "n", inv("b"))
+		_, v1, _ := pendingInvokes(in, "u", "n")
+		_ = putInvoke(in, "u", "n", inv("a"))
+		items, v2, err := pendingInvokes(in, "u", "n")
 		if err != nil || len(items) != 2 || items[0].GetCallId() != "a" || items[1].GetCallId() != "b" {
 			t.Fatalf("pending = %v, %v", ids(items), err)
 		}
@@ -403,21 +414,21 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 			i.Deadline = timestamppb.New(time.Unix(sec, 0))
 			return i
 		}
-		_ = in.Put(ctx, "u", "n", at(100))
-		_ = in.Put(ctx, "u", "n", inv("b"))
-		_, v0, _ := in.Pending(ctx, "u", "n")
-		if err := in.Put(ctx, "u", "n", at(200)); err != nil {
+		_ = putInvoke(in, "u", "n", at(100))
+		_ = putInvoke(in, "u", "n", inv("b"))
+		_, v0, _ := pendingInvokes(in, "u", "n")
+		if err := putInvoke(in, "u", "n", at(200)); err != nil {
 			t.Fatal(err)
 		}
-		items, v1, _ := in.Pending(ctx, "u", "n")
+		items, v1, _ := pendingInvokes(in, "u", "n")
 		if len(items) != 2 || items[0].GetCallId() != "a" || items[0].GetDeadline().GetSeconds() != 200 {
 			t.Fatalf("pending = %v", items)
 		}
 		if v1 == v0 {
 			t.Fatal("extending a deadline did not bump the version")
 		}
-		_ = in.Put(ctx, "u", "n", at(150)) // 过时的派发不把截止时间改回去
-		items, v2, _ := in.Pending(ctx, "u", "n")
+		_ = putInvoke(in, "u", "n", at(150)) // 过时的派发不把截止时间改回去
+		items, v2, _ := pendingInvokes(in, "u", "n")
 		if items[0].GetDeadline().GetSeconds() != 200 || v2 != v1 {
 			t.Fatalf("stale put changed the item: %v (version %d → %d)", items[0], v1, v2)
 		}
@@ -425,14 +436,14 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 
 	t.Run("RemoveAndNodesIndependent", func(t *testing.T) {
 		in := newInbox(t)
-		_ = in.Put(ctx, "u", "n1", inv("a"))
-		_ = in.Put(ctx, "u", "n2", inv("b"))
+		_ = putInvoke(in, "u", "n1", inv("a"))
+		_ = putInvoke(in, "u", "n2", inv("b"))
 		_ = in.Remove(ctx, "u", "n1", "a")
 		_ = in.Remove(ctx, "u", "n1", "missing")
-		if items, _, _ := in.Pending(ctx, "u", "n1"); len(items) != 0 {
+		if items, _, _ := pendingInvokes(in, "u", "n1"); len(items) != 0 {
 			t.Fatalf("n1 = %v", ids(items))
 		}
-		if items, _, _ := in.Pending(ctx, "u", "n2"); len(items) != 1 {
+		if items, _, _ := pendingInvokes(in, "u", "n2"); len(items) != 1 {
 			t.Fatalf("n2 = %v", ids(items))
 		}
 	})
@@ -440,17 +451,17 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 	t.Run("RemoveSessionAcrossNodes", func(t *testing.T) {
 		b := newInbox(t)
 		put := func(nodeID, sid, call string) {
-			_ = b.Put(ctx, "u", nodeID, &v1.DispatchInvoke{SessionId: sid, CallId: call})
+			_ = putInvoke(b, "u", nodeID, &v1.DispatchInvoke{SessionId: sid, CallId: call})
 		}
 		put("n1", "ses_v1_000_000_s1", "c1")
 		put("n1", "ses_v1_000_000_s2", "c2")
 		put("n2", "ses_v1_000_000_s1", "c3")
-		_, v1Before, _ := b.Pending(ctx, "u", "n1")
+		_, v1Before, _ := pendingInvokes(b, "u", "n1")
 		if err := b.RemoveSession(ctx, "u", "ses_v1_000_000_s1"); err != nil {
 			t.Fatal(err)
 		}
-		p1, v1After, _ := b.Pending(ctx, "u", "n1")
-		p2, _, _ := b.Pending(ctx, "u", "n2")
+		p1, v1After, _ := pendingInvokes(b, "u", "n1")
+		p2, _, _ := pendingInvokes(b, "u", "n2")
 		if len(p1) != 1 || p1[0].GetCallId() != "c2" || len(p2) != 0 {
 			t.Fatalf("pending n1 = %v, n2 = %v", p1, p2)
 		}
@@ -461,7 +472,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 
 	t.Run("WaitWakesOnChange", func(t *testing.T) {
 		in := newInbox(t)
-		_, v, _ := in.Pending(ctx, "u", "n")
+		_, v, _ := pendingInvokes(in, "u", "n")
 		var wg sync.WaitGroup
 		var werr error
 		wg.Add(1)
@@ -472,7 +483,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 			werr = in.Wait(c, "u", "n", v)
 		}()
 		time.Sleep(20 * time.Millisecond)
-		_ = in.Put(ctx, "u", "n", inv("a"))
+		_ = putInvoke(in, "u", "n", inv("a"))
 		wg.Wait()
 		if werr != nil {
 			t.Fatalf("wait = %v", werr)
@@ -482,7 +493,7 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		}
 		c, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
 		defer cancel()
-		_, cur, _ := in.Pending(ctx, "u", "n")
+		_, cur, _ := pendingInvokes(in, "u", "n")
 		if err := in.Wait(c, "u", "n", cur); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("wait without change = %v", err)
 		}
@@ -503,26 +514,26 @@ func RunDeletion(t *testing.T, setup func(t *testing.T, c clock.Clock) (node.Dir
 		if _, _, err := d.Register(ctx, other); err != nil {
 			t.Fatal(err)
 		}
-		inv := &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s", CallId: "call"}
-		if err := in.Put(ctx, scope.EndUser, id, inv); err != nil {
+		inv := &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s", CallId: "call"}}}
+		if err := in.PutItem(ctx, scope.EndUser, id, inv); err != nil {
 			t.Fatal(err)
 		}
-		if err := in.Put(ctx, scope.EndUser, other.NodeID, inv); err != nil {
+		if err := in.PutItem(ctx, scope.EndUser, other.NodeID, inv); err != nil {
 			t.Fatal(err)
 		}
-		if err := in.Remove(ctx, scope.EndUser, id, inv.GetCallId()); err != nil {
+		if err := in.Remove(ctx, scope.EndUser, id, "call"); err != nil {
 			t.Fatal(err)
 		}
 		if ids, err := d.DeleteScope(ctx, scope); err != nil || !slices.Equal(ids, []string{id}) {
 			t.Fatalf("DeleteScope = %v, %v", ids, err)
 		}
-		if err := in.Remove(ctx, scope.EndUser, id, inv.GetCallId()); err != nil {
+		if err := in.Remove(ctx, scope.EndUser, id, "call"); err != nil {
 			t.Fatal(err)
 		}
-		if items, v, err := in.Pending(ctx, scope.EndUser, id); err != nil || len(items) != 0 || v != 0 {
+		if items, v, err := in.PendingItems(ctx, scope.EndUser, id); err != nil || len(items) != 0 || v != 0 {
 			t.Fatalf("deleted inbox: %d calls, version %d, %v", len(items), v, err)
 		}
-		if items, v, err := in.Pending(ctx, scope.EndUser, other.NodeID); err != nil || len(items) != 1 || v != 1 {
+		if items, v, err := in.PendingItems(ctx, scope.EndUser, other.NodeID); err != nil || len(items) != 1 || v != 1 {
 			t.Fatalf("another business line lost its inbox: %d calls, version %d, %v", len(items), v, err)
 		}
 	})

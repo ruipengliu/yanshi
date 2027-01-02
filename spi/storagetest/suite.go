@@ -8,10 +8,10 @@
 //	}
 //
 // Invariants covered:
-//   - EventLog monotonic seq & optimistic concurrency conflict rejection
-//   - WakingLog atomic append+enqueue and admission bounds
+//   - EventLog monotonic seq & optimistic concurrency conflict rejection via SessionTx
+//   - SessionTx atomic append+enqueue and admission bounds
 //   - WorkQueue priority ordering, lease mutual exclusion, expiry takeover, park/release/remove
-//   - SessionTx.Transact serialization and rollback of effects, log, outbox and wakeups
+//   - SessionTx.Transact serialization, read-only SessionView confinement, and rollback
 //   - Effects & ProposalReceipts persistence and cleanup
 //   - Deletion tombstones blocking dirty writes (EventLogTombstone.tla)
 //   - Outbox visibility, watermark cursor pagination, and epoch rotation (OutboxWatermark.tla)
@@ -121,13 +121,25 @@ func outputEvent(effectID string) *v1.Event {
 	}
 }
 
+func appendEvents(ctx context.Context, tx storage.SessionTx, scope storage.Scope, expectedSeq uint64, outbox []storage.OutboxEnvelope, wake *storage.Wake, events ...*v1.Event) (uint64, error) {
+	res, err := tx.Transact(ctx, scope, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: expectedSeq,
+			Events:      events,
+			Outbox:      outbox,
+			Wake:        wake,
+		}, nil
+	})
+	return res.HeadSeq, err
+}
+
 func openHarness(t *testing.T, factory Factory) (Harness, storage.CoreStores) {
 	t.Helper()
 	h := factory(t)
 	if h.Backend == nil {
 		t.Fatal("storagetest: factory returned nil Backend")
 	}
-	t.Cleanup(func() { _ = h.Backend.Close() })
+	t.Cleanup(func() { _ = h.Backend.Close(context.Background()) })
 	core := h.Backend.CoreStores()
 	if err := core.ValidateForRoles(false, nil); err != nil {
 		t.Fatalf("storagetest: %v", err)
@@ -145,13 +157,13 @@ func testEventLog(t *testing.T, factory Factory) {
 		t.Fatalf("empty Read = (%d, %v), want (0, nil)", len(rows), err)
 	}
 
-	head, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u1"), outputEvent("eff1"))
+	head, err := appendEvents(ctx, core.SessionTx, scope, 0, nil, nil, sessionCreatedEvent("bl", "u1"), outputEvent("eff1"))
 	if err != nil || head != 2 {
 		t.Fatalf("Append(0, 2 events) = (%d, %v), want (2, nil)", head, err)
 	}
 
 	// Optimistic concurrency: stale expectedSeq must return ErrConflict.
-	if _, err := core.Log.Append(ctx, scope, 1, nil, outputEvent("stale")); !errors.Is(err, storage.ErrConflict) {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 1, nil, nil, outputEvent("stale")); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("stale Append err = %v, want ErrConflict", err)
 	}
 
@@ -182,7 +194,7 @@ func testEventLog(t *testing.T, factory Factory) {
 		waitDone <- got
 	}()
 	time.Sleep(15 * time.Millisecond)
-	if head, err := core.Log.Append(ctx, scope, 2, nil, outputEvent("eff3")); err != nil || head != 3 {
+	if head, err := appendEvents(ctx, core.SessionTx, scope, 2, nil, nil, outputEvent("eff3")); err != nil || head != 3 {
 		t.Fatalf("Append(2) = (%d, %v), want (3, nil)", head, err)
 	}
 	select {
@@ -212,25 +224,25 @@ func testWakingLog(t *testing.T, factory Factory) {
 	}
 
 	// Stale expectedSeq must fail with ErrConflict and leave queue empty.
-	if _, err := core.Waking.AppendAndEnqueue(ctx, scope1, 5, wake, nil, sessionCreatedEvent("bl", "u1")); !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("stale AppendAndEnqueue err = %v, want ErrConflict", err)
+	if _, err := appendEvents(ctx, core.SessionTx, scope1, 5, nil, &wake, sessionCreatedEvent("bl", "u1")); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("stale Append+Wake err = %v, want ErrConflict", err)
 	}
 	if _, err := core.Queue.Claim(ctx, "w1", time.Minute, storage.WorkPool{}); !errors.Is(err, storage.ErrEmpty) {
-		t.Fatalf("queue should remain empty after failed AppendAndEnqueue, got err=%v", err)
+		t.Fatalf("queue should remain empty after failed Append+Wake, got err=%v", err)
 	}
 
 	// Atomic append + enqueue succeeds for sid1.
-	head, err := core.Waking.AppendAndEnqueue(ctx, scope1, 0, wake, nil, sessionCreatedEvent("bl", "u1"))
+	head, err := appendEvents(ctx, core.SessionTx, scope1, 0, nil, &wake, sessionCreatedEvent("bl", "u1"))
 	if err != nil || head != 1 {
-		t.Fatalf("AppendAndEnqueue(sid1) = (%d, %v), want (1, nil)", head, err)
+		t.Fatalf("Append+Wake(sid1) = (%d, %v), want (1, nil)", head, err)
 	}
 
 	// Admission MaxReady=1 must reject sid2 atomically without writing events.
-	if _, err := core.Waking.AppendAndEnqueue(ctx, scope2, 0, wake, nil, sessionCreatedEvent("bl", "u2")); !errors.Is(err, storage.ErrFull) {
-		t.Fatalf("over-capacity AppendAndEnqueue err = %v, want ErrFull", err)
+	if _, err := appendEvents(ctx, core.SessionTx, scope2, 0, nil, &wake, sessionCreatedEvent("bl", "u2")); !errors.Is(err, storage.ErrFull) {
+		t.Fatalf("over-capacity Append+Wake err = %v, want ErrFull", err)
 	}
 	if rows, err := core.Log.Read(ctx, sid2, 0, 0); err != nil || len(rows) != 0 {
-		t.Fatalf("rejected AppendAndEnqueue leaked %d event(s), err=%v", len(rows), err)
+		t.Fatalf("rejected Append+Wake leaked %d event(s), err=%v", len(rows), err)
 	}
 
 	// sid1 is claimable in WorkQueue.
@@ -383,7 +395,7 @@ func testSessionTx(t *testing.T, factory Factory) {
 	effID := h.childID("eff", sid, "tx1")
 	scope := storage.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u1"}
 
-	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u1")); err != nil {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 0, nil, nil, sessionCreatedEvent("bl", "u1")); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
 	key := storage.Key{SessionID: sid, EffectID: effID}
@@ -512,7 +524,28 @@ func testSessionTx(t *testing.T, factory Factory) {
 		t.Fatalf("effect after panic err = %v, want ErrNotFound", err)
 	}
 
-	// 5. Read-only view confinement, nested tx rejection, and expired-handle rejection.
+	// 5. Read-only view confinement (Blocked, ArchiveSegments, GetArtifactMeta), nested tx rejection, and expired-handle rejection.
+	if _, err := core.Deletions.MarkEndUser(ctx, &storage.EndUserTombstone{
+		BusinessLine: "bl", EndUser: "u_blocked_owner", RequestID: "req-view-eu", RequestedAt: now,
+	}); err != nil {
+		t.Fatalf("MarkEndUser for view.Blocked: %v", err)
+	}
+	var ownArtID, otherArtID string
+	if core.ArtifactMeta != nil {
+		ownArtID = h.childID("art", sid, "own")
+		otherSid := h.sessionID("tx-other-art")
+		otherArtID = h.childID("art", otherSid, "other")
+		if err := core.ArtifactMeta.Create(ctx, &storage.ArtifactMeta{
+			ID: ownArtID, SessionID: sid, Name: "own.txt", MimeType: "text/plain", Size: 10, CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("Create own artifact: %v", err)
+		}
+		if err := core.ArtifactMeta.Create(ctx, &storage.ArtifactMeta{
+			ID: otherArtID, SessionID: otherSid, Name: "other.txt", MimeType: "text/plain", Size: 10, CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("Create other artifact: %v", err)
+		}
+	}
 	var leakedView storage.SessionView
 	var leakedCtx context.Context
 	_, err = core.SessionTx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
@@ -520,6 +553,33 @@ func testSessionTx(t *testing.T, factory Factory) {
 		leakedCtx = txCtx
 		if view.Scope() != scope {
 			t.Fatalf("view.Scope() = %+v, want %+v", view.Scope(), scope)
+		}
+		if blocked, err := view.Blocked(txCtx, storage.Scope{}); err != nil || blocked {
+			t.Fatalf("view.Blocked(zero) = (%v, %v), want (false, nil)", blocked, err)
+		}
+		if blocked, err := view.Blocked(txCtx, storage.Scope{BusinessLine: "bl", EndUser: "u1"}); err != nil || blocked {
+			t.Fatalf("view.Blocked(live owner) = (%v, %v), want (false, nil)", blocked, err)
+		}
+		if blocked, err := view.Blocked(txCtx, storage.Scope{BusinessLine: "bl", EndUser: "u_blocked_owner"}); err != nil || !blocked {
+			t.Fatalf("view.Blocked(tombstoned owner) = (%v, %v), want (true, nil)", blocked, err)
+		}
+		if _, err := view.Blocked(txCtx, storage.Scope{SessionID: h.sessionID("mismatch")}); !errors.Is(err, storage.ErrInvalid) {
+			t.Fatalf("view.Blocked(mismatched session) err = %v, want ErrInvalid", err)
+		}
+		if segs, err := view.ArchiveSegments(txCtx); err != nil || len(segs) != 0 {
+			t.Fatalf("view.ArchiveSegments(empty) = (%+v, %v), want empty", segs, err)
+		}
+		if core.ArtifactMeta != nil {
+			gotArt, err := view.GetArtifactMeta(txCtx, ownArtID)
+			if err != nil || gotArt == nil || gotArt.ID != ownArtID || gotArt.SessionID != sid {
+				t.Fatalf("view.GetArtifactMeta(own) = (%+v, %v)", gotArt, err)
+			}
+			if _, err := view.GetArtifactMeta(txCtx, otherArtID); !errors.Is(err, storage.ErrNotFound) {
+				t.Fatalf("view.GetArtifactMeta(cross-session) err = %v, want ErrNotFound", err)
+			}
+			if _, err := view.GetArtifactMeta(txCtx, "art_missing"); !errors.Is(err, storage.ErrNotFound) {
+				t.Fatalf("view.GetArtifactMeta(missing) err = %v, want ErrNotFound", err)
+			}
 		}
 		if _, err := core.SessionTx.Transact(txCtx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
 			return storage.SessionCommit{}, nil
@@ -537,8 +597,14 @@ func testSessionTx(t *testing.T, factory Factory) {
 	if _, err := leakedView.GetEffect(leakedCtx, effID); err == nil {
 		t.Fatal("expired view.GetEffect must fail")
 	}
-	if _, err := leakedView.Blocked(leakedCtx); err == nil {
+	if _, err := leakedView.Blocked(leakedCtx, storage.Scope{}); err == nil {
 		t.Fatal("expired view.Blocked must fail")
+	}
+	if _, err := leakedView.ArchiveSegments(leakedCtx); err == nil {
+		t.Fatal("expired view.ArchiveSegments must fail")
+	}
+	if _, err := leakedView.GetArtifactMeta(leakedCtx, ownArtID); err == nil {
+		t.Fatal("expired view.GetArtifactMeta must fail")
 	}
 
 	// 6. Concurrent rollback on sidA must not disturb committed mutations on sidB.
@@ -709,29 +775,34 @@ func testDeletionTombstones(t *testing.T, factory Factory) {
 	sid := h.sessionID("del")
 	scope := storage.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u_del"}
 
-	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u_del")); err != nil {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 0, nil, nil, sessionCreatedEvent("bl", "u_del")); err != nil {
 		t.Fatalf("initial append: %v", err)
 	}
-	if gone, err := storage.Deleted(ctx, core.Deletions, sid); err != nil || gone {
-		t.Fatalf("Deleted before mark = (%v, %v), want (false, nil)", gone, err)
+	if _, err := core.Deletions.Get(ctx, sid); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("Deletions.Get before mark = %v, want ErrNotFound", err)
+	}
+	if gone, err := core.Deletions.Blocked(ctx, scope); err != nil || gone {
+		t.Fatalf("Blocked before mark = (%v, %v), want (false, nil)", gone, err)
 	}
 	if _, err := core.Deletions.Mark(ctx, &storage.SessionTombstone{
 		SessionID: sid, BusinessLine: "bl", Reason: "user_request", RequestID: "req-1", RequestedAt: h.now(),
 	}); err != nil {
 		t.Fatalf("Mark: %v", err)
 	}
-	if gone, err := storage.Deleted(ctx, core.Deletions, sid); err != nil || !gone {
-		t.Fatalf("Deleted after mark = (%v, %v), want (true, nil)", gone, err)
+	if _, err := core.Deletions.Get(ctx, sid); err != nil {
+		t.Fatalf("Deletions.Get after mark = %v, want nil", err)
+	}
+	if gone, err := core.Deletions.Blocked(ctx, scope); err != nil || !gone {
+		t.Fatalf("Blocked after mark = (%v, %v), want (true, nil)", gone, err)
 	}
 
 	// EventLogTombstone invariant: tombstoned session must reject all writes with ErrGone.
-	if _, err := core.Log.Append(ctx, scope, 1, nil, outputEvent("dirty")); !errors.Is(err, storage.ErrGone) {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 1, nil, nil, outputEvent("dirty")); !errors.Is(err, storage.ErrGone) {
 		t.Fatalf("Append after tombstone = %v, want ErrGone", err)
 	}
-	if _, err := core.Waking.AppendAndEnqueue(ctx, scope, 1, storage.Wake{
-		Class: storage.WorkClass{BusinessLine: "bl", Priority: storage.PriorityInteractive},
-	}, nil, outputEvent("dirty")); !errors.Is(err, storage.ErrGone) {
-		t.Fatalf("AppendAndEnqueue after tombstone = %v, want ErrGone", err)
+	wake := storage.Wake{Class: storage.WorkClass{BusinessLine: "bl", Priority: storage.PriorityInteractive}}
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 1, nil, &wake, outputEvent("dirty")); !errors.Is(err, storage.ErrGone) {
+		t.Fatalf("Append+Wake after tombstone = %v, want ErrGone", err)
 	}
 	if _, err := core.SessionTx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
 		return storage.SessionCommit{}, nil
@@ -753,11 +824,15 @@ func testDeletionTombstones(t *testing.T, factory Factory) {
 	}); err != nil {
 		t.Fatalf("MarkEndUser: %v", err)
 	}
-	if gone, err := storage.EndUserDeleted(ctx, core.Deletions, "bl", "u_gone"); err != nil || !gone {
-		t.Fatalf("EndUserDeleted = (%v, %v), want (true, nil)", gone, err)
+	if _, err := core.Deletions.GetEndUser(ctx, "bl", "u_gone"); err != nil {
+		t.Fatalf("GetEndUser = %v, want nil", err)
 	}
 	sid2 := h.sessionID("del_eu")
-	if _, err := core.Log.Append(ctx, storage.Scope{SessionID: sid2, BusinessLine: "bl", EndUser: "u_gone"}, 0, nil, sessionCreatedEvent("bl", "u_gone")); !errors.Is(err, storage.ErrGone) {
+	scope2 := storage.Scope{SessionID: sid2, BusinessLine: "bl", EndUser: "u_gone"}
+	if gone, err := core.Deletions.Blocked(ctx, scope2); err != nil || !gone {
+		t.Fatalf("Blocked for erased end user = (%v, %v), want (true, nil)", gone, err)
+	}
+	if _, err := appendEvents(ctx, core.SessionTx, scope2, 0, nil, nil, sessionCreatedEvent("bl", "u_gone")); !errors.Is(err, storage.ErrGone) {
 		t.Fatalf("Append for erased end user = %v, want ErrGone", err)
 	}
 }
@@ -776,7 +851,7 @@ func testOutboxAndEpoch(t *testing.T, factory Factory) {
 		Seq:          1,
 		Kind:         "execution_completed",
 	}
-	if _, err := core.Log.Append(ctx, scope, 0, []storage.OutboxEnvelope{env}, sessionCreatedEvent("bl", "u1")); err != nil {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 0, []storage.OutboxEnvelope{env}, nil, sessionCreatedEvent("bl", "u1")); err != nil {
 		t.Fatalf("Append with envelope: %v", err)
 	}
 	listed, err := core.Outbox.List(ctx, "bl")
@@ -857,10 +932,10 @@ func testOptionalFastPaths(t *testing.T, factory Factory) {
 
 	sid := h.sessionID("fastpath")
 	scope := storage.Scope{SessionID: sid, BusinessLine: "bl", EndUser: "u1"}
-	if _, err := core.Log.Append(ctx, scope, 0, nil, sessionCreatedEvent("bl", "u1")); err != nil {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 0, nil, nil, sessionCreatedEvent("bl", "u1")); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
-	if _, err := core.Log.Append(ctx, scope, 1, nil, outputEvent(h.childID("eff", sid, "o1"))); err != nil {
+	if _, err := appendEvents(ctx, core.SessionTx, scope, 1, nil, nil, outputEvent(h.childID("eff", sid, "o1"))); err != nil {
 		t.Fatalf("append event 2: %v", err)
 	}
 

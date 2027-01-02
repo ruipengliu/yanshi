@@ -19,7 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-func activeProjection(t *testing.T, stores wiring.Stores) (*wiring.Kernel, *session.State) {
+func activeProjection(t *testing.T, stores storage.CoreStores) (*wiring.Kernel, *session.State) {
 	t.Helper()
 	sid, err := ids.Sequential("projection").Session("u")
 	if err != nil {
@@ -28,7 +28,7 @@ func activeProjection(t *testing.T, stores wiring.Stores) (*wiring.Kernel, *sess
 	return activeProjectionFor(t, stores, sid, "u")
 }
 
-func activeProjectionFor(t *testing.T, stores wiring.Stores, sid, user string) (*wiring.Kernel, *session.State) {
+func activeProjectionFor(t *testing.T, stores storage.CoreStores, sid, user string) (*wiring.Kernel, *session.State) {
 	t.Helper()
 	k := wiring.New(stores, wiring.Options{Clock: clock.Real{}, IDs: ids.Sequential})
 	st := &session.State{SessionID: sid}
@@ -152,7 +152,9 @@ func TestDecisionRejectsSupersededProjection(t *testing.T) {
 				case "closed":
 					e.Payload = &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}
 				}
-				if _, err := stores.Log.Append(ctx, lifecycle.SessionOnly(st.SessionID), st.Seq, nil, e); err != nil {
+				if _, err := stores.SessionTx.Transact(ctx, lifecycle.SessionOnly(st.SessionID), func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+					return storage.SessionCommit{ExpectedSeq: st.Seq, Events: []*v1.Event{e}}, nil
+				}); err != nil {
 					t.Fatal(err)
 				}
 				if req, err := k.Service.BuildDecideRequest(ctx, st, "exec"); req != nil || !errors.Is(err, service.ErrConflict) {
@@ -183,7 +185,9 @@ func TestDecisionRechecksAfterDisclosure(t *testing.T) {
 				var err error
 				switch change {
 				case "input":
-					_, err = k.Store.Log.Append(ctx, lifecycle.SessionOnly(st.SessionID), st.Seq, nil, &v1.Event{Id: "new", Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", InputId: "new"}}})
+					_, err = k.Stores.SessionTx.Transact(ctx, lifecycle.SessionOnly(st.SessionID), func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+						return storage.SessionCommit{ExpectedSeq: st.Seq, Events: []*v1.Event{{Id: "new", Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "exec", InputId: "new"}}}}}, nil
+					})
 				case "session":
 					_, err = k.Service.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: st.SessionID, BusinessLine: "biz", Reason: "erase", RequestedAt: time.Now()})
 				case "owner":

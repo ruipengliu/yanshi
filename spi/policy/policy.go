@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/secrets"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // Controlled zero-PII policy errors.
@@ -79,11 +81,20 @@ type AdmissionController interface {
 	Admit(ctx context.Context, req AdmissionRequest) error
 }
 
+// QueueLimiter is optionally implemented by an AdmissionController that
+// also enforces atomic workqueue ready/per-user caps on session wakeups.
+type QueueLimiter interface {
+	QueueLimits() (maxReady, maxActivePerUser int)
+}
+
 // BuildOptions passes shared runtime context to policy factories.
 type BuildOptions struct {
-	Production spi.ProductionMode
-	Now        func() time.Time
-	Logger     *slog.Logger
+	Production  spi.ProductionMode
+	Roles       map[spi.Role]bool
+	Now         func() time.Time
+	Logger      *slog.Logger
+	Secrets     secrets.SecretStore
+	QueueDepths func(ctx context.Context) ([]storage.WorkDepth, error)
 }
 
 type (

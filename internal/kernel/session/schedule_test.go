@@ -32,7 +32,8 @@ func scheduleEvent(m *v1.ScheduleDisclosure) *v1.Event {
 func scheduleProjection(t *testing.T) (*session.Store, *session.State, *v1.ScheduleDisclosure, *clock.Fake) {
 	t.Helper()
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
-	store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clk, IDs: ids.Sequential("s")}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, Clock: clk, IDs: ids.Sequential("s")}
 	st := &session.State{SessionID: "ses_v1_s"}
 	if err := store.Commit(context.Background(), st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v1.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
 		t.Fatal(err)

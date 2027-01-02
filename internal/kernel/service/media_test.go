@@ -18,8 +18,8 @@ import (
 func TestMediaMustBeOwnArtifact(t *testing.T) {
 	ctx := context.Background()
 	cores := memstore.New(memstore.Options{}).CoreStores()
-	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	arts := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clock.Real{}}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	arts := &artifact.Service{Meta: cores.ArtifactMeta, Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clock.Real{}}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a"), Artifacts: arts}
 	mine, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	other, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "v", TargetID: "a"})

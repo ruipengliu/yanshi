@@ -23,7 +23,7 @@ type Hub struct {
 	KeysetInfo func() (sha256 string, generation uint64)
 	Dir        Directory
 	Inbox      Inbox
-	// Store 须配置 Waking：Node 结果在写日志的同一事务中唤醒 Session。
+	// Store 须配置 SessionTx：Node 结果在写日志的同一事务中唤醒 Session。
 	Store *session.Store
 	// Results 非 nil 时由它写入 Node 结果（service.Service.NodeResult）：调用已转入后台时，结果是一条输入而不是调用的结果，
 	// 开启新 Run 须遵循与提交输入相同的规则。为 nil 时只写入 Run 中等待的调用的结果。
@@ -194,7 +194,8 @@ func awaits(st *session.State) bool {
 
 // Dispatch 把一次路由调用放入目标 Node 的 Inbox；Node 离线时尝试唤醒。
 func (h *Hub) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error {
-	if err := h.Inbox.Put(ctx, endUser, nodeID, inv); err != nil {
+	item := &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}}
+	if err := h.Inbox.PutItem(ctx, endUser, nodeID, item); err != nil {
 		return err
 	}
 	return h.afterDispatch(ctx, endUser, nodeID, inv.GetSessionId(), inv.GetCallId())
@@ -224,20 +225,13 @@ func (h *Hub) DispatchControlled(ctx context.Context, endUser, nodeID string, ca
 
 func (h *Hub) afterDispatch(ctx context.Context, endUser, nodeID, sid, callID string) error {
 	if gone, err := lifecycle.Recheck(ctx, h.Deletions, sid, func(ctx context.Context) error {
-		_, err := h.Dir.Get(ctx, endUser, nodeID)
-		if errors.Is(err, ErrNotFound) {
-			return h.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, callID)
-		}
-		if err != nil {
-			return err
-		}
 		return h.Inbox.Remove(ctx, endUser, nodeID, callID)
 	}); err != nil || gone {
 		return err
 	}
 	_, err := h.Dir.Get(ctx, endUser, nodeID)
 	if errors.Is(err, ErrNotFound) {
-		return errors.Join(err, h.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, nodeID, callID))
+		return errors.Join(err, h.Inbox.Remove(context.WithoutCancel(ctx), endUser, nodeID, callID))
 	}
 	return err
 }

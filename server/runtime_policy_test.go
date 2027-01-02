@@ -32,19 +32,29 @@ func (*typedNilPolicyEvaluator) Evaluate(_ context.Context, _ spipolicy.Request,
 	return base, nil
 }
 
+type closableSPIAuth struct {
+	staticSPIAuth
+	closed *atomic.Bool
+}
+
+func (a closableSPIAuth) Close(context.Context) error {
+	a.closed.Store(true)
+	return nil
+}
+
 func TestBuildPolicyEvaluatorRejectsNilFactoryResult(t *testing.T) {
 	reg := NewRegistry()
-	reg.MustRegisterPolicy("nil-direct", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
+	Policy.MustRegister(reg, "nil-direct", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
 		return nil, nil
 	})
-	reg.MustRegisterPolicy("nil-typed", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
+	Policy.MustRegister(reg, "nil-typed", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
 		var p *typedNilPolicyEvaluator
 		return p, nil
 	})
 
 	for _, name := range []string{"nil-direct", "nil-typed"} {
 		t.Run(name, func(t *testing.T) {
-			ev, err := buildPolicyEvaluator(t.Context(), reg, StrategySpec{Provider: name}, spi.ProductionMode(false), nil, nil)
+			ev, err := buildPolicyEvaluator(t.Context(), reg, StrategySpec{Provider: name}, nil, spi.ProductionMode(false), nil, nil, nil)
 			if err == nil || ev != nil {
 				t.Fatalf("buildPolicyEvaluator(%s) = (%v, %v), want error", name, ev, err)
 			}
@@ -56,7 +66,7 @@ func TestBuildPolicyEvaluatorRejectsNilFactoryResult(t *testing.T) {
 
 	// 显式 none 与空 provider 保持合法返回 nil。
 	for _, name := range []string{"", "none"} {
-		ev, err := buildPolicyEvaluator(t.Context(), reg, StrategySpec{Provider: name}, spi.ProductionMode(false), nil, nil)
+		ev, err := buildPolicyEvaluator(t.Context(), reg, StrategySpec{Provider: name}, nil, spi.ProductionMode(false), nil, nil, nil)
 		if err != nil || ev != nil {
 			t.Fatalf("buildPolicyEvaluator(%q) = (%v, %v), want (nil, nil)", name, ev, err)
 		}
@@ -66,21 +76,24 @@ func TestBuildPolicyEvaluatorRejectsNilFactoryResult(t *testing.T) {
 func TestPrepareRuntimeCleansUpClosersWhenPolicyBuildFails(t *testing.T) {
 	reg := NewRegistry()
 	var authClosed atomic.Bool
-	reg.MustRegisterAuth("custom-auth", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spiauth.BuildOptions) (spiauth.Result, error) {
+	Auth.MustRegister(reg, "custom-auth", StrategyMeta{
+		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
+			return spi.Capabilities{Authenticated: true}, nil
+		},
+	}, func(_ context.Context, _ spi.RawConfig, _ spiauth.BuildOptions) (spiauth.Result, error) {
 		return spiauth.Result{
-			Authenticator: staticSPIAuth{p: spiauth.Principal{
-				Tenant: spi.TenantContext{BusinessLine: "bl", EndUser: "u1"},
-			}},
-			Close: func(context.Context) error {
-				authClosed.Store(true)
-				return nil
+			Authenticator: closableSPIAuth{
+				staticSPIAuth: staticSPIAuth{p: spiauth.Principal{
+					Tenant: spi.TenantContext{BusinessLine: "bl", EndUser: "u1"},
+				}},
+				closed: &authClosed,
 			},
 		}, nil
 	})
-	reg.MustRegisterSecrets("test-secrets", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spisecrets.BuildOptions) (spisecrets.SecretStore, error) {
+	Secrets.MustRegister(reg, "test-secrets", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spisecrets.BuildOptions) (spisecrets.SecretStore, error) {
 		return staticTestSecrets{}, nil
 	})
-	reg.MustRegisterPolicy("broken-nil-policy", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
+	Policy.MustRegister(reg, "broken-nil-policy", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, _ spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
 		return nil, nil
 	})
 
@@ -95,8 +108,11 @@ func TestPrepareRuntimeCleansUpClosersWhenPolicyBuildFails(t *testing.T) {
 		},
 	}
 	roles := map[spi.Role]bool{spi.RoleGateway: true}
+	caps := ResolvedCapabilities{ByDomain: map[Domain]spi.Capabilities{
+		DomainAuth: {Authenticated: true},
+	}}
 
-	_, err := prepareRuntime(t.Context(), reg, &cfg, roles, &catalogSources{}, nil)
+	_, err := prepareRuntime(t.Context(), reg, &cfg, roles, caps, &catalogSources{}, nil)
 	if err == nil {
 		t.Fatal("prepareRuntime should fail when explicit policy factory returns nil")
 	}

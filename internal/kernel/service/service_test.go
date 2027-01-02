@@ -54,7 +54,7 @@ func (failingInputPolicy) Evaluate(context.Context, spipolicy.Request, spipolicy
 func TestInputPolicy(t *testing.T) {
 	ctx := context.Background()
 	cores := memstore.New(memstore.Options{}).CoreStores()
-	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clock.Real{}}
 	allow := false
 	svc := &service.Service{
 		Store:   store,
@@ -178,7 +178,7 @@ func TestDecideAfterRunEnded(t *testing.T) {
 func TestStructuredContextLimits(t *testing.T) {
 	ctx := context.Background()
 	cores := memstore.New(memstore.Options{}).CoreStores()
-	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clock.Real{}}
 	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	sc := func(c *v1.StructuredContext) *v1.ContentBlock {
@@ -207,8 +207,8 @@ func TestStructuredContextLimits(t *testing.T) {
 func TestSubmitWithIDIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	cores := memstore.New(memstore.Options{}).CoreStores()
-	store := &session.Store{Log: cores.Log, Waking: cores.Waking, IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clock.Real{}}
+	svc := &service.Service{Store: store, InputAcceptances: cores.InputIndex, Interactions: cores.Interactions, Targets: serviceTargets(t, "a")}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
 	head := func() uint64 { st, _ := svc.Load(ctx, sid); return st.Seq }
 	submit := func(id, text string) *service.SubmitResult {

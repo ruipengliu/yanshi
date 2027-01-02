@@ -28,7 +28,7 @@ func TestCommittedNotificationsSurviveWriterExit(t *testing.T) {
 	const sid = "ses_v1_000_000_private:suffix"
 	writer := pg.NewNotifier(pool, nil)
 	queue := pgqueue.New(pool, clock.Real{}, pgqueue.Sessions).WithNotifier(writer)
-	log := pglog.New(pool, writer).Waking(queue)
+	log := pglog.New(pool, writer)
 	follower := pglog.New(pool, receiver)
 	work, unsubscribe := receiver.Subscribe(pg.TopicWork, pgqueue.Sessions)
 	defer unsubscribe()
@@ -55,7 +55,7 @@ func TestCommittedNotificationsSurviveWriterExit(t *testing.T) {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "biz", Priority: workqueue.Interactive}}
 			env := []outbox.Envelope{{EnvelopeID: outbox.ID(sid, 1, outbox.ExecutionCompleted), BusinessLine: "biz", SessionID: sid, Seq: 1, Kind: outbox.ExecutionCompleted}}
-			if _, err := log.AppendAndEnqueue(pg.WithTx(ctx, pool, tx), lifecycle.SessionOnly(sid), 0, wake, env, &v1.Event{Id: "sensitive-event-id"}); err != nil {
+			if _, err := log.CommitBatch(pg.WithTx(ctx, pool, tx), lifecycle.SessionOnly(sid), 0, queue, &wake, env, &v1.Event{Id: "sensitive-event-id"}); err != nil {
 				return err
 			}
 			var n int

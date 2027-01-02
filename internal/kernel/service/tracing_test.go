@@ -63,7 +63,7 @@ func TestBackgroundResultTracing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			row, err := core.Stores.Effects.Create(ctx, effect.Effect{
+			row, err := core.Effects.Create(ctx, effect.Effect{
 				Key: key, ExecID: execID, AdapterID: tc.adapter,
 				CapabilityID: "cap", CapabilityVersion: "1", Recipient: "device", Resource: "res",
 				ParamsSHA256: hash, ProjectionSHA256: hash, DispatchStage: effect.Ready,
@@ -72,7 +72,7 @@ func TestBackgroundResultTracing(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := core.Stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{
+			if _, err := core.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{
 				ReconcileAt: clk.Now().Add(time.Hour),
 			}); err != nil {
 				t.Fatal(err)

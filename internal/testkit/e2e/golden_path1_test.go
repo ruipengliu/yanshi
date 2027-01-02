@@ -27,6 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	adaptercore "github.com/ruipengliu/yanshi/sdk/go/adapter"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 const (
@@ -271,13 +272,13 @@ func TestGoldenPath1(t *testing.T) {
 		adapter := g.adapter(refund)
 		deliver := adapter.Dispatch
 		adapter.Dispatch = func(ctx context.Context, dispatchSt *session.State, row effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
-			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, prior); !errors.Is(err, auth.ErrInvalidKernelToken) {
+			if err := g.core.Effects.ConsumeApproval(ctx, row.Key, prior); !errors.Is(err, auth.ErrInvalidKernelToken) {
 				return nil, fmt.Errorf("ledger accepted another effect's proof: %w", err)
 			}
-			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, next); err != nil {
+			if err := g.core.Effects.ConsumeApproval(ctx, row.Key, next); err != nil {
 				return nil, err
 			}
-			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, next); !errors.Is(err, effect.ErrReplay) {
+			if err := g.core.Effects.ConsumeApproval(ctx, row.Key, next); !errors.Is(err, effect.ErrReplay) {
 				return nil, fmt.Errorf("ledger accepted a repeated non-keyed proof: %w", err)
 			}
 			return deliver(ctx, dispatchSt, row, command, proof)
@@ -295,7 +296,7 @@ type goldenPath struct {
 	ctx      context.Context
 	clk      *clock.Fake
 	deadline time.Time
-	stores   wiring.Stores
+	stores   storage.CoreStores
 	core     *wiring.Kernel
 	svc      *service.Service
 	sid      string
@@ -309,7 +310,7 @@ func newGoldenPath(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode)
 	return newGoldenPathWithStores(t, idem, poll, wiring.Memory)
 }
 
-func newGoldenPathWithStores(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode, stores func(clock.Clock) wiring.Stores) *goldenPath {
+func newGoldenPathWithStores(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode, stores func(clock.Clock) storage.CoreStores) *goldenPath {
 	t.Helper()
 	g := &goldenPath{t: t, clk: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
 	var cancel context.CancelFunc
@@ -501,7 +502,7 @@ func (g *goldenPath) loseFirstReply(p goldenPayment, cancelWhileInFlight bool) {
 
 func (g *goldenPath) requestCancel(p goldenPayment) {
 	g.t.Helper()
-	row, err := g.stores.Effects.RequestCancel(g.ctx, p.command.Key)
+	row, err := g.core.Effects.RequestCancel(g.ctx, p.command.Key)
 	goldenMust(g.t, err)
 	if row.CancelDisposition != effect.CancelRequested || row.OutcomeKnowledge != effect.Pending {
 		g.t.Fatalf("concurrent cancellation replaced the outcome: %+v", row)
@@ -510,7 +511,7 @@ func (g *goldenPath) requestCancel(p goldenPayment) {
 
 func (g *goldenPath) reconciler(p goldenPayment, holdRetry func(context.Context) error, onSuccess func(bool)) effect.Reconciler {
 	return effect.Reconciler{
-		Clock: g.clk, Effects: g.stores.Effects,
+		Clock: g.clk, Effects: g.core.Effects,
 		Adapter:       goldenRecovery{receiver: g.receiver, spec: g.specFor(p.command.CapabilityID), payment: p, holdRetry: holdRetry},
 		SessionStatus: g.svc.EffectSessionStatus, Tracer: g.svc.Tracer,
 		AuthorizeDispatch: func(ctx context.Context, row effect.Effect) (effect.VerifiedApproval, error) {
@@ -624,13 +625,11 @@ func (g *goldenPath) deleteAndRejectLate(p goldenPayment) {
 		goldenMust(g.t, err)
 		hasEffect, err := g.stores.Effects.HasSession(g.ctx, g.sid)
 		goldenMust(g.t, err)
-		hasProposal, err := g.stores.ProposalReceipts.HasSession(g.ctx, g.sid)
-		goldenMust(g.t, err)
 		hasJanitor, err := g.stores.JanitorQueue.(workqueue.Inspector).Contains(g.ctx, g.sid)
 		goldenMust(g.t, err)
-		if len(events) != 0 || !slices.Equal(rows, want) || hasEffect || hasProposal || hasJanitor {
-			g.t.Fatalf("deleted session retains events=%d outbox=%+v effects=%v proposals=%v janitor=%v",
-				len(events), rows, hasEffect, hasProposal, hasJanitor)
+		if len(events) != 0 || !slices.Equal(rows, want) || hasEffect || hasJanitor {
+			g.t.Fatalf("deleted session retains events=%d outbox=%+v effects=%v janitor=%v",
+				len(events), rows, hasEffect, hasJanitor)
 		}
 		g.assertQueueEmpty()
 	}

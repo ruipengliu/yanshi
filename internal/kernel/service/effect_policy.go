@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/core"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -48,20 +49,36 @@ type viewLogAdapter struct {
 	view  storage.SessionView
 }
 
-func (a viewLogAdapter) Append(context.Context, storage.Scope, uint64, []storage.OutboxEnvelope, ...*v1.Event) (uint64, error) {
-	return 0, storage.ErrInvalid
-}
-
 func (a viewLogAdapter) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
 	return a.store.ReadHistoryPageInTx(ctx, sid, a.view, after, limit)
 }
 
-func (a viewLogAdapter) Wait(context.Context, string, uint64) (uint64, error) {
+func (viewLogAdapter) Wait(context.Context, string, uint64) (uint64, error) {
 	return 0, storage.ErrInvalid
 }
 
-func (a viewLogAdapter) Delete(context.Context, string) error {
+func (viewLogAdapter) Delete(context.Context, string) error {
 	return storage.ErrInvalid
+}
+
+type viewArtifactReader struct {
+	storage.ArtifactMetaStore
+	view storage.SessionView
+}
+
+func (v viewArtifactReader) Get(ctx context.Context, sid, id string) (*artifact.Meta, error) {
+	if sid != v.view.Scope().SessionID {
+		return nil, artifact.ErrNotFound
+	}
+	return v.view.GetArtifactMeta(ctx, id)
+}
+
+func (s *Service) approvalInTx(view storage.SessionView) effect.Approval {
+	a := s.EffectApproval
+	if a.Artifacts != nil {
+		a.Artifacts = viewArtifactReader{ArtifactMetaStore: a.Artifacts, view: view}
+	}
+	return a
 }
 
 type checkedDisclosure struct {
@@ -362,11 +379,10 @@ func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent 
 }
 
 // 旧待办缺少可复核的清单时只允许否决和到期取消。JWT 使用整秒，剩余不足一秒不能签发。
-func (s *Service) checkedApprovalDeadline(ctx context.Context, store *session.Store, st *session.State, row effect.Effect) (time.Time, error) {
+func (s *Service) checkedApprovalDeadlineWith(st *session.State, row effect.Effect, binding *disclosureBinding) (time.Time, error) {
 	track := st.EffectStates.Get(row.EffectID)
 	a := track.Approval
-	binding, err := effectDisclosure(ctx, store, st, row.EffectID)
-	if a == nil || st.Closed != nil || err != nil {
+	if a == nil || st.Closed != nil || binding == nil {
 		return time.Time{}, ErrConflict
 	}
 	deadline := a.Deadline.AsTime()
@@ -375,6 +391,22 @@ func (s *Service) checkedApprovalDeadline(ctx context.Context, store *session.St
 		return time.Time{}, ErrConflict
 	}
 	return deadline, nil
+}
+
+func (s *Service) checkedApprovalDeadline(ctx context.Context, store *session.Store, st *session.State, row effect.Effect) (time.Time, error) {
+	binding, err := effectDisclosure(ctx, store, st, row.EffectID)
+	if err != nil {
+		return time.Time{}, ErrConflict
+	}
+	return s.checkedApprovalDeadlineWith(st, row, binding)
+}
+
+func (s *Service) checkedApprovalDeadlineInTx(ctx context.Context, view storage.SessionView, st *session.State, row effect.Effect) (time.Time, error) {
+	binding, err := effectDisclosureInTx(ctx, s.Store, view, st, row.EffectID)
+	if err != nil {
+		return time.Time{}, ErrConflict
+	}
+	return s.checkedApprovalDeadlineWith(st, row, binding)
 }
 
 // Decide 记录用户对效果审批的决定（批准签发凭证，拒绝则请求取消）。
@@ -411,7 +443,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 		}
 		var mut storage.EffectMutation
 		if approve {
-			deadline, err := s.checkedApprovalDeadline(ctx, s.Store, st, row)
+			deadline, err := s.checkedApprovalDeadlineInTx(ctx, view, st, row)
 			if err != nil {
 				return txPlan{}, err
 			}
@@ -420,11 +452,12 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 				return txPlan{}, err
 			}
 			cmd.ApprovalTarget = approvalTarget(st, row, by, row.AuthorizationEpoch)
-			proof, err := s.EffectApproval.SignUntil(ctx, s.KernelKeys, cmd, effect.MaxApprovalTTL, deadline)
+			approval := s.approvalInTx(view)
+			proof, err := approval.SignUntil(ctx, s.KernelKeys, cmd, effect.MaxApprovalTTL, deadline)
 			if err != nil {
 				return txPlan{}, err
 			}
-			verified, err := s.EffectApproval.VerifyApproval(ctx, s.KernelKeys, proof.Token, cmd)
+			verified, err := approval.VerifyApproval(ctx, s.KernelKeys, proof.Token, cmd)
 			if err != nil {
 				return txPlan{}, err
 			}

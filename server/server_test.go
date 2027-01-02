@@ -17,7 +17,11 @@ import (
 	"github.com/ruipengliu/yanshi/server"
 	"github.com/ruipengliu/yanshi/server/builtins"
 	"github.com/ruipengliu/yanshi/spi"
+	spiauth "github.com/ruipengliu/yanshi/spi/auth"
+	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
+	spikms "github.com/ruipengliu/yanshi/spi/kms"
+	"github.com/ruipengliu/yanshi/spi/storagetest"
 )
 
 func newTestRegistry() *server.Registry {
@@ -108,10 +112,9 @@ func TestCustomProfilePassesSemanticPreflight(t *testing.T) {
 	reg.MustRegisterConfigSource("custom-cfg", func(_ context.Context, _ spi.RawConfig) (spiconfig.ByteSource, error) {
 		return nil, nil
 	})
-	reg.MustRegisterStrategy(server.DomainStorage, server.StrategyMeta{
-		Name: "custom-db",
+	server.Storage.MustRegister(reg, "custom-db", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
-			return spi.Capabilities{Durable: true}, nil
+			return spi.Capabilities{Durable: true, BackendKind: "custom-db"}, nil
 		},
 		Validate: func(raw spi.RawConfig, prod spi.ProductionMode) error {
 			var cfg struct {
@@ -125,24 +128,27 @@ func TestCustomProfilePassesSemanticPreflight(t *testing.T) {
 			}
 			return nil
 		},
-	})
-	reg.MustRegisterStrategy(server.DomainBlob, server.StrategyMeta{
-		Name: "custom-oss",
+	}, storagetest.NewFakeProvider())
+	server.Blob.MustRegister(reg, "custom-oss", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Durable: true, EncryptedTransit: true}, nil
 		},
+	}, func(context.Context, spi.RawConfig, spiblob.BuildOptions) (spiblob.Store, error) {
+		return nil, nil
 	})
-	reg.MustRegisterStrategy(server.DomainAuth, server.StrategyMeta{
-		Name: "custom-sso",
+	server.Auth.MustRegister(reg, "custom-sso", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{Authenticated: true}, nil
 		},
+	}, func(context.Context, spi.RawConfig, spiauth.BuildOptions) (spiauth.Result, error) {
+		return spiauth.Result{}, nil
 	})
-	reg.MustRegisterStrategy(server.DomainKMS, server.StrategyMeta{
-		Name: "custom-kms",
+	server.KMS.MustRegister(reg, "custom-kms", server.StrategyMeta{
 		Capabilities: func(spi.RawConfig) (spi.Capabilities, error) {
 			return spi.Capabilities{ControlledKeys: true}, nil
 		},
+	}, func(context.Context, spi.RawConfig, spikms.BuildOptions) (spikms.KeyManager, error) {
+		return nil, nil
 	})
 
 	var profileChecked atomic.Bool
@@ -155,9 +161,6 @@ func TestCustomProfilePassesSemanticPreflight(t *testing.T) {
 			Roles:      []string{"gateway", "worker"},
 			Runtime: server.RuntimeConfig{
 				Addr: "0.0.0.0:8080",
-			},
-			Sources: server.SourcesConfig{
-				DefaultProvider: "custom-cfg",
 			},
 			Strategies: server.StrategiesConfig{
 				Storage: server.StrategySpec{Provider: "custom-db", Config: server.RawYAMLFromValue(map[string]string{"cluster": "prod-1"})},
@@ -356,5 +359,100 @@ func TestAppVersionAndHealthcheck(t *testing.T) {
 	}
 	if code := server.ExitCode(app, app.Run(t.Context(), []string{"version", "extra"})); code != 2 {
 		t.Fatalf("invalid-flag exit code = %d, want 2", code)
+	}
+}
+
+func TestServeRejectsConfigAndDataDirConflict(t *testing.T) {
+	reg := newTestRegistry()
+	app := server.NewApp(reg)
+	var out, errBuf bytes.Buffer
+	app.SetOutput(&out, &errBuf)
+
+	err := app.Serve(t.Context(), []string{"-config", "yanshi.yaml", "-data-dir", t.TempDir()})
+	if !errors.Is(err, server.ErrInvalidFlags) {
+		t.Fatalf("Serve(-config + -data-dir) err = %v, want ErrInvalidFlags", err)
+	}
+}
+
+func TestCapabilitiesCrossComponentStorageCompatibilityAndAutoDerivedBuses(t *testing.T) {
+	reg := newTestRegistry()
+
+	// 1. Omitting eventbus/livebus automatically derives companion buses from storage.
+	cfgMem, err := server.LoadConfigBytes([]byte("version: 1\nprofile: local\n"), "", nil, reg)
+	if err != nil {
+		t.Fatalf("LoadConfigBytes local: %v", err)
+	}
+	if cfgMem.Strategies.EventBus.Provider != "memory" || cfgMem.Strategies.LiveBus.Provider != "memory" {
+		t.Fatalf("expected auto-derived memory buses, got eventbus=%q livebus=%q",
+			cfgMem.Strategies.EventBus.Provider, cfgMem.Strategies.LiveBus.Provider)
+	}
+
+	// 2. Switching storage to postgres auto-derives pg-listen / pg-live.
+	cfgPG, err := server.LoadConfigBytes([]byte(`
+version: 1
+profile: local
+strategies:
+  storage:
+    provider: postgres
+`), "", nil, reg)
+	if err != nil {
+		t.Fatalf("LoadConfigBytes postgres: %v", err)
+	}
+	if cfgPG.Strategies.EventBus.Provider != "pg-listen" || cfgPG.Strategies.LiveBus.Provider != "pg-live" {
+		t.Fatalf("expected auto-derived pg buses, got eventbus=%q livebus=%q",
+			cfgPG.Strategies.EventBus.Provider, cfgPG.Strategies.LiveBus.Provider)
+	}
+
+	// 3. Explicit pg-listen paired with memory storage fails closed via Capabilities.RequiresStorage.
+	badEB, err := server.LoadConfigBytes([]byte(`
+version: 1
+profile: local
+strategies:
+  storage:
+    provider: memory
+  eventbus:
+    provider: pg-listen
+`), "", nil, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Preflight(badEB, reg); err == nil || !strings.Contains(err.Error(), "requires storage backend kind") {
+		t.Fatalf("expected RequiresStorage preflight rejection for pg-listen on memory, got %v", err)
+	}
+
+	// 4. Explicit pg-live without standalone DSN paired with memory storage fails closed;
+	// adding explicit standalone DSN clears RequiresStorage and passes preflight.
+	badLB, err := server.LoadConfigBytes([]byte(`
+version: 1
+profile: local
+strategies:
+  storage:
+    provider: memory
+  livebus:
+    provider: pg-live
+`), "", nil, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Preflight(badLB, reg); err == nil || !strings.Contains(err.Error(), "requires storage backend kind") {
+		t.Fatalf("expected RequiresStorage preflight rejection for pg-live without dsn on memory, got %v", err)
+	}
+
+	standaloneLB, err := server.LoadConfigBytes([]byte(`
+version: 1
+profile: local
+strategies:
+  storage:
+    provider: memory
+  livebus:
+    provider: pg-live
+    config:
+      dsn: "postgres://user@localhost:5432/db"
+`), "", nil, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Preflight(standaloneLB, reg); err != nil {
+		t.Fatalf("expected standalone pg-live with explicit dsn to pass preflight, got %v", err)
 	}
 }

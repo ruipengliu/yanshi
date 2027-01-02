@@ -1,4 +1,4 @@
-package eventlogtest
+package pglog_test
 
 import (
 	"context"
@@ -19,7 +19,7 @@ type indexAppender interface {
 }
 
 // RunInputIndex 运行输入接受索引的一致性套件（InputAccepted）。
-func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore) {
+func runInputIndexConformance(t *testing.T, fresh func(*testing.T) storage.InputIndexStore) {
 	ctx := t.Context()
 	const sid = "ses_v1_000_000_inputindex"
 	const other = "ses_v1_000_000_other"
@@ -53,20 +53,20 @@ func RunInputIndex(t *testing.T, fresh func(*testing.T) eventlog.InputIndexStore
 				t.Fatal(err)
 			}
 		}
-		check := func(through uint64, run string, root uint64) {
+		check := func(through uint64) {
 			t.Helper()
-			st, err := s.State(ctx, sid)
-			if err != nil || st.IndexedThroughSeq != through || st.CurrentExecID != run || st.CurrentExecSeq != root {
-				t.Fatalf("状态 %+v, %v，期望 %d/%s/%d", st, err, through, run, root)
+			got, err := s.Watermark(ctx, sid)
+			if err != nil || got != through {
+				t.Fatalf("水位 %d, %v，期望 %d", got, err, through)
 			}
 		}
 		appendPage(3, events[3:4]...)
-		check(0, "", 0)
+		check(0)
 		appendPage(0, events[:3]...)
 		appendPage(3, events[3:4]...)
-		check(4, "e1", 1)
+		check(4)
 		appendPage(4, &v1.Event{Time: at, Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: "e2"}}})
-		check(5, "e2", 5)
+		check(5)
 		appendPage(5, events[5])
 		rows, err := s.Lookup(ctx, sid, "later", 6)
 		if err != nil || len(rows) != 1 || rows[0].CausalRootSeq != 5 {

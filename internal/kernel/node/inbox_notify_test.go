@@ -17,7 +17,7 @@ func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- in.Wait(ctx, "a:b", "node:12", 0) }()
 		synctest.Wait()
-		if err := in.Put(ctx, "a", "node:12", &v1.DispatchInvoke{CallId: "c"}); err != nil {
+		if err := in.PutItem(ctx, "a", "node:12", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{CallId: "c"}}}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -26,7 +26,7 @@ func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
 			t.Fatal("another end user signaled the waiter")
 		default:
 		}
-		if err := in.Put(ctx, "a:b", "node:12", &v1.DispatchInvoke{CallId: "c"}); err != nil {
+		if err := in.PutItem(ctx, "a:b", "node:12", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{CallId: "c"}}}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()

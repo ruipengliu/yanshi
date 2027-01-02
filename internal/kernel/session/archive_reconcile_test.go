@@ -67,6 +67,7 @@ func TestArchiveObjectLedgerReconcilesCrashesSupersededAndLostReplies(t *testing
 
 	store := &session.Store{
 		Log:             cores.Log,
+		SessionTx:       cores.SessionTx,
 		IDs:             ids.Sequential("ev"),
 		Clock:           clk,
 		Snapshots:       snaps,
@@ -175,6 +176,7 @@ func TestPurgeArchiveFencesConcurrentStagingAndSweepsLateUpload(t *testing.T) {
 
 	store := &session.Store{
 		Log:             cores.Log,
+		SessionTx:       cores.SessionTx,
 		IDs:             ids.Sequential("ev"),
 		Clock:           clk,
 		Snapshots:       snaps,

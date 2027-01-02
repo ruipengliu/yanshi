@@ -16,6 +16,7 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/secrets"
 )
 
 // Delta carries an ephemeral streaming output chunk or cancellation control frame.
@@ -133,14 +134,12 @@ type BuildOptions struct {
 	Local      Bus
 	Production spi.ProductionMode
 	Logger     *slog.Logger
-}
-
-// BuildResult returns the constructed LiveBus and optional shutdown cleanup.
-type BuildResult struct {
-	Bus Bus
-	// Close is optional cleanup invoked on server shutdown.
-	Close func(context.Context) error
+	Secrets    secrets.SecretStore
+	// OpenFromStorage optionally opens a cross-instance LiveBus sharing the primary
+	// storage backend's connection pool when no standalone DSN is configured.
+	OpenFromStorage func(ctx context.Context, local Bus, shards int) (Bus, error)
 }
 
 // Factory builds a LiveBus strategy from YAML configuration.
-type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (BuildResult, error)
+// A Bus requiring graceful shutdown should also implement spi.Closer.
+type Factory func(ctx context.Context, cfg spi.RawConfig, opts BuildOptions) (Bus, error)

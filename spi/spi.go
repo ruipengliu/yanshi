@@ -53,9 +53,9 @@ type TenantContext struct {
 // Lifecycle defines the unified startup, readiness, and graceful-shutdown
 // contract for stateful strategy providers.
 type Lifecycle interface {
-	Start(ctx context.Context) error
-	Ready(ctx context.Context) error
-	Close(ctx context.Context) error
+	Starter
+	ReadinessChecker
+	Closer
 }
 
 // Starter is implemented by providers that require asynchronous initialization
@@ -75,13 +75,24 @@ type Closer interface {
 	Close(ctx context.Context) error
 }
 
-// Capabilities declares the semantic security and durability guarantees of a
-// strategy implementation for kernel-level fail-closed preflight checks.
+// Capabilities declares the semantic security, durability, and cross-component
+// compatibility guarantees of a strategy implementation for kernel-level
+// fail-closed preflight checks.
 type Capabilities struct {
-	Durable          bool
+	Durable bool
+	// Archive reports whether the storage strategy supports sealed cold-archive
+	// manifests and tracked archive object ledgers.
+	Archive          bool
 	Authenticated    bool
 	EncryptedTransit bool
 	ControlledKeys   bool
+	// BackendKind identifies the underlying infrastructure family
+	// (such as "postgres", "file", or "memory").
+	BackendKind string
+	// RequiresStorage declares the primary storage BackendKind required by this
+	// strategy under its current configuration; empty indicates no cross-component
+	// storage binding.
+	RequiresStorage string
 }
 
 // RawConfig carries a strategy-specific configuration block decoded on demand

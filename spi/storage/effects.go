@@ -129,20 +129,14 @@ type EffectReconcileStats struct {
 	Oldest           time.Time
 }
 
-// SessionChecker reports whether physical ledger rows still exist for a session
-// regardless of tombstones (used by deletion-residue verification).
-type SessionChecker interface {
-	HasSession(ctx context.Context, sessionID string) (bool, error)
-}
-
 // EffectBackend is the canonical row-level persistence contract backing Yanshi's
 // effect state machine, idempotent proposal receipts, and reconciliation loop
 // across both built-in and external drivers.
 // DeleteSession and HasSession cover both effect rows and proposal receipts for
-// the session.
+// the session regardless of tombstones (used by deletion-residue verification).
 type EffectBackend interface {
 	ReconcileStats(ctx context.Context) (EffectReconcileStats, error)
-	SessionChecker
+	HasSession(ctx context.Context, sessionID string) (bool, error)
 	Insert(ctx context.Context, row Effect) error
 	Get(ctx context.Context, key Key) (Effect, error)
 	// GetReceipt returns the stored evidence receipt for receiptID, or (zero, false, nil) when absent.

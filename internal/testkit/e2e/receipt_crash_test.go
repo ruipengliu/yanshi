@@ -27,6 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 // 子进程只查询首投回执。写入事务内的效果和回执后暂停，父进程在提交前终止它。
@@ -43,7 +44,7 @@ func TestReceiptWriterProcess(t *testing.T) {
 	goldenMust(t, err)
 	defer pool.Close()
 	clk := clock.NewFake(at)
-	ledger, _ := pgeffect.New(pool, clk, nil)
+	ledger := effect.NewLedger(pgeffect.New(pool), clk, nil)
 	client, err := httpadapter.New(goldenAdapter, os.Getenv("YANSHI_RECEIPT_TEST_ENDPOINT"), "", nil)
 	goldenMust(t, err)
 	r := effect.Reconciler{
@@ -73,7 +74,7 @@ func TestReceiptWriterProcess(t *testing.T) {
 
 func TestReceiptCrashBeforeCommit(t *testing.T) {
 	pool, notifier := pgtest.Fresh(t)
-	g := newGoldenPathWithStores(t, v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, func(clk clock.Clock) wiring.Stores {
+	g := newGoldenPathWithStores(t, v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, func(clk clock.Clock) storage.CoreStores {
 		return pgwiring.Postgres(pool, notifier, clk)
 	})
 	p := g.approveTransfer(time.Minute)
@@ -189,7 +190,7 @@ func TestReceiptDeadlineCommit(t *testing.T) {
 					goldenMust(t, err)
 					return tx
 				}
-				stores = func(clk clock.Clock) wiring.Stores { return pgwiring.Postgres(pool, n, clk) }
+				stores = func(clk clock.Clock) storage.CoreStores { return pgwiring.Postgres(pool, n, clk) }
 			}
 			g := newGoldenPathWithStores(t, v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE, v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, stores)
 			p := g.approveTransfer(time.Minute)
@@ -207,7 +208,7 @@ func TestReceiptDeadlineCommit(t *testing.T) {
 			// 在所有事务内写入之后、提交之前注入一次故障。
 			rollback := errors.New("test: rollback before commit")
 			original := g.svc.SessionTx
-			g.svc.SessionTx = afterExecution(original, g.stores, holdHorizon != nil, func(context.Context) error { return rollback })
+			g.svc.SessionTx = afterExecution(original, func(context.Context) error { return rollback })
 			err := r.Step(g.ctx, 1)
 			g.svc.SessionTx = original
 			if !errors.Is(err, rollback) {

@@ -41,6 +41,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/testkit/conformance"
 	sdkadapter "github.com/ruipengliu/yanshi/sdk/go/adapter"
 	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 const (
@@ -151,7 +152,7 @@ type polyEnv struct {
 	t            *testing.T
 	clk          clock.Clock
 	keys         *auth.KernelKeyring
-	stores       wiring.Stores
+	stores       storage.CoreStores
 	core         *wiring.Kernel
 	srv          *httptest.Server
 	serviceToken string
@@ -163,7 +164,7 @@ type polyEnv struct {
 	adapterSrv   *httptest.Server
 }
 
-func newPolyglotEnv(t *testing.T, st wiring.Stores) *polyEnv {
+func newPolyglotEnv(t *testing.T, st storage.CoreStores) *polyEnv {
 	t.Helper()
 	clk := clock.Real{}
 	keys := deploymentKeys(clk)
@@ -445,7 +446,7 @@ func TestPolyglotInteropPostgres(t *testing.T) {
 	runPolyglotInterop(t, pgwiring.Postgres(pool, n, clock.Real{}))
 }
 
-func runPolyglotInterop(t *testing.T, stores wiring.Stores) {
+func runPolyglotInterop(t *testing.T, stores storage.CoreStores) {
 	t.Helper()
 	e := newPolyglotEnv(t, stores)
 	outboxIDs := e.seedOutbox("ses_v1_000_000_poly")

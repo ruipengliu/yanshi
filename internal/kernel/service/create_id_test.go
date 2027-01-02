@@ -29,7 +29,8 @@ func TestCreateSessionIDs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gen := ids.Sequential("id")
 			consumed := 0
-			store := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clock.Real{}, IDs: func() string { consumed++; return gen() }}
+			cores := memstore.New(memstore.Options{}).CoreStores()
+			store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, Clock: clock.Real{}, IDs: func() string { consumed++; return gen() }}
 			svc := &service.Service{Store: store, Targets: serviceTargets(t, "a")}
 			sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", SessionID: tc.id})
 			if tc.invalid {

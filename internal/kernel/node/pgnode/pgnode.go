@@ -183,10 +183,6 @@ func (in *Inbox) notify(ctx context.Context, tx pgx.Tx, endUser, nodeID string) 
 	return err
 }
 
-func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v1.DispatchInvoke) error {
-	return in.PutItem(ctx, endUser, nodeID, &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: inv}})
-}
-
 func (in *Inbox) PutItem(ctx context.Context, endUser, nodeID string, item *v1.InboxItem) error {
 	id, sid, _ := node.InboxItemMeta(item)
 	payload, err := node.EncodeInboxItem(item)
@@ -231,34 +227,23 @@ func (in *Inbox) PutItem(ctx context.Context, endUser, nodeID string, item *v1.I
 }
 
 func (in *Inbox) Remove(ctx context.Context, endUser, nodeID, callID string) error {
-	return in.remove(ctx, endUser, nodeID, callID, false)
-}
-
-func (in *Inbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error {
-	return in.remove(ctx, endUser, nodeID, callID, true)
-}
-
-func (in *Inbox) remove(ctx context.Context, endUser, nodeID, callID string, dropEmptyVersion bool) error {
 	return pgx.BeginFunc(ctx, in.pool, func(tx pgx.Tx) error {
-		if dropEmptyVersion {
-			if _, err := tx.Exec(ctx, lockEndUserInbox, endUser); err != nil {
-				return err
-			}
+		if _, err := tx.Exec(ctx, lockEndUserInbox, endUser); err != nil {
+			return err
 		}
 		tag, err := tx.Exec(ctx, `DELETE FROM inbox WHERE node_id = $1 AND call_id = $2 AND end_user = $3`, nodeID, callID, endUser)
 		if err != nil {
 			return err
 		}
-		if dropEmptyVersion {
-			dropped, err := tx.Exec(ctx, `
-				DELETE FROM inbox_versions WHERE end_user = $1 AND node_id = $2
-				AND NOT EXISTS (SELECT 1 FROM inbox WHERE end_user = $1 AND node_id = $2)`, endUser, nodeID)
-			if err != nil {
-				return err
-			}
-			if dropped.RowsAffected() > 0 {
-				return in.notify(ctx, tx, endUser, nodeID)
-			}
+		dropped, err := tx.Exec(ctx, `
+			DELETE FROM inbox_versions WHERE end_user = $1 AND node_id = $2
+			AND NOT EXISTS (SELECT 1 FROM inbox WHERE end_user = $1 AND node_id = $2)
+			AND NOT EXISTS (SELECT 1 FROM nodes WHERE end_user = $1 AND node_id = $2)`, endUser, nodeID)
+		if err != nil {
+			return err
+		}
+		if dropped.RowsAffected() > 0 {
+			return in.notify(ctx, tx, endUser, nodeID)
 		}
 		if tag.RowsAffected() > 0 {
 			return in.bumpExisting(ctx, tx, endUser, nodeID)
@@ -279,10 +264,6 @@ func (in *Inbox) version(ctx context.Context, q interface {
 		return 0, fmt.Errorf("pgnode: negative inbox version")
 	}
 	return uint64(v), nil
-}
-
-func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.DispatchInvoke, uint64, error) {
-	return node.DirectPending(in.PendingItems(ctx, endUser, nodeID))
 }
 
 func (in *Inbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v1.InboxItem, uint64, error) {

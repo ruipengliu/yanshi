@@ -208,7 +208,7 @@ func TestReceiptDoesNotCancelCompletedCall(t *testing.T) {
 	defer cancel()
 	memCores := memstore.New(memstore.Options{Now: (clock.Real{}).Now}).CoreStores()
 	dir, inbox := memCores.Nodes, memCores.Inbox
-	if err := inbox.Put(ctx, "u", "pc", &v1.DispatchInvoke{CallId: "done"}); err != nil {
+	if err := inbox.PutItem(ctx, "u", "pc", &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{CallId: "done"}}}); err != nil {
 		t.Fatal(err)
 	}
 	_, version, err := inbox.PendingItems(ctx, "u", "pc")

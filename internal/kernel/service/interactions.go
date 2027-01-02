@@ -27,34 +27,30 @@ import (
 
 var ErrInteractionIndexNotReady = eventlog.ErrInteractionIndexNotReady
 
-func (s *Service) interactionIndex() eventlog.InteractionIndexStore {
-	if s.Interactions != nil {
-		return s.Interactions
-	}
-	if log, ok := s.Store.Log.(interface {
-		InteractionIndex() eventlog.InteractionIndexStore
-	}); ok {
-		return log.InteractionIndex()
-	}
-	return nil
+func (s *Service) interactionIndex() storage.InteractionIndexStore {
+	return s.Interactions
 }
 
-func (s *Service) lookupInteraction(ctx context.Context, st *session.State, id string) (eventlog.InteractionRecord, error) {
+func (s *Service) lookupInteraction(ctx context.Context, st *session.State, id string) (storage.InteractionRecord, error) {
 	index := s.interactionIndex()
 	if index == nil {
-		return eventlog.InteractionRecord{}, eventlog.ErrInteractionIndexNotReady
+		return storage.InteractionRecord{}, eventlog.ErrInteractionIndexNotReady
 	}
 	row, err := index.Lookup(ctx, st.SessionID, id, st.Seq)
 	if !errors.Is(err, eventlog.ErrInteractionIndexNotReady) && !errors.Is(err, storage.ErrNotReady) {
 		return row, err
 	}
 	if err := s.backfillInteractions(ctx, index, st.SessionID, st.Seq); err != nil {
-		return eventlog.InteractionRecord{}, err
+		return storage.InteractionRecord{}, err
 	}
-	return index.Lookup(ctx, st.SessionID, id, st.Seq)
+	row, err = index.Lookup(ctx, st.SessionID, id, st.Seq)
+	if errors.Is(err, storage.ErrNotReady) && !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+		return row, errors.Join(eventlog.ErrInteractionIndexNotReady, err)
+	}
+	return row, err
 }
 
-func (s *Service) backfillInteractions(ctx context.Context, index eventlog.InteractionIndexStore, sid string, through uint64) error {
+func (s *Service) backfillInteractions(ctx context.Context, index storage.InteractionIndexStore, sid string, through uint64) error {
 	if index == nil {
 		return eventlog.ErrInteractionIndexNotReady
 	}
@@ -84,7 +80,7 @@ func readInteractionEvent(ctx context.Context, store *session.Store, sid string,
 
 // updateInteraction 补齐冷索引后重开提交事务，以便回填写后能在事务外复查墓碑。
 func (s *Service) updateInteraction(ctx context.Context, sid, id string,
-	decide func(context.Context, storage.SessionView, *session.State, eventlog.InteractionRecord) (txPlan, error)) error {
+	decide func(context.Context, storage.SessionView, *session.State, storage.InteractionRecord) (txPlan, error)) error {
 	var through uint64
 	try := func() error {
 		return s.updateExecution(ctx, sid, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
@@ -103,7 +99,11 @@ func (s *Service) updateInteraction(ctx context.Context, sid, id string,
 	if err := s.backfillInteractions(ctx, s.interactionIndex(), sid, through); err != nil {
 		return err
 	}
-	return try()
+	err = try()
+	if errors.Is(err, storage.ErrNotReady) && !errors.Is(err, eventlog.ErrInteractionIndexNotReady) {
+		return errors.Join(eventlog.ErrInteractionIndexNotReady, err)
+	}
+	return err
 }
 
 type InteractionOpenRequest struct {
@@ -266,7 +266,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 	}
 	span := s.Tracer.Start(tracing.InteractionOpen, tracing.Session(sid), tracing.EffectID(req.EffectID))
 	defer func() { span.End(tracing.OutcomeFromError(err)) }()
-	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, view storage.SessionView, st *session.State, indexed eventlog.InteractionRecord) (txPlan, error) {
+	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, view storage.SessionView, st *session.State, indexed storage.InteractionRecord) (txPlan, error) {
 		track, ok := st.EffectStates.Lookup(key.EffectID)
 		if st.Closed != nil || indexed.OpenedSeq != 0 || track.Dispatched || st.Seq != checkedAt {
 			return txPlan{}, ErrConflict
@@ -294,7 +294,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 			reconcileAt = req.Deadline
 		}
 		if req.PayloadRef != "" {
-			if err := s.checkExecutionArtifact(ctx, sid, req.PayloadRef); err != nil {
+			if err := checkExecutionArtifactInTx(ctx, view, req.PayloadRef); err != nil {
 				return txPlan{}, err
 			}
 		}
@@ -307,7 +307,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 			if cmdErr != nil {
 				return txPlan{}, cmdErr
 			}
-			verified, needApprove, err = s.authorizeEffectDispatchPlan(ctx, row, cmd, ApprovalProofFromEffect(row))
+			verified, needApprove, err = s.authorizeEffectDispatchPlan(ctx, view, row, cmd, ApprovalProofFromEffect(row))
 			if err != nil {
 				return txPlan{}, err
 			}
@@ -377,7 +377,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 	key := effect.Key{SessionID: sid, EffectID: resp.EffectID}
 	span := s.Tracer.Start(tracing.InteractionRespond, tracing.Session(sid), tracing.EffectID(resp.EffectID))
 	defer func() { span.End(tracing.OutcomeFromError(err)) }()
-	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, view storage.SessionView, st *session.State, indexed eventlog.InteractionRecord) (txPlan, error) {
+	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, view storage.SessionView, st *session.State, indexed storage.InteractionRecord) (txPlan, error) {
 		if st.Closed != nil && indexed.RespondedSeq == 0 {
 			return txPlan{}, ErrConflict
 		}
@@ -437,7 +437,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			return txPlan{}, ErrConflict
 		}
 		if resp.ResponseRef != "" {
-			meta, err := s.executionArtifact(ctx, sid, resp.ResponseRef)
+			meta, err := executionArtifactInTx(ctx, view, resp.ResponseRef)
 			if err != nil {
 				return txPlan{}, err
 			}

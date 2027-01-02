@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/config"
 )
 
 // Controlled zero-PII authentication errors.
@@ -55,20 +56,30 @@ type TenantDirectory interface {
 	AllowsRoute(p Principal, routeGroup string) bool
 }
 
+// BusinessLineReloader is optionally implemented by an Authenticator that
+// atomically refreshes tenant verification rules when sources.businesslines changes.
+type BusinessLineReloader interface {
+	ReloadBusinessLines(ctx context.Context, doc config.DocumentSnapshot) (changed map[string]bool, err error)
+}
+
 // BuildOptions supplies runtime context to an Auth Factory.
 type BuildOptions struct {
-	Production spi.ProductionMode
-	Now        func() time.Time
-	Logger     *slog.Logger
+	Production     spi.ProductionMode
+	Now            func() time.Time
+	Logger         *slog.Logger
+	RuntimeAddr    string
+	InsecureRemote bool
+	Offline        bool
+	BusinessLines  config.ByteSource
 }
 
 // Result bundles the constructed Authenticator, optional NodeAuthenticator,
-// optional TenantDirectory, and optional shutdown hook.
+// and optional TenantDirectory. An Authenticator holding external resources
+// requiring graceful teardown should also implement spi.Closer.
 type Result struct {
 	Authenticator     Authenticator
 	NodeAuthenticator NodeAuthenticator
 	Directory         TenantDirectory
-	Close             func(context.Context) error
 }
 
 // Factory constructs an authentication strategy from YAML strategies.auth configuration.

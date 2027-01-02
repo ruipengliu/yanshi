@@ -34,11 +34,6 @@ var (
 
 // --- DeletionStore ---
 
-func (d deletionStore) IntegratedWithLog(log storage.EventLog) bool {
-	el, ok := unwrapEventLog(log).(eventLog)
-	return ok && el.e == d.e
-}
-
 func (d deletionStore) Get(ctx context.Context, sessionID string) (*storage.SessionTombstone, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -107,6 +102,10 @@ func (d deletionStore) ConfirmCreationReplay(ctx context.Context, sessionID stri
 	if d.e.tombstones[sessionID] != nil {
 		d.e.mu.Unlock()
 		return storage.ErrGone
+	}
+	if d.e.confirmedCreations[sessionID] {
+		d.e.mu.Unlock()
+		return nil
 	}
 	if err := d.e.persistLocked(walOpConfirmCreation, sessionID); err != nil {
 		d.e.mu.Unlock()
@@ -238,16 +237,15 @@ func (d deletionStore) Complete(ctx context.Context, sessionID string, at time.T
 	return nil
 }
 
-func (d deletionStore) Pending(ctx context.Context, limit int) ([]string, error) {
+func (d deletionStore) Pending(ctx context.Context, afterID string, limit int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	after := storage.ScanAfter(ctx)
 	d.e.mu.Lock()
 	defer d.e.mu.Unlock()
 	var out []string
 	for id, t := range d.e.tombstones {
-		if t.CompletedAt.IsZero() && (after == "" || id > after) {
+		if t.CompletedAt.IsZero() && (afterID == "" || id > afterID) {
 			out = append(out, id)
 		}
 	}
@@ -580,7 +578,7 @@ func (idx sessionIndex) SetNextDue(ctx context.Context, endUser, id string, at t
 	}
 	idx.e.mu.Lock()
 	s := idx.e.sessions[id]
-	if s == nil || s.EndUser != endUser {
+	if s == nil || s.EndUser != endUser || s.NextDue.Equal(at) {
 		idx.e.mu.Unlock()
 		return nil
 	}
@@ -680,32 +678,62 @@ func encodeListCursor(s *storage.SessionRecord) string {
 	return strconv.FormatInt(s.LastInputAt.UnixNano(), 10) + ":" + s.ID
 }
 
-func (idx sessionIndex) List(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*storage.SessionRecord, string, error) {
+func (idx sessionIndex) List(ctx context.Context, q storage.SessionListQuery) ([]*storage.SessionRecord, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
+	if q.OrderByID {
+		if q.BusinessLine == "" || q.EndUser == "" || q.Limit < 1 || q.Limit > 200 {
+			return nil, "", storage.ErrInvalid
+		}
+		idx.e.mu.Lock()
+		var rows []*storage.SessionRecord
+		for _, s := range idx.e.sessions {
+			if s.BusinessLine != q.BusinessLine || s.EndUser != q.EndUser {
+				continue
+			}
+			if !q.IncludeHidden && s.HiddenFromList {
+				continue
+			}
+			if q.Cursor != "" && s.ID <= q.Cursor {
+				continue
+			}
+			cp := *s
+			rows = append(rows, &cp)
+		}
+		idx.e.mu.Unlock()
+		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
+		var next string
+		if len(rows) > q.Limit {
+			rows = rows[:q.Limit]
+			next = rows[len(rows)-1].ID
+		}
+		return rows, next, nil
+	}
+
 	var curT time.Time
 	var curID string
-	if cursor != "" {
+	if q.Cursor != "" {
 		var err error
-		curT, curID, err = decodeListCursor(cursor)
+		curT, curID, err = decodeListCursor(q.Cursor)
 		if err != nil {
 			return nil, "", err
 		}
 	}
+	limit := q.Limit
 	if limit <= 0 {
 		limit = 50
 	}
 	idx.e.mu.Lock()
 	var rows []*storage.SessionRecord
 	for _, s := range idx.e.sessions {
-		if s.HiddenFromList || s.BusinessLine != businessLine {
+		if (!q.IncludeHidden && s.HiddenFromList) || s.BusinessLine != q.BusinessLine {
 			continue
 		}
-		if endUser != "" && s.EndUser != endUser {
+		if q.EndUser != "" && s.EndUser != q.EndUser {
 			continue
 		}
-		if cursor != "" && !s.LastInputAt.Before(curT) && (!s.LastInputAt.Equal(curT) || s.ID >= curID) {
+		if q.Cursor != "" && !s.LastInputAt.Before(curT) && (!s.LastInputAt.Equal(curT) || s.ID >= curID) {
 			continue
 		}
 		cp := *s
@@ -724,46 +752,6 @@ func (idx sessionIndex) List(ctx context.Context, businessLine, endUser, cursor 
 		next = encodeListCursor(rows[len(rows)-1])
 	}
 	return rows, next, nil
-}
-
-func (idx sessionIndex) listStable(ctx context.Context, businessLine, endUser, cursor string, limit int, visibleOnly bool) ([]*storage.SessionRecord, string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, "", err
-	}
-	if businessLine == "" || endUser == "" || limit < 1 || limit > 200 {
-		return nil, "", storage.ErrInvalid
-	}
-	idx.e.mu.Lock()
-	var rows []*storage.SessionRecord
-	for _, s := range idx.e.sessions {
-		if s.BusinessLine != businessLine || s.EndUser != endUser {
-			continue
-		}
-		if visibleOnly && s.HiddenFromList {
-			continue
-		}
-		if cursor != "" && s.ID <= cursor {
-			continue
-		}
-		cp := *s
-		rows = append(rows, &cp)
-	}
-	idx.e.mu.Unlock()
-	sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
-	var next string
-	if len(rows) > limit {
-		rows = rows[:limit]
-		next = rows[len(rows)-1].ID
-	}
-	return rows, next, nil
-}
-
-func (idx sessionIndex) ListStable(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*storage.SessionRecord, string, error) {
-	return idx.listStable(ctx, businessLine, endUser, cursor, limit, false)
-}
-
-func (idx sessionIndex) ListStableVisible(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*storage.SessionRecord, string, error) {
-	return idx.listStable(ctx, businessLine, endUser, cursor, limit, true)
 }
 
 func (idx sessionIndex) IDsOf(ctx context.Context, businessLine, endUser string) ([]string, error) {
@@ -792,11 +780,10 @@ func (idx sessionIndex) IDsOf(ctx context.Context, businessLine, endUser string)
 	return out, nil
 }
 
-func (idx sessionIndex) IdleBefore(ctx context.Context, businessLine string, filter storage.TargetFilter, before time.Time, limit int) ([]string, error) {
+func (idx sessionIndex) IdleBefore(ctx context.Context, businessLine string, filter storage.TargetFilter, before time.Time, afterID string, limit int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	after := storage.ScanAfter(ctx)
 	idx.e.mu.Lock()
 	defer idx.e.mu.Unlock()
 	var out []string
@@ -804,7 +791,7 @@ func (idx sessionIndex) IdleBefore(ctx context.Context, businessLine string, fil
 		if s.BusinessLine != businessLine || !s.ClosedAt.IsZero() || !s.NextDue.IsZero() || !filter.Match(s.TargetID) {
 			continue
 		}
-		if !s.LastInputAt.Before(before) || (after != "" && s.ID <= after) {
+		if !s.LastInputAt.Before(before) || (afterID != "" && s.ID <= afterID) {
 			continue
 		}
 		out = append(out, s.ID)
@@ -816,11 +803,10 @@ func (idx sessionIndex) IdleBefore(ctx context.Context, businessLine string, fil
 	return out, nil
 }
 
-func (idx sessionIndex) ClosedBefore(ctx context.Context, businessLine string, filter storage.TargetFilter, before time.Time, limit int) ([]string, error) {
+func (idx sessionIndex) ClosedBefore(ctx context.Context, businessLine string, filter storage.TargetFilter, before time.Time, afterID string, limit int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	after := storage.ScanAfter(ctx)
 	idx.e.mu.Lock()
 	defer idx.e.mu.Unlock()
 	var out []string
@@ -828,7 +814,7 @@ func (idx sessionIndex) ClosedBefore(ctx context.Context, businessLine string, f
 		if s.BusinessLine != businessLine || s.ClosedAt.IsZero() || !filter.Match(s.TargetID) {
 			continue
 		}
-		if !s.ClosedAt.Before(before) || (after != "" && s.ID <= after) {
+		if !s.ClosedAt.Before(before) || (afterID != "" && s.ID <= afterID) {
 			continue
 		}
 		out = append(out, s.ID)
@@ -840,11 +826,10 @@ func (idx sessionIndex) ClosedBefore(ctx context.Context, businessLine string, f
 	return out, nil
 }
 
-func (idx sessionIndex) DueBefore(ctx context.Context, businessLine string, before time.Time, limit int) ([]string, error) {
+func (idx sessionIndex) DueBefore(ctx context.Context, businessLine string, before time.Time, afterID string, limit int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	after := storage.ScanAfter(ctx)
 	idx.e.mu.Lock()
 	defer idx.e.mu.Unlock()
 	var out []string
@@ -852,7 +837,7 @@ func (idx sessionIndex) DueBefore(ctx context.Context, businessLine string, befo
 		if (businessLine != "" && s.BusinessLine != businessLine) || s.DeleteAt.IsZero() || !s.DeleteAt.Before(before) {
 			continue
 		}
-		if after != "" && s.ID <= after {
+		if afterID != "" && s.ID <= afterID {
 			continue
 		}
 		out = append(out, s.ID)
@@ -906,6 +891,11 @@ func (a artifactMetaStore) Create(ctx context.Context, m *storage.ArtifactMeta) 
 	cp := *m
 	if cp.PurgeState == "" {
 		cp.PurgeState = storage.ArtifactPurgeActive
+	}
+	if old := a.e.artifacts[m.ID]; old != nil && *old == cp {
+		a.e.mu.Unlock()
+		unlock()
+		return nil
 	}
 	if err := a.e.persistLocked(walOpPutArtifact, cp); err != nil {
 		a.e.mu.Unlock()
@@ -975,6 +965,17 @@ func (a artifactMetaStore) BlockSession(ctx context.Context, sessionID string, a
 		return err
 	}
 	a.e.mu.Lock()
+	hasUnblocked := false
+	for _, m := range a.e.artifacts {
+		if m.SessionID == sessionID && m.PurgeState != storage.ArtifactPurgePurged && m.BlockedAt.IsZero() {
+			hasUnblocked = true
+			break
+		}
+	}
+	if !hasUnblocked {
+		a.e.mu.Unlock()
+		return nil
+	}
 	if err := a.e.persistLocked(walOpBlockArtifacts, walBlockArtifacts{SessionID: sessionID, At: at}); err != nil {
 		a.e.mu.Unlock()
 		return err
@@ -1018,21 +1019,6 @@ func (a artifactMetaStore) Delete(ctx context.Context, sessionID, id string) err
 
 // --- SnapshotStore ---
 
-func unwrapEventLog(log storage.EventLog) storage.EventLog {
-	for {
-		u, ok := log.(interface{ Unwrap() storage.EventLog })
-		if !ok {
-			return log
-		}
-		log = u.Unwrap()
-	}
-}
-
-func (s snapshotStore) IntegratedWithLog(log storage.EventLog) bool {
-	el, ok := unwrapEventLog(log).(eventLog)
-	return ok && el.e == s.e
-}
-
 func (s snapshotStore) Get(ctx context.Context, sessionID string) (*v1.SessionSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1056,9 +1042,14 @@ func (s snapshotStore) Put(ctx context.Context, snap *v1.SessionSnapshot) error 
 	}
 	sid := snap.GetSessionId()
 	seq := snap.GetSeq()
+	scope := storage.Scope{SessionID: sid}
+	if created := snap.GetCreated(); created != nil && created.GetBusinessLine() != "" && created.GetEndUser() != "" {
+		scope.BusinessLine = created.GetBusinessLine()
+		scope.EndUser = created.GetEndUser()
+	}
 	_, unlock := s.e.lockSessionCtx(ctx, sid)
 	s.e.mu.Lock()
-	if s.e.blockedLocked(storage.Scope{SessionID: sid}) {
+	if s.e.blockedLocked(scope) {
 		s.e.mu.Unlock()
 		unlock()
 		return nil
@@ -1101,6 +1092,10 @@ func (s snapshotStore) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	s.e.mu.Lock()
+	if _, exists := s.e.snapshots[sessionID]; !exists {
+		s.e.mu.Unlock()
+		return nil
+	}
 	if err := s.e.persistLocked(walOpDeleteSnapshot, sessionID); err != nil {
 		s.e.mu.Unlock()
 		return err
@@ -1140,20 +1135,17 @@ func (i inputIndexStore) Lookup(ctx context.Context, sid, inputID string, throug
 	return out, nil
 }
 
-func (i inputIndexStore) State(ctx context.Context, sid string) (storage.InputIndexState, error) {
+func (i inputIndexStore) Watermark(ctx context.Context, sid string) (uint64, error) {
 	if err := ctx.Err(); err != nil {
-		return storage.InputIndexState{}, err
+		return 0, err
 	}
 	i.e.mu.Lock()
 	defer i.e.mu.Unlock()
-	return i.e.inputState[sid], nil
+	return i.e.inputState[sid].IndexedThroughSeq, nil
 }
 
 func (i inputIndexStore) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
 	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := storage.ValidateEventPage(sid, after, events); err != nil {
 		return err
 	}
 	_, unlock := i.e.lockSessionCtx(ctx, sid)
@@ -1163,11 +1155,17 @@ func (i inputIndexStore) BackfillPage(ctx context.Context, sid string, after uin
 		unlock()
 		return storage.ErrGone
 	}
-	nextState, newRows, err := storage.ApplyInputPage(i.e.inputState[sid], sid, after, events)
+	curState := i.e.inputState[sid]
+	nextState, newRows, err := storage.ApplyInputPage(curState, sid, after, events)
 	if err != nil {
 		i.e.mu.Unlock()
 		unlock()
 		return err
+	}
+	if nextState == curState && len(newRows) == 0 {
+		i.e.mu.Unlock()
+		unlock()
+		return nil
 	}
 	raw := make([][]byte, len(events))
 	for idx, ev := range events {
@@ -1200,6 +1198,12 @@ func (i inputIndexStore) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	i.e.mu.Lock()
+	_, ok1 := i.e.inputState[sid]
+	_, ok2 := i.e.inputRows[sid]
+	if !ok1 && !ok2 {
+		i.e.mu.Unlock()
+		return nil
+	}
 	if err := i.e.persistLocked(walOpDeleteInputIndex, sid); err != nil {
 		i.e.mu.Unlock()
 		return err
@@ -1256,9 +1260,6 @@ func (i interactionIndexStore) BackfillPage(ctx context.Context, sid string, aft
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := storage.ValidateEventPage(sid, after, events); err != nil {
-		return err
-	}
 	_, unlock := i.e.lockSessionCtx(ctx, sid)
 	i.e.mu.Lock()
 	if i.e.blockedLocked(storage.Scope{SessionID: sid}) {
@@ -1267,10 +1268,17 @@ func (i interactionIndexStore) BackfillPage(ctx context.Context, sid string, aft
 		return storage.ErrGone
 	}
 	wm := i.e.interWatermark[sid]
-	if after > wm {
+	// Dry-run validation against empty applier before persisting to WAL.
+	nextWM, err := storage.ApplyInteractionPage(storage.InteractionApplier{}, wm, sid, after, events)
+	if err != nil {
 		i.e.mu.Unlock()
 		unlock()
-		return storage.ErrGap
+		return err
+	}
+	if nextWM == wm {
+		i.e.mu.Unlock()
+		unlock()
+		return nil
 	}
 	raw := make([][]byte, len(events))
 	for idx, ev := range events {
@@ -1297,16 +1305,9 @@ func (i interactionIndexStore) BackfillPage(ctx context.Context, sid string, aft
 
 func (e *Engine) applyBackfillInterLocked(sid string, after uint64, events []*v1.Event) {
 	wm := e.interWatermark[sid]
-	changes := engineInteractionChanges{e: e, sid: sid}
-	for idx, ev := range events {
-		seq := after + uint64(idx) + 1
-		if seq <= wm {
-			continue
-		}
-		storage.ApplyInteractionEvent(changes, seq, ev)
-		wm = seq
+	if nextWM, err := storage.ApplyInteractionPage(e.interactionApplierLocked(sid), wm, sid, after, events); err == nil {
+		e.interWatermark[sid] = nextWM
 	}
-	e.interWatermark[sid] = wm
 }
 
 func (i interactionIndexStore) DeleteSession(ctx context.Context, sid string) error {
@@ -1314,6 +1315,13 @@ func (i interactionIndexStore) DeleteSession(ctx context.Context, sid string) er
 		return err
 	}
 	i.e.mu.Lock()
+	_, ok1 := i.e.interWatermark[sid]
+	_, ok2 := i.e.interRows[sid]
+	_, ok3 := i.e.interRuns[sid]
+	if !ok1 && !ok2 && !ok3 {
+		i.e.mu.Unlock()
+		return nil
+	}
 	if err := i.e.persistLocked(walOpDeleteInterIndex, sid); err != nil {
 		i.e.mu.Unlock()
 		return err

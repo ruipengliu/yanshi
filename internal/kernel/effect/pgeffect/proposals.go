@@ -5,12 +5,11 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
-
-type proposals struct{ backend }
 
 const proposalSelect = `SELECT proposal_digest,accepted_seq,result_json,created_at
 	FROM proposal_receipts WHERE session_id=$1 AND proposal_id=$2`
@@ -40,8 +39,8 @@ func scanProposal(ctx context.Context, r rowReader, sid, id string) (effect.Prop
 	return p, err
 }
 
-func (p proposals) GetProposalReceipt(ctx context.Context, sid, id string) (effect.ProposalReceipt, error) {
-	r, err := p.reader(ctx)
+func (b *Backend) GetProposalReceipt(ctx context.Context, sid, id string) (effect.ProposalReceipt, error) {
+	r, err := b.reader(ctx)
 	if err != nil {
 		return effect.ProposalReceipt{}, err
 	}
@@ -67,16 +66,48 @@ func scanStoredProposal(row pgx.Row, in effect.ProposalReceipt) (effect.Proposal
 	return out, nil
 }
 
-// InsertProposalBatch 在已开启的 PostgreSQL 单会话事务内批量原子写入提案回执与全部 planned 效果行。
-func (b backend) InsertProposalBatch(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
-	return b.InsertWithProposalReceipt(ctx, other, rows, in)
+// EnqueueInsertBatch 将提案回执与全部 planned 效果行压入调用方共享 pgx.Batch，
+// 供 pgwiring 与事件追加合并为 1 次往返。
+func (b *Backend) EnqueueInsertBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, rows []effect.Effect, in effect.ProposalReceipt) (func() error, error) {
+	if err := b.lockLiveSession(ctx, tx, in.SessionID); err != nil {
+		return nil, err
+	}
+	var firstErr error
+	setErr := func(err error) {
+		if firstErr == nil && err != nil {
+			firstErr = err
+		}
+	}
+	batch.Queue(insertProposalCTE, in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt).QueryRow(func(row pgx.Row) error {
+		stored, err := scanStoredProposal(row, in)
+		if err != nil {
+			setErr(err)
+			return err
+		}
+		if stored.AcceptedSeq != in.AcceptedSeq {
+			setErr(effect.ErrConflict)
+			return effect.ErrConflict
+		}
+		return nil
+	})
+	for _, e := range rows {
+		args, err := insertEffectArgs(e)
+		if err != nil {
+			return nil, err
+		}
+		batch.Queue(insertEffectSQL, args...).Exec(func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() == 0 {
+				setErr(effect.ErrConflict)
+				return effect.ErrConflict
+			}
+			return nil
+		})
+	}
+	return func() error { return firstErr }, nil
 }
 
-func (b backend) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
-	p, ok := other.(proposals)
-	if !ok || p.pool != b.pool {
-		return effect.ErrInvalid
-	}
+// InsertBatch 在已开启的 PostgreSQL 单会话事务内批量原子写入提案回执与全部 planned 效果行。
+func (b *Backend) InsertBatch(ctx context.Context, rows []effect.Effect, in effect.ProposalReceipt) error {
 	tx, joined, err := pg.Tx(ctx, b.pool)
 	if err != nil {
 		return err
@@ -84,43 +115,22 @@ func (b backend) InsertWithProposalReceipt(ctx context.Context, other effect.Pro
 	if !joined {
 		return effect.ErrInvalid
 	}
-	if err := b.lockLiveSession(ctx, tx, in.SessionID); err != nil {
-		return err
-	}
 	batch := &pgx.Batch{}
-	batch.Queue(insertProposalCTE, in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt)
-	for _, e := range rows {
-		args, err := insertEffectArgs(e)
-		if err != nil {
-			return err
-		}
-		batch.Queue(insertEffectSQL, args...)
-	}
-	br := tx.SendBatch(ctx, batch)
-	defer func() { _ = br.Close() }()
-	stored, err := scanStoredProposal(br.QueryRow(), in)
+	finish, err := b.EnqueueInsertBatch(ctx, tx, batch, rows, in)
 	if err != nil {
 		return err
 	}
-	if stored.AcceptedSeq != in.AcceptedSeq {
-		return effect.ErrConflict
+	closeErr := tx.SendBatch(ctx, batch).Close()
+	if err := finish(); err != nil {
+		return err
 	}
-	for range rows {
-		tag, err := br.Exec()
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return effect.ErrConflict
-		}
-	}
-	return br.Close()
+	return closeErr
 }
 
-func (p proposals) PutProposalReceipt(ctx context.Context, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {
+func (b *Backend) PutProposalReceipt(ctx context.Context, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {
 	var out effect.ProposalReceipt
-	err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := p.lockLiveSession(ctx, tx, in.SessionID); err != nil {
+	err := b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := b.lockLiveSession(ctx, tx, in.SessionID); err != nil {
 			return err
 		}
 		var err error
@@ -129,12 +139,4 @@ func (p proposals) PutProposalReceipt(ctx context.Context, in effect.ProposalRec
 		return err
 	})
 	return out, err
-}
-
-func (p proposals) DeleteSession(ctx context.Context, sid string) error {
-	return p.deleteSession(ctx, sid, "proposal_receipts")
-}
-
-func (p proposals) HasSession(ctx context.Context, sid string) (bool, error) {
-	return p.hasSession(ctx, sid, `SELECT EXISTS (SELECT 1 FROM proposal_receipts WHERE session_id=$1)`)
 }

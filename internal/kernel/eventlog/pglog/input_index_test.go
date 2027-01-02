@@ -64,15 +64,25 @@ func TestAdvanceWatermarkInAppendTransaction(t *testing.T) {
 	if counter.roundTrips != 1 {
 		t.Errorf("仅推进水位用了 %d 次数据库往返", counter.roundTrips)
 	}
-	st, err := s.State(ctx, sid)
-	if err != nil || st.IndexedThroughSeq != 3 || st.CurrentExecID != "run" || st.CurrentExecSeq != 1 || !st.UpdatedAt.Equal(end.AsTime()) {
-		t.Fatalf("事务内状态 %v, %v", st, err)
+	wm, err := s.Watermark(ctx, sid)
+	var curExec string
+	var curSeq uint64
+	var updatedAt time.Time
+	if err == nil {
+		err = tx.QueryRow(ctx, `SELECT current_exec_id, current_exec_seq, updated_at FROM input_acceptance_state WHERE session_id = $1`, sid).Scan(&curExec, &curSeq, &updatedAt)
+	}
+	if err != nil || wm != 3 || curExec != "run" || curSeq != 1 || !updatedAt.Equal(end.AsTime()) {
+		t.Fatalf("事务内状态 wm=%d exec=%s/%d at=%v err=%v", wm, curExec, curSeq, updatedAt, err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := s.State(t.Context(), sid); err != nil || st.IndexedThroughSeq != 1 || !st.UpdatedAt.Equal(start.AsTime()) {
-		t.Fatalf("回滚后水位发生改变: %v, %v", st, err)
+	wm, err = s.Watermark(t.Context(), sid)
+	if err == nil {
+		err = pool.QueryRow(t.Context(), `SELECT updated_at FROM input_acceptance_state WHERE session_id = $1`, sid).Scan(&updatedAt)
+	}
+	if err != nil || wm != 1 || !updatedAt.Equal(start.AsTime()) {
+		t.Fatalf("回滚后水位发生改变: wm=%d at=%v err=%v", wm, updatedAt, err)
 	}
 }
 

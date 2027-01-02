@@ -15,5 +15,11 @@ func SessionOnly(sid string) Scope { return Scope{SessionID: sid} }
 // Blocked 检查会话墓碑及注销屏障。注销不必等到逐条写完会话墓碑才生效。
 // 同库可以合并检查。跨库时任何一个权威源不可用，都不能据此放行。
 func Blocked(ctx context.Context, d TombstoneReader, scope Scope) (bool, error) {
-	return storage.Blocked(ctx, d, scope)
+	if d == nil {
+		return false, nil
+	}
+	if err := scope.Validate(); err != nil {
+		return false, err
+	}
+	return d.Blocked(ctx, scope)
 }

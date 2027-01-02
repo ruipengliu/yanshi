@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/secrets"
 )
 
 // LogHandlerFactory builds an slog.Handler from YAML strategies.observability.logging.
@@ -48,7 +49,7 @@ type SpanRecord struct {
 // (such as OTLP/HTTP or a proprietary company tracing collector).
 type SpanExporter interface {
 	ExportSpan(span SpanRecord)
-	Shutdown(ctx context.Context) error
+	spi.Closer
 }
 
 // TracingOptions provides service identity metadata when constructing a SpanExporter.
@@ -56,6 +57,7 @@ type TracingOptions struct {
 	Production spi.ProductionMode
 	Roles      []string
 	Logger     *slog.Logger
+	Secrets    secrets.SecretStore
 }
 
 // SpanExporterFactory constructs a SpanExporter from YAML strategies.observability.tracing.
@@ -63,12 +65,12 @@ type TracingOptions struct {
 type SpanExporterFactory func(ctx context.Context, cfg spi.RawConfig, opts TracingOptions) (SpanExporter, error)
 
 // MetricsExporter controls HTTP exposure or push delivery of built-in metrics.
-// The kernel owns collection. Exporters must preserve the zero-PII label set.
+// The kernel owns collection. Exporters must preserve the zero-PII label set
+// and flush/stop any background push loops on Close.
 type MetricsExporter interface {
 	// Handler returns the handler for /metrics. A nil handler leaves that route unmounted.
 	Handler() http.Handler
-	// Shutdown flushes and stops any background push loops.
-	Shutdown(ctx context.Context) error
+	spi.Closer
 }
 
 // MetricsOptions provides runtime context to a MetricsExporterFactory.

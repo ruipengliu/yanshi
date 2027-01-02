@@ -221,8 +221,11 @@ func ApplyRecordEvidence(e *Effect, evidence Evidence, put PutReceipt, now time.
 		return false, err
 	}
 	inserted, err := put(evidence.ReceiverReceiptID, receipt, now)
-	if err != nil || !inserted {
-		return false, err
+	if err != nil {
+		return false, normalizeErr(err)
+	}
+	if !inserted {
+		return false, nil
 	}
 	if e.OutcomeKnowledge == Unknown && !e.AcceptsLateEvidence {
 		return false, ErrTransition

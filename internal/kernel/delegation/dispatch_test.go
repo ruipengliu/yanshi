@@ -60,8 +60,8 @@ func TestDispatchUsesParentEndUserAndRetriesSameChild(t *testing.T) {
 	// 父 Session 由平台生成或由调用方指定（带版本、与 EndUser 匹配），两种情况的派生都一致。
 	for _, specified := range []bool{false, true} {
 		stores := wiring.Memory(clock.Real{})
-		store := &session.Store{Log: stores.Log, Waking: stores.Waking, Clock: clock.Real{}, IDs: ids.Sequential("id")}
-		svc := &service.Service{Store: store, Targets: singleTarget(t, "a"), Index: stores.Index, Deletions: stores.Deletions, InputAcceptances: stores.InputAcceptances}
+		store := &session.Store{Log: stores.Log, SessionTx: stores.SessionTx, Clock: clock.Real{}, IDs: ids.Sequential("id")}
+		svc := &service.Service{Store: store, Targets: singleTarget(t, "a"), Index: stores.Index, Deletions: stores.Deletions, InputAcceptances: stores.InputIndex}
 		req := service.CreateRequest{BusinessLine: "bl", EndUser: "real-user", TargetID: "a"}
 		if specified {
 			var err error
@@ -127,7 +127,7 @@ func TestDispatchUsesParentEndUserAndRetriesSameChild(t *testing.T) {
 func TestDispatchRejectsForeignArtifact(t *testing.T) {
 	ctx := context.Background()
 	stores := wiring.Memory(clock.Real{})
-	store := &session.Store{Log: stores.Log, Waking: stores.Waking, Clock: clock.Real{}, IDs: ids.Sequential("id")}
+	store := &session.Store{Log: stores.Log, SessionTx: stores.SessionTx, Clock: clock.Real{}, IDs: ids.Sequential("id")}
 	svc := &service.Service{Store: store, Targets: singleTarget(t, "a"), Index: stores.Index, Deletions: stores.Deletions}
 	arts := &artifact.Service{Meta: memstore.New(memstore.Options{}).CoreStores().ArtifactMeta, Blobs: artifact.NewMemBlobs(), IDs: ids.Sequential("art"), Clock: clock.Real{}}
 	parent, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})

@@ -108,6 +108,7 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 		}
 		scope = session.LifecycleScope(known)
 	}
+	txRunner := s.sessionTx()
 	curKnown, txCtx := known, ctx
 	const maxColdHydrations = 64
 	for conflicts, coldOps := 0, 0; conflicts < session.MaxCommitRetries; {
@@ -115,7 +116,7 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 		var baseSeq uint64
 		var committed []*v1.Event
 		txStore := s.Store.TransactionView()
-		_, err := s.SessionTx.Transact(txCtx, scope, func(tx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		_, err := txRunner.Transact(txCtx, scope, func(tx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
 			if txStore == nil || txStore.Log == nil || txStore.IDs == nil || txStore.Clock == nil || s.ProposalReceipts == nil || s.Effects == nil {
 				return storage.SessionCommit{}, ErrExecutionConfiguration
 			}
@@ -130,17 +131,10 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			if scope.EndUser != "" && actual != scope {
 				return storage.SessionCommit{}, ErrNotFound
 			}
-			if gone, err := view.Blocked(tx); err != nil {
+			if gone, err := view.Blocked(tx, actual); err != nil {
 				return storage.SessionCommit{}, err
 			} else if gone {
 				return storage.SessionCommit{}, session.ErrGone
-			}
-			if actual != scope {
-				if gone, err := lifecycle.Blocked(tx, s.Deletions, actual); err != nil {
-					return storage.SessionCommit{}, err
-				} else if gone {
-					return storage.SessionCommit{}, session.ErrGone
-				}
 			}
 			scope = actual
 			plan, err := decide(tx, view, st)
@@ -165,7 +159,7 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			if coldOps++; coldOps > maxColdHydrations {
 				return nil, nil, session.ErrArchiveUnavailable
 			}
-			if varCold.HydrateState || (varCold.Limit == 0 && varCold.After == 0) {
+			if varCold.HydrateState {
 				hydrated, base, herr := s.Store.LoadReadOnly(ctx, sid)
 				if herr != nil {
 					return nil, nil, herr
@@ -180,7 +174,12 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			}
 			continue
 		}
-		if errors.Is(err, eventlog.ErrConflict) {
+		isLogConflict := errors.Is(err, eventlog.ErrConflict) ||
+			(errors.Is(err, storage.ErrConflict) &&
+				!errors.Is(err, effect.ErrConflict) &&
+				!errors.Is(err, storage.ErrProposalDigestConflict) &&
+				!errors.Is(err, ErrConflict))
+		if isLogConflict {
 			metrics.CommitConflicts.WithLabelValues().Inc()
 			conflicts++
 			curKnown = nil

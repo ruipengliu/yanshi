@@ -163,8 +163,13 @@ func TestOutboxWaitMSLongPoll(t *testing.T) {
 		Seq: 1, Kind: outbox.OutputDelivered, ExecID: "exec-w",
 		ProposalID: "prop-w", EffectID: "eff-w",
 	}
-	if _, err := cores.Log.Append(context.Background(), storage.Scope{SessionID: ev.SessionID, BusinessLine: ev.BusinessLine, EndUser: ev.EndUser}, 0, []outbox.Envelope{ev}, &v1.Event{
-		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: ev.BusinessLine, EndUser: ev.EndUser}},
+	if _, err := cores.SessionTx.Transact(context.Background(), storage.Scope{SessionID: ev.SessionID, BusinessLine: ev.BusinessLine, EndUser: ev.EndUser}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			Outbox: []outbox.Envelope{ev},
+			Events: []*v1.Event{{
+				Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: ev.BusinessLine, EndUser: ev.EndUser}},
+			}},
+		}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}

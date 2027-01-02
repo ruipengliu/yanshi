@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -34,57 +35,25 @@ import (
 	spiauth "github.com/ruipengliu/yanshi/spi/auth"
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
 	spiobs "github.com/ruipengliu/yanshi/spi/observability"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 )
 
 type runtimeSetup struct {
 	extRegs         []wiring.AdapterRegistration
 	extClients      map[string]*httpadapter.Client
 	opts            wiring.Options
+	caps            ResolvedCapabilities
+	secrets         spisecrets.SecretStore
 	targets         *target.MemRegistry
 	targetsFound    bool
 	lines           []auth.BusinessLine
 	authz           *dynamicAuthz
-	jwtVerifier     *auth.JWT
-	jwtAudience     string
+	authReloader    spiauth.BusinessLineReloader
 	outboxTokens    *outbox.TokenCodec
 	metricsExporter spiobs.MetricsExporter
 	kernelKeys      *auth.KernelKeyring
 	devTarget       *target.Target
 	lifecycle       *LifecycleManager
-}
-
-// jwksController serializes JWKS background refresher restarts across hot reloads
-// and graceful shutdown so no goroutine or cancel func races.
-type jwksController struct {
-	mu     sync.Mutex
-	parent context.Context
-	logger *slog.Logger
-	cancel context.CancelFunc
-}
-
-func (c *jwksController) Restart(jv *auth.JWT) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cancel != nil {
-		c.cancel()
-		c.cancel = nil
-	}
-	if jv != nil && jv.HasJWKS() {
-		var jctx context.Context
-		jctx, c.cancel = context.WithCancel(c.parent)
-		jv.StartJWKSRefresh(jctx, auth.DefaultJWKSInterval, func(err error) {
-			c.logger.Warn("business line jwks refresh failed", "err_code", tracing.ErrorCode(err))
-		})
-	}
-}
-
-func (c *jwksController) Stop() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cancel != nil {
-		c.cancel()
-		c.cancel = nil
-	}
 }
 
 // Serve parses minimal CLI entry flags (-config / -profile / -roles / -data-dir) and runs
@@ -101,19 +70,24 @@ func (a *App) Serve(ctx context.Context, args []string) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("%w: serve accepts flags only", ErrInvalidFlags)
 	}
+	cfgPath := strings.TrimSpace(*configPath)
+	dir := strings.TrimSpace(*dataDir)
+	if cfgPath != "" && dir != "" {
+		return fmt.Errorf("%w: -config and -data-dir cannot be used together", ErrInvalidFlags)
+	}
 	var rolesOverride []string
 	if strings.TrimSpace(*rolesFlag) != "" {
 		rolesOverride = []string{*rolesFlag}
 	}
 	cfg, err := LoadConfig(LoadOptions{
-		ConfigPath:      *configPath,
+		ConfigPath:      cfgPath,
 		ProfileOverride: *profile,
 		RolesOverride:   rolesOverride,
 	}, a.reg)
 	if err != nil {
 		return err
 	}
-	if dir := strings.TrimSpace(*dataDir); dir != "" && strings.TrimSpace(*configPath) == "" {
+	if dir != "" {
 		cfg.Strategies.Storage = StrategySpec{
 			Provider: "file",
 			Config:   RawYAMLFromValue(map[string]any{"dir": filepath.Join(dir, "state")}),
@@ -122,6 +96,9 @@ func (a *App) Serve(ctx context.Context, args []string) error {
 			Provider: "fs",
 			Config:   RawYAMLFromValue(map[string]any{"dir": filepath.Join(dir, "blobs")}),
 		}
+		cfg.Strategies.EventBus = StrategySpec{}
+		cfg.Strategies.LiveBus = StrategySpec{}
+		applyDefaultBuses(cfg, a.reg)
 	}
 	return a.ServeConfig(ctx, cfg)
 }
@@ -131,7 +108,8 @@ func (a *App) Serve(ctx context.Context, args []string) error {
 // single LifecycleManager so failure rollback and graceful shutdown follow one
 // deterministic LIFO teardown order.
 func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
-	if _, err := Preflight(cfg, a.reg); err != nil {
+	caps, err := Preflight(cfg, a.reg)
+	if err != nil {
 		return err
 	}
 	roles, err := ParseRoleSet(cfg.Roles)
@@ -155,16 +133,16 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		return err
 	}
 
-	setup, err := prepareRuntime(runCtx, a.reg, cfg, roles, cs, logger)
+	setup, err := prepareRuntime(runCtx, a.reg, cfg, roles, caps, cs, logger)
 	if err != nil {
 		return err
 	}
 	mgr := setup.lifecycle
-	defer func() { _ = mgr.CloseAll(context.Background()) }()
-
-	jwks := &jwksController{parent: runCtx, logger: logger}
-	mgr.RegisterCleanup("jwks", jwks.Stop)
-	jwks.Restart(setup.jwtVerifier)
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = mgr.CloseAll(shutdownCtx)
+	}()
 
 	if err := setup.configureExternalAdapters(runCtx, roles); err != nil {
 		return err
@@ -182,7 +160,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 
 	opts := &setup.opts
 	storageCtx, stopStorage := context.WithCancel(context.Background())
-	b, closeStorage, err := openRuntimeStorage(storageCtx, a.reg, cfg, roles, opts.Clock, logger)
+	b, closeStorage, err := openRuntimeStorage(storageCtx, a.reg, cfg, roles, opts.Clock, setup.secrets, logger)
 	if err != nil {
 		stopStorage()
 		return err
@@ -199,11 +177,11 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		lifecycle: mgr,
 		serving:   func() bool { return started.Load() && runCtx.Err() == nil },
 	}
-	if err := attachRuntimeDependencies(runCtx, storageCtx, a.reg, cfg, roles, b, opts, mgr, logger); err != nil {
+	if err := attachRuntimeDependencies(runCtx, storageCtx, a.reg, cfg, roles, b, setup.secrets, opts, mgr, logger); err != nil {
 		return err
 	}
 
-	kernel, err := wiring.Build(b.Stores, *opts)
+	kernel, err := wiring.Build(b.stores, *opts)
 	if err != nil {
 		return err
 	}
@@ -217,13 +195,18 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		servers = append(servers, roleServer{"metrics", listeners.metrics, buildMetricsServer(storageCtx, ready, metricsHandler)})
 	}
 
+	prodMode := spi.ProductionMode(cfg.IsProduction())
 	moduleRoutes := make(map[string]http.Handler)
 	for _, mod := range a.reg.CapabilityModules() {
 		if err := mod.Register(runCtx, ModuleContext{
-			Config:    cfg,
-			Roles:     roles,
-			Lifecycle: mgr,
-			Logger:    logger,
+			Config:     cfg,
+			Production: prodMode,
+			Roles:      roles,
+			Stores:     b.stores,
+			Blobs:      opts.Blobs,
+			Secrets:    setup.secrets,
+			Lifecycle:  mgr,
+			Logger:     logger,
 			MountHTTP: func(pattern string, handler http.Handler) {
 				if pattern != "" && handler != nil {
 					moduleRoutes[pattern] = handler
@@ -255,7 +238,6 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 	}
 
 	proc := ids.Random()()[:8]
-	prodMode := spi.ProductionMode(cfg.IsProduction())
 	canArchive := kernel.Store != nil && kernel.Store.Archives != nil && kernel.Store.Blobs != nil
 	if err := validateArchiveRetention(roles, setup.lines, canArchive, prodMode); err != nil {
 		return err
@@ -273,7 +255,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 		}
 		return nil
 	}, kernel, proc)
-	startHotReloadWatchers(runCtx, &wg, cs, cfg, roles, setup, jwks, &retention, canArchive, prodMode, logger)
+	startHotReloadWatchers(runCtx, &wg, cs, cfg, roles, setup, &retention, canArchive, prodMode, logger)
 
 	started.Store(true)
 	logServingStartup(logger, cfg, roles, proc)
@@ -283,7 +265,7 @@ func (a *App) ServeConfig(ctx context.Context, cfg *Config) error {
 }
 
 func maybeStartDevDecider(cfg *Config, roles map[spi.Role]bool, setup *runtimeSetup, mgr *LifecycleManager, logger *slog.Logger) error {
-	if !shouldStartDevDecider(cfg, roles, setup.targets, setup.targetsFound) {
+	if !shouldStartDevDecider(cfg, roles, setup.caps, setup.targets, setup.targetsFound) {
 		return nil
 	}
 	devTarget, closeDevDecider, err := startDevDecider()
@@ -306,33 +288,27 @@ func attachRuntimeDependencies(
 	cfg *Config,
 	roles map[spi.Role]bool,
 	b *storageRuntime,
+	secretsStore spisecrets.SecretStore,
 	opts *wiring.Options,
 	mgr *LifecycleManager,
 	logger *slog.Logger,
 ) error {
-	blobs, err := openArtifacts(runCtx, reg, cfg, logger)
+	blobs, err := openArtifacts(runCtx, reg, cfg, secretsStore, logger)
 	if err != nil {
 		return err
 	}
 	mgr.Register("blob", blobs)
 	opts.Blobs = blobs
 
-	local := live.NewMemBusWithDeletions(storageCtx, b.Deletions)
-	liveBus, closeLiveBus, err := buildLiveBus(storageCtx, reg, cfg, local, logger)
+	local := live.NewMemBusWithDeletions(storageCtx, b.stores.Deletions)
+	liveBus, err := buildLiveBus(storageCtx, reg, cfg, local, b.backend, secretsStore, logger)
 	if err != nil {
 		return err
 	}
-	if closeLiveBus != nil {
-		if _, hasCloser := liveBus.(spi.Closer); !hasCloser {
-			mgr.Register("livebus", liveBus)
-		}
-		mgr.RegisterCloser("livebus", closeLiveBus)
-	} else {
-		mgr.Register("livebus", liveBus)
-	}
+	mgr.Register("livebus", liveBus)
 	opts.Observability.Live = liveBus
 
-	admission, admissionComp, err := buildAdmission(runCtx, reg, cfg, roles, b.Queue, opts.Clock, logger)
+	admission, admissionComp, err := buildAdmission(runCtx, reg, cfg, roles, b.stores.Queue, opts.Clock, secretsStore, logger)
 	if err != nil {
 		return err
 	}
@@ -369,7 +345,6 @@ func startHotReloadWatchers(
 	cfg *Config,
 	roles map[spi.Role]bool,
 	setup *runtimeSetup,
-	jwks *jwksController,
 	retention *atomic.Pointer[map[string]lifecycle.Retention],
 	canArchive bool,
 	prod spi.ProductionMode,
@@ -416,30 +391,12 @@ func startHotReloadWatchers(
 			if roles[spi.RoleJanitor] && hasArchiveRetention(nextLines) && !canArchive {
 				logger.Warn("reloaded businesslines enable archive retention without archive/blob support")
 			}
-			if cfg.Strategies.Auth.Provider == "jwt" {
-				if len(nextLines) == 0 {
-					return errors.New("businesslines reload produced empty set")
-				}
-				nextJWT, err := auth.NewJWT(setup.jwtAudience, setup.opts.Clock, nextLines...)
+			if setup.authReloader != nil {
+				changed, err := setup.authReloader.ReloadBusinessLines(runCtx, doc)
 				if err != nil {
 					return err
 				}
-				if nextJWT.HasJWKS() {
-					rctx, cancel := context.WithTimeout(runCtx, 5*time.Second)
-					rerr := nextJWT.RefreshJWKS(rctx)
-					cancel()
-					if rerr != nil {
-						return rerr
-					}
-				}
-				nextClientAccess, err := auth.NewClientAccess(nextLines)
-				if err != nil {
-					return err
-				}
-				// 单次原子发布 verifier、nodeAuth、clientAccess 与 identityDomains。
-				setup.authz.Publish(nextJWT, nextNodeAuth(nextJWT), nextClientAccess, nextLines)
-				setup.jwtVerifier = nextJWT
-				jwks.Restart(nextJWT)
+				setup.authz.NotifyReload(changed)
 			} else {
 				setup.authz.UpdateDomains(nextLines)
 			}
@@ -468,11 +425,7 @@ func logServingStartup(logger *slog.Logger, cfg *Config, roles map[spi.Role]bool
 	)
 }
 
-func nextNodeAuth(v auth.Verifier) node.Authenticator {
-	return node.TokenAuth{Verifier: v}
-}
-
-func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, cs *catalogSources, logger *slog.Logger) (*runtimeSetup, error) {
+func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, caps ResolvedCapabilities, cs *catalogSources, logger *slog.Logger) (*runtimeSetup, error) {
 	mgr := &LifecycleManager{}
 	prepared := false
 	defer func() {
@@ -485,7 +438,14 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	prod := spi.ProductionMode(cfg.IsProduction())
 	clk := clock.Real{}
 
-	sessionKeySecret, outboxTokens, err := loadGatewaySecrets(ctx, reg, cfg, roles, logger)
+	secretsStore, err := openSecretsStore(ctx, reg, cfg, roles, logger)
+	if err != nil {
+		return nil, err
+	}
+	mgr.Register("secrets", secretsStore)
+
+	authenticated := caps.For(DomainAuth).Authenticated
+	sessionKeySecret, outboxTokens, err := loadGatewaySecrets(ctx, secretsStore, roles, authenticated, prod)
 	if err != nil {
 		return nil, err
 	}
@@ -498,7 +458,7 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		return nil, err
 	}
 
-	authz, jwtVerifier, audience, identityDomainFn, effectiveClientAccess, err := prepareAuthStrategy(ctx, reg, cfg, prod, clk, lines, mgr, logger)
+	authz, authReloader, identityDomainFn, effectiveClientAccess, err := prepareAuthStrategy(ctx, reg, cfg, prod, authenticated, clk, cs.businessLines, lines, mgr, logger, false)
 	if err != nil {
 		return nil, err
 	}
@@ -510,11 +470,8 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	if err := validateTargetsAgainstKeys(cfg, roles, targets, kernelKeys); err != nil {
 		return nil, err
 	}
-	if cfg.Strategies.Auth.Provider == "none" && !isLoopbackAddr(cfg.Runtime.Addr) {
-		logger.Warn("auth=none on a non-loopback address (insecure_remote): anyone on this network can act as any user; debugging only", "addr", cfg.Runtime.Addr)
-	}
 
-	externalPolicy, err := buildPolicyEvaluator(ctx, reg, cfg.Strategies.Policy, prod, clk, logger)
+	externalPolicy, err := buildPolicyEvaluator(ctx, reg, cfg.Strategies.Policy, roles, prod, clk, secretsStore, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -549,12 +506,12 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		},
 	}
 
-	extRegs, extClients, err := configureAdapterCatalog(ctx, cfg, roles, cs, &opts)
+	extRegs, extClients, err := configureAdapterCatalog(ctx, cfg, roles, cs, secretsStore, &opts)
 	if err != nil {
 		return nil, err
 	}
 
-	metricsExp, err := prepareObservabilityStrategies(ctx, reg, cfg, roles, prod, &opts, mgr, logger)
+	metricsExp, err := prepareObservabilityStrategies(ctx, reg, cfg, roles, prod, secretsStore, &opts, mgr, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -562,12 +519,28 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 	prepared = true
 	return &runtimeSetup{
 		extRegs: extRegs, extClients: extClients,
-		opts: opts, targets: targets, targetsFound: targetsFound, lines: lines,
-		authz:       authz,
-		jwtVerifier: jwtVerifier, jwtAudience: audience,
+		opts: opts, caps: caps, secrets: secretsStore,
+		targets: targets, targetsFound: targetsFound, lines: lines,
+		authz: authz, authReloader: authReloader,
 		outboxTokens: outboxTokens, metricsExporter: metricsExp,
 		kernelKeys: kernelKeys, lifecycle: mgr,
 	}, nil
+}
+
+func sameComponent(a, b any) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ra, rb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if ra.Type() != rb.Type() {
+		return false
+	}
+	switch ra.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		return ra.Pointer() == rb.Pointer()
+	default:
+		return false
+	}
 }
 
 func prepareAuthStrategy(
@@ -575,69 +548,64 @@ func prepareAuthStrategy(
 	reg *Registry,
 	cfg *Config,
 	prod spi.ProductionMode,
+	authenticated bool,
 	clk clock.Clock,
+	blSource spiconfig.ByteSource,
 	lines []auth.BusinessLine,
 	mgr *LifecycleManager,
 	logger *slog.Logger,
-) (*dynamicAuthz, *auth.JWT, string, func(string) (string, bool), auth.ClientAccessPolicy, error) {
-	var (
-		verifier           auth.Verifier
-		nodeAuth           node.Authenticator
-		jwtVerifier        *auth.JWT
-		audience           string
-		clientAccessPolicy auth.ClientAccessPolicy
-		customDomainFn     func(string) (string, bool)
-		err                error
-	)
-	if reg != nil {
-		if authFactory, ok := reg.AuthFactory(cfg.Strategies.Auth.Provider); ok {
-			res, ferr := authFactory(ctx, cfg.Strategies.Auth.Config.AsRawConfig(), spiauth.BuildOptions{
-				Production: prod,
-				Now:        clk.Now,
-				Logger:     logger,
-			})
-			if ferr != nil {
-				return nil, nil, "", nil, nil, fmt.Errorf("strategies.auth %q: %w", cfg.Strategies.Auth.Provider, ferr)
-			}
-			mgr.RegisterCloser("auth", res.Close)
-			v, ca, df, aerr := auth.FromSPI(res, prod)
-			if aerr != nil {
-				return nil, nil, "", nil, nil, aerr
-			}
-			verifier, nodeAuth = v, node.AuthenticatorFromSPI(res.NodeAuthenticator, v)
-			if ca != nil {
-				clientAccessPolicy = ca
-			}
-			if df != nil {
-				customDomainFn = df
-			}
-		}
+	offline bool,
+) (*dynamicAuthz, spiauth.BusinessLineReloader, func(string) (string, bool), auth.ClientAccessPolicy, error) {
+	prov := strings.TrimSpace(cfg.Strategies.Auth.Provider)
+	authFactory, ok := Auth.Lookup(reg, prov)
+	if !ok {
+		return nil, nil, nil, nil, fmt.Errorf("unknown strategies.auth provider %q", prov)
 	}
-	if verifier == nil {
-		verifier, nodeAuth, jwtVerifier, audience, err = buildAuthenticator(cfg, lines, clk)
-		if err != nil {
-			return nil, nil, "", nil, nil, err
-		}
-		if jwtVerifier != nil && jwtVerifier.HasJWKS() {
-			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			rerr := jwtVerifier.RefreshJWKS(rctx)
-			cancel()
-			if rerr != nil {
-				return nil, nil, "", nil, nil, errors.New("initial JWKS refresh failed for sources.businesslines")
-			}
-		}
-		if cfg.Strategies.Auth.Provider == "jwt" {
-			ca, cerr := auth.NewClientAccess(lines)
-			if cerr != nil {
-				return nil, nil, "", nil, nil, cerr
-			}
-			if ca != nil {
-				clientAccessPolicy = ca
-			}
-		}
+	insecureRemote := cfg.Runtime.Debug.InsecureRemote != nil && *cfg.Runtime.Debug.InsecureRemote
+	var nowFn func() time.Time
+	if clk != nil {
+		nowFn = clk.Now
 	}
-	trackLines := cfg.Strategies.Auth.Provider == "jwt"
-	authz := newDynamicAuthz(verifier, nodeAuth, clientAccessPolicy, cfg.Strategies.Auth.Provider == "none", trackLines, lines)
+	res, err := authFactory(ctx, cfg.Strategies.Auth.Config.AsRawConfig(), spiauth.BuildOptions{
+		Production:     prod,
+		Now:            nowFn,
+		Logger:         logger,
+		RuntimeAddr:    cfg.Runtime.Addr,
+		InsecureRemote: insecureRemote,
+		Offline:        offline,
+		BusinessLines:  blSource,
+	})
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("strategies.auth %q: %w", prov, err)
+	}
+	mgr.Register("auth", res.Authenticator)
+	if res.NodeAuthenticator != nil && !sameComponent(res.NodeAuthenticator, res.Authenticator) {
+		mgr.Register("auth-node", res.NodeAuthenticator)
+	}
+	if res.Directory != nil && !sameComponent(res.Directory, res.Authenticator) && !sameComponent(res.Directory, res.NodeAuthenticator) {
+		mgr.Register("auth-directory", res.Directory)
+	}
+
+	verifier, clientAccessPolicy, customDomainFn, err := auth.FromSPI(res, prod)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	var nodeAuth node.Authenticator
+	if !authenticated && !bool(prod) && res.NodeAuthenticator == nil {
+		nodeAuth = node.InsecureDevAuth{}
+	} else {
+		nodeAuth = node.AuthenticatorFromSPI(res.NodeAuthenticator, verifier)
+	}
+	reloader, _ := res.Authenticator.(spiauth.BusinessLineReloader)
+
+	var trackLines bool
+	var initialLines []auth.BusinessLine
+	if reloader != nil {
+		trackLines = true
+	} else {
+		initialLines = lines
+	}
+	authz := newDynamicAuthz(verifier, nodeAuth, clientAccessPolicy, !authenticated, trackLines, initialLines)
 	identityDomainFn := authz.IdentityDomain
 	if customDomainFn != nil {
 		identityDomainFn = customDomainFn
@@ -646,7 +614,7 @@ func prepareAuthStrategy(
 	if trackLines || clientAccessPolicy != nil {
 		effectiveClientAccess = authz
 	}
-	return authz, jwtVerifier, audience, identityDomainFn, effectiveClientAccess, nil
+	return authz, reloader, identityDomainFn, effectiveClientAccess, nil
 }
 
 func prepareObservabilityStrategies(
@@ -655,6 +623,7 @@ func prepareObservabilityStrategies(
 	cfg *Config,
 	roles map[spi.Role]bool,
 	prod spi.ProductionMode,
+	secretsStore spisecrets.SecretStore,
 	opts *wiring.Options,
 	mgr *LifecycleManager,
 	logger *slog.Logger,
@@ -671,7 +640,7 @@ func prepareObservabilityStrategies(
 	)
 	if reg != nil {
 		if traceProv := strings.TrimSpace(cfg.Strategies.Observability.Tracing.Provider); traceProv != "" {
-			traceFactory, ok := reg.TracingFactory(traceProv)
+			traceFactory, ok := Tracing.Lookup(reg, traceProv)
 			if !ok {
 				return nil, fmt.Errorf("unknown observability.tracing provider %q", traceProv)
 			}
@@ -679,24 +648,16 @@ func prepareObservabilityStrategies(
 				Production: prod,
 				Roles:      roleStrings,
 				Logger:     logger,
+				Secrets:    secretsStore,
 			})
 			if terr != nil {
 				return nil, fmt.Errorf("observability.tracing %q: %w", traceProv, terr)
 			}
 			spiTraceExp = exp
-			if spiTraceExp != nil {
-				mgr.RegisterCloser("tracing-spi", func(c context.Context) error {
-					shutdownCtx, cancel := context.WithTimeout(c, 5*time.Second)
-					defer cancel()
-					if serr := spiTraceExp.Shutdown(shutdownCtx); serr != nil {
-						logger.Warn("spi trace exporter shutdown failed", "err_code", tracing.ErrorCode(serr))
-					}
-					return nil
-				})
-			}
+			mgr.Register("tracing-spi", spiTraceExp)
 		}
 		if metricsProv := strings.TrimSpace(cfg.Strategies.Observability.Metrics.Provider); metricsProv != "" {
-			metricsFactory, ok := reg.MetricsFactory(metricsProv)
+			metricsFactory, ok := Metrics.Lookup(reg, metricsProv)
 			if !ok {
 				return nil, fmt.Errorf("unknown observability.metrics provider %q", metricsProv)
 			}
@@ -709,16 +670,7 @@ func prepareObservabilityStrategies(
 				return nil, fmt.Errorf("observability.metrics %q: %w", metricsProv, merr)
 			}
 			metricsExp = mexp
-			if metricsExp != nil {
-				mgr.RegisterCloser("metrics", func(c context.Context) error {
-					shutdownCtx, cancel := context.WithTimeout(c, 5*time.Second)
-					defer cancel()
-					if serr := metricsExp.Shutdown(shutdownCtx); serr != nil {
-						logger.Warn("metrics exporter shutdown failed", "err_code", tracing.ErrorCode(serr))
-					}
-					return nil
-				})
-			}
+			mgr.Register("metrics", metricsExp)
 		}
 	}
 	traceLogs := cfg.Runtime.Debug.Trace != nil && *cfg.Runtime.Debug.Trace

@@ -58,11 +58,10 @@ func TestArchiveOutOfTxHydrationAndColdBarrierPrefetch(t *testing.T) {
 	blobs := &noTxBlobStore{Store: artifact.NewMemBlobs(), t: t, inTx: &inTx}
 	store := &session.Store{
 		Log:       cores.Log,
+		SessionTx: cores.SessionTx,
 		IDs:       gen,
 		Clock:     clk,
 		Snapshots: cores.Snapshots,
-		Waking:    cores.Waking,
-		Outbox:    cores.Outbox,
 		Deletions: cores.Deletions,
 		Archives:  cores.Archives,
 		Blobs:     blobs,

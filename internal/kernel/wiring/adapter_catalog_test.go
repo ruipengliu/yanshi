@@ -85,7 +85,7 @@ func submitAdapter(ctx context.Context, k *Kernel, st *session.State, in *v1.Eff
 	if err != nil {
 		return effect.Effect{}, err
 	}
-	return k.Stores.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: resp.GetEffectIdsByIntent()[in.IntentId]})
+	return k.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: resp.GetEffectIdsByIntent()[in.IntentId]})
 }
 
 func TestAdapterClientAloneRejectsProposal(t *testing.T) {
@@ -353,7 +353,7 @@ func TestAdapterDisclosureRejectsCatalogDrift(t *testing.T) {
 			if _, _, err := k.DispatchPendingEffect(ctx, st, row.ExecID); !errors.Is(err, policy.ErrDenied) || client.calls != 0 {
 				t.Fatalf("drift dispatched: calls=%d err=%v", client.calls, err)
 			}
-			current, err := k.Stores.Effects.Get(ctx, row.Key)
+			current, err := k.Effects.Get(ctx, row.Key)
 			adapterMust(t, err)
 			if current.DispatchStage != effect.Ready || current.DeliveryNo != 0 {
 				t.Fatal("drift consumed delivery")
@@ -383,7 +383,7 @@ func TestAdapterControlledRetryNeedsBusinessLineSigner(t *testing.T) {
 	if err := k.Reconciler(nil).Step(ctx, 1); !errors.Is(err, service.ErrExecutionConfiguration) {
 		t.Errorf("retry: %v", err)
 	}
-	current, err := k.Stores.Effects.Get(ctx, row.Key)
+	current, err := k.Effects.Get(ctx, row.Key)
 	adapterMust(t, err)
 	if current.DeliveryNo != 1 || len(client.rows) != 1 {
 		t.Fatalf("deliveries=%d calls=%d", current.DeliveryNo, len(client.rows))

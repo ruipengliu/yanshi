@@ -32,13 +32,13 @@ func TestExternalReceiptTaintAndApproval(t *testing.T) {
 				adapterMust(t, err)
 				hash, err := jcs.ParamsSHA256([]byte("{}"))
 				adapterMust(t, err)
-				_, err = k.Stores.Effects.Create(ctx, effect.Effect{
+				_, err = k.Effects.Create(ctx, effect.Effect{
 					Key: key, ExecID: "exec", AdapterID: effect.NodeAdapterID, CapabilityID: "read", CapabilityVersion: "1",
 					Recipient: "device", Resource: "notes", ParamsSHA256: hash, ProjectionSHA256: hash,
 					DispatchStage: effect.Ready, ReconcileUntil: k.now().Add(time.Hour),
 				})
 				adapterMust(t, err)
-				row, err := k.Stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: k.now().Add(time.Minute)})
+				row, err := k.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: k.now().Add(time.Minute)})
 				adapterMust(t, err)
 				adapterMust(t, k.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 					EffectId: key.EffectID, AdapterId: effect.NodeAdapterID, CapabilityVersion: "1", Recipient: row.Recipient,

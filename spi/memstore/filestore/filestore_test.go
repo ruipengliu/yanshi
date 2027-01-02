@@ -1,6 +1,7 @@
 package filestore
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -17,6 +18,17 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 	"github.com/ruipengliu/yanshi/spi/storagetest"
 )
+
+func appendTestEvents(ctx context.Context, tx storage.SessionTx, scope storage.Scope, expectedSeq uint64, outbox []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
+	res, err := tx.Transact(ctx, scope, func(_ context.Context, _ storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: expectedSeq,
+			Events:      events,
+			Outbox:      outbox,
+		}, nil
+	})
+	return res.HeadSeq, err
+}
 
 func TestFileStoreDirConformance(t *testing.T) {
 	storagetest.Run(t, func(t *testing.T) storagetest.Harness {
@@ -40,7 +52,7 @@ func TestFileStoreDirConformance(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenDir: %v", err)
 		}
-		t.Cleanup(func() { _ = eng.Close() })
+		t.Cleanup(func() { _ = eng.Close(context.Background()) })
 		return storagetest.Harness{Backend: eng, Now: nowFn, Advance: advance}
 	})
 }
@@ -90,7 +102,7 @@ func TestFileStoreRestartLockAndFailClosed(t *testing.T) {
 		Seq:          1,
 		Kind:         storage.OutboxExecutionCompleted,
 	}
-	if _, err := core.Log.Append(ctx, scope, 0, []storage.OutboxEnvelope{env}, &v1.Event{
+	if _, err := appendTestEvents(ctx, core.SessionTx, scope, 0, []storage.OutboxEnvelope{env}, &v1.Event{
 		Id:      "ev1",
 		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "acme", EndUser: "alice"}},
 	}); err != nil {
@@ -101,7 +113,7 @@ func TestFileStoreRestartLockAndFailClosed(t *testing.T) {
 	}
 	// Trigger WAL compaction across >= 4 frames.
 	for i := uint64(2); i <= 6; i++ {
-		if _, err := core.Log.Append(ctx, scope, i-1, nil, testOutputEvent("ev")); err != nil {
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope, i-1, nil, testOutputEvent("ev")); err != nil {
 			t.Fatalf("Append %d: %v", i, err)
 		}
 	}
@@ -109,7 +121,7 @@ func TestFileStoreRestartLockAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Outbox.Head: %v", err)
 	}
-	if err := eng.Close(); err != nil {
+	if err := eng.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
@@ -127,7 +139,7 @@ func TestFileStoreRestartLockAndFailClosed(t *testing.T) {
 	if err != nil || len(page.Events) != 0 {
 		t.Fatalf("Outbox.Read with persisted cursor = (%+v, %v), want valid empty page", page, err)
 	}
-	if err := eng2.Close(); err != nil {
+	if err := eng2.Close(ctx); err != nil {
 		t.Fatalf("Close 2: %v", err)
 	}
 
@@ -146,7 +158,7 @@ func TestFileStoreRestartLockAndFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenDir 4: %v", err)
 	}
-	defer func() { _ = eng4.Close() }()
+	defer func() { _ = eng4.Close(ctx) }()
 	if _, err := eng4.CoreStores().Outbox.Read(ctx, storage.OutboxRequest{BusinessLine: "acme", After: headCursor}); err == nil {
 		t.Fatal("expected old cursor to fail after epoch rotation")
 	}
@@ -178,16 +190,16 @@ func TestFileStoreTornTailVsBitRot(t *testing.T) {
 	}
 	sid := "ses_v1_000_000_crc"
 	scope := storage.Scope{SessionID: sid, BusinessLine: "acme", EndUser: "alice"}
-	if _, err := eng.CoreStores().Log.Append(ctx, scope, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
+	if _, err := appendTestEvents(ctx, eng.CoreStores().SessionTx, scope, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
 		t.Fatalf("Append 1: %v", err)
 	}
-	if _, err := eng.CoreStores().Log.Append(ctx, scope, 1, nil, testOutputEvent("e2")); err != nil {
+	if _, err := appendTestEvents(ctx, eng.CoreStores().SessionTx, scope, 1, nil, testOutputEvent("e2")); err != nil {
 		t.Fatalf("Append 2: %v", err)
 	}
-	if _, err := eng.CoreStores().Log.Append(ctx, scope, 2, nil, testOutputEvent("e3")); err != nil {
+	if _, err := appendTestEvents(ctx, eng.CoreStores().SessionTx, scope, 2, nil, testOutputEvent("e3")); err != nil {
 		t.Fatalf("Append 3: %v", err)
 	}
-	if err := eng.Close(); err != nil {
+	if err := eng.Close(ctx); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 
@@ -212,7 +224,7 @@ func TestFileStoreTornTailVsBitRot(t *testing.T) {
 	if evs, err := reopened.CoreStores().Log.Read(ctx, sid, 0, 0); err != nil || len(evs) != 3 {
 		t.Fatalf("Read after short torn tail = (%d, %v), want 3", len(evs), err)
 	}
-	if err := reopened.Close(); err != nil {
+	if err := reopened.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -234,7 +246,7 @@ func TestFileStoreTornTailVsBitRot(t *testing.T) {
 	if evs, err := reopened.CoreStores().Log.Read(ctx, sid, 0, 0); err != nil || len(evs) != 3 {
 		t.Fatalf("Read after partial payload torn tail = (%d, %v), want 3", len(evs), err)
 	}
-	if err := reopened.Close(); err != nil {
+	if err := reopened.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -309,12 +321,16 @@ func (f *faultWALFile) Truncate(size int64) error {
 	return f.walFile.Truncate(size)
 }
 
-func attachTestJournal(t *testing.T, dir string, cf int, disableSync bool) (*memstore.Engine, *journal, *faultWALFile) {
+func attachTestJournal(t *testing.T, dir string, cf int, disableSync bool, opts ...memstore.Options) (*memstore.Engine, *journal, *faultWALFile) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	eng := memstore.New(memstore.Options{})
+	var mopts memstore.Options
+	if len(opts) > 0 {
+		mopts = opts[0]
+	}
+	eng := memstore.New(mopts)
 	body, err := eng.ExportSnapshot()
 	if err != nil {
 		t.Fatal(err)
@@ -342,12 +358,12 @@ func TestFileStoreAppendRollbackAndCircuitBreaker(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "state")
 	eng, j, fw := attachTestJournal(t, dir, 100, false)
-	defer func() { _ = eng.Close() }()
+	defer func() { _ = eng.Close(ctx) }()
 
 	core := eng.CoreStores()
 	sid := "ses_v1_000_000_fault"
 	scope := storage.Scope{SessionID: sid, BusinessLine: "acme", EndUser: "alice"}
-	if _, err := core.Log.Append(ctx, scope, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
+	if _, err := appendTestEvents(ctx, core.SessionTx, scope, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
 		t.Fatalf("Append 1: %v", err)
 	}
 	prevOffset := j.walBytes
@@ -361,7 +377,7 @@ func TestFileStoreAppendRollbackAndCircuitBreaker(t *testing.T) {
 	fw.writeErr = errors.New("injected disk full")
 	fw.mu.Unlock()
 
-	if _, err := core.Log.Append(ctx, scope, 1, nil, testOutputEvent("e2_fail")); err == nil {
+	if _, err := appendTestEvents(ctx, core.SessionTx, scope, 1, nil, testOutputEvent("e2_fail")); err == nil {
 		t.Fatal("expected Append to fail on injected short write")
 	}
 	if j.Err() != nil {
@@ -385,7 +401,7 @@ func TestFileStoreAppendRollbackAndCircuitBreaker(t *testing.T) {
 	fw.shortWrite = false
 	fw.writeErr = nil
 	fw.mu.Unlock()
-	if _, err := core.Log.Append(ctx, scope, 1, nil, testOutputEvent("e2_ok")); err != nil {
+	if _, err := appendTestEvents(ctx, core.SessionTx, scope, 1, nil, testOutputEvent("e2_ok")); err != nil {
 		t.Fatalf("Append 2 after rollback: %v", err)
 	}
 
@@ -395,7 +411,7 @@ func TestFileStoreAppendRollbackAndCircuitBreaker(t *testing.T) {
 	fw.truncateErr = errors.New("injected truncate EIO")
 	fw.mu.Unlock()
 
-	_, err := core.Log.Append(ctx, scope, 2, nil, testOutputEvent("e3_trip"))
+	_, err := appendTestEvents(ctx, core.SessionTx, scope, 2, nil, testOutputEvent("e3_trip"))
 	if !errors.Is(err, storage.ErrUnavailable) || !eng.IsUnavailable(err) {
 		t.Fatalf("Append on rollback failure = %v, want storage.ErrUnavailable", err)
 	}
@@ -412,7 +428,7 @@ func TestFileStoreAppendRollbackAndCircuitBreaker(t *testing.T) {
 	fw.truncateErr = nil
 	fw.mu.Unlock()
 
-	_, err = core.Log.Append(ctx, scope, 2, nil, testOutputEvent("e3_after_trip"))
+	_, err = appendTestEvents(ctx, core.SessionTx, scope, 2, nil, testOutputEvent("e3_after_trip"))
 	if !errors.Is(err, storage.ErrUnavailable) || !eng.IsUnavailable(err) {
 		t.Fatalf("Append after broken journal = %v, want storage.ErrUnavailable", err)
 	}
@@ -423,14 +439,22 @@ func TestFileStoreCompactionBackoffAndLockFreeConcurrency(t *testing.T) {
 
 	t.Run("backoff_on_failure", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "backoff")
-		eng, j, _ := attachTestJournal(t, dir, 4, true)
+		var compactErrCalls atomic.Int32
+		var lastCallbackErr atomic.Value
+		eng, j, _ := attachTestJournal(t, dir, 4, true, memstore.Options{
+			OnCompactError: func(err error) {
+				compactErrCalls.Add(1)
+				lastCallbackErr.Store(err)
+			},
+		})
 		var snapCalls atomic.Int32
 		var failSnap atomic.Bool
 		failSnap.Store(true)
+		injectedErr := errors.New("injected snapshot disk full")
 		j.writeSnapFn = func(d string, lsn uint64, body []byte, disableSync bool) error {
 			snapCalls.Add(1)
 			if failSnap.Load() {
-				return errors.New("injected snapshot disk full")
+				return injectedErr
 			}
 			return writeSnapshotFile(d, lsn, body, disableSync)
 		}
@@ -438,43 +462,55 @@ func TestFileStoreCompactionBackoffAndLockFreeConcurrency(t *testing.T) {
 		core := eng.CoreStores()
 		sid := "ses_v1_000_000_backoff"
 		scope := storage.Scope{SessionID: sid, BusinessLine: "acme", EndUser: "alice"}
-		if _, err := core.Log.Append(ctx, scope, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
 			t.Fatal(err)
 		}
 		// 写入到第 4 帧触发首次压缩失败，进入退避窗口（4 + 64 = 68）。
 		for seq := uint64(2); seq <= 24; seq++ {
-			if _, err := core.Log.Append(ctx, scope, seq-1, nil, testOutputEvent("e")); err != nil {
+			if _, err := appendTestEvents(ctx, core.SessionTx, scope, seq-1, nil, testOutputEvent("e")); err != nil {
 				t.Fatalf("Append %d: %v", seq, err)
 			}
 		}
 		if got := snapCalls.Load(); got != 1 {
 			t.Fatalf("snapshot calls during backoff window = %d, want 1 (must not re-export on every write)", got)
 		}
+		if got := compactErrCalls.Load(); got != 1 {
+			t.Fatalf("OnCompactError calls = %d, want 1", got)
+		}
+		if err, _ := lastCallbackErr.Load().(error); !errors.Is(err, injectedErr) {
+			t.Fatalf("OnCompactError err = %v, want %v", err, injectedErr)
+		}
+		if !errors.Is(eng.LastCompactError(), injectedErr) {
+			t.Fatalf("LastCompactError = %v, want %v", eng.LastCompactError(), injectedErr)
+		}
 
-		// 清除故障并越过退避阈值（到达第 68 帧），压缩应重试并成功清零 framesSinceSnap。
+		// 清除故障并越过退避阈值（到达第 68 帧），压缩应重试并成功清零错误状态。
 		failSnap.Store(false)
 		for seq := uint64(25); seq <= 68; seq++ {
-			if _, err := core.Log.Append(ctx, scope, seq-1, nil, testOutputEvent("e")); err != nil {
+			if _, err := appendTestEvents(ctx, core.SessionTx, scope, seq-1, nil, testOutputEvent("e")); err != nil {
 				t.Fatalf("Append %d: %v", seq, err)
 			}
 		}
 		if got := snapCalls.Load(); got != 2 {
 			t.Fatalf("snapshot calls after backoff window = %d, want 2", got)
 		}
-		if err := eng.Close(); err != nil {
+		if eng.LastCompactError() != nil {
+			t.Fatalf("LastCompactError after recovery = %v, want nil", eng.LastCompactError())
+		}
+		if err := eng.Close(ctx); err != nil {
 			t.Fatal(err)
 		}
 		reopened, err := OpenDir(ctx, dir, false, Options{DisableSync: true})
 		if err != nil {
 			t.Fatalf("reopen after backoff recovery: %v", err)
 		}
-		defer func() { _ = reopened.Close() }()
+		defer func() { _ = reopened.Close(ctx) }()
 		if evs, err := reopened.CoreStores().Log.Read(ctx, sid, 0, 0); err != nil || len(evs) != 68 {
 			t.Fatalf("recovered events = (%d, %v), want 68", len(evs), err)
 		}
 	})
 
-	t.Run("lock_free_concurrent_read_write_tail_rewrite", func(t *testing.T) {
+	t.Run("lock_free_concurrent_read_write_dual_segment_rotation", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "lockfree")
 		eng, j, _ := attachTestJournal(t, dir, 4, true)
 		snapStarted := make(chan uint64, 1)
@@ -494,20 +530,20 @@ func TestFileStoreCompactionBackoffAndLockFreeConcurrency(t *testing.T) {
 		scope1 := storage.Scope{SessionID: sid1, BusinessLine: "acme", EndUser: "alice"}
 		scope2 := storage.Scope{SessionID: sid2, BusinessLine: "acme", EndUser: "bob"}
 
-		if _, err := core.Log.Append(ctx, scope1, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope1, 0, nil, testCreatedEvent("acme", "alice")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := core.Log.Append(ctx, scope1, 1, nil, testOutputEvent("e2")); err != nil {
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope1, 1, nil, testOutputEvent("e2")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := core.Log.Append(ctx, scope1, 2, nil, testOutputEvent("e3")); err != nil {
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope1, 2, nil, testOutputEvent("e3")); err != nil {
 			t.Fatal(err)
 		}
 
 		// 第 4 次写入在锁外触发快照压缩并暂停在 writeSnapFn 内。
 		append4Done := make(chan error, 1)
 		go func() {
-			_, err := core.Log.Append(ctx, scope1, 3, nil, testOutputEvent("e4"))
+			_, err := appendTestEvents(ctx, core.SessionTx, scope1, 3, nil, testOutputEvent("e4"))
 			append4Done <- err
 		}()
 
@@ -544,14 +580,14 @@ func TestFileStoreCompactionBackoffAndLockFreeConcurrency(t *testing.T) {
 			t.Fatal("concurrent Read blocked while snapshot compaction was writing to disk")
 		}
 
-		// 在快照压缩期间并发追加 3 个新帧（LSN 5, 6, 7），触发 j.lsn > snapLSN 尾帧保留重写分支。
-		if _, err := core.Log.Append(ctx, scope1, 4, nil, testOutputEvent("e5")); err != nil {
+		// 在快照压缩期间并发追加 3 个新帧（LSN 5, 6, 7），触发双段 WAL 轮转（wal.log -> wal.prev + 空 wal.log）。
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope1, 4, nil, testOutputEvent("e5")); err != nil {
 			t.Fatalf("concurrent Append sid1 seq 5: %v", err)
 		}
-		if _, err := core.Log.Append(ctx, scope2, 0, nil, testCreatedEvent("acme", "bob")); err != nil {
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope2, 0, nil, testCreatedEvent("acme", "bob")); err != nil {
 			t.Fatalf("concurrent Append sid2 seq 1: %v", err)
 		}
-		if _, err := core.Log.Append(ctx, scope2, 1, nil, testOutputEvent("b2")); err != nil {
+		if _, err := appendTestEvents(ctx, core.SessionTx, scope2, 1, nil, testOutputEvent("b2")); err != nil {
 			t.Fatalf("concurrent Append sid2 seq 2: %v", err)
 		}
 
@@ -561,25 +597,54 @@ func TestFileStoreCompactionBackoffAndLockFreeConcurrency(t *testing.T) {
 		}
 
 		j.mu.Lock()
-		gotLSN, gotCompacted, gotFrames := j.lsn, j.lastCompactedLSN, j.framesSinceSnap
+		gotLSN, gotCompacted, gotFrames, gotPrevMax, gotWALBytes := j.lsn, j.lastCompactedLSN, j.framesSinceSnap, j.prevMaxLSN, j.walBytes
 		j.mu.Unlock()
-		if gotLSN != 7 || gotCompacted != 4 || gotFrames != 3 {
-			t.Fatalf("post-compaction journal = (lsn=%d, compacted=%d, frames=%d), want (7, 4, 3)", gotLSN, gotCompacted, gotFrames)
+		if gotLSN != 7 || gotCompacted != 4 || gotFrames != 3 || gotPrevMax != 7 || gotWALBytes != 0 {
+			t.Fatalf("post-rotation journal = (lsn=%d, compacted=%d, frames=%d, prevMax=%d, walBytes=%d), want (7, 4, 3, 7, 0)",
+				gotLSN, gotCompacted, gotFrames, gotPrevMax, gotWALBytes)
 		}
-
-		if err := eng.Close(); err != nil {
+		// 断言双段文件已生成：wal.prev 非空，新 wal.log 大小为 0。
+		if st, err := os.Stat(filepath.Join(dir, walPrevFileName)); err != nil || st.Size() == 0 {
+			t.Fatalf("wal.prev stat = (%v, %v), want non-empty sealed segment", st, err)
+		}
+		if st, err := os.Stat(filepath.Join(dir, walFileName)); err != nil || st.Size() != 0 {
+			t.Fatalf("fresh wal.log stat = (%v, %v), want empty active segment", st, err)
+		}
+		// 关闭并重开（携带 wal.prev + 新 wal.log），验证双段恢复 100% 完整且 DiagnoseDir 全绿。
+		if err := eng.Close(ctx); err != nil {
 			t.Fatal(err)
 		}
-		reopened, err := OpenDir(ctx, dir, false, Options{DisableSync: true})
-		if err != nil {
-			t.Fatalf("reopen after lock-free tail-rewrite compaction: %v", err)
+		if st := findDiagStatus(DiagnoseDir(ctx, dir), "storage.file.wal"); st != storage.DiagnosticPass {
+			t.Fatalf("DiagnoseDir with wal.prev+wal.log status = %q, want pass", st)
 		}
-		defer func() { _ = reopened.Close() }()
+		reopened, err := OpenDir(ctx, dir, false, Options{DisableSync: true, CompactThresholdFrames: 4})
+		if err != nil {
+			t.Fatalf("reopen after dual-segment rotation: %v", err)
+		}
 		if evs, err := reopened.CoreStores().Log.Read(ctx, sid1, 0, 0); err != nil || len(evs) != 5 {
 			t.Fatalf("reopened sid1 = (%d, %v), want 5", len(evs), err)
 		}
 		if evs, err := reopened.CoreStores().Log.Read(ctx, sid2, 0, 0); err != nil || len(evs) != 2 {
 			t.Fatalf("reopened sid2 = (%d, %v), want 2", len(evs), err)
+		}
+		// 追加第 8 帧触发下一轮压缩（framesSinceSnap 3 -> 4），断言旧 wal.prev 被干净删除。
+		if _, err := appendTestEvents(ctx, reopened.CoreStores().SessionTx, scope2, 2, nil, testOutputEvent("b3")); err != nil {
+			t.Fatalf("Append seq 3 on reopened engine: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, walPrevFileName)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected wal.prev to be deleted after covering compaction, stat err = %v", err)
+		}
+		if err := reopened.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// 再次重开验证第 8 帧也已持久化到新快照中。
+		reopened2, err := OpenDir(ctx, dir, false, Options{DisableSync: true})
+		if err != nil {
+			t.Fatalf("reopen after wal.prev cleanup: %v", err)
+		}
+		defer func() { _ = reopened2.Close(ctx) }()
+		if evs, err := reopened2.CoreStores().Log.Read(ctx, sid2, 0, 0); err != nil || len(evs) != 3 {
+			t.Fatalf("reopened2 sid2 = (%d, %v), want 3", len(evs), err)
 		}
 	})
 }
@@ -600,7 +665,7 @@ func TestFileStoreOutboxWatermarkArchiveGuard(t *testing.T) {
 	sid := "ses_v1_000_000_wm"
 	scope := storage.Scope{SessionID: sid, BusinessLine: "acme", EndUser: "alice"}
 
-	if _, err := core.Log.Append(ctx, scope, 0, nil, testCreatedEvent("acme", "alice"), testOutputEvent("e2")); err != nil {
+	if _, err := appendTestEvents(ctx, core.SessionTx, scope, 0, nil, testCreatedEvent("acme", "alice"), testOutputEvent("e2")); err != nil {
 		t.Fatalf("Append 1..2: %v", err)
 	}
 	m, ok, err := core.Archives.GetManifest(ctx, sid)
@@ -617,7 +682,7 @@ func TestFileStoreOutboxWatermarkArchiveGuard(t *testing.T) {
 		Seq:          3,
 		Kind:         storage.OutboxExecutionCompleted,
 	}
-	if _, err := core.Log.Append(ctx, scope, 2, []storage.OutboxEnvelope{env3}, testOutputEvent("e3"), testOutputEvent("e4")); err != nil {
+	if _, err := appendTestEvents(ctx, core.SessionTx, scope, 2, []storage.OutboxEnvelope{env3}, testOutputEvent("e3"), testOutputEvent("e4")); err != nil {
 		t.Fatalf("Append 3..4: %v", err)
 	}
 	m, ok, err = core.Archives.GetManifest(ctx, sid)
@@ -670,7 +735,7 @@ func TestFileStoreOutboxWatermarkArchiveGuard(t *testing.T) {
 	}, snap4); err != nil {
 		t.Fatalf("CommitStagedArchiveAndPrune [3..4] after release: %v", err)
 	}
-	if err := eng.Close(); err != nil {
+	if err := eng.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -679,13 +744,17 @@ func TestFileStoreOutboxWatermarkArchiveGuard(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen after multi-segment archive: %v", err)
 	}
-	defer func() { _ = eng2.Close() }()
+	defer func() { _ = eng2.Close(ctx) }()
 	m2, ok, err := eng2.CoreStores().Archives.GetManifest(ctx, sid)
 	if err != nil || !ok || m2.ArchivedThroughSeq != 4 || m2.SafeThroughSeq != 4 || len(m2.Segments) != 2 ||
 		m2.Segments[0].BlobKey != kSeg1 || m2.Segments[1].BlobKey != kSeg2 {
 		t.Fatalf("reopened GetManifest = (%+v, %v, %v)", m2, ok, err)
 	}
-	evs, err := eng2.CoreStores().Log.Read(ctx, sid, 0, 0)
+	// 请求已被归档裁剪的前缀（after=0 < baseSeq=3）必须 O(1) 返回 ErrInvalidPage。
+	if _, err := eng2.CoreStores().Log.Read(ctx, sid, 0, 0); !errors.Is(err, storage.ErrInvalidPage) {
+		t.Fatalf("Read pruned prefix err = %v, want ErrInvalidPage", err)
+	}
+	evs, err := eng2.CoreStores().Log.Read(ctx, sid, 3, 0)
 	if err != nil || len(evs) != 1 || evs[0].GetSeq() != 4 {
 		t.Fatalf("reopened anchor event = (%d, %v), want [seq=4]", len(evs), err)
 	}

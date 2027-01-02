@@ -49,10 +49,15 @@ func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 		SessionID: "ses_v1_000_000_o", Seq: 2, Kind: outbox.OutputBlocked,
 		ExecID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
 	}
-	if _, err := cores.Log.Append(context.Background(), storage.Scope{SessionID: "ses_v1_000_000_o", BusinessLine: "demo", EndUser: "u1"}, 0, []outbox.Envelope{delivered, blocked},
-		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "demo", EndUser: "u1"}}},
-		&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "u1"}}},
-	); err != nil {
+	if _, err := cores.SessionTx.Transact(context.Background(), storage.Scope{SessionID: "ses_v1_000_000_o", BusinessLine: "demo", EndUser: "u1"}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			Outbox: []outbox.Envelope{delivered, blocked},
+			Events: []*v1.Event{
+				{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "demo", EndUser: "u1"}}},
+				{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "u1"}}},
+			},
+		}, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	handle := e.api.OutboxTokens.Handle("demo", 0)

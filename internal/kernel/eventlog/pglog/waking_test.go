@@ -11,7 +11,6 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/eventlogtest"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -19,15 +18,29 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 )
 
+func TestMemstoreWakingContract(t *testing.T) {
+	runWakingConformance(t, func(_ *testing.T, clk clock.Clock) wakingStores {
+		c := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+		return wakingStores{
+			Log:          c.Log,
+			Queue:        c.Queue,
+			SessionTx:    c.SessionTx,
+			Inputs:       c.InputIndex,
+			Interactions: c.Interactions,
+		}
+	})
+}
+
 func TestWaking(t *testing.T) {
-	eventlogtest.RunWaking(t, func(t *testing.T, c clock.Clock) eventlogtest.WakingStores {
+	runWakingConformance(t, func(t *testing.T, c clock.Clock) wakingStores {
 		pool, n := pgtest.Fresh(t)
 		inputs, interactions := pglog.NewInputIndex(pool), pglog.NewInteractionIndex(pool)
 		l := pglog.New(pool, n).WithInputIndex(inputs).WithInteractionIndex(interactions)
 		q := pgqueue.New(pool, c, pgqueue.Sessions).WithNotifier(n)
-		return eventlogtest.WakingStores{Log: l, Queue: q, Waking: l.Waking(q), Inputs: inputs, Interactions: interactions}
+		return wakingStores{Log: l, Queue: q, SessionTx: batchSessionTx(l, q), Inputs: inputs, Interactions: interactions}
 	})
 }
 
@@ -40,7 +53,6 @@ func TestAdmissionAtCapacityWhileWriterHoldsLock(t *testing.T) {
 			pool, n := pgtest.Fresh(t)
 			q := pgqueue.New(pool, clock.Real{}, pgqueue.Sessions)
 			log := pglog.New(pool, n)
-			w := log.Waking(q)
 			wake := func(limit int) workqueue.Wake {
 				a := workqueue.Admission{MaxReady: limit}
 				if scope == "user" {
@@ -49,7 +61,8 @@ func TestAdmissionAtCapacityWhileWriterHoldsLock(t *testing.T) {
 				return workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}, Admission: a}
 			}
 			const first, other = "ses_v1_000_000_first", "ses_v1_000_000_second"
-			if _, err := w.AppendAndEnqueue(ctx, lifecycle.SessionOnly(first), 0, wake(1), nil, &v1.Event{}); err != nil {
+			w1 := wake(1)
+			if _, err := log.CommitBatch(ctx, lifecycle.SessionOnly(first), 0, q, &w1, nil, &v1.Event{}); err != nil {
 				t.Fatal(err)
 			}
 			guard, err := pool.Begin(ctx)
@@ -62,16 +75,17 @@ func TestAdmissionAtCapacityWhileWriterHoldsLock(t *testing.T) {
 			}
 			bounded, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()
-			if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly(other), 0, wake(1), nil, &v1.Event{}); !errors.Is(err, workqueue.ErrFull) {
+			if _, err := log.CommitBatch(bounded, lifecycle.SessionOnly(other), 0, q, &w1, nil, &v1.Event{}); !errors.Is(err, workqueue.ErrFull) {
 				t.Fatalf("committed capacity exhausted: %v", err)
 			}
-			if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly(first), 0, wake(1), nil, &v1.Event{}); !errors.Is(err, eventlog.ErrConflict) {
+			if _, err := log.CommitBatch(bounded, lifecycle.SessionOnly(first), 0, q, &w1, nil, &v1.Event{}); !errors.Is(err, eventlog.ErrConflict) {
 				t.Fatalf("retry at capacity: %v", err)
 			}
 			// 尚有名额时不能绕过持锁事务，也不能把锁等待超时改报为满额。
 			wait, stop := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer stop()
-			if _, err := w.AppendAndEnqueue(wait, lifecycle.SessionOnly(other), 0, wake(2), nil, &v1.Event{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, workqueue.ErrFull) {
+			w2 := wake(2)
+			if _, err := log.CommitBatch(wait, lifecycle.SessionOnly(other), 0, q, &w2, nil, &v1.Event{}); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, workqueue.ErrFull) {
 				t.Fatalf("pending writer with room: %v", err)
 			}
 			if found, err := q.Contains(ctx, other); err != nil || found {
@@ -90,11 +104,10 @@ func TestAdmissionTransaction(t *testing.T) {
 	pool, n := pgtest.Fresh(t)
 	q := pgqueue.New(pool, clock.Real{}, pgqueue.Sessions)
 	log := pglog.New(pool, n)
-	w := log.Waking(q)
 	wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}, Admission: workqueue.Admission{MaxReady: 1, MaxActivePerUser: 1, UserTag: workqueue.UserTag{1}}}
 	const sid = "ses_v1_000_000_pending"
 	appendIn := func(ctx context.Context) error {
-		_, err := w.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, wake, nil, &v1.Event{})
+		_, err := log.CommitBatch(ctx, lifecycle.SessionOnly(sid), 0, q, &wake, nil, &v1.Event{})
 		return err
 	}
 	for _, isolation := range []pgx.TxIsoLevel{pgx.ReadCommitted, pgx.RepeatableRead} {
@@ -133,7 +146,7 @@ func TestAdmissionTransaction(t *testing.T) {
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	wake.MaxReady = 2
-	if _, err := w.AppendAndEnqueue(bounded, lifecycle.SessionOnly("ses_v1_000_000_other"), 0, wake, nil, &v1.Event{}); !errors.Is(err, workqueue.ErrFull) {
+	if _, err := log.CommitBatch(bounded, lifecycle.SessionOnly("ses_v1_000_000_other"), 0, q, &wake, nil, &v1.Event{}); !errors.Is(err, workqueue.ErrFull) {
 		t.Fatalf("full user blocked on business line: %v", err)
 	}
 }

@@ -65,7 +65,8 @@ func TestStreamChecksVisibilityBeforeDelivery(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			dels := memstore.New(memstore.Options{}).CoreStores().Deletions
-			log := memstore.New(memstore.Options{}).CoreStores().Log
+			cores := memstore.New(memstore.Options{}).CoreStores()
+			log := cores.Log
 			watch := delayedWatcher{Deletions: dels}
 			sink := &visibilitySink{}
 			remove := func() error {
@@ -93,7 +94,7 @@ func TestStreamChecksVisibilityBeforeDelivery(t *testing.T) {
 			if mode == "draft" {
 				bus.deltas <- live.Delta{SessionID: sid, ExecID: "run", ExecEpoch: 1, Text: "synthetic"}
 			} else {
-				appendN(t, log, 1, 2)
+				appendN(t, cores.SessionTx, 1, 2)
 			}
 			src := Source{Log: log, Deletions: watch, Live: bus}
 			st := &session.State{SessionID: sid, Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}

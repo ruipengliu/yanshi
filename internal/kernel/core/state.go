@@ -171,7 +171,7 @@ func (s *State) fork() *State {
 }
 
 // 每张表仅在共享后的首次写入前分离。Execution、Schedule 和披露字节均整项替换，
-// 不原地修改已有值。重答索引与待处理通话工具在各自写入点复制。
+// 不原地修改已有值。重答索引与活跃交互索引在各自写入点复制。
 func (s *State) ensureWritable(mask uint32) {
 	if s.ownedMaps == nil {
 		s.ownedMaps = new(atomic.Uint32)

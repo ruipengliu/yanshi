@@ -45,7 +45,7 @@ func TestSanitizeV2ErrorNeverLeaksShortOrWrappedMarkers(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out := sanitizeV2Error(tc.in)
+			out := sanitizeDeciderError(tc.in)
 			if out == nil {
 				t.Fatal("got nil error")
 			}

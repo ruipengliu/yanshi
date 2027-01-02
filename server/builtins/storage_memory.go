@@ -45,6 +45,7 @@ func (MemoryStorageProvider) Open(_ context.Context, _ spi.RawConfig, opts stora
 		Now:               opts.Now,
 		EventBus:          opts.EventBus,
 		CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+		Logger:            opts.Logger,
 	}), nil
 }
 

@@ -20,7 +20,7 @@ func TestExecutionFailureAfterDeletionDropsWorker(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC))
 	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
 	o, deletions, q := cores.Outbox, cores.Deletions, cores.Queue
-	store := &session.Store{Log: cores.Log, IDs: ids.Sequential("id"), Clock: clk, Outbox: o, Deletions: deletions}
+	store := &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Sequential("id"), Clock: clk, Deletions: deletions}
 
 	const sid = "ses_v1_000_000_s1"
 	st := &session.State{SessionID: sid}

@@ -21,10 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -35,6 +32,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
@@ -483,8 +481,32 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 			EffectAdapters: map[string]effect.AdapterClient{
 				"async-ext": &y5AdapterStub{onDispatch: func(context.Context, effect.Effect) (*effect.Evidence, error) { return nil, nil }},
 			}})
-		wrapped := failAppendLog{Log: stores.Log, WakingLog: stores.Waking, fail: &failLogAppend}
-		core.Service.SessionTx = overrideSessionTxLog(core.Service.SessionTx, wrapped, wrapped)
+		baseTx := core.Service.SessionTx
+		core.Service.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+			return baseTx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+				commit, err := fn(txCtx, view)
+				if err != nil {
+					return storage.SessionCommit{}, err
+				}
+				if failLogAppend.Load() && len(commit.Events) > 0 {
+					if len(commit.Effects) > 0 {
+						last := len(commit.Effects) - 1
+						orig := commit.Effects[last].Apply
+						commit.Effects[last].Apply = func(row *storage.Effect, put storage.PutEffectReceipt) error {
+							if orig != nil {
+								if err := orig(row, put); err != nil {
+									return err
+								}
+							}
+							return errors.New("injected append failure")
+						}
+						return commit, nil
+					}
+					return storage.SessionCommit{}, errors.New("injected append failure")
+				}
+				return commit, nil
+			})
+		})
 		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 		executionMust(t, err)
 		sub, err := core.Service.Submit(t.Context(), sid, textBlocks("hi"))
@@ -672,32 +694,4 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 			t.Fatalf("RunFailed.reason leaked raw malformed proposal payload: %q", rfReason)
 		}
 	})
-}
-
-type failAppendLog struct {
-	eventlog.Log
-	eventlog.WakingLog
-	fail *atomic.Bool
-}
-
-func (f failAppendLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
-	return f.Log.Read(ctx, sid, after, limit)
-}
-
-func (f failAppendLog) Delete(ctx context.Context, sid string) error {
-	return f.Log.Delete(ctx, sid)
-}
-
-func (f failAppendLog) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, out []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if f.fail.Load() {
-		return 0, errors.New("injected append failure")
-	}
-	return f.Log.Append(ctx, scope, seq, out, events...)
-}
-
-func (f failAppendLog) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, out []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if f.fail.Load() {
-		return 0, errors.New("injected append failure")
-	}
-	return f.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, out, events...)
 }

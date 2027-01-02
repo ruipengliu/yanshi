@@ -22,7 +22,7 @@ func (e *sliceSpanExporter) ExportSpan(rec spiobs.SpanRecord) {
 	e.mu.Unlock()
 }
 
-func (e *sliceSpanExporter) Shutdown(context.Context) error { return nil }
+func (e *sliceSpanExporter) Close(context.Context) error { return nil }
 
 func TestParseAndFormatTraceparent(t *testing.T) {
 	valid := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -155,7 +155,7 @@ func TestSpanTraceContextConcurrentAndUnsampled(t *testing.T) {
 		t.Fatalf("unsampled span must keep flags=0, got %+v", utc)
 	}
 	unsampled.End(OK)
-	if err := exp.Shutdown(context.Background()); err != nil {
+	if err := exp.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(exp.records) < 2 {

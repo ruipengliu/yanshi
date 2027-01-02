@@ -43,12 +43,12 @@ func TestExpiredEndUserBarrierRescansLateWrites(t *testing.T) {
 	}
 	write := func(id string) {
 		t.Helper()
-		_, _, err := stores.Dir.Register(ctx, node.Info{Scope: scope, NodeID: id, Label: id})
+		_, _, err := stores.Nodes.Register(ctx, node.Info{Scope: scope, NodeID: id, Label: id})
 		must(err)
 	}
 	checkCleared := func() {
 		t.Helper()
-		if nodes, err := stores.Dir.List(ctx, scope); err != nil || len(nodes) != 0 {
+		if nodes, err := stores.Nodes.List(ctx, scope); err != nil || len(nodes) != 0 {
 			t.Errorf("named nodes remain: %d, %v", len(nodes), err)
 		}
 	}

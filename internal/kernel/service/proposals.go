@@ -184,13 +184,15 @@ func (s *Service) decideProposal(ctx context.Context, view storage.SessionView, 
 		return txPlan{}, proposalOutcome{}, err
 	}
 	setExecutionTrace(span, exec)
-	if conflict, err := checkCommitBarrierInTx(ctx, s.Store, view, st, exec, c.proposal); err != nil {
+	if conflict, err := checkCommitBarrier(st, exec, c.proposal, func(after uint64, limit int) ([]*v1.Event, error) {
+		return s.Store.ReadHistoryPageInTx(ctx, st.SessionID, view, after, limit)
+	}); err != nil {
 		return txPlan{}, proposalOutcome{response: conflict}, err
 	}
 	if c.plan.seq != 0 && st.Seq != c.plan.seq {
 		return txPlan{}, proposalOutcome{}, ErrConflict
 	}
-	return s.acceptProposal(ctx, st, exec, c)
+	return s.acceptProposal(ctx, view, st, exec, c)
 }
 
 func traceProposalEffects(span *tracing.Span, result *v1.SubmitProposalResponse) {
@@ -252,18 +254,18 @@ func lookupProposalInView(ctx context.Context, view storage.SessionView, id, dig
 	return result, nil
 }
 
-func (s *Service) acceptProposal(ctx context.Context, st *session.State, exec *session.Execution, c *proposalPlan) (txPlan, proposalOutcome, error) {
+func (s *Service) acceptProposal(ctx context.Context, view storage.SessionView, st *session.State, exec *session.Execution, c *proposalPlan) (txPlan, proposalOutcome, error) {
 	var out proposalOutcome
 	p := c.proposal
 	if ref := p.GetNewExactSnapshotArtifactRef(); ref != "" {
-		if err := s.checkSnapshotArtifact(ctx, st.SessionID, ref); err != nil {
+		if err := checkSnapshotArtifactInTx(ctx, view, ref); err != nil {
 			return txPlan{}, out, err
 		}
 	}
 	rows, mapping := c.plan.rows, c.plan.mapping
-	// 授权依赖的工件可能在预检后被封读，使用会话事务重新核对。
+	// 授权依赖的工件可能在预检后被封读，通过封闭 SessionView 在事务内重新核对。
 	for _, ref := range c.plan.artifacts {
-		if err := s.checkExecutionArtifact(ctx, st.SessionID, ref); err != nil {
+		if err := checkExecutionArtifactInTx(ctx, view, ref); err != nil {
 			return txPlan{}, out, err
 		}
 	}

@@ -39,6 +39,7 @@ import (
 	nodesdk "github.com/ruipengliu/yanshi/sdk/go/node"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type simRelayPolicy struct{}
@@ -54,8 +55,8 @@ func textBlocks(s string) []*v1.ContentBlock {
 	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
 }
 
-// Stores 是模拟使用的纯 L0 存储集合（wiring.Stores）；默认为内存实现。
-type Stores = wiring.Stores
+// Stores 是模拟使用的纯 L0 存储集合（storage.CoreStores）；默认为内存实现。
+type Stores = storage.CoreStores
 
 const (
 	simBusinessLine       = "bl"
@@ -281,9 +282,9 @@ func New(opts Options) (*World, error) {
 
 	wrapped := stores
 	wrapped.Outbox = simOutbox{Store: stores.Outbox, w: w}
-	wrapped.Waking = flakyWaking{WakingLog: stores.Waking, w: w}
+	wrapped.SessionTx = w.wrapSessionTx(stores.SessionTx, false)
 	wrapped.Index = barrierIndex{Index: stores.Index, w: w}
-	wrapped.Dir = barrierDirectory{Directory: stores.Dir, w: w}
+	wrapped.Nodes = barrierDirectory{Directory: stores.Nodes, w: w}
 
 	simLocal := capability.Func{
 		S: capability.Spec{Name: "sim_echo", Description: "deterministic echo", Idempotent: true, ReadOnly: true,
@@ -326,7 +327,6 @@ func New(opts Options) (*World, error) {
 		w.store.ArchiveStageTTL = 5 * time.Second
 	}
 	w.svc = w.core.Service
-	w.svc.SessionTx = w.wrapSessionTx(w.svc.SessionTx)
 	w.hub = w.core.Hub
 	w.artifacts = w.core.Artifacts
 	if opts.Effects {
@@ -363,19 +363,9 @@ func (w *World) newWorker(slot int) *runtime.Worker {
 		pool = workqueue.Pool{BusinessLines: []string{simBusinessLine}, MinPriority: workqueue.Interactive}
 	}
 	cfg := w.core.WorkerConfig(fmt.Sprintf("%s%d", prefix, w.nextW), pool, nil)
-	cfg.Store = &session.Store{
-		Log:             flakyLog{Log: w.core.Store.Log, w: w},
-		Waking:          w.core.Store.Waking,
-		IDs:             w.core.Store.IDs,
-		Clock:           w.clock,
-		Snapshots:       w.core.Store.Snapshots,
-		Deletions:       w.core.Store.Deletions,
-		Outbox:          w.core.Store.Outbox,
-		Interactions:    w.core.Store.Interactions,
-		Archives:        w.core.Store.Archives,
-		Blobs:           w.core.Store.Blobs,
-		ArchiveStageTTL: w.core.Store.ArchiveStageTTL,
-	}
+	workerStore := *w.core.Store
+	workerStore.SessionTx = w.wrapSessionTx(w.stores.SessionTx, true)
+	cfg.Store = &workerStore
 	cfg.Queue = poolQueue{Queue: w.queue, w: w}
 	cfg.LeaseTTL = simLeaseTTL
 	cfg.MaxTakeovers = 6

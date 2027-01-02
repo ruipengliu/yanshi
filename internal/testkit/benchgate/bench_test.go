@@ -16,19 +16,19 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type countingArtifacts struct {
@@ -47,20 +47,25 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 	ctx := b.Context()
 	pool, notifier := pgtest.Fresh(b)
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	// 与生产装配一样，在同一事务里推进输入和交互索引，并唤醒队列。
-	log := pglog.New(pool, notifier).WithInputIndex(pglog.NewInputIndex(pool)).
-		WithInteractionIndex(pglog.NewInteractionIndex(pool))
-	waking := log.Waking(pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(notifier))
-	class := workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}
+	// 与生产装配一样，通过 SessionTx 单事务盲追加快路径推进输入和交互索引并唤醒队列。
+	stores := pgwiring.Postgres(pool, notifier, clk)
+	class := storage.WorkClass{BusinessLine: "bench", Priority: storage.PriorityInteractive}
 
 	const sid = "ses_v1_000_000_bench"
-	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v1.Event{
-		Id:      "ev-0",
-		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bench", EndUser: "u1", Target: &v1.TargetRef{TargetId: "t1", Version: "v1"}}},
+	scope := storage.Scope{SessionID: sid}
+	if _, err := stores.SessionTx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: 0,
+			Events: []*v1.Event{{
+				Id:      "ev-0",
+				Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bench", EndUser: "u1", Target: &v1.TargetRef{TargetId: "t1", Version: "v1"}}},
+			}},
+		}, nil
 	}); err != nil {
 		b.Fatal(err)
 	}
 	seq := uint64(1)
+	wake := &storage.Wake{Class: class}
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -69,11 +74,17 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 			Id:      fmt.Sprintf("ev-%d", i+1),
 			Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{ExecId: fmt.Sprintf("ex-%d", i+1), InputId: fmt.Sprintf("in-%d", i+1)}},
 		}
-		next, err := waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), seq, workqueue.Wake{Class: class}, nil, ev)
-		if err != nil || next != seq+1 {
-			b.Fatalf("append-and-enqueue seq=%d: next=%d err=%v", seq, next, err)
+		res, err := stores.SessionTx.Transact(ctx, scope, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+			return storage.SessionCommit{
+				ExpectedSeq: seq,
+				Events:      []*v1.Event{ev},
+				Wake:        wake,
+			}, nil
+		})
+		if err != nil || res.HeadSeq != seq+1 {
+			b.Fatalf("append-and-enqueue seq=%d: next=%d err=%v", seq, res.HeadSeq, err)
 		}
-		seq = next
+		seq = res.HeadSeq
 	}
 }
 
@@ -448,8 +459,9 @@ func TestBenchGate(t *testing.T) {
 
 	// 7. IdleGate 在 Claim 返回后立即释放，允许第二个 Worker 在第一个阻塞于 Step 时并行认领第二个会话。
 	gateClk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	gateQ := memstore.New(memstore.Options{Now: (gateClk).Now}).CoreStores().Queue
-	gateStore := &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, IDs: ids.Random(), Clock: gateClk}
+	gateStores := memstore.New(memstore.Options{Now: gateClk.Now}).CoreStores()
+	gateQ := gateStores.Queue
+	gateStore := &session.Store{Log: gateStores.Log, SessionTx: gateStores.SessionTx, IDs: ids.Random(), Clock: gateClk}
 	for _, s := range []string{"ses_gate_a", "ses_gate_b"} {
 		st, err := gateStore.Load(ctx, s)
 		if err != nil {

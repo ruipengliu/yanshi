@@ -40,7 +40,7 @@ type Resolver struct {
 
 const defaultCapabilityIdempotencyWindowSeconds uint32 = 300
 
-// ResolveEffect 为纯 L0 内核提供全量效果策略路由器：覆盖 OUTPUT、CAPABILITY（本地/MCP/沙箱/Node/远端适配器）、
+// ResolveEffect 为纯 L0 内核提供全量效果策略路由器：覆盖 OUTPUT、CAPABILITY（本地/MCP/Node/远端适配器）、
 // INTERACTION、SCHEDULE、CHILD_EXECUTION 与 CANCEL 全部 6 类意图，并遵循 Fail-closed 安全门控。
 func (r *Resolver) ResolveEffect(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 	if st == nil || st.Created == nil || intent == nil {

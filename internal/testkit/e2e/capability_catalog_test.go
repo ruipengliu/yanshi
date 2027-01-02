@@ -89,7 +89,7 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 			clk := clock.NewFake(time.Unix(1700000000, 0))
 			stores := wiring.Memory(clk)
 			// 历史登记不会经过新连接的 Hello 校验。
-			_, _, err := stores.Dir.Register(ctx, node.Info{NodeID: "n", Label: "pc",
+			_, _, err := stores.Nodes.Register(ctx, node.Info{NodeID: "n", Label: "pc",
 				Scope:        node.Scope{BusinessLine: "bl", EndUser: "u"},
 				Capabilities: []*v1.CapabilitySpec{{Name: "send", Risk: risk}}})
 			executionMust(t, err)

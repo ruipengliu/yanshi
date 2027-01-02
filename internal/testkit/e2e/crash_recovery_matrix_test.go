@@ -389,7 +389,7 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 	return p
 }
 
-func plugpullStores(t *testing.T, backend string, clk clock.Clock) (wiring.Stores, func()) {
+func plugpullStores(t *testing.T, backend string, clk clock.Clock) (storage.CoreStores, func()) {
 	t.Helper()
 	if backend == "postgres" {
 		pool, notifier := pgtest.Fresh(t)
@@ -1018,7 +1018,7 @@ func (r plugpullRecovery) Cancel(context.Context, effect.Effect) (*effect.Eviden
 }
 
 func (p *plugpullRun) reconciler(arrived, release chan struct{}) effect.Reconciler {
-	return effect.Reconciler{Clock: p.clk, Effects: p.stores.Effects, Adapter: plugpullRecovery{run: p, arrived: arrived, release: release},
+	return effect.Reconciler{Clock: p.clk, Effects: p.core.Effects, Adapter: plugpullRecovery{run: p, arrived: arrived, release: release},
 		SessionStatus: p.svc.EffectSessionStatus, Tracer: p.svc.Tracer,
 		AuthorizeDispatch: func(ctx context.Context, row effect.Effect) (effect.VerifiedApproval, error) {
 			if err := p.svc.AuthorizeEffectRetry(ctx, row.Key); err != nil {
@@ -1242,8 +1242,7 @@ func (p *plugpullRun) cleanup() {
 			p.t.Fatalf("删除仍有日志=%d 或工件=%d", len(events), len(artifacts))
 		}
 		checkAbsent(p.stores.Effects.HasSession(p.ctx, sid))
-		checkAbsent(p.stores.ProposalReceipts.HasSession(p.ctx, sid))
-		checkAbsent(p.stores.InputAcceptances.HasSession(p.ctx, sid))
+		checkAbsent(p.stores.InputIndex.HasSession(p.ctx, sid))
 		checkAbsent(p.stores.Queue.(workqueue.Inspector).Contains(p.ctx, sid))
 		checkAbsent(p.stores.JanitorQueue.(workqueue.Inspector).Contains(p.ctx, sid))
 	}

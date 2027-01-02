@@ -21,7 +21,6 @@ import (
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
-	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -31,70 +30,27 @@ import (
 	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 )
 
-const devSessionKeySecret = "yanshi-dev-session-key-secret-v1" //nolint:gosec // G101: dev-only placeholder secret, rejected outside auth=none
-
-type authSpecConfig struct {
-	Audience string `yaml:"audience"`
-}
-
-type queueAdmissionConfig struct {
-	MaxActivePerUser *int   `yaml:"max_active_per_user"`
-	MaxReady         *int   `yaml:"max_ready"`
-	MaxWait          string `yaml:"max_wait"`
-	ResumeWait       string `yaml:"resume_wait"`
-}
+const devSessionKeySecret = "yanshi-dev-session-key-secret-v1" //nolint:gosec // G101: dev-only placeholder secret, rejected when auth is authenticated
 
 func buildLogger(ctx context.Context, reg *Registry, out io.Writer, spec StrategySpec) (*slog.Logger, error) {
 	provider := strings.TrimSpace(spec.Provider)
 	if provider == "" {
 		provider = "slog-text"
 	}
-	if reg != nil {
-		if factory, ok := reg.LoggingFactory(provider); ok {
-			h, err := factory(ctx, spec.Config.AsRawConfig(), out)
-			if err != nil {
-				return nil, fmt.Errorf("observability.logging %q: %w", provider, err)
-			}
-			if h == nil {
-				return slog.New(slog.DiscardHandler), nil
-			}
-			return slog.New(h), nil
+	if factory, ok := Logging.Lookup(reg, provider); ok {
+		h, err := factory(ctx, spec.Config.AsRawConfig(), out)
+		if err != nil {
+			return nil, fmt.Errorf("observability.logging %q: %w", provider, err)
 		}
+		if h == nil {
+			return slog.New(slog.DiscardHandler), nil
+		}
+		return slog.New(h), nil
 	}
 	if spec.Provider == "" {
 		return slog.New(slog.NewTextHandler(out, nil)), nil
 	}
 	return nil, fmt.Errorf("unknown observability.logging provider %q", spec.Provider)
-}
-
-func buildAuthenticator(cfg *Config, lines []auth.BusinessLine, clk clock.Clock) (auth.Verifier, node.Authenticator, *auth.JWT, string, error) {
-	var authCfg authSpecConfig
-	if err := cfg.Strategies.Auth.Config.AsRawConfig().Decode(&authCfg); err != nil {
-		return nil, nil, nil, "", err
-	}
-	audience := strings.TrimSpace(authCfg.Audience)
-	if audience == "" {
-		audience = "yanshi"
-	}
-	insecureRemote := cfg.Runtime.Debug.InsecureRemote != nil && *cfg.Runtime.Debug.InsecureRemote
-	switch cfg.Strategies.Auth.Provider {
-	case "none":
-		if !isLoopbackAddr(cfg.Runtime.Addr) && !insecureRemote {
-			return nil, nil, nil, "", errors.New("auth=none requires a loopback runtime.addr; use auth=jwt for remote access")
-		}
-		return auth.Insecure{}, node.InsecureDevAuth{}, nil, audience, nil
-	case "jwt":
-		if len(lines) == 0 {
-			return nil, nil, nil, "", errors.New("no business lines in sources.businesslines, run yanshi keygen for a dev key")
-		}
-		v, err := auth.NewJWT(audience, clk, lines...)
-		if err != nil {
-			return nil, nil, nil, "", errors.New("cannot load or validate sources.businesslines configuration")
-		}
-		return v, node.TokenAuth{Verifier: v}, v, audience, nil
-	default:
-		return nil, nil, nil, "", fmt.Errorf("unknown strategies.auth provider %q", cfg.Strategies.Auth.Provider)
-	}
 }
 
 func isNilPolicyEvaluator(ev spipolicy.Evaluator) bool {
@@ -110,15 +66,12 @@ func isNilPolicyEvaluator(ev spipolicy.Evaluator) bool {
 	}
 }
 
-func buildPolicyEvaluator(ctx context.Context, reg *Registry, spec StrategySpec, prod spi.ProductionMode, clk clock.Clock, logger *slog.Logger) (spipolicy.Evaluator, error) {
+func buildPolicyEvaluator(ctx context.Context, reg *Registry, spec StrategySpec, roles map[spi.Role]bool, prod spi.ProductionMode, clk clock.Clock, secretsStore spisecrets.SecretStore, logger *slog.Logger) (spipolicy.Evaluator, error) {
 	provider := strings.TrimSpace(spec.Provider)
 	if provider == "" || provider == "none" {
 		return nil, nil
 	}
-	if reg == nil {
-		return nil, fmt.Errorf("unknown strategies.policy provider %q", spec.Provider)
-	}
-	factory, ok := reg.PolicyFactory(provider)
+	factory, ok := Policy.Lookup(reg, provider)
 	if !ok {
 		return nil, fmt.Errorf("unknown strategies.policy provider %q", spec.Provider)
 	}
@@ -128,8 +81,10 @@ func buildPolicyEvaluator(ctx context.Context, reg *Registry, spec StrategySpec,
 	}
 	ev, err := factory(ctx, spec.Config.AsRawConfig(), spipolicy.BuildOptions{
 		Production: prod,
+		Roles:      roles,
 		Now:        nowFn,
 		Logger:     logger,
+		Secrets:    secretsStore,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("strategies.policy %q: %w", provider, err)
@@ -145,7 +100,7 @@ func loadRoleKeysFromKMS(ctx context.Context, reg *Registry, spec StrategySpec, 
 	if provider == "" {
 		return nil, nil
 	}
-	factory, ok := reg.KMSFactory(provider)
+	factory, ok := KMS.Lookup(reg, provider)
 	if !ok {
 		return nil, fmt.Errorf("unknown strategies.kms provider %q", spec.Provider)
 	}
@@ -167,20 +122,14 @@ func loadRoleKeysFromKMS(ctx context.Context, reg *Registry, spec StrategySpec, 
 	return auth.NewKernelKeyringFromKMS(clk, 0, km)
 }
 
-func loadGatewaySecrets(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, logger *slog.Logger) ([]byte, *outbox.TokenCodec, error) {
-	if !roles[spi.RoleGateway] {
-		return nil, nil, nil
-	}
+func openSecretsStore(ctx context.Context, reg *Registry, cfg *Config, roles map[spi.Role]bool, logger *slog.Logger) (spisecrets.SecretStore, error) {
 	provider := strings.TrimSpace(cfg.Strategies.Secrets.Provider)
 	if provider == "" {
-		if cfg.Strategies.Auth.Provider == "none" {
-			return []byte(devSessionKeySecret), nil, nil
-		}
-		return nil, nil, errors.New("gateway requires strategies.secrets to supply a 32+ byte session key secret")
+		return nil, nil
 	}
-	factory, ok := reg.SecretsFactory(provider)
+	factory, ok := Secrets.Lookup(reg, provider)
 	if !ok {
-		return nil, nil, fmt.Errorf("unknown strategies.secrets provider %q", provider)
+		return nil, fmt.Errorf("unknown strategies.secrets provider %q", provider)
 	}
 	store, err := factory(ctx, cfg.Strategies.Secrets.Config.AsRawConfig(), spisecrets.BuildOptions{
 		Roles:      roles,
@@ -188,10 +137,23 @@ func loadGatewaySecrets(ctx context.Context, reg *Registry, cfg *Config, roles m
 		Logger:     logger,
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("strategies.secrets %q: %w", provider, err)
+		return nil, fmt.Errorf("strategies.secrets %q: %w", provider, err)
 	}
 	if store == nil {
-		return nil, nil, errors.New("strategies.secrets factory returned nil store")
+		return nil, errors.New("strategies.secrets factory returned nil store")
+	}
+	return store, nil
+}
+
+func loadGatewaySecrets(ctx context.Context, store spisecrets.SecretStore, roles map[spi.Role]bool, authenticated bool, prod spi.ProductionMode) ([]byte, *outbox.TokenCodec, error) {
+	if !roles[spi.RoleGateway] {
+		return nil, nil, nil
+	}
+	if store == nil {
+		if !authenticated && !bool(prod) {
+			return []byte(devSessionKeySecret), nil, nil
+		}
+		return nil, nil, errors.New("gateway requires strategies.secrets to supply a 32+ byte session key secret")
 	}
 	sessionKeySecret, err := store.SessionKeySecret(ctx)
 	if err != nil {
@@ -201,7 +163,7 @@ func loadGatewaySecrets(ctx context.Context, reg *Registry, cfg *Config, roles m
 		return nil, nil, errors.New("session key secret must contain at least 32 bytes")
 	}
 	if len(sessionKeySecret) == 0 {
-		if cfg.Strategies.Auth.Provider != "none" {
+		if authenticated || bool(prod) {
 			return nil, nil, errors.New("gateway requires a 32+ byte session key secret from strategies.secrets")
 		}
 		sessionKeySecret = []byte(devSessionKeySecret)
@@ -251,8 +213,8 @@ func workerHandlesLine(cfg *Config, roles map[spi.Role]bool, line string) bool {
 
 // shouldStartDevDecider enables the built-in loopback echo Decider for
 // zero-config local runs when no user targets exist on disk.
-func shouldStartDevDecider(cfg *Config, roles map[spi.Role]bool, targets *target.MemRegistry, targetsFound bool) bool {
-	if cfg.IsProduction() || cfg.Profile != DefaultProfileName || cfg.Strategies.Auth.Provider != "none" || cfg.Strategies.Storage.Provider != "memory" {
+func shouldStartDevDecider(cfg *Config, roles map[spi.Role]bool, caps ResolvedCapabilities, targets *target.MemRegistry, targetsFound bool) bool {
+	if cfg.IsProduction() || cfg.Profile != DefaultProfileName || caps.For(DomainAuth).Authenticated || caps.For(DomainStorage).Durable {
 		return false
 	}
 	if !roles[spi.RoleGateway] && !roles[spi.RoleWorker] {

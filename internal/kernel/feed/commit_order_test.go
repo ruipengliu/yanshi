@@ -8,7 +8,6 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/spi/memstore"
@@ -53,10 +52,10 @@ func TestQueuedDraftBeforeCommit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			log := memstore.New(memstore.Options{}).CoreStores().Log
+			cores := memstore.New(memstore.Options{}).CoreStores()
 			events := append([]*v1.Event{{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: run, BizVersion: "v1", ExecEpoch: 1}}}}, tc.events...)
 			events = append(events, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}})
-			if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, events...); err != nil {
+			if err := appendEvents(ctx, cores.SessionTx, sid, 0, events...); err != nil {
 				t.Fatal(err)
 			}
 			bus := bufferedLive{deltas: make(chan live.Delta, 8)}
@@ -83,7 +82,7 @@ func TestQueuedDraftBeforeCommit(t *testing.T) {
 				}
 				return nil
 			}}
-			err := (Source{Log: log, Live: bus}).Stream(ctx, &session.State{SessionID: sid}, 0, sink)
+			err := (Source{Log: cores.Log, Live: bus}).Stream(ctx, &session.State{SessionID: sid}, 0, sink)
 			if !errors.Is(err, context.Canceled) || !slices.Equal(got, tc.want) {
 				t.Fatalf("顺序 %v, 期望 %v, err = %v", got, tc.want, err)
 			}

@@ -1,3 +1,7 @@
+// Package wiring 提供纯 L0 内核的对象图装配，不依赖任何 L2/L3 网关、扩展（internal/extensions/*）、
+// PostgreSQL 驱动或外部业务适配器，也不包含内置决策实现或控制台 UI。
+// 外部业务通过 internal/kernel/target 注册执行目标（v1 Decider 与硬安全上界），
+// 由统一纯 L0 二进制 cmd/yanshi 对外提供服务。
 package wiring
 
 import (
@@ -29,6 +33,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
+	"github.com/ruipengliu/yanshi/spi/memstore"
 	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -96,8 +102,10 @@ type Options struct {
 
 // Kernel 是纯 L0 内核对象图，零 L2/L3 依赖。
 type Kernel struct {
-	Stores      Stores
+	Stores      storage.CoreStores
 	Store       *session.Store
+	Effects     effect.Effects
+	Proposals   effect.ProposalReceipts
 	Artifacts   *artifact.Service
 	Hub         *node.Hub
 	Catalog     *capability.Catalog
@@ -120,8 +128,100 @@ func (d hubDispatcher) Cancel(ctx context.Context, endUser, nodeID, callID strin
 	return d.hub.Cancel(ctx, endUser, nodeID, callID)
 }
 
+// Memory 返回纯 L0 内存存储集合，供单机开发与确定性测试使用。
+func Memory(clk clock.Clock) storage.CoreStores {
+	if clk == nil {
+		clk = clock.Real{}
+	}
+	eng := memstore.New(memstore.Options{
+		Now:               clk.Now,
+		CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+	})
+	return eng.CoreStores()
+}
+
+// SessionData 登记纯 L0 内核除日志与索引外的全部 Session 数据存放点，供 Janitor 按序清除。
+func SessionData(s storage.CoreStores, artifacts *artifact.Service) []lifecycle.Holder {
+	var holders []lifecycle.Holder
+	if s.Inbox != nil {
+		holders = append(holders, lifecycle.Holder{
+			Name: "inbox", DeleteSessionForEndUser: s.Inbox.RemoveSession,
+			DeleteSession: func(ctx context.Context, sid string) error {
+				if s.Index == nil {
+					return s.Inbox.RemoveSession(ctx, "", sid)
+				}
+				entry, err := s.Index.LookupSession(ctx, sid)
+				if errors.Is(err, lifecycle.ErrNotFound) {
+					return s.Inbox.RemoveSession(ctx, "", sid)
+				}
+				if err != nil {
+					return err
+				}
+				return s.Inbox.RemoveSession(ctx, entry.EndUser, sid)
+			},
+		})
+	}
+	if s.Queue != nil {
+		holders = append(holders, lifecycle.Holder{Name: "work_queue", DeleteSession: s.Queue.Remove})
+	}
+	if s.Snapshots != nil {
+		holders = append(holders, lifecycle.Holder{Name: "snapshots", DeleteSession: s.Snapshots.Delete})
+	}
+	if s.Outbox != nil {
+		holders = append(holders, lifecycle.Holder{Name: "outbox", DeleteSession: s.Outbox.DeleteSession})
+	}
+	if s.Effects != nil {
+		holders = append(holders, lifecycle.Holder{Name: "effects", DeleteSession: s.Effects.DeleteSession})
+	}
+	if s.InputIndex != nil {
+		holders = append(holders, lifecycle.Holder{Name: "input_acceptances", DeleteSession: s.InputIndex.DeleteSession})
+	}
+	if s.Interactions != nil {
+		holders = append(holders, lifecycle.Holder{Name: "interactions", DeleteSession: s.Interactions.DeleteSession})
+	}
+	if artifacts != nil && artifacts.Meta != nil {
+		holders = append(holders, lifecycle.Holder{Name: "artifacts", DeleteSession: artifacts.DeleteSession})
+	}
+	return holders
+}
+
+type txscopeSessionTx struct {
+	base storage.SessionTx
+}
+
+func (t txscopeSessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+	var hasProposal, hasEvents bool
+	res, err := t.base.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		if !txscope.OwnsSession(txCtx, scope.SessionID) {
+			txCtx = txscope.Bind(txCtx, scope.SessionID)
+		}
+		commit, err := fn(txCtx, view)
+		hasProposal = commit.Proposal != nil
+		hasEvents = len(commit.Events) > 0
+		return commit, err
+	})
+	if err != nil {
+		if errors.Is(err, storage.ErrProposalDigestConflict) && !errors.Is(err, effect.ErrProposalDigestConflict) {
+			err = errors.Join(effect.ErrProposalDigestConflict, err)
+		} else if hasProposal && !hasEvents && errors.Is(err, storage.ErrConflict) && !errors.Is(err, effect.ErrConflict) {
+			err = errors.Join(effect.ErrConflict, err)
+		}
+	}
+	return res, err
+}
+
+func wrapSessionTx(base storage.SessionTx) storage.SessionTx {
+	if base == nil {
+		return nil
+	}
+	if _, already := base.(txscopeSessionTx); already {
+		return base
+	}
+	return txscopeSessionTx{base: base}
+}
+
 // New 用于依赖已知的测试与模拟环境，装配错误视为编程错误。服务端启动使用 Build。
-func New(stores Stores, opts Options) *Kernel {
+func New(stores storage.CoreStores, opts Options) *Kernel {
 	k, err := Build(stores, opts)
 	if err != nil {
 		panic(err)
@@ -130,7 +230,7 @@ func New(stores Stores, opts Options) *Kernel {
 }
 
 // Build 在发布对象图或向适配器交付回调前校验运行依赖。
-func Build(stores Stores, opts Options) (*Kernel, error) {
+func Build(stores storage.CoreStores, opts Options) (*Kernel, error) {
 	if opts.Clock == nil {
 		opts.Clock = clock.Real{}
 	}
@@ -166,21 +266,23 @@ func (k *Kernel) now() time.Time { return k.opts.Clock.Now() }
 
 func (k *Kernel) initPlatform() {
 	stores, opts := &k.Stores, &k.opts
+	tx := wrapSessionTx(stores.SessionTx)
 	k.Store = &session.Store{
-		Log: stores.Log, Waking: stores.Waking, IDs: opts.IDs("id"), Clock: opts.Clock,
-		Snapshots: stores.Snapshots, Deletions: stores.Deletions, Outbox: stores.Outbox, Interactions: stores.Interactions,
+		Log: stores.Log, SessionTx: tx, IDs: opts.IDs("id"), Clock: opts.Clock,
+		Snapshots: stores.Snapshots, Deletions: stores.Deletions,
 		Archives: stores.Archives, Blobs: opts.Blobs,
 	}
+	k.Store.BindIntegrated(stores.Snapshots, stores.Deletions)
 	if stores.ArtifactMeta != nil || opts.Blobs != nil {
 		k.Artifacts = &artifact.Service{Meta: stores.ArtifactMeta, Blobs: opts.Blobs, IDs: opts.IDs("art"), Clock: opts.Clock, Deletions: stores.Deletions}
 	}
-	if stores.Dir != nil || stores.Inbox != nil {
+	if stores.Nodes != nil || stores.Inbox != nil {
 		k.Hub = &node.Hub{
-			Dir: stores.Dir, Inbox: stores.Inbox, Store: k.Store, Auth: opts.Security.NodeAuth,
+			Dir: stores.Nodes, Inbox: stores.Inbox, Store: k.Store, Auth: opts.Security.NodeAuth,
 			Deletions: stores.Deletions, Clock: opts.Clock, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer,
 		}
 	}
-	k.Catalog = &capability.Catalog{Nodes: stores.Dir, Agents: k.targets, DefaultTimeout: opts.Limits.DefaultTimeout, NodeCacheTTL: opts.Limits.NodeCacheTTL, Clock: opts.Clock}
+	k.Catalog = &capability.Catalog{Nodes: stores.Nodes, Agents: k.targets, DefaultTimeout: opts.Limits.DefaultTimeout, NodeCacheTTL: opts.Limits.NodeCacheTTL, Clock: opts.Clock}
 	k.Delegator = &delegation.Delegator{Artifacts: k.Artifacts, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer}
 }
 
@@ -188,9 +290,13 @@ func (k *Kernel) initService() error {
 	stores, opts := &k.Stores, &k.opts
 	// 策略回查与重试授权引用同一接收者。只绑定方法，校验完成前不调用或对外发布。
 	svc := new(service.Service)
-	tx := stores.BuildSessionTx()
+	tx := k.Store.SessionTx
 	if stores.Effects != nil {
-		stores.Effects = disclosureEffects{Effects: stores.Effects, checkRetry: svc.AuthorizeEffectRetry}
+		k.Effects = disclosureEffects{
+			Effects:    effect.NewLedger(stores.Effects, opts.Clock, stores.Deletions),
+			checkRetry: svc.AuthorizeEffectRetry,
+		}
+		k.Proposals = effect.NewProposals(stores.Effects, opts.Clock, stores.Deletions)
 	}
 	var artifacts service.ArtifactStore
 	if k.Artifacts != nil {
@@ -202,9 +308,9 @@ func (k *Kernel) initService() error {
 	}
 	*svc = service.Service{
 		Store: k.Store, Targets: k.targets, Tracer: opts.Observability.Tracer,
-		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, Artifacts: artifacts,
+		InputAcceptances: stores.InputIndex, Interactions: stores.Interactions, Artifacts: artifacts,
 		SessionKeySecret: opts.Security.SessionKeySecret, EffectCallTimeout: opts.Limits.EffectCallTimeout,
-		ExecutionDependencies: service.ExecutionDependencies{SessionTx: tx, ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects},
+		ExecutionDependencies: service.ExecutionDependencies{SessionTx: tx, ProposalReceipts: k.Proposals, Effects: k.Effects},
 		AuthorityDependencies: k.serviceAuthority(svc), AdmissionOptions: opts.Admission,
 		Nodes: nodes, CancelChild: k.cancelChild, Index: stores.Index, Deletions: stores.Deletions, Janitor: stores.JanitorQueue,
 		EndUserData: func() []lifecycle.EndUserHolder { return k.EndUserData },
@@ -231,7 +337,7 @@ func (k *Kernel) disclosurePolicy(svc *service.Service) *policy.Evaluator {
 		evaluator.CheckSnapshotSource = svc.CheckSnapshotSource
 	}
 	if evaluator.WatchAuthority == nil {
-		evaluator.WatchAuthority = stores.authorityWatcher()
+		evaluator.WatchAuthority = authorityWatcher(stores.EventBus)
 	}
 	return evaluator
 }
@@ -289,18 +395,16 @@ func (k *Kernel) cancelChild(ctx context.Context, parentSession, effectID, endUs
 // Janitor 返回纯 L0 垃圾回收与生命周期清理器。
 func (k *Kernel) Janitor(id string, retention map[string]lifecycle.Retention) *janitor.Janitor {
 	var outboxSafety func(context.Context) (time.Duration, error)
-	if reader, ok := k.Stores.Outbox.(interface {
-		Stats(context.Context) (storage.OutboxStats, error)
-	}); ok {
+	if k.Stores.Outbox != nil {
 		outboxSafety = func(ctx context.Context) (time.Duration, error) {
-			st, err := reader.Stats(ctx)
+			st, err := k.Stores.Outbox.Stats(ctx)
 			return st.OldestTransaction, err
 		}
 	}
 	return &janitor.Janitor{
 		ID: id, Queue: k.Stores.JanitorQueue, Outbox: k.Stores.Outbox, Service: k.Service, Store: k.Store,
 		Data: SessionData(k.Stores, k.Artifacts), Artifacts: k.Artifacts,
-		Inbox: k.Stores.Inbox, Nodes: k.Stores.Dir,
+		Inbox: k.Stores.Inbox, Nodes: k.Stores.Nodes,
 		WorkQueue: k.Stores.Queue,
 		Index:     k.Stores.Index, Deletions: k.Stores.Deletions, Retention: retention, Clock: k.opts.Clock, Logger: k.opts.Observability.Logger,
 		LeaseTTL: k.opts.Limits.LeaseTTL, EndUserGrace: k.opts.Limits.EndUserGrace, EndUserData: k.EndUserData,
@@ -316,7 +420,8 @@ func (k *Kernel) FeedSource() feed.Source {
 	}
 	return feed.Source{
 		Log: k.Store.History(), Live: k.opts.Observability.Live, Deletions: k.Stores.Deletions,
-		WatchAuthority: watch, Clock: k.opts.Clock,
+		IntegratedDeletions: k.Store.DeletionsIntegrated(k.Stores.Deletions),
+		WatchAuthority:      watch, Clock: k.opts.Clock,
 		Hub: &feed.Hub{Log: k.Store.History(), Tracer: k.opts.Observability.Tracer}, Tracer: k.opts.Observability.Tracer,
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func textBlocks(s string) []*v1.ContentBlock {
@@ -27,7 +28,7 @@ func textBlocks(s string) []*v1.ContentBlock {
 type env struct {
 	core  *wiring.Kernel
 	clk   *clock.Fake
-	stors wiring.Stores
+	stors storage.CoreStores
 }
 
 func newTargets(t *testing.T, ids ...string) target.Registry {

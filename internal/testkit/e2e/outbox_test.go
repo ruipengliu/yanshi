@@ -107,8 +107,14 @@ func TestOutboxV1SDKExpired(t *testing.T) {
 		EnvelopeID: outbox.ID("ses_v1_000_000_a", 1, outbox.SessionClosed), BusinessLine: "bl", EndUser: "u",
 		SessionID: "ses_v1_000_000_a", Seq: 1, Kind: outbox.SessionClosed,
 	}
-	if _, err := cores.Log.Append(t.Context(), storage.Scope{SessionID: "ses_v1_000_000_a", BusinessLine: "bl", EndUser: "u"}, 0, []outbox.Envelope{ev}, &v1.Event{
-		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}},
+	if _, err := cores.SessionTx.Transact(t.Context(), storage.Scope{SessionID: "ses_v1_000_000_a", BusinessLine: "bl", EndUser: "u"}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+		return storage.SessionCommit{
+			ExpectedSeq: 0,
+			Outbox:      []outbox.Envelope{ev},
+			Events: []*v1.Event{{
+				Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}},
+			}},
+		}, nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +138,7 @@ func TestOutboxV1RecoveryInvalidSessionID(t *testing.T) {
 	tokens := testOutboxCodec(t)
 	ctx := t.Context()
 	stores := wiring.Memory(clock.Real{})
-	svc := &service.Service{Store: &session.Store{Log: stores.Log}}
+	svc := &service.Service{Store: &session.Store{Log: stores.Log, SessionTx: stores.SessionTx}}
 	srv := httptest.NewServer((&httpapi.Server{Service: svc, Outbox: stores.Outbox, OutboxTokens: tokens}).Handler())
 	defer srv.Close()
 	client, err := sdk.NewClient(srv.URL, "bl", nil, nil, srv.Client())

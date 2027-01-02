@@ -19,7 +19,8 @@ import (
 func TestCreateDeleteAt(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	svc := &service.Service{Store: &session.Store{Log: memstore.New(memstore.Options{}).CoreStores().Log, Clock: clk, IDs: ids.Sequential("s")}, Targets: serviceTargets(t, "a"), Index: memstore.New(memstore.Options{}).CoreStores().Index}
+	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
+	svc := &service.Service{Store: &session.Store{Log: cores.Log, SessionTx: cores.SessionTx, Clock: clk, IDs: ids.Sequential("s")}, Targets: serviceTargets(t, "a"), Index: cores.Index}
 	for _, at := range []time.Time{clk.Now(), clk.Now().Add(-time.Second)} {
 		if _, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", DeleteAt: at}); !errors.Is(err, service.ErrInvalid) {
 			t.Fatalf("deadline %v: %v", at, err)
@@ -55,7 +56,7 @@ type delayedHistoryHead struct {
 
 func (log delayedHistoryHead) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
 	log.wait()
-	return eventlog.CheckLiveHead(ctx, log.Log, nil, scope, expected)
+	return eventlog.CheckLiveHead(ctx, log.Log, nil, false, scope, expected)
 }
 
 func TestHistoryExpiryDuringHeadCheck(t *testing.T) {

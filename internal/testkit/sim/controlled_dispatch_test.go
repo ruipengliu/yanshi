@@ -99,13 +99,14 @@ func simulateControlled(t *testing.T, scenario string) string {
 		w.clock.Advance(time.Second)
 		check(restart(), "delivery_already_consumed")
 	case "revocation":
-		s.Effects = competingConsumer{s.Effects, func() { _, err := w.stores.Effects.BumpAuthorizationEpoch(ctx, key); must(err) }}
+		baseEffects := s.Effects
+		s.Effects = competingConsumer{baseEffects, func() { _, err := baseEffects.BumpAuthorizationEpoch(ctx, key); must(err) }}
 		check(s, "invalid_proof")
 	case "competing_checks":
 		s.Effects = competingConsumer{s.Effects, func() { check(restart(), "") }}
 		check(s, "delivery_already_consumed")
 	}
-	final, err := w.stores.Effects.Get(ctx, key)
+	final, err := s.Effects.Get(ctx, key)
 	must(err)
 	if scenario == "revocation" {
 		if final.ConsumedDeliveryNo != 0 || final.ExecutionProofID != "" {

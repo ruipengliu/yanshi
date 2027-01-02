@@ -130,7 +130,7 @@ func profileToolResultSize(t *testing.T, size, n int, payload string) toolResult
 		start := time.Now()
 		for _, e := range events {
 			appendStart := time.Now()
-			next, err := log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, e)
+			next, err := log.CommitBatch(ctx, lifecycle.SessionOnly(sid), seq, nil, nil, nil, e)
 			elapsed := time.Since(appendStart)
 			if err != nil {
 				t.Fatalf("追加事件 %d: %v", seq+1, err)

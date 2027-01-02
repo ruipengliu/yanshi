@@ -293,6 +293,7 @@ CREATE TABLE outbox (
 CREATE INDEX outbox_business_line_order ON outbox (business_line, id);
 CREATE INDEX outbox_stream_order ON outbox (business_line, xid, id);
 CREATE INDEX outbox_retention_order ON outbox (xid, id) INCLUDE (session_id);
+CREATE INDEX outbox_session_xid ON outbox (session_id, xid, seq) WHERE seq IS NOT NULL;
 
 CREATE TABLE outbox_stream (
     singleton    boolean PRIMARY KEY DEFAULT true CHECK (singleton),

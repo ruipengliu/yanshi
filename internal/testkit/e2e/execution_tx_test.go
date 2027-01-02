@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,15 +33,18 @@ import (
 )
 
 type executionConflict struct {
-	eventlog.WakingLog
-	active bool
+	base   storage.SessionTx
+	active atomic.Bool
 }
 
-func (w *executionConflict) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if w.active {
-		seq--
-	}
-	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
+func (w *executionConflict) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+	return w.base.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		commit, err := fn(txCtx, view)
+		if err == nil && w.active.Load() && commit.Wake != nil && len(commit.Events) > 0 {
+			commit.ExpectedSeq--
+		}
+		return commit, err
+	})
 }
 
 func TestDefaultExecutionTransaction(t *testing.T) {
@@ -55,7 +59,8 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 
 			var pool *pgxpool.Pool
 			stores := wiring.Memory(clk)
-			conflict := &executionConflict{active: true}
+			conflict := &executionConflict{}
+			conflict.active.Store(true)
 			if mode == "postgres" {
 				p, n := pgtest.Fresh(t)
 				config := p.Config()
@@ -65,7 +70,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 				t.Cleanup(pool.Close)
 				stores = pgwiring.Postgres(pool, n, clk)
 			}
-			conflict.WakingLog, stores.Waking = stores.Waking, conflict
+			conflict.base, stores.SessionTx = stores.SessionTx, conflict
 			core, proposal, command := newExecutionCore(t, stores, clk, gen)
 			s := core.Service
 			seedExecution(ctx, t, core.Store, sid)
@@ -92,7 +97,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			if _, err := stores.Queue.Claim(ctx, "test", time.Minute, workqueue.Pool{SessionID: sid}); !errors.Is(err, workqueue.ErrEmpty) {
 				t.Fatalf("failed submission woke the work item: %v", err)
 			}
-			conflict.active = false
+			conflict.active.Store(false)
 
 			type result struct {
 				reply *v1.SubmitProposalResponse
@@ -141,7 +146,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 				}}
 			tx := s.SessionTx
 			injected := errors.New("after execution callback")
-			s.SessionTx = afterExecution(tx, stores, pool != nil, func(context.Context) error { return injected })
+			s.SessionTx = afterExecution(tx, func(context.Context) error { return injected })
 			if err := s.DispatchEffect(ctx, sid, key.EffectID, adapter, effect.ApprovalProof{}); !errors.Is(err, injected) || calls != 0 {
 				t.Fatalf("failed dispatch = %v, calls=%d", err, calls)
 			}
@@ -164,19 +169,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			closeEvs = append(closeEvs, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}})
 			executionMust(t, core.Store.Commit(ctx, st, closeEvs...))
 
-			s.SessionTx = afterExecution(tx, stores, pool != nil, func(ctx context.Context) error {
-				if pool != nil {
-					events, err := stores.Log.Read(ctx, sid, 6, 1)
-					if err != nil || len(events) != 1 || events[0].GetEffectEvidenceRecorded() == nil {
-						return errors.New("transaction could not read its evidence event")
-					}
-					head, err := stores.Log.Wait(ctx, sid, 6)
-					if err != nil || head != 7 {
-						return errors.New("transaction could not observe its evidence event head")
-					}
-				}
-				return injected
-			})
+			s.SessionTx = afterExecution(tx, func(context.Context) error { return injected })
 			if err := s.RecordEffectEvidence(ctx, evidence); !errors.Is(err, injected) {
 				t.Fatalf("failed evidence = %v", err)
 			}
@@ -192,7 +185,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			clk.Advance(5 * time.Second)
 			outcomes := 0
 			reconciler := effect.Reconciler{
-				Clock: clk, Effects: stores.Effects, Adapter: executionPoller{evidence},
+				Clock: clk, Effects: core.Effects, Adapter: executionPoller{evidence},
 				SessionStatus: func(ctx context.Context, row effect.Effect) (effect.SessionStatus, error) {
 					st, err := core.Store.Load(ctx, row.SessionID)
 					return effect.SessionStatus{Open: err == nil && st.Closed == nil}, err
@@ -256,7 +249,7 @@ func TestMemoryExecutionTombstoneRollsBack(t *testing.T) {
 	core, proposal, _ := newExecutionCore(t, stores, clk, gen)
 	seedExecution(ctx, t, core.Store, sid)
 	tx := core.Service.SessionTx
-	core.Service.SessionTx = afterExecution(tx, stores, false, func(context.Context) error {
+	core.Service.SessionTx = afterExecution(tx, func(context.Context) error {
 		_, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
 			SessionID: sid, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
 		})
@@ -307,7 +300,7 @@ func TestExecutionTombstoneSerializesBeforeAndAfterCleanup(t *testing.T) {
 	// Mark tombstone before SessionTx commits to verify mandatory atomic serialization:
 	// SubmitProposal fails closed with ErrGone and writes zero dirty events/effects/wakes.
 	tx := core.Service.SessionTx
-	core.Service.SessionTx = afterExecution(tx, stores, false, func(context.Context) error {
+	core.Service.SessionTx = afterExecution(tx, func(context.Context) error {
 		if _, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
 			SessionID: sid, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
 		}); err != nil {
@@ -371,83 +364,60 @@ func (a executionPoller) Reconcile(context.Context, effect.Effect) (*effect.Evid
 	return &a.evidence, nil
 }
 
-type afterExecLog struct {
-	eventlog.Log
-	pgMode bool
-	after  func(context.Context) error
-}
-
-func (l afterExecLog) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if !l.pgMode {
-		if err := l.after(ctx); err != nil {
-			return 0, err
-		}
-	}
-	head, err := l.Log.Append(ctx, scope, expectedSeq, envelopes, events...)
-	if err != nil {
-		return 0, err
-	}
-	if l.pgMode {
-		if err := l.after(ctx); err != nil {
-			return 0, err
-		}
-	}
-	return head, nil
-}
-
-type afterExecWake struct {
-	eventlog.WakingLog
-	pgMode bool
-	after  func(context.Context) error
-}
-
-func (w afterExecWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if !w.pgMode {
-		if err := w.after(ctx); err != nil {
-			return 0, err
-		}
-	}
-	head, err := w.WakingLog.AppendAndEnqueue(ctx, scope, expectedSeq, wake, envelopes, events...)
-	if err != nil {
-		return 0, err
-	}
-	if w.pgMode {
-		if err := w.after(ctx); err != nil {
-			return 0, err
-		}
-	}
-	return head, nil
-}
-
-func overrideSessionTxLog(tx storage.SessionTx, log eventlog.Log, waking eventlog.WakingLog) storage.SessionTx {
-	return tx.(interface {
-		WithLogOverride(storage.EventLog, storage.WakingLog) storage.SessionTx
-	}).WithLogOverride(log, waking)
-}
-
-func afterExecution(tx storage.SessionTx, stores wiring.Stores, pgMode bool, after func(context.Context) error) storage.SessionTx {
-	overridden := overrideSessionTxLog(
-		tx,
-		afterExecLog{Log: stores.Log, pgMode: pgMode, after: after},
-		afterExecWake{WakingLog: stores.Waking, pgMode: pgMode, after: after},
-	)
-	return storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
-		return overridden.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+func afterExecution(tx storage.SessionTx, after func(context.Context) error) storage.SessionTx {
+	return storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return tx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
 			commit, err := fn(txCtx, view)
 			if err != nil {
 				return storage.SessionCommit{}, err
 			}
-			if len(commit.Events) == 0 {
-				if err := after(txCtx); err != nil {
-					return storage.SessionCommit{}, err
+			if len(commit.Effects) > 0 {
+				last := len(commit.Effects) - 1
+				orig := commit.Effects[last].Apply
+				commit.Effects[last].Apply = func(row *storage.Effect, put storage.PutEffectReceipt) error {
+					if orig != nil {
+						if err := orig(row, put); err != nil {
+							return err
+						}
+					}
+					return after(txCtx)
 				}
+				return commit, nil
+			}
+			if err := after(txCtx); err != nil {
+				return storage.SessionCommit{}, err
 			}
 			return commit, nil
 		})
 	})
 }
 
-func newExecutionCore(t *testing.T, stores wiring.Stores, clk clock.Clock, gen ids.Generator) (*wiring.Kernel, *v1.Proposal, effect.ApprovalInput) {
+func failWakingCommit(tx storage.SessionTx, injected error) storage.SessionTx {
+	return storage.SessionTxFunc(func(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+		return tx.Transact(ctx, scope, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			commit, err := fn(txCtx, view)
+			if err != nil || commit.Wake == nil {
+				return commit, err
+			}
+			if len(commit.Effects) > 0 {
+				last := len(commit.Effects) - 1
+				orig := commit.Effects[last].Apply
+				commit.Effects[last].Apply = func(row *storage.Effect, put storage.PutEffectReceipt) error {
+					if orig != nil {
+						if err := orig(row, put); err != nil {
+							return err
+						}
+					}
+					return injected
+				}
+				return commit, nil
+			}
+			return storage.SessionCommit{}, injected
+		})
+	})
+}
+
+func newExecutionCore(t *testing.T, stores storage.CoreStores, clk clock.Clock, gen ids.Generator) (*wiring.Kernel, *v1.Proposal, effect.ApprovalInput) {
 	t.Helper()
 	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: func(string) ids.Generator { return gen }, Blobs: artifact.NewMemBlobs(),
 		ResolveEffect: func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
@@ -483,7 +453,7 @@ func seedExecution(ctx context.Context, t *testing.T, store *session.Store, sid 
 	))
 }
 
-func assertExecutionLog(ctx context.Context, t *testing.T, stores wiring.Stores, sid string, events, out int) []outbox.Envelope {
+func assertExecutionLog(ctx context.Context, t *testing.T, stores storage.CoreStores, sid string, events, out int) []outbox.Envelope {
 	t.Helper()
 	log, err := stores.Log.Read(ctx, sid, 0, 0)
 	executionMust(t, err)

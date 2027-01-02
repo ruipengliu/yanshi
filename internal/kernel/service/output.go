@@ -220,11 +220,11 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 }
 
 // commitReviewedOutputWithState 返回非空 advanced 时没有写入。调用者必须在事务外按新投影重新核对披露权限。
-// 关键 RTT 路径：直接使用调用方持有的 row 走 EffectMutation.FastCAS，避免额外 GetEffect 往返。
+// 使用标准 EffectMutation.Apply 提交，由后端在行锁内完成 CAS 与回执合并写入。
 func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *session.State, row effect.Effect, command effect.ApprovalInput, checkedAt uint64) (*session.State, *session.State, []*v1.Event, error) {
 	sid, effectID := row.SessionID, row.EffectID
 	var advanced *session.State
-	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(ctx context.Context, _ storage.SessionView, st *session.State) (txPlan, error) {
+	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(ctx context.Context, view storage.SessionView, st *session.State) (txPlan, error) {
 		advanced = nil
 		curExec := st.Executions.Get(row.ExecID)
 		if st.Seq < checkedAt || !executionSourceRunOpen(st, curExec) {
@@ -243,7 +243,7 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 			return txPlan{}, ErrInvalid
 		}
 		command.ApprovalTarget = approvalTarget(st, row, row.ApprovalApprover, row.ApprovalRevocationEpoch)
-		verified, _, err := s.authorizeEffectDispatchPlan(ctx, row, command, ApprovalProofFromEffect(row))
+		verified, _, err := s.authorizeEffectDispatchPlan(ctx, view, row, command, ApprovalProofFromEffect(row))
 		if err != nil {
 			return txPlan{}, err
 		}
@@ -268,12 +268,22 @@ func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *se
 			Decision: session.DecisionFromCore(dec),
 			Effects: []storage.EffectMutation{{
 				EffectID: effectID,
-				FastCAS: &storage.EffectFastCAS{
-					Expected:  row,
-					Updated:   sent,
-					ReceiptID: receiptID,
-					Receipt:   rcpt,
-					Now:       now,
+				Apply: func(e *storage.Effect, put storage.PutEffectReceipt) error {
+					if *e != row {
+						return effect.ErrConflict
+					}
+					inserted, err := put(receiptID, rcpt, now)
+					if err != nil {
+						if errors.Is(err, storage.ErrConflict) {
+							return effect.ErrConflict
+						}
+						return err
+					}
+					if !inserted {
+						return effect.ErrConflict
+					}
+					*e = sent
+					return nil
 				},
 			}},
 		}, nil

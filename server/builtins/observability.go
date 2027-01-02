@@ -3,11 +3,10 @@ package builtins
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
-	"strings"
 
 	"github.com/ruipengliu/yanshi/internal/platform/tracing/otlp"
 	"github.com/ruipengliu/yanshi/server"
@@ -31,7 +30,7 @@ func noopTracingFactory(context.Context, spi.RawConfig, spiobs.TracingOptions) (
 	return nil, nil
 }
 
-func otlpHTTPTracingFactory(_ context.Context, raw spi.RawConfig, opts spiobs.TracingOptions) (spiobs.SpanExporter, error) {
+func otlpHTTPTracingFactory(ctx context.Context, raw spi.RawConfig, opts spiobs.TracingOptions) (spiobs.SpanExporter, error) {
 	var cfg OTLPTracingConfig
 	if err := raw.Decode(&cfg); err != nil {
 		return nil, err
@@ -40,24 +39,17 @@ func otlpHTTPTracingFactory(_ context.Context, raw spi.RawConfig, opts spiobs.Tr
 	if err != nil {
 		return nil, err
 	}
-	flushInterval, err := server.ParseDuration(cfg.FlushInterval, 0)
+	token, err := server.ResolveCredential(ctx, opts.Secrets, cfg.Token, "env:YANSHI_OTLP_BEARER_TOKEN")
 	if err != nil {
-		return nil, err
-	}
-	var token string
-	if tokEnv := strings.TrimSpace(cfg.TokenEnv); tokEnv != "" {
-		token = os.Getenv(tokEnv)
+		return nil, fmt.Errorf("otlp-http token: %w", err)
 	}
 	return otlp.New(otlp.Config{
-		Endpoint:      cfg.Endpoint,
-		ServiceName:   cfg.ServiceName,
-		Roles:         opts.Roles,
-		BearerToken:   token,
-		Timeout:       timeout,
-		BatchSize:     cfg.BatchSize,
-		FlushInterval: flushInterval,
-		QueueSize:     cfg.QueueSize,
-		Logger:        opts.Logger,
+		Endpoint:    cfg.Endpoint,
+		ServiceName: cfg.ServiceName,
+		Roles:       opts.Roles,
+		BearerToken: token,
+		Timeout:     timeout,
+		Logger:      opts.Logger,
 	})
 }
 
@@ -65,8 +57,8 @@ func otlpHTTPTracingFactory(_ context.Context, raw spi.RawConfig, opts spiobs.Tr
 
 type prometheusMetricsExporter struct{ source http.Handler }
 
-func (e prometheusMetricsExporter) Handler() http.Handler        { return e.source }
-func (prometheusMetricsExporter) Shutdown(context.Context) error { return nil }
+func (e prometheusMetricsExporter) Handler() http.Handler     { return e.source }
+func (prometheusMetricsExporter) Close(context.Context) error { return nil }
 
 func prometheusMetricsFactory(_ context.Context, _ spi.RawConfig, opts spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
 	if opts.Source == nil {

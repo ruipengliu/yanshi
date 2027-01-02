@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ruipengliu/yanshi/spi"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 )
 
 // SchemaVersion is the required YAML v1 schema version for Yanshi configs.
@@ -35,18 +37,13 @@ type Config struct {
 
 // RuntimeConfig holds process-scoped networking, worker pool, feature toggles, and debug settings.
 type RuntimeConfig struct {
-	Addr         string         `yaml:"addr"`
-	MetricsAddr  string         `yaml:"metrics_addr"`
-	DrainTimeout string         `yaml:"drain_timeout"`
-	LeaseTTL     string         `yaml:"lease_ttl"`
-	Workers      WorkersConfig  `yaml:"workers"`
-	Features     FeaturesConfig `yaml:"features"`
-	Debug        DebugConfig    `yaml:"debug"`
-}
-
-// FeaturesConfig toggles optional kernel capabilities.
-type FeaturesConfig struct {
-	Schedules *bool `yaml:"schedules"`
+	Addr         string        `yaml:"addr"`
+	MetricsAddr  string        `yaml:"metrics_addr"`
+	DrainTimeout string        `yaml:"drain_timeout"`
+	LeaseTTL     string        `yaml:"lease_ttl"`
+	Schedules    *bool         `yaml:"schedules"`
+	Workers      WorkersConfig `yaml:"workers"`
+	Debug        DebugConfig   `yaml:"debug"`
 }
 
 // WorkersConfig configures worker concurrency and pool partitioning.
@@ -71,10 +68,9 @@ type SourceSpec struct {
 
 // SourcesConfig configures dynamic configuration and catalog sources.
 type SourcesConfig struct {
-	DefaultProvider string     `yaml:"default_provider"`
-	Targets         SourceSpec `yaml:"targets"`
-	BusinessLines   SourceSpec `yaml:"businesslines"`
-	AdapterCatalog  SourceSpec `yaml:"adapter_catalog"`
+	Targets        SourceSpec `yaml:"targets"`
+	BusinessLines  SourceSpec `yaml:"businesslines"`
+	AdapterCatalog SourceSpec `yaml:"adapter_catalog"`
 }
 
 // StrategySpec selects a registered strategy provider and passes its opaque config.
@@ -83,25 +79,26 @@ type StrategySpec struct {
 	Config   RawYAML `yaml:"config"`
 }
 
-// StrategiesConfig collects all pluggable L0 strategy domains.
-type StrategiesConfig struct {
-	Storage       StrategySpec        `yaml:"storage"`
-	EventBus      StrategySpec        `yaml:"eventbus"`
-	LiveBus       StrategySpec        `yaml:"livebus"`
-	Blob          StrategySpec        `yaml:"blob"`
-	Auth          StrategySpec        `yaml:"auth"`
-	KMS           StrategySpec        `yaml:"kms"`
-	Secrets       StrategySpec        `yaml:"secrets"`
-	Policy        StrategySpec        `yaml:"policy"`
-	RateLimit     StrategySpec        `yaml:"ratelimit"`
-	Admission     StrategySpec        `yaml:"admission"`
-	Adapters      AdaptersConfig      `yaml:"adapters"`
-	Observability ObservabilityConfig `yaml:"observability"`
+// AdapterEndpointConfig configures one external HTTP v1 effect adapter endpoint.
+type AdapterEndpointConfig struct {
+	Endpoint string `yaml:"endpoint"`
+	Token    string `yaml:"token"`
 }
 
-// AdaptersConfig configures external HTTP v1 effect adapter endpoints.
-type AdaptersConfig struct {
-	Endpoints map[string]string `yaml:"endpoints"`
+// StrategiesConfig collects all pluggable L0 strategy domains.
+type StrategiesConfig struct {
+	Storage       StrategySpec                     `yaml:"storage"`
+	EventBus      StrategySpec                     `yaml:"eventbus"`
+	LiveBus       StrategySpec                     `yaml:"livebus"`
+	Blob          StrategySpec                     `yaml:"blob"`
+	Auth          StrategySpec                     `yaml:"auth"`
+	KMS           StrategySpec                     `yaml:"kms"`
+	Secrets       StrategySpec                     `yaml:"secrets"`
+	Policy        StrategySpec                     `yaml:"policy"`
+	RateLimit     StrategySpec                     `yaml:"ratelimit"`
+	Admission     StrategySpec                     `yaml:"admission"`
+	Adapters      map[string]AdapterEndpointConfig `yaml:"adapters"`
+	Observability ObservabilityConfig              `yaml:"observability"`
 }
 
 // ObservabilityConfig configures logging, tracing, and metrics strategies.
@@ -137,7 +134,8 @@ func LoadConfig(opts LoadOptions, reg *Registry) (*Config, error) {
 }
 
 // LoadConfigBytes parses YAML v1 bytes (or empty bytes for zero-config mode),
-// merges Profile defaults, and applies CLI profile/roles overrides.
+// merges Profile defaults, derives companion buses when omitted, and applies
+// CLI profile/roles overrides.
 func LoadConfigBytes(raw []byte, profileOverride string, rolesOverride []string, reg *Registry) (*Config, error) {
 	if reg == nil {
 		return nil, errors.New("server: registry is required")
@@ -184,6 +182,7 @@ func LoadConfigBytes(raw []byte, profileOverride string, rolesOverride []string,
 		merged.Roles = []string{"all"}
 	}
 	applyDefaultSourceProvider(&merged.Sources)
+	applyDefaultBuses(&merged, reg)
 	return &merged, nil
 }
 
@@ -228,7 +227,7 @@ func (c *Config) IsProduction() bool {
 
 // SchedulesEnabled reports whether built-in one-shot session schedules are enabled (default true).
 func (c *Config) SchedulesEnabled() bool {
-	return c == nil || c.Runtime.Features.Schedules == nil || *c.Runtime.Features.Schedules
+	return c == nil || c.Runtime.Schedules == nil || *c.Runtime.Schedules
 }
 
 // ParseDuration parses a non-negative duration string, returning fallback when empty.
@@ -283,6 +282,10 @@ func mergeRuntime(base, over RuntimeConfig) RuntimeConfig {
 	if over.LeaseTTL != "" {
 		out.LeaseTTL = over.LeaseTTL
 	}
+	if over.Schedules != nil {
+		v := *over.Schedules
+		out.Schedules = &v
+	}
 	if over.Workers.Count != nil {
 		v := *over.Workers.Count
 		out.Workers.Count = &v
@@ -296,10 +299,6 @@ func mergeRuntime(base, over RuntimeConfig) RuntimeConfig {
 	}
 	if len(over.Workers.BusinessLines) > 0 {
 		out.Workers.BusinessLines = slices.Clone(over.Workers.BusinessLines)
-	}
-	if over.Features.Schedules != nil {
-		v := *over.Features.Schedules
-		out.Features.Schedules = &v
 	}
 	if over.Debug.InsecureRemote != nil {
 		v := *over.Debug.InsecureRemote
@@ -328,9 +327,6 @@ func mergeSourceSpec(base, over SourceSpec) SourceSpec {
 
 func mergeSources(base, over SourcesConfig) SourcesConfig {
 	out := base
-	if over.DefaultProvider != "" {
-		out.DefaultProvider = over.DefaultProvider
-	}
 	out.Targets = mergeSourceSpec(base.Targets, over.Targets)
 	out.BusinessLines = mergeSourceSpec(base.BusinessLines, over.BusinessLines)
 	out.AdapterCatalog = mergeSourceSpec(base.AdapterCatalog, over.AdapterCatalog)
@@ -370,33 +366,47 @@ func mergeStrategies(base, over StrategiesConfig) StrategiesConfig {
 	return out
 }
 
-func mergeAdapters(base, over AdaptersConfig) AdaptersConfig {
-	out := base
-	if len(base.Endpoints) == 0 && len(over.Endpoints) == 0 {
-		out.Endpoints = nil
-		return out
+func mergeAdapters(base, over map[string]AdapterEndpointConfig) map[string]AdapterEndpointConfig {
+	if len(base) == 0 && len(over) == 0 {
+		return nil
 	}
-	out.Endpoints = make(map[string]string, len(base.Endpoints)+len(over.Endpoints))
-	for k, v := range base.Endpoints {
-		out.Endpoints[k] = v
+	out := make(map[string]AdapterEndpointConfig, len(base)+len(over))
+	for k, v := range base {
+		out[k] = v
 	}
-	for k, v := range over.Endpoints {
-		out.Endpoints[k] = v
+	for k, v := range over {
+		out[k] = v
 	}
 	return out
 }
 
 func applyDefaultSourceProvider(s *SourcesConfig) {
-	def := strings.TrimSpace(s.DefaultProvider)
-	if def == "" {
-		return
-	}
 	for _, spec := range []*SourceSpec{
 		&s.Targets, &s.BusinessLines, &s.AdapterCatalog,
 	} {
-		if spec.Provider == "" && !spec.Config.IsZero() {
-			spec.Provider = def
+		if strings.TrimSpace(spec.Provider) == "" && !spec.Config.IsZero() {
+			spec.Provider = "file"
 		}
+	}
+}
+
+func applyDefaultBuses(cfg *Config, reg *Registry) {
+	if cfg == nil || reg == nil {
+		return
+	}
+	storageProv := strings.TrimSpace(cfg.Strategies.Storage.Provider)
+	if storageProv == "" {
+		return
+	}
+	meta, ok := reg.Strategy(DomainStorage, storageProv)
+	if !ok {
+		return
+	}
+	if strings.TrimSpace(cfg.Strategies.EventBus.Provider) == "" && meta.DefaultEventBus != "" {
+		cfg.Strategies.EventBus.Provider = meta.DefaultEventBus
+	}
+	if strings.TrimSpace(cfg.Strategies.LiveBus.Provider) == "" && meta.DefaultLiveBus != "" {
+		cfg.Strategies.LiveBus.Provider = meta.DefaultLiveBus
 	}
 }
 
@@ -408,7 +418,6 @@ func expandConfigStrings(c *Config) error {
 		&c.Runtime.DrainTimeout,
 		&c.Runtime.LeaseTTL,
 		&c.Runtime.Workers.Pool,
-		&c.Sources.DefaultProvider,
 	}
 	for _, ptr := range fields {
 		if *ptr == "" {
@@ -420,14 +429,101 @@ func expandConfigStrings(c *Config) error {
 		}
 		*ptr = expanded
 	}
-	for id, rawURL := range c.Strategies.Adapters.Endpoints {
-		expanded, err := expandStrictEnv(rawURL)
-		if err != nil {
-			return fmt.Errorf("invalid config environment reference in adapters.endpoints[%q]: %w", id, err)
+	for id, ep := range c.Strategies.Adapters {
+		if ep.Endpoint != "" {
+			expanded, err := expandStrictEnv(ep.Endpoint)
+			if err != nil {
+				return fmt.Errorf("invalid config environment reference in adapters[%q].endpoint: %w", id, err)
+			}
+			ep.Endpoint = expanded
 		}
-		c.Strategies.Adapters.Endpoints[id] = expanded
+		if ep.Token != "" {
+			expanded, err := expandStrictEnv(ep.Token)
+			if err != nil {
+				return fmt.Errorf("invalid config environment reference in adapters[%q].token: %w", id, err)
+			}
+			ep.Token = expanded
+		}
+		c.Strategies.Adapters[id] = ep
 	}
 	return nil
+}
+
+// IsSecretRef reports whether value carries an explicit SecretStore reference
+// scheme (env:, file:, vault:, kms:, or secret:).
+func IsSecretRef(value string) bool {
+	v := strings.TrimSpace(value)
+	for _, prefix := range []string{"env:", "file:", "vault:", "kms:", "secret:"} {
+		if strings.HasPrefix(v, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// ResolveCredential resolves a credential or DSN value through store.
+//
+// If value carries an explicit secret reference scheme (env:, file:, vault:,
+// kms:, secret:), store.Resolve is invoked (failing closed when store is nil or
+// resolution fails; env: falls back to os.LookupEnv when store is nil).
+// If value is a non-empty literal, it is returned directly.
+// If value is empty and defaultRef is non-empty, defaultRef is attempted and
+// secrets.ErrNotFound yields ("", nil) so callers control whether absence is fatal.
+func ResolveCredential(ctx context.Context, store spisecrets.SecretStore, value, defaultRef string) (string, error) {
+	v := strings.TrimSpace(value)
+	if v != "" {
+		if !IsSecretRef(v) {
+			return v, nil
+		}
+		if store != nil {
+			b, err := store.Resolve(ctx, v)
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimSpace(string(b)), nil
+		}
+		if envName, ok := strings.CutPrefix(v, "env:"); ok {
+			val, exists := os.LookupEnv(strings.TrimSpace(envName))
+			if !exists || strings.TrimSpace(val) == "" {
+				return "", spisecrets.ErrNotFound
+			}
+			return strings.TrimSpace(val), nil
+		}
+		return "", spisecrets.ErrInvalid
+	}
+	ref := strings.TrimSpace(defaultRef)
+	if ref == "" {
+		return "", nil
+	}
+	if store != nil {
+		b, err := store.Resolve(ctx, ref)
+		if errors.Is(err, spisecrets.ErrNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(string(b)), nil
+	}
+	if envName, ok := strings.CutPrefix(ref, "env:"); ok {
+		return strings.TrimSpace(os.Getenv(strings.TrimSpace(envName))), nil
+	}
+	return "", nil
+}
+
+// HasStaticCredential checks during synchronous preflight whether a credential
+// is configured directly, via an env: reference (or defaultEnv), or delegated
+// to a non-env SecretStore reference (file:/vault:/kms:/secret:).
+func HasStaticCredential(value, defaultEnv string) bool {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return defaultEnv != "" && strings.TrimSpace(os.Getenv(defaultEnv)) != ""
+	}
+	if envName, ok := strings.CutPrefix(v, "env:"); ok {
+		name := strings.TrimSpace(envName)
+		return name != "" && strings.TrimSpace(os.Getenv(name)) != ""
+	}
+	return true
 }
 
 // BoolPtr is a convenience helper for constructing Profile default pointers.

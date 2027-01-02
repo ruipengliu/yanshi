@@ -55,6 +55,7 @@ func (FileStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts sto
 			Now:               opts.Now,
 			EventBus:          opts.EventBus,
 			CanRepairSnapshot: session.CanRepairDecodedSnapshot,
+			Logger:            opts.Logger,
 		},
 	})
 }

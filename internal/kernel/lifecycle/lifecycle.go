@@ -145,7 +145,17 @@ type Watcher = storage.DeletionWatcher
 
 // Deleted 报告 Session 是否已有删除记录（不论清理是否完成）。
 func Deleted(ctx context.Context, d TombstoneReader, sessionID string) (bool, error) {
-	return storage.Deleted(ctx, d, sessionID)
+	if d == nil || sessionID == "" {
+		return false, nil
+	}
+	_, err := d.Get(ctx, sessionID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Holder 是一处存放 Session 数据的地方。Session 删除时 Janitor 按登记顺序逐一清除，删除日志之前与之后
@@ -185,11 +195,6 @@ func DecodeCursor(c string) (time.Time, string, error) {
 		return time.Time{}, "", fmt.Errorf("%w: invalid cursor", storage.ErrInvalid)
 	}
 	return time.Unix(0, ns).UTC(), id, nil
-}
-
-// before 报告 s 在倒序列表中是否排在游标 (t, id) 之后。
-func before(s *Session, t time.Time, id string) bool {
-	return s.LastInputAt.Before(t) || (s.LastInputAt.Equal(t) && s.ID < id)
 }
 
 // Guard 判断 Session 是否已结束（关闭或删除），供"先写、后查"的写入方使用：

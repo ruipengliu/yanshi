@@ -3,13 +3,17 @@ package pglog
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/jackc/pgx/v5"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type argBuilder struct {
@@ -31,8 +35,8 @@ const (
 
 type inputPlan struct {
 	mode inputPlanMode
-	next eventlog.InputIndexState
-	row  eventlog.InputAcceptance
+	next storage.InputIndexState
+	row  storage.InputAcceptance
 }
 
 type interPlanMode uint8
@@ -62,7 +66,7 @@ func (c *captureChanges) BindRun(execID, runID string) {
 	c.lastSource = runID
 }
 
-func (c *captureChanges) Open(eventlog.InteractionRecord) { c.otherCount++ }
+func (c *captureChanges) Open(storage.InteractionRecord) { c.otherCount++ }
 
 func (c *captureChanges) Settle(string, string, string, uint64, bool) { c.otherCount++ }
 
@@ -75,7 +79,7 @@ func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v1.Event) 
 		if !ok || !pgIn.UsesPool(l.pool) {
 			return ip, interPlan{}, false
 		}
-		next, rows, err := eventlog.ApplyInputPage(eventlog.InputIndexState{IndexedThroughSeq: expectedSeq}, sessionID, expectedSeq, events)
+		next, rows, err := storage.ApplyInputPage(storage.InputIndexState{IndexedThroughSeq: expectedSeq}, sessionID, expectedSeq, events)
 		if err != nil {
 			return ip, interPlan{}, false
 		}
@@ -92,12 +96,18 @@ func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v1.Event) 
 	var xp interPlan
 	if l.interactions != nil {
 		pgInter, ok := l.interactions.(InteractionIndex)
-		if !ok || !pgInter.UsesPool(l.pool) || eventlog.InteractionRequiresWatermark(events) {
+		if !ok || !pgInter.UsesPool(l.pool) || storage.InteractionRequiresWatermark(events) {
 			return ip, xp, false
 		}
 		var cap captureChanges
-		for i, e := range events {
-			eventlog.ApplyInteractionEvent(&cap, expectedSeq+uint64(i)+1, e)
+		applier := storage.InteractionApplier{
+			BindRun:    cap.BindRun,
+			Open:       cap.Open,
+			Settle:     cap.Settle,
+			Invalidate: cap.Invalidate,
+		}
+		if _, err := storage.ApplyInteractionPage(applier, expectedSeq, sessionID, expectedSeq, events); err != nil {
+			return ip, xp, false
 		}
 		switch {
 		case cap.otherCount > 0 || cap.bindCount > 1:
@@ -111,7 +121,7 @@ func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v1.Event) 
 	return ip, xp, true
 }
 
-func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows [][]byte, ip inputPlan, xp interPlan) (bool, error) {
+func (l *Log) buildCommitSQL(ctx context.Context, batch appendBatch, rows [][]byte, ip inputPlan, xp interPlan) (string, []any, bool, bool, error) {
 	sessionID, expectedSeq := batch.scope.SessionID, batch.expected
 	q, wake, envelopes := batch.queue, batch.wake, batch.envelopes
 	var err error
@@ -119,7 +129,7 @@ func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows
 	if len(envelopes) > 0 {
 		ob, err = pgoutbox.PrepareBatchArgs(envelopes, l.notifier)
 		if err != nil {
-			return false, err
+			return "", nil, false, false, err
 		}
 	}
 
@@ -294,6 +304,14 @@ ix_bind AS (
 	}
 	sql := "WITH " + ctes + ", notifications AS (INSERT INTO event_notifications (channel,payload) " + signals +
 		") SELECT (SELECT deleted FROM fence), n.c, " + claimableExpr + " FROM n"
+	return sql, b.args, locked, queueLock, nil
+}
+
+func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows [][]byte, ip inputPlan, xp interPlan) (bool, error) {
+	sql, args, locked, queueLock, err := l.buildCommitSQL(ctx, batch, rows, ip, xp)
+	if err != nil {
+		return false, err
+	}
 	var deleted, claimable bool
 	var inserted int64
 	queryRow, sendBatch := l.pool.QueryRow, l.pool.SendBatch
@@ -302,13 +320,13 @@ ix_bind AS (
 	}
 	if queueLock {
 		var stmts pgx.Batch
-		pg.QueueSessionLock(&stmts, sessionID)
-		stmts.Queue(sql, b.args...).QueryRow(func(row pgx.Row) error {
+		pg.QueueSessionLock(&stmts, batch.scope.SessionID)
+		stmts.Queue(sql, args...).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&deleted, &inserted, &claimable)
 		})
 		err = sendBatch(ctx, &stmts).Close()
 	} else {
-		err = queryRow(ctx, sql, b.args...).Scan(&deleted, &inserted, &claimable)
+		err = queryRow(ctx, sql, args...).Scan(&deleted, &inserted, &claimable)
 	}
 	if err == nil && deleted {
 		return false, eventlog.ErrGone
@@ -317,7 +335,82 @@ ix_bind AS (
 		return false, eventlog.ErrConflict
 	}
 	if err == nil && locked {
-		l.markLive(ctx, sessionID)
+		l.markLive(ctx, batch.scope.SessionID)
 	}
 	return claimable, err
+}
+
+// EnqueueCommitBatch 在已持锁的 pgx.Tx 上下文中将单条事件/Outbox/Wake 提交 CTE 压入共享 pgx.Batch，
+// 供 pgwiring 将提案/效果写入与事件追加合并为 1 次网络往返。
+// 当需要回退逐条写索引或校验队列容量限额时返回 queued=false，调用方回退调用 CommitBatch。
+func (l *Log) EnqueueCommitBatch(
+	txCtx context.Context,
+	pgBatch *pgx.Batch,
+	scope storage.Scope,
+	expected uint64,
+	queue *pgqueue.Queue,
+	wake *storage.Wake,
+	envelopes []storage.OutboxEnvelope,
+	events ...*v1.Event,
+) (queued bool, finish func() (uint64, error), err error) {
+	var q *pgqueue.Queue
+	var w workqueue.Wake
+	if wake != nil {
+		if queue == nil {
+			return false, nil, fmt.Errorf("pglog: wake requested without workqueue")
+		}
+		if wake.Enabled() {
+			return false, nil, nil
+		}
+		q, w = queue, *wake
+	}
+	if err := eventlog.ValidateAppend(scope, expected, len(events), envelopes); err != nil {
+		return false, nil, err
+	}
+	if expected > math.MaxInt64-uint64(len(events)) {
+		return false, nil, fmt.Errorf("pglog: sequence overflows int64")
+	}
+	ip, xp, inline := l.planCTE(scope.SessionID, expected, events)
+	if !inline {
+		return false, nil, nil
+	}
+	rows, err := marshal(scope.SessionID, expected, events)
+	if err != nil {
+		return false, nil, err
+	}
+	a := appendBatch{scope: scope, expected: expected, queue: q, wake: w, envelopes: envelopes, events: events}
+	sql, args, locked, queueLock, err := l.buildCommitSQL(txCtx, a, rows, ip, xp)
+	if err != nil {
+		return false, nil, err
+	}
+	if queueLock {
+		pg.QueueSessionLock(pgBatch, scope.SessionID)
+	}
+	var deleted, claimable bool
+	var inserted int64
+	var scanErr error
+	pgBatch.Queue(sql, args...).QueryRow(func(row pgx.Row) error {
+		scanErr = row.Scan(&deleted, &inserted, &claimable)
+		return scanErr
+	})
+	return true, func() (uint64, error) {
+		err := scanErr
+		if err == nil && deleted {
+			err = eventlog.ErrGone
+		} else if err == nil && inserted == 0 {
+			err = eventlog.ErrConflict
+		}
+		if err == nil && locked {
+			l.markLive(txCtx, scope.SessionID)
+		}
+		next, err := l.appended(scope.SessionID, expected, events, err)
+		if err == nil {
+			var wakeTable string
+			if claimable && q != nil {
+				wakeTable = q.Table()
+			}
+			l.noteCommitted(txCtx, true, scope.SessionID, next, wakeTable)
+		}
+		return next, err
+	}, nil
 }

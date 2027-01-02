@@ -9,19 +9,16 @@ import (
 	"time"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/spi/eventbus"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 type eventLog struct{ e *Engine }
-type wakingLog struct{ e *Engine }
 type archiveStore struct{ e *Engine }
 
 var (
 	_ storage.EventLog         = eventLog{}
 	_ storage.ProjectionLoader = eventLog{}
 	_ storage.LiveHeadReader   = eventLog{}
-	_ storage.WakingLog        = wakingLog{}
 	_ storage.ArchiveStore     = archiveStore{}
 )
 
@@ -34,95 +31,6 @@ func (l eventLog) HeadHint(sessionID string) (uint64, bool) {
 		return 0, false
 	}
 	return s.baseSeq + uint64(len(s.events)), true
-}
-
-func (l eventLog) Append(ctx context.Context, scope storage.Scope, expectedSeq uint64, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
-	return l.e.append(ctx, scope, expectedSeq, nil, envelopes, events...)
-}
-
-func (w wakingLog) AppendAndEnqueue(ctx context.Context, scope storage.Scope, expectedSeq uint64, wake storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
-	if err := wake.Validate(); err != nil {
-		return 0, fmt.Errorf("%w: %w", storage.ErrInvalid, err)
-	}
-	return w.e.append(ctx, scope, expectedSeq, &wake, envelopes, events...)
-}
-
-func (e *Engine) append(ctx context.Context, scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, events ...*v1.Event) (uint64, error) {
-	if err := ctx.Err(); err != nil {
-		return 0, err
-	}
-	if err := scope.Validate(); err != nil {
-		return 0, err
-	}
-	if len(events) == 0 {
-		return 0, fmt.Errorf("%w: empty append", storage.ErrInvalid)
-	}
-	clones := make([]*v1.Event, len(events))
-	for i, ev := range events {
-		cp, err := v1.CloneEvent(ev)
-		if err != nil {
-			return 0, err
-		}
-		cp.SessionId = scope.SessionID
-		cp.Seq = expectedSeq + uint64(i) + 1
-		clones[i] = cp
-	}
-	_, unlock := e.lockSessionCtx(ctx, scope.SessionID)
-
-	e.mu.Lock()
-	if err := errIfClosed(e.closed); err != nil {
-		e.mu.Unlock()
-		unlock()
-		return 0, err
-	}
-	head, lines, compact, err := e.appendLocked(scope, expectedSeq, wake, envelopes, clones)
-	e.mu.Unlock()
-	unlock()
-	if err != nil {
-		return 0, err
-	}
-	compact.run()
-	for i, ev := range events {
-		ev.SessionId = scope.SessionID
-		ev.Seq = expectedSeq + uint64(i) + 1
-	}
-	e.notify(eventbus.TopicEvents, eventbus.EventTopicKey(scope.SessionID))
-	if wake != nil {
-		e.notify(eventbus.TopicWork, "sessions")
-	}
-	if len(lines) > 0 {
-		e.notify(eventbus.TopicOutbox, "")
-	}
-	return head, nil
-}
-
-func (e *Engine) appendLocked(scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, clones []*v1.Event) (uint64, map[string]bool, pendingCompaction, error) {
-	if e.blockedLocked(scope) {
-		return 0, nil, pendingCompaction{}, storage.ErrGone
-	}
-	if err := e.validateEnvelopesLocked(scope, expectedSeq, len(clones), envelopes); err != nil {
-		return 0, nil, pendingCompaction{}, err
-	}
-	var head uint64
-	if s := e.logs[scope.SessionID]; s != nil {
-		head = s.baseSeq + uint64(len(s.events))
-	}
-	if head != expectedSeq {
-		return 0, nil, pendingCompaction{}, storage.ErrConflict
-	}
-	if expectedSeq > 0 && storage.InteractionRequiresWatermark(clones) && e.interWatermark[scope.SessionID] != expectedSeq {
-		return 0, nil, pendingCompaction{}, storage.ErrNotReady
-	}
-	if wake != nil {
-		if err := e.checkAdmissionLocked(e.queue, scope.SessionID, *wake); err != nil {
-			return 0, nil, pendingCompaction{}, err
-		}
-	}
-	if err := e.persistAppendLocked(scope, expectedSeq, wake, envelopes, clones); err != nil {
-		return 0, nil, pendingCompaction{}, err
-	}
-	newHead := e.applyAppendLocked(scope, expectedSeq, wake, envelopes, clones)
-	return newHead, e.lastOutboxLines(envelopes), e.prepareCompactLocked(), nil
 }
 
 func (e *Engine) applyAppendLocked(scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, clones []*v1.Event) uint64 {
@@ -149,17 +57,6 @@ func (e *Engine) applyAppendLocked(scope storage.Scope, expectedSeq uint64, wake
 	return newHead
 }
 
-func (e *Engine) lastOutboxLines(envelopes []storage.OutboxEnvelope) map[string]bool {
-	if len(envelopes) == 0 {
-		return nil
-	}
-	lines := make(map[string]bool, len(envelopes))
-	for _, env := range envelopes {
-		lines[env.BusinessLine] = true
-	}
-	return lines
-}
-
 func (l eventLog) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -169,6 +66,9 @@ func (l eventLog) Read(ctx context.Context, sessionID string, after uint64, limi
 	s := l.e.logs[sessionID]
 	if s == nil || len(s.events) == 0 {
 		return nil, nil
+	}
+	if s.baseSeq > 0 && after < s.baseSeq {
+		return nil, storage.ErrInvalidPage
 	}
 	var start int
 	if after > s.baseSeq {
@@ -220,6 +120,11 @@ func (l eventLog) Delete(ctx context.Context, sessionID string) error {
 	}
 	_, unlock := l.e.lockSessionCtx(ctx, sessionID)
 	l.e.mu.Lock()
+	if _, exists := l.e.logs[sessionID]; !exists {
+		l.e.mu.Unlock()
+		unlock()
+		return nil
+	}
 	if err := l.e.persistLocked(walOpDeleteLog, sessionID); err != nil {
 		l.e.mu.Unlock()
 		unlock()
@@ -257,12 +162,6 @@ func (l eventLog) ReadCreations(ctx context.Context, ids []string) ([]*v1.Event,
 		out[i] = cp
 	}
 	return out, nil
-}
-
-func (l eventLog) InputIndex() storage.InputIndexStore { return inputIndexStore(l) }
-
-func (l eventLog) InteractionIndex() storage.InteractionIndexStore {
-	return interactionIndexStore(l)
 }
 
 func (l eventLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (storage.LogProjection, error) {
@@ -407,6 +306,19 @@ func (l eventLog) CheckLiveHead(ctx context.Context, scope storage.Scope, expect
 
 // --- ArchiveStore (multi-segment cold archive + crash-safe ArchiveObject lifecycle ledger) ---
 
+func (a archiveStore) GetSegments(ctx context.Context, sessionID string) ([]storage.ArchiveSegment, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a.e.mu.Lock()
+	defer a.e.mu.Unlock()
+	segs := a.e.archives[sessionID]
+	if len(segs) == 0 {
+		return nil, nil
+	}
+	return slices.Clone(segs), nil
+}
+
 func (a archiveStore) GetManifest(ctx context.Context, sessionID string) (storage.ArchiveManifest, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.ArchiveManifest{}, false, err
@@ -422,14 +334,17 @@ func (a archiveStore) GetManifest(ctx context.Context, sessionID string) (storag
 		m.Segments = slices.Clone(segs)
 		m.ArchivedThroughSeq = segs[len(segs)-1].ToSeq
 	}
-	for _, obj := range a.e.archiveObjects {
-		if obj.SessionID == sessionID {
-			m.Objects = append(m.Objects, obj)
+	if keys := a.e.archiveObjectsBySession[sessionID]; len(keys) > 0 {
+		m.Objects = make([]storage.ArchiveObject, 0, len(keys))
+		for key := range keys {
+			if obj, ok := a.e.archiveObjects[key]; ok {
+				m.Objects = append(m.Objects, obj)
+			}
 		}
+		slices.SortFunc(m.Objects, func(x, y storage.ArchiveObject) int {
+			return strings.Compare(x.BlobKey, y.BlobKey)
+		})
 	}
-	slices.SortFunc(m.Objects, func(x, y storage.ArchiveObject) int {
-		return strings.Compare(x.BlobKey, y.BlobKey)
-	})
 	return m, len(segs) > 0, nil
 }
 
@@ -465,7 +380,7 @@ func (a archiveStore) StageArchiveObject(ctx context.Context, sessionID, blobKey
 		unlock()
 		return err
 	}
-	a.e.archiveObjects[blobKey] = obj
+	a.e.putArchiveObjectLocked(obj)
 	compact := a.e.prepareCompactLocked()
 	a.e.mu.Unlock()
 	unlock()
@@ -555,7 +470,7 @@ func (e *Engine) applyCommitArchiveLocked(sessionID string, seg storage.ArchiveS
 	curObj.State = storage.ArchiveObjectActive
 	curObj.ExpiresAt = now
 	curObj.UpdatedAt = now
-	e.archiveObjects[seg.BlobKey] = curObj
+	e.putArchiveObjectLocked(curObj)
 
 	// 裁剪 seg.ToSeq 之前的热事件，保留 seg.ToSeq 锚点及之后事件，并同步裁剪 txIDs。
 	if s := e.logs[sessionID]; s != nil {
@@ -599,6 +514,19 @@ func (a archiveStore) FenceSessionArchiveObjects(ctx context.Context, sessionID 
 	}
 	_, unlock := a.e.lockSessionCtx(ctx, sessionID)
 	a.e.mu.Lock()
+	needsFence := false
+	for key := range a.e.archiveObjectsBySession[sessionID] {
+		if obj, ok := a.e.archiveObjects[key]; ok && obj.State != storage.ArchiveObjectObsolete {
+			needsFence = true
+			break
+		}
+	}
+	if !needsFence {
+		out := a.e.applyFenceArchiveLocked(sessionID, now)
+		a.e.mu.Unlock()
+		unlock()
+		return out, nil
+	}
 	if err := a.e.persistLocked(walOpFenceArchive, walFenceArchive{SessionID: sessionID, Now: now}); err != nil {
 		a.e.mu.Unlock()
 		unlock()
@@ -613,9 +541,14 @@ func (a archiveStore) FenceSessionArchiveObjects(ctx context.Context, sessionID 
 }
 
 func (e *Engine) applyFenceArchiveLocked(sessionID string, now time.Time) []storage.ArchiveObject {
-	var out []storage.ArchiveObject
-	for key, obj := range e.archiveObjects {
-		if obj.SessionID != sessionID {
+	keys := e.archiveObjectsBySession[sessionID]
+	if len(keys) == 0 {
+		return nil
+	}
+	out := make([]storage.ArchiveObject, 0, len(keys))
+	for key := range keys {
+		obj, ok := e.archiveObjects[key]
+		if !ok {
 			continue
 		}
 		if obj.State != storage.ArchiveObjectObsolete {
@@ -647,6 +580,18 @@ func (a archiveStore) ReclaimableArchiveObjects(ctx context.Context, now time.Ti
 		now = now.UTC()
 	}
 	a.e.mu.Lock()
+	hasExpiredStaging := false
+	for _, obj := range a.e.archiveObjects {
+		if obj.State == storage.ArchiveObjectStaging && !obj.ExpiresAt.After(now) {
+			hasExpiredStaging = true
+			break
+		}
+	}
+	if !hasExpiredStaging {
+		out := a.e.collectReclaimableArchiveLocked(now, limit)
+		a.e.mu.Unlock()
+		return out, nil
+	}
 	if err := a.e.persistLocked(walOpReclaimArchive, now); err != nil {
 		a.e.mu.Unlock()
 		return nil, err
@@ -672,6 +617,10 @@ func (e *Engine) applyReclaimArchiveLocked(now time.Time, limit int) []storage.A
 		}
 		e.archiveObjects[key] = obj
 	}
+	return e.collectReclaimableArchiveLocked(now, limit)
+}
+
+func (e *Engine) collectReclaimableArchiveLocked(now time.Time, limit int) []storage.ArchiveObject {
 	var out []storage.ArchiveObject
 	for _, obj := range e.archiveObjects {
 		if obj.State == storage.ArchiveObjectObsolete && !obj.ExpiresAt.After(now) {
@@ -707,7 +656,7 @@ func (a archiveStore) CompleteArchiveObjectDelete(ctx context.Context, blobKey s
 		a.e.mu.Unlock()
 		return err
 	}
-	delete(a.e.archiveObjects, blobKey)
+	a.e.deleteArchiveObjectLocked(blobKey)
 	compact := a.e.prepareCompactLocked()
 	a.e.mu.Unlock()
 	compact.run()
@@ -740,6 +689,11 @@ func (a archiveStore) DeleteSession(ctx context.Context, sessionID string) error
 	}
 	_, unlock := a.e.lockSessionCtx(ctx, sessionID)
 	a.e.mu.Lock()
+	if _, exists := a.e.archives[sessionID]; !exists {
+		a.e.mu.Unlock()
+		unlock()
+		return nil
+	}
 	if err := a.e.persistLocked(walOpDeleteArchive, sessionID); err != nil {
 		a.e.mu.Unlock()
 		unlock()
@@ -759,13 +713,5 @@ func (a archiveStore) HasSession(ctx context.Context, sessionID string) (bool, e
 	}
 	a.e.mu.Lock()
 	defer a.e.mu.Unlock()
-	if segs := a.e.archives[sessionID]; len(segs) > 0 {
-		return true, nil
-	}
-	for _, obj := range a.e.archiveObjects {
-		if obj.SessionID == sessionID {
-			return true, nil
-		}
-	}
-	return false, nil
+	return len(a.e.archives[sessionID]) > 0 || len(a.e.archiveObjectsBySession[sessionID]) > 0, nil
 }

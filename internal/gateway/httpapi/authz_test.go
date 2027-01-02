@@ -134,7 +134,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.Stores.Effects.Create(ctx, effect.Effect{
+	if _, err := k.Effects.Create(ctx, effect.Effect{
 		Key: effCancel, ExecID: e.execID, AdapterID: effect.CapabilityAdapterID, CapabilityID: "cap", CapabilityVersion: "1",
 		IdempotencyMode:          v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
 		IdempotencyWindowSeconds: 60,
@@ -152,7 +152,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	}
 	e.art = m.ID
 	e.ownedNode = "node-u1"
-	if _, _, err := k.Stores.Dir.Register(ctx, node.Info{NodeID: e.ownedNode, Scope: node.Scope{BusinessLine: "demo", EndUser: "u1"}, Label: "pc"}); err != nil {
+	if _, _, err := k.Stores.Nodes.Register(ctx, node.Info{NodeID: e.ownedNode, Scope: node.Scope{BusinessLine: "demo", EndUser: "u1"}, Label: "pc"}); err != nil {
 		t.Fatal(err)
 	}
 	if e.deletion, err = svc.DeleteEndUser(ctx, "demo", "ghost"); err != nil {
@@ -173,7 +173,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		Service:      svc,
 		Targets:      targets,
 		Live:         live.NewMemBus(),
-		Nodes:        k.Stores.Dir,
+		Nodes:        k.Stores.Nodes,
 		Artifacts:    k.Artifacts,
 	}
 	return e

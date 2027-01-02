@@ -17,8 +17,6 @@ sources:
 strategies:
   storage:
     provider: postgres
-  livebus:
-    provider: pg-live
   blob:
     provider: s3
     config:
@@ -29,9 +27,7 @@ strategies:
   kms:
     provider: pem-files
     config:
-      step_dir: "/etc/yanshi/keys/step"
-      approval_dir: "/etc/yanshi/keys/approval"
-      execution_dir: "/etc/yanshi/keys/execution"
+      dir: "/etc/yanshi/keys"
   observability:
     tracing:
       provider: otlp-http

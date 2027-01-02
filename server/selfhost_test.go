@@ -30,9 +30,7 @@ strategies:
   kms:
     provider: pem-files
     config:
-      step_dir: "keys/step"
-      approval_dir: "keys/approval"
-      execution_dir: "keys/execution"
+      dir: "keys"
   observability:
     tracing:
       provider: otlp-http

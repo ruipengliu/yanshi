@@ -814,11 +814,11 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			if err := stores.Effects.ConsumeApproval(t.Context(), row.Key, vExec); err != nil {
+			if err := core.Effects.ConsumeApproval(t.Context(), row.Key, vExec); err != nil {
 				return nil, err
 			}
 			// 同一 (effect_id, jti) 重放消费必须被 ErrReplay 拒绝。
-			if replayErr := stores.Effects.ConsumeApproval(t.Context(), row.Key, vExec); !errors.Is(replayErr, effect.ErrReplay) {
+			if replayErr := core.Effects.ConsumeApproval(t.Context(), row.Key, vExec); !errors.Is(replayErr, effect.ErrReplay) {
 				return nil, fmt.Errorf("expected ErrReplay on second ConsumeApproval, got %w", replayErr)
 			}
 			return &effect.Evidence{
@@ -925,17 +925,17 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 		if !handled {
 			t.Fatal("expected Node effect to be dispatched")
 		}
-		pending, _, err := core.Hub.Inbox.Pending(t.Context(), "local", "phone-1")
+		pending, _, err := core.Hub.Inbox.PendingItems(t.Context(), "local", "phone-1")
 		executionMust(t, err)
-		if len(pending) != 1 || pending[0].GetCallId() != service.NodeEffectCallID(sid, effID) {
+		if len(pending) != 1 || pending[0].GetInvoke().GetCallId() != service.NodeEffectCallID(sid, effID) {
 			t.Fatalf("unexpected node inbox pending: %+v", pending)
 		}
 
 		// 模拟 Inbox 已撤回并闭会话，端侧重传结果 via Hub.Result -> Hub.LateResults -> RecordEffectEvidence(AfterClose)。
-		executionMust(t, core.Hub.Inbox.Remove(t.Context(), "local", "phone-1", pending[0].GetCallId()))
+		executionMust(t, core.Hub.Inbox.Remove(t.Context(), "local", "phone-1", pending[0].GetInvoke().GetCallId()))
 		executionMust(t, core.Service.Close(t.Context(), sid, "local", "closed_early"))
 
-		res, err := executor.Execute(t.Context(), pending[0])
+		res, err := executor.Execute(t.Context(), pending[0].GetInvoke())
 		executionMust(t, err)
 		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
 
@@ -1147,9 +1147,9 @@ func TestPublicEffectApproval(t *testing.T) {
 					crash := errors.New("crash")
 					switch mode {
 					case "before_wake":
-						core.Service.SessionTx = overrideSessionTxLog(tx, nil, crashApprovalWake{})
+						core.Service.SessionTx = failWakingCommit(tx, crash)
 					case "rollback":
-						core.Service.SessionTx = afterExecution(tx, stores, pg, func(context.Context) error { return crash })
+						core.Service.SessionTx = afterExecution(tx, func(context.Context) error { return crash })
 					case "lost_reply":
 						core.Service.SessionTx = storage.SessionTxFunc(func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 							res, err := tx.Transact(ctx, scope, fn)
@@ -1288,10 +1288,4 @@ func TestPublicEffectApproval(t *testing.T) {
 			})
 		}
 	}
-}
-
-type crashApprovalWake struct{}
-
-func (crashApprovalWake) AppendAndEnqueue(context.Context, lifecycle.Scope, uint64, workqueue.Wake, []outbox.Envelope, ...*v1.Event) (uint64, error) {
-	return 0, errors.New("crash before wake")
 }

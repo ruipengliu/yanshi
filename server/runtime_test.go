@@ -22,6 +22,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/spi"
+	spiauth "github.com/ruipengliu/yanshi/spi/auth"
 	spiblob "github.com/ruipengliu/yanshi/spi/blob"
 	spiconfig "github.com/ruipengliu/yanshi/spi/config"
 	spikms "github.com/ruipengliu/yanshi/spi/kms"
@@ -169,43 +170,42 @@ func minimalLocalRegistry() *Registry {
 			},
 		},
 	})
-	reg.MustRegisterStorage("memory", StrategyMeta{}, storagetest.NewFakeProvider())
-	reg.MustRegisterBlob("fs", StrategyMeta{}, func(context.Context, spi.RawConfig, spiblob.BuildOptions) (spiblob.Store, error) {
+	Storage.MustRegister(reg, "memory", StrategyMeta{}, storagetest.NewFakeProvider())
+	Blob.MustRegister(reg, "fs", StrategyMeta{}, func(context.Context, spi.RawConfig, spiblob.BuildOptions) (spiblob.Store, error) {
 		return &stubBlobStore{}, nil
 	})
-	reg.MustRegisterKMS("dev-ephemeral", StrategyMeta{}, func(context.Context, spi.RawConfig, spikms.BuildOptions) (spikms.KeyManager, error) {
+	Auth.MustRegister(reg, "none", StrategyMeta{}, func(context.Context, spi.RawConfig, spiauth.BuildOptions) (spiauth.Result, error) {
+		return spiauth.Result{
+			Authenticator: staticSPIAuth{p: spiauth.Principal{Unrestricted: true}},
+		}, nil
+	})
+	KMS.MustRegister(reg, "dev-ephemeral", StrategyMeta{}, func(context.Context, spi.RawConfig, spikms.BuildOptions) (spikms.KeyManager, error) {
 		return nil, nil
 	})
-	reg.MustRegisterSecrets("dev", StrategyMeta{}, func(context.Context, spi.RawConfig, spisecrets.BuildOptions) (spisecrets.SecretStore, error) {
+	Secrets.MustRegister(reg, "dev", StrategyMeta{}, func(context.Context, spi.RawConfig, spisecrets.BuildOptions) (spisecrets.SecretStore, error) {
 		return stubSecretsStore{}, nil
 	})
-	reg.MustRegisterPolicy("none", StrategyMeta{}, func(context.Context, spi.RawConfig, spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
+	Policy.MustRegister(reg, "none", StrategyMeta{}, func(context.Context, spi.RawConfig, spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
 		return nil, nil
 	})
-	reg.MustRegisterRateLimit("memory", StrategyMeta{}, func(context.Context, spi.RawConfig, spiratelimit.BuildOptions) (spiratelimit.Limiter, error) {
+	Admission.MustRegister(reg, "queue", StrategyMeta{}, func(context.Context, spi.RawConfig, spipolicy.BuildOptions) (spipolicy.AdmissionController, error) {
+		return nil, nil
+	})
+	RateLimit.MustRegister(reg, "memory", StrategyMeta{}, func(context.Context, spi.RawConfig, spiratelimit.BuildOptions) (spiratelimit.Limiter, error) {
 		return stubRateLimiter{}, nil
 	})
-	reg.MustRegisterLogging("slog-text", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, out io.Writer) (slog.Handler, error) {
+	Logging.MustRegister(reg, "slog-text", StrategyMeta{}, func(_ context.Context, _ spi.RawConfig, out io.Writer) (slog.Handler, error) {
 		if out == nil {
 			out = io.Discard
 		}
 		return slog.NewTextHandler(out, nil), nil
 	})
-	reg.MustRegisterTracing("noop", StrategyMeta{}, func(context.Context, spi.RawConfig, spiobs.TracingOptions) (spiobs.SpanExporter, error) {
+	Tracing.MustRegister(reg, "noop", StrategyMeta{}, func(context.Context, spi.RawConfig, spiobs.TracingOptions) (spiobs.SpanExporter, error) {
 		return nil, nil
 	})
-	reg.MustRegisterMetrics("prometheus-http", StrategyMeta{}, func(context.Context, spi.RawConfig, spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
+	Metrics.MustRegister(reg, "prometheus-http", StrategyMeta{}, func(context.Context, spi.RawConfig, spiobs.MetricsOptions) (spiobs.MetricsExporter, error) {
 		return nil, nil
 	})
-	for _, pair := range []struct {
-		d    Domain
-		name string
-	}{
-		{DomainAuth, "none"},
-		{DomainAdmission, "queue"},
-	} {
-		reg.MustRegisterStrategy(pair.d, StrategyMeta{Name: pair.name})
-	}
 	return reg
 }
 

@@ -10,35 +10,32 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-type hookedWaking struct {
-	eventlog.WakingLog
+type hookedTx struct {
+	storage.SessionTx
 	before func()
 	lose   bool
 	calls  int
 }
 
-func (w *hookedWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+func (w *hookedTx) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
 	if hook := w.before; hook != nil {
 		w.before = nil
 		hook()
 	}
-	n, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
+	res, err := w.SessionTx.Transact(ctx, scope, fn)
 	if err == nil {
 		w.calls++
 		if w.lose {
 			w.lose = false
-			return n, errors.New("lost response")
+			return res, errors.New("lost response")
 		}
 	}
-	return n, err
+	return res, err
 }
 
 func redoFixture(t *testing.T) (*service.Service, string, string) {
@@ -66,8 +63,8 @@ func redoFixture(t *testing.T) (*service.Service, string, string) {
 
 func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 	s, sid, original := redoFixture(t)
-	w := &hookedWaking{WakingLog: s.Store.Waking, lose: true}
-	s.Store.Waking = w
+	w := &hookedTx{SessionTx: s.Store.SessionTx, lose: true}
+	s.Store.SessionTx = w
 	if _, err := s.Redo(t.Context(), sid, "redo-id", original); err == nil {
 		t.Fatal("expected lost response")
 	}
@@ -106,7 +103,7 @@ func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 }
 
 type redoBackfillFailure struct {
-	eventlog.InteractionIndexStore
+	storage.InteractionIndexStore
 	err   error
 	calls int
 }
@@ -180,7 +177,7 @@ func TestRedoRechecksEveryDecision(t *testing.T) {
 		t.Run(competitor, func(t *testing.T) {
 			s, sid, original := redoFixture(t)
 			var winner *service.SubmitResult
-			w := &hookedWaking{WakingLog: s.Store.Waking}
+			w := &hookedTx{SessionTx: s.Store.SessionTx}
 			w.before = func() {
 				var err error
 				switch competitor {
@@ -193,7 +190,7 @@ func TestRedoRechecksEveryDecision(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s.Store.Waking = w
+			s.Store.SessionTx = w
 			res, err := s.Redo(t.Context(), sid, "redo-id", original)
 			if competitor == "same-id" {
 				if err != nil || !res.Duplicate || res.ExecID != winner.ExecID {
@@ -216,7 +213,7 @@ func TestRedoRechecksEveryDecision(t *testing.T) {
 func TestInputRacingRedoBecomesSteer(t *testing.T) {
 	s, sid, original := redoFixture(t)
 	var winner *service.SubmitResult
-	w := &hookedWaking{WakingLog: s.Store.Waking}
+	w := &hookedTx{SessionTx: s.Store.SessionTx}
 	w.before = func() {
 		var err error
 		winner, err = s.Redo(t.Context(), sid, "redo", original)
@@ -224,7 +221,7 @@ func TestInputRacingRedoBecomesSteer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.Store.Waking = w
+	s.Store.SessionTx = w
 	res, err := s.SubmitWithID(t.Context(), sid, "normal", testTextBlocks("补充说明"))
 	if err != nil || !res.Steered || res.ExecID != winner.ExecID {
 		t.Fatalf("input race: %+v %v", res, err)

@@ -107,7 +107,7 @@ func TestTraceExecutionBarrier(t *testing.T) {
 			if kerr != nil {
 				t.Fatalf("observe(%s) derive receipt key(%s): %v", action, pid, kerr)
 			}
-			rec, rerr := core.Stores.ProposalReceipts.GetProposalReceipt(ctx, sid, receiptID)
+			rec, rerr := core.Stores.Effects.GetProposalReceipt(ctx, sid, receiptID)
 			if errors.Is(rerr, storage.ErrNotFound) || errors.Is(rerr, effect.ErrNotFound) {
 				receiptFields = append(receiptFields, tlaField{pid, tlaRecord(
 					tlaField{"valid", tlaBool(false)},

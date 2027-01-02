@@ -141,7 +141,7 @@ func (w *World) checkEndUserDeleted(final bool) error {
 }
 
 func (w *World) checkEndUserHolders(ctx context.Context, user string) error {
-	if nodes, err := w.stores.Dir.List(ctx, node.Scope{BusinessLine: simBusinessLine, EndUser: user}); err != nil || len(nodes) != 0 {
+	if nodes, err := w.stores.Nodes.List(ctx, node.Scope{BusinessLine: simBusinessLine, EndUser: user}); err != nil || len(nodes) != 0 {
 		return fmt.Errorf("invariant: deleted account still has nodes: %w", err)
 	}
 	inbox := w.stores.Inbox.(interface {

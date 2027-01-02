@@ -12,7 +12,7 @@ import (
 	spiobs "github.com/ruipengliu/yanshi/spi/observability"
 )
 
-func TestExporterSendsOTLPJSONBatchOnShutdown(t *testing.T) {
+func TestExporterSendsOTLPJSONBatchOnClose(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		received []otlpPayload
@@ -72,8 +72,8 @@ func TestExporterSendsOTLPJSONBatchOnShutdown(t *testing.T) {
 		EffectID:     "eff_1",
 	})
 
-	if err := exp.Shutdown(context.Background()); err != nil {
-		t.Fatalf("Shutdown failed: %v", err)
+	if err := exp.Close(context.Background()); err != nil {
+		t.Fatalf("Close failed: %v", err)
 	}
 
 	mu.Lock()

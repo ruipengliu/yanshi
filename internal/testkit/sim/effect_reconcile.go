@@ -63,7 +63,7 @@ func (w *World) stepEffects(quiescing bool) error {
 		return w.finishEffect(ctx, e)
 	}
 	if e.abandonedClaim == 0 && (e.scenario == effectKeyedRetry || e.scenario == effectQueryableRetry || e.scenario == effectPolled) {
-		claims, err := w.stores.Effects.ClaimDueReconciles(ctx, time.Duration(2+w.effectRNG.IntN(5))*time.Second, 1)
+		claims, err := w.effectSim.core.Effects.ClaimDueReconciles(ctx, time.Duration(2+w.effectRNG.IntN(5))*time.Second, 1)
 		if err != nil {
 			return err
 		}
@@ -102,7 +102,7 @@ func (w *World) reconcileEffect(ctx context.Context, e *simEffect) error {
 	if err := errors.Join(reconciler.Step(ctx, 1), publishErr); err != nil {
 		return err
 	}
-	row, err := w.stores.Effects.Get(ctx, e.command.Key)
+	row, err := w.effectSim.core.Effects.Get(ctx, e.command.Key)
 	if err != nil {
 		return err
 	}
@@ -166,7 +166,7 @@ func (e *simEffect) Cancel(_ context.Context, row effect.Effect) (*effect.Eviden
 
 func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	key := e.command.Key
-	row, err := w.stores.Effects.Get(ctx, key)
+	row, err := w.effectSim.core.Effects.Get(ctx, key)
 	if err != nil {
 		return err
 	}

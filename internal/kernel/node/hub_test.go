@@ -8,10 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/node/nodetest"
@@ -20,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/spi/memstore"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func textBlocks(s string) []*v1.ContentBlock {
@@ -63,10 +61,17 @@ func TestConnectRejectsInvalidCapability(t *testing.T) {
 	}
 }
 
-// downLog 在 down 时拒绝一切追加（数据库不可用）。
-type downLog struct {
-	eventlog.WakingLog
+// downTx 在 down 时拒绝一切事务提交（数据库不可用）。
+type downTx struct {
+	storage.SessionTx
 	down bool
+}
+
+func (t *downTx) Transact(ctx context.Context, scope storage.Scope, fn func(context.Context, storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
+	if t.down {
+		return storage.SessionCommitResult{}, errors.New("database unavailable")
+	}
+	return t.SessionTx.Transact(ctx, scope, fn)
 }
 
 type lateResultFunc func(context.Context, string, string, *v1.InvokeResult) error
@@ -93,11 +98,16 @@ func TestDispatchDeletionRecheckReturnsDirectoryError(t *testing.T) {
 	}
 	want := errors.New("directory unavailable")
 	h := &node.Hub{Inbox: memstore.New(memstore.Options{}).CoreStores().Inbox, Dir: unavailableDirectory{err: want}, Deletions: dels}
-	if err := h.Dispatch(ctx, "u", "n", &v1.DispatchInvoke{SessionId: sid, CallId: "c"}); !errors.Is(err, want) {
-		t.Fatalf("dispatch = %v, want %v", err, want)
+	// 已删除会话在 Recheck 阶段直接通过 Inbox.Remove 撤回并清理空版本，不依赖目录服务。
+	if err := h.Dispatch(ctx, "u", "n", &v1.DispatchInvoke{SessionId: sid, CallId: "c"}); err != nil {
+		t.Fatalf("dispatch deleted = %v, want nil", err)
 	}
-	if items, _, err := h.Inbox.Pending(ctx, "u", "n"); err != nil || len(items) != 1 {
-		t.Fatalf("pending = %v, %v", items, err)
+	if items, v, err := h.Inbox.PendingItems(ctx, "u", "n"); err != nil || len(items) != 0 || v != 0 {
+		t.Fatalf("pending deleted = %v, v=%d, %v", items, v, err)
+	}
+	// 存活会话仍须经由目录复核，目录不可用时向上返回错误。
+	if err := h.Dispatch(ctx, "u", "n", &v1.DispatchInvoke{SessionId: "ses_v1_000_000_live", CallId: "c2"}); !errors.Is(err, want) {
+		t.Fatalf("dispatch live = %v, want %v", err, want)
 	}
 }
 
@@ -131,13 +141,6 @@ func TestLateResultAcknowledgment(t *testing.T) {
 	}
 }
 
-func (l *downLog) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
-	if l.down {
-		return 0, errors.New("database unavailable")
-	}
-	return l.WakingLog.AppendAndEnqueue(ctx, scope, expected, wake, envelopes, events...)
-}
-
 // 结果没有写入日志时不能确认：Inbox 保留调用，设备重连后从账本重新返回，结果最终写入。
 // 已经作废的结果（调用已有结果）则确认并丢弃。
 func TestResultNotAcknowledgedUntilStored(t *testing.T) {
@@ -145,8 +148,8 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1000, 0))
 	cores := memstore.New(memstore.Options{Now: clk.Now}).CoreStores()
 	queue := cores.Queue
-	log := &downLog{WakingLog: cores.Waking}
-	store := &session.Store{Log: cores.Log, Waking: log, IDs: ids.Sequential("e"), Clock: clk}
+	tx := &downTx{SessionTx: cores.SessionTx}
+	store := &session.Store{Log: cores.Log, SessionTx: tx, IDs: ids.Sequential("e"), Clock: clk}
 	h := &node.Hub{Dir: cores.Nodes, Inbox: cores.Inbox, Store: store, Results: nodeTestResultWriter{store: store}, Clock: clk}
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
@@ -162,8 +165,8 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	inv := &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s1", ExecId: "r1", CallId: "c1", Capability: "read_file"}
-	if err := h.Inbox.Put(ctx, "u", "n1", inv); err != nil {
+	inv := &v1.InboxItem{Item: &v1.InboxItem_Invoke{Invoke: &v1.DispatchInvoke{SessionId: "ses_v1_000_000_s1", ExecId: "r1", CallId: "c1", Capability: "read_file"}}}
+	if err := h.Inbox.PutItem(ctx, "u", "n1", inv); err != nil {
 		t.Fatal(err)
 	}
 	res := &v1.InvokeResult{CallId: "c1", Content: textBlocks("内容")}
@@ -172,18 +175,18 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 	if err := h.Result(ctx, "other", "n1", res); err != nil {
 		t.Fatal(err)
 	}
-	if items, _, _ := h.Inbox.Pending(ctx, "u", "n1"); len(items) != 1 {
+	if items, _, _ := h.Inbox.PendingItems(ctx, "u", "n1"); len(items) != 1 {
 		t.Fatal("another end user acknowledged the call")
 	}
-	log.down = true
+	tx.down = true
 	if err := h.Result(ctx, "u", "n1", res); err == nil {
 		t.Fatal("result reported as accepted while the log was down")
 	}
-	if items, _, _ := h.Inbox.Pending(ctx, "u", "n1"); len(items) != 1 {
+	if items, _, _ := h.Inbox.PendingItems(ctx, "u", "n1"); len(items) != 1 {
 		t.Fatal("call withdrawn from the inbox although its result was not stored")
 	}
 
-	log.down = false
+	tx.down = false
 	if err := h.Result(ctx, "u", "n1", res); err != nil {
 		t.Fatal(err)
 	}
@@ -196,13 +199,13 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 		t.Fatalf("session not enqueued with the result: %+v, %v", l, err)
 	}
 	// 重复的结果（调用已有结果）作废：确认并撤下。
-	if err := h.Inbox.Put(ctx, "u", "n1", inv); err != nil {
+	if err := h.Inbox.PutItem(ctx, "u", "n1", inv); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Result(ctx, "u", "n1", res); err != nil {
 		t.Fatalf("duplicate result: %v", err)
 	}
-	if items, _, _ := h.Inbox.Pending(ctx, "u", "n1"); len(items) != 0 {
+	if items, _, _ := h.Inbox.PendingItems(ctx, "u", "n1"); len(items) != 0 {
 		t.Fatal("duplicate result left the call in the inbox")
 	}
 }

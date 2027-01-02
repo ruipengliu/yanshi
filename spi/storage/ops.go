@@ -17,14 +17,6 @@ type HealthChecker interface {
 	CheckHealth(ctx context.Context, roles map[spi.Role]bool) HealthReport
 }
 
-// StaticHealth is a trivial HealthChecker always reporting ready (used by memory backends).
-type StaticHealth struct{}
-
-// CheckHealth always returns a healthy report.
-func (StaticHealth) CheckHealth(context.Context, map[spi.Role]bool) HealthReport {
-	return HealthReport{Ready: true}
-}
-
 // Diagnostic status constants emitted by `yanshi doctor` and storage Diagnosers.
 const (
 	DiagnosticPass = "pass"

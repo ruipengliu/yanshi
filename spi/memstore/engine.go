@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -60,6 +61,11 @@ type Options struct {
 	CanRepairSnapshot func(oldSnap, newSnap *v1.SessionSnapshot) bool
 	// Journal optionally attaches a persistence journal (e.g. spi/memstore/filestore).
 	Journal Journal
+	// Logger optionally receives zero-PII operational logs (such as compaction failures).
+	Logger *slog.Logger
+	// OnCompactError is optionally invoked outside Engine.mu when snapshot
+	// marshaling or journal compaction fails.
+	OnCompactError func(error)
 }
 
 func (o Options) now() time.Time {
@@ -210,6 +216,7 @@ type inboxWaiters struct {
 }
 
 type queueItem struct {
+	prev, next  *queueItem
 	sessionID   string
 	class       storage.WorkClass
 	user        storage.UserTag
@@ -231,59 +238,78 @@ func (it *queueItem) claimable(now time.Time) bool {
 }
 
 type memQueue struct {
-	items     []*queueItem
-	bySession map[string]int
-	next      uint64
-	ready     chan struct{}
+	head, tail *queueItem
+	bySession  map[string]*queueItem
+	next       uint64
+	ready      chan struct{}
 }
 
 func newMemQueue() *memQueue {
 	return &memQueue{
-		bySession: map[string]int{},
+		bySession: map[string]*queueItem{},
 		ready:     make(chan struct{}, 1),
 	}
 }
 
-func (q *memQueue) find(id string) (int, *queueItem) {
-	if i, ok := q.bySession[id]; ok {
-		return i, q.items[i]
-	}
-	return -1, nil
+func (q *memQueue) find(id string) *queueItem {
+	return q.bySession[id]
 }
 
 func (q *memQueue) push(it *queueItem) {
-	q.bySession[it.sessionID] = len(q.items)
-	q.items = append(q.items, it)
-}
-
-func (q *memQueue) removeAt(i int) {
-	delete(q.bySession, q.items[i].sessionID)
-	copy(q.items[i:], q.items[i+1:])
-	q.items[len(q.items)-1] = nil
-	q.items = q.items[:len(q.items)-1]
-	for j := i; j < len(q.items); j++ {
-		q.bySession[q.items[j].sessionID] = j
+	it.prev = q.tail
+	it.next = nil
+	if q.tail != nil {
+		q.tail.next = it
+	} else {
+		q.head = it
 	}
+	q.tail = it
+	q.bySession[it.sessionID] = it
 }
 
-func (q *memQueue) rotateToTail(i int) {
-	last := len(q.items) - 1
-	if i == last {
+func (q *memQueue) unlink(it *queueItem) {
+	if it.prev != nil {
+		it.prev.next = it.next
+	} else {
+		q.head = it.next
+	}
+	if it.next != nil {
+		it.next.prev = it.prev
+	} else {
+		q.tail = it.prev
+	}
+	it.prev = nil
+	it.next = nil
+}
+
+func (q *memQueue) remove(it *queueItem) {
+	delete(q.bySession, it.sessionID)
+	q.unlink(it)
+}
+
+func (q *memQueue) rotateToTail(it *queueItem) {
+	if it == q.tail {
 		return
 	}
-	it := q.items[i]
-	copy(q.items[i:], q.items[i+1:])
-	q.items[last] = it
-	for j := i; j < len(q.items); j++ {
-		q.bySession[q.items[j].sessionID] = j
+	q.unlink(it)
+	it.prev = q.tail
+	it.next = nil
+	if q.tail != nil {
+		q.tail.next = it
+	} else {
+		q.head = it
 	}
+	q.tail = it
 }
 
-func (q *memQueue) rebuildIndex() {
-	clear(q.bySession)
-	for i, it := range q.items {
-		q.bySession[it.sessionID] = i
+func (q *memQueue) clear() {
+	for it := q.head; it != nil; {
+		next := it.next
+		it.prev, it.next = nil, nil
+		it = next
 	}
+	q.head, q.tail = nil, nil
+	clear(q.bySession)
 }
 
 func (q *memQueue) signal() {
@@ -311,43 +337,47 @@ type Engine struct {
 	sessionShards [256]sync.Mutex
 
 	// mu protects all in-memory maps and slices.
-	mu                 sync.Mutex
-	logs               map[string]*logStream
-	archives           map[string][]storage.ArchiveSegment
-	archiveObjects     map[string]storage.ArchiveObject
-	nextTxID           uint64
-	pinnedTxIDs        map[uint64]struct{}
-	compactInFlight    bool
-	effects            map[storage.Key]storage.Effect
-	effectReceipts     map[storage.Key]map[string]storage.EffectReceipt
-	proposals          map[[2]string]storage.ProposalReceipt
-	tombstones         map[string]*storage.SessionTombstone
-	tombstoneWaiters   map[string]chan struct{}
-	confirmedCreations map[string]bool
-	delRequests        map[string]*storage.DeletionRequest
-	euTombstones       map[[2]string]*storage.EndUserTombstone
-	sessions           map[string]*storage.SessionRecord
-	artifacts          map[string]*storage.ArtifactMeta
-	snapshots          map[string]memSnapshotRow
-	nodes              map[nodeKey]*storage.NodeInfo
-	nodeGens           map[nodeKey]uint64
-	inbox              map[nodeKey]*inboxBox
-	inboxWaiters       map[nodeKey]*inboxWaiters
-	queue              *memQueue
-	janitorQueue       *memQueue
-	inputState         map[string]storage.InputIndexState
-	inputRows          map[string][]storage.InputAcceptance
-	interWatermark     map[string]uint64
-	interRows          map[string]map[string]storage.InteractionRecord
-	interRuns          map[string]map[string]string
-	outboxRows         []outboxRow
-	outboxIDs          map[string]bool
-	outboxNextOrdinal  uint64
-	outboxNextWM       uint64
-	outboxState        outboxStreamState
-	outboxCheckpoints  []outboxCheckpoint
-	outboxSubs         map[string]map[chan struct{}]bool
-	closed             bool
+	mu                      sync.Mutex
+	logs                    map[string]*logStream
+	archives                map[string][]storage.ArchiveSegment
+	archiveObjects          map[string]storage.ArchiveObject
+	archiveObjectsBySession map[string]map[string]struct{}
+	nextTxID                uint64
+	pinnedTxIDs             map[uint64]struct{}
+	compactInFlight         bool
+	compactErr              error
+	compactFailures         int
+	compactBackoffLSN       uint64
+	effects                 map[storage.Key]storage.Effect
+	effectReceipts          map[storage.Key]map[string]storage.EffectReceipt
+	proposals               map[[2]string]storage.ProposalReceipt
+	tombstones              map[string]*storage.SessionTombstone
+	tombstoneWaiters        map[string]chan struct{}
+	confirmedCreations      map[string]bool
+	delRequests             map[string]*storage.DeletionRequest
+	euTombstones            map[[2]string]*storage.EndUserTombstone
+	sessions                map[string]*storage.SessionRecord
+	artifacts               map[string]*storage.ArtifactMeta
+	snapshots               map[string]memSnapshotRow
+	nodes                   map[nodeKey]*storage.NodeInfo
+	nodeGens                map[nodeKey]uint64
+	inbox                   map[nodeKey]*inboxBox
+	inboxWaiters            map[nodeKey]*inboxWaiters
+	queue                   *memQueue
+	janitorQueue            *memQueue
+	inputState              map[string]storage.InputIndexState
+	inputRows               map[string][]storage.InputAcceptance
+	interWatermark          map[string]uint64
+	interRows               map[string]map[string]storage.InteractionRecord
+	interRuns               map[string]map[string]string
+	outboxRows              []outboxRow
+	outboxIDs               map[string]bool
+	outboxNextOrdinal       uint64
+	outboxNextWM            uint64
+	outboxState             outboxStreamState
+	outboxCheckpoints       []outboxCheckpoint
+	outboxSubs              map[string]map[chan struct{}]bool
+	closed                  bool
 }
 
 var _ storage.Backend = (*Engine)(nil)
@@ -359,38 +389,39 @@ func New(opts Options) *Engine {
 		bus = eventbus.NewMemBus()
 	}
 	return &Engine{
-		opts:               opts,
-		bus:                bus,
-		wal:                opts.Journal,
-		logs:               map[string]*logStream{},
-		archives:           map[string][]storage.ArchiveSegment{},
-		archiveObjects:     map[string]storage.ArchiveObject{},
-		pinnedTxIDs:        map[uint64]struct{}{},
-		effects:            map[storage.Key]storage.Effect{},
-		effectReceipts:     map[storage.Key]map[string]storage.EffectReceipt{},
-		proposals:          map[[2]string]storage.ProposalReceipt{},
-		tombstones:         map[string]*storage.SessionTombstone{},
-		tombstoneWaiters:   map[string]chan struct{}{},
-		confirmedCreations: map[string]bool{},
-		delRequests:        map[string]*storage.DeletionRequest{},
-		euTombstones:       map[[2]string]*storage.EndUserTombstone{},
-		sessions:           map[string]*storage.SessionRecord{},
-		artifacts:          map[string]*storage.ArtifactMeta{},
-		snapshots:          map[string]memSnapshotRow{},
-		nodes:              map[nodeKey]*storage.NodeInfo{},
-		nodeGens:           map[nodeKey]uint64{},
-		inbox:              map[nodeKey]*inboxBox{},
-		inboxWaiters:       map[nodeKey]*inboxWaiters{},
-		queue:              newMemQueue(),
-		janitorQueue:       newMemQueue(),
-		inputState:         map[string]storage.InputIndexState{},
-		inputRows:          map[string][]storage.InputAcceptance{},
-		interWatermark:     map[string]uint64{},
-		interRows:          map[string]map[string]storage.InteractionRecord{},
-		interRuns:          map[string]map[string]string{},
-		outboxIDs:          map[string]bool{},
-		outboxState:        newOutboxStreamState(),
-		outboxSubs:         map[string]map[chan struct{}]bool{},
+		opts:                    opts,
+		bus:                     bus,
+		wal:                     opts.Journal,
+		logs:                    map[string]*logStream{},
+		archives:                map[string][]storage.ArchiveSegment{},
+		archiveObjects:          map[string]storage.ArchiveObject{},
+		archiveObjectsBySession: map[string]map[string]struct{}{},
+		pinnedTxIDs:             map[uint64]struct{}{},
+		effects:                 map[storage.Key]storage.Effect{},
+		effectReceipts:          map[storage.Key]map[string]storage.EffectReceipt{},
+		proposals:               map[[2]string]storage.ProposalReceipt{},
+		tombstones:              map[string]*storage.SessionTombstone{},
+		tombstoneWaiters:        map[string]chan struct{}{},
+		confirmedCreations:      map[string]bool{},
+		delRequests:             map[string]*storage.DeletionRequest{},
+		euTombstones:            map[[2]string]*storage.EndUserTombstone{},
+		sessions:                map[string]*storage.SessionRecord{},
+		artifacts:               map[string]*storage.ArtifactMeta{},
+		snapshots:               map[string]memSnapshotRow{},
+		nodes:                   map[nodeKey]*storage.NodeInfo{},
+		nodeGens:                map[nodeKey]uint64{},
+		inbox:                   map[nodeKey]*inboxBox{},
+		inboxWaiters:            map[nodeKey]*inboxWaiters{},
+		queue:                   newMemQueue(),
+		janitorQueue:            newMemQueue(),
+		inputState:              map[string]storage.InputIndexState{},
+		inputRows:               map[string][]storage.InputAcceptance{},
+		interWatermark:          map[string]uint64{},
+		interRows:               map[string]map[string]storage.InteractionRecord{},
+		interRuns:               map[string]map[string]string{},
+		outboxIDs:               map[string]bool{},
+		outboxState:             newOutboxStreamState(),
+		outboxSubs:              map[string]map[chan struct{}]bool{},
 	}
 }
 
@@ -482,6 +513,9 @@ func (e *Engine) safeArchiveThroughSeqLocked(sessionID string) uint64 {
 	if segs := e.archives[sessionID]; len(segs) > 0 {
 		headSeq = max(headSeq, segs[len(segs)-1].ToSeq)
 	}
+	if len(e.pinnedTxIDs) == 0 {
+		return headSeq
+	}
 	safeXmin := e.safeTxWatermarkLocked()
 	var minUnsafeSeq uint64
 	if s != nil {
@@ -507,7 +541,38 @@ func (e *Engine) safeArchiveThroughSeqLocked(sessionID string) uint64 {
 	return headSeq
 }
 
-func (e *Engine) Close() error {
+func (e *Engine) putArchiveObjectLocked(obj storage.ArchiveObject) {
+	if old, ok := e.archiveObjects[obj.BlobKey]; ok && old.SessionID != obj.SessionID {
+		if m := e.archiveObjectsBySession[old.SessionID]; m != nil {
+			delete(m, obj.BlobKey)
+			if len(m) == 0 {
+				delete(e.archiveObjectsBySession, old.SessionID)
+			}
+		}
+	}
+	e.archiveObjects[obj.BlobKey] = obj
+	if e.archiveObjectsBySession[obj.SessionID] == nil {
+		e.archiveObjectsBySession[obj.SessionID] = map[string]struct{}{}
+	}
+	e.archiveObjectsBySession[obj.SessionID][obj.BlobKey] = struct{}{}
+}
+
+func (e *Engine) deleteArchiveObjectLocked(blobKey string) {
+	old, ok := e.archiveObjects[blobKey]
+	if !ok {
+		return
+	}
+	delete(e.archiveObjects, blobKey)
+	if m := e.archiveObjectsBySession[old.SessionID]; m != nil {
+		delete(m, blobKey)
+		if len(m) == 0 {
+			delete(e.archiveObjectsBySession, old.SessionID)
+		}
+	}
+}
+
+// Close stops the engine and closes any attached persistence journal.
+func (e *Engine) Close(_ context.Context) error {
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()
@@ -520,6 +585,13 @@ func (e *Engine) Close() error {
 		return w.Close()
 	}
 	return nil
+}
+
+// LastCompactError returns the most recent compaction error, or nil when healthy.
+func (e *Engine) LastCompactError() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.compactErr
 }
 
 // AttachJournal binds an optional persistence journal to this Engine (typically
@@ -549,28 +621,28 @@ func (h engineHealth) CheckHealth(context.Context, map[spi.Role]bool) storage.He
 }
 
 func (e *Engine) Health() storage.HealthChecker { return engineHealth{e: e} }
-func (e *Engine) EventBus() eventbus.Bus        { return e.bus }
 func (e *Engine) IsUnavailable(err error) bool  { return errors.Is(err, storage.ErrUnavailable) }
 
 // CoreStores returns the canonical flat store contract backed by this Engine.
 func (e *Engine) CoreStores() storage.CoreStores {
 	return storage.CoreStores{
-		Log:          eventLog{e},
-		Waking:       wakingLog{e},
-		Queue:        workQueue{e: e, janitor: false},
-		Deletions:    deletionStore{e},
-		Outbox:       outboxStore{e},
-		Effects:      effectBackend{e},
-		SessionTx:    sessionTx{e: e},
-		Index:        sessionIndex{e},
-		ArtifactMeta: artifactMetaStore{e},
-		Nodes:        nodeDirectory{e},
-		Inbox:        nodeInbox{e},
-		InputIndex:   inputIndexStore{e},
-		Interactions: interactionIndexStore{e},
-		Snapshots:    snapshotStore{e},
-		JanitorQueue: workQueue{e: e, janitor: true},
-		Archives:     archiveStore{e},
+		Log:           eventLog{e},
+		Queue:         workQueue{e: e, janitor: false},
+		Deletions:     deletionStore{e},
+		Outbox:        outboxStore{e},
+		Effects:       effectBackend{e},
+		SessionTx:     sessionTx{e: e},
+		Index:         sessionIndex{e},
+		ArtifactMeta:  artifactMetaStore{e},
+		Nodes:         nodeDirectory{e},
+		Inbox:         nodeInbox{e},
+		InputIndex:    inputIndexStore{e},
+		Interactions:  interactionIndexStore{e},
+		Snapshots:     snapshotStore{e},
+		JanitorQueue:  workQueue{e: e, janitor: true},
+		Archives:      archiveStore{e},
+		EventBus:      e.bus,
+		IsUnavailable: e.IsUnavailable,
 	}
 }
 
@@ -589,37 +661,68 @@ func (e *Engine) persistLocked(op walOp, payload any) error {
 }
 
 type pendingCompaction struct {
-	e     *Engine
-	wal   Journal
-	lsn   uint64
-	bytes []byte
+	e      *Engine
+	wal    Journal
+	lsn    uint64
+	state  *snapshotStateJSON
+	preErr error
 }
 
 func (c pendingCompaction) run() {
 	if c.wal == nil {
 		return
 	}
-	defer func() {
-		c.e.mu.Lock()
-		c.e.compactInFlight = false
-		c.e.mu.Unlock()
-	}()
-	_ = c.wal.Compact(c.lsn, c.bytes)
+	err := c.preErr
+	if err == nil {
+		raw, merr := json.Marshal(c.state)
+		if merr != nil {
+			err = merr
+		} else {
+			err = c.wal.Compact(c.lsn, raw)
+		}
+	}
+	c.e.mu.Lock()
+	c.e.compactInFlight = false
+	if err != nil {
+		c.e.compactErr = err
+		c.e.compactFailures++
+		step := uint64(64) << min(c.e.compactFailures-1, 6)
+		c.e.compactBackoffLSN = c.wal.CurrentLSN() + step
+	} else {
+		c.e.compactErr = nil
+		c.e.compactFailures = 0
+		c.e.compactBackoffLSN = 0
+	}
+	onErr := c.e.opts.OnCompactError
+	logger := c.e.opts.Logger
+	c.e.mu.Unlock()
+	if err != nil {
+		if logger != nil {
+			logger.Error("memstore journal compact failed", "err_code", "storage_compact_failed")
+		}
+		if onErr != nil {
+			onErr(err)
+		}
+	}
 }
 
-// prepareCompactLocked captures a consistent snapshot under e.mu when WAL
-// compaction is due. Callers must invoke run() after releasing e.mu.
+// prepareCompactLocked captures a detached in-memory snapshot struct under e.mu
+// when WAL compaction is due. Callers must invoke run() after releasing e.mu so
+// JSON marshaling and disk compaction never hold e.mu.
 func (e *Engine) prepareCompactLocked() pendingCompaction {
 	if e.wal == nil || e.compactInFlight || !e.wal.ShouldCompact() {
 		return pendingCompaction{}
 	}
 	lsn := e.wal.CurrentLSN()
-	raw, err := e.exportSnapshotBytesLocked()
-	if err != nil {
+	if e.compactBackoffLSN > 0 && lsn < e.compactBackoffLSN {
 		return pendingCompaction{}
 	}
+	st, err := e.exportSnapshotLocked()
 	e.compactInFlight = true
-	return pendingCompaction{e: e, wal: e.wal, lsn: lsn, bytes: raw}
+	if err != nil {
+		return pendingCompaction{e: e, wal: e.wal, lsn: lsn, preErr: err}
+	}
+	return pendingCompaction{e: e, wal: e.wal, lsn: lsn, state: &st}
 }
 
 func (e *Engine) blockedLocked(scope storage.Scope) bool {
@@ -728,70 +831,66 @@ func (e *Engine) appendOutboxLocked(envelopes []storage.OutboxEnvelope, txID uin
 	return lines
 }
 
-type engineInteractionChanges struct {
-	e   *Engine
-	sid string
-}
-
-func (c engineInteractionChanges) BindRun(execID, runID string) {
-	if c.e.interRuns[c.sid] == nil {
-		c.e.interRuns[c.sid] = map[string]string{}
-	}
-	c.e.interRuns[c.sid][execID] = runID
-}
-
-func (c engineInteractionChanges) Open(row storage.InteractionRecord) {
-	row.SourceExecID = c.e.interRuns[c.sid][row.ExecID]
-	if row.SourceExecID == "" {
-		row.SourceExecID = row.ExecID
-	}
-	row.ResponderScope = slices.Clone(row.ResponderScope)
-	if c.e.interRows[c.sid] == nil {
-		c.e.interRows[c.sid] = map[string]storage.InteractionRecord{}
-	}
-	if _, exists := c.e.interRows[c.sid][row.ID]; !exists {
-		c.e.interRows[c.sid][row.ID] = row
-	}
-}
-
-func (c engineInteractionChanges) Settle(id, responseID, digest string, seq uint64, consume bool) {
-	rows := c.e.interRows[c.sid]
-	if rows == nil {
-		return
-	}
-	row, ok := rows[id]
-	if !ok {
-		return
-	}
-	if consume {
-		if row.RespondedSeq == 0 {
-			row.RespondedSeq = seq
-			row.ResponseID = responseID
-			row.ResponseDigest = digest
-			rows[id] = row
-		}
-		return
-	}
-	if row.InvalidatedSeq == 0 {
-		row.InvalidatedSeq = seq
-		rows[id] = row
-	}
-}
-
-func (c engineInteractionChanges) Invalidate(runID, kind string, seq uint64) {
-	rows := c.e.interRows[c.sid]
-	for id, row := range rows {
-		if row.InvalidatedSeq != 0 {
-			continue
-		}
-		if runID != "" && row.SourceExecID != runID {
-			continue
-		}
-		if kind != "" && row.Kind != kind {
-			continue
-		}
-		row.InvalidatedSeq = seq
-		rows[id] = row
+func (e *Engine) interactionApplierLocked(sid string) storage.InteractionApplier {
+	return storage.InteractionApplier{
+		BindRun: func(execID, runID string) {
+			if e.interRuns[sid] == nil {
+				e.interRuns[sid] = map[string]string{}
+			}
+			e.interRuns[sid][execID] = runID
+		},
+		Open: func(row storage.InteractionRecord) {
+			row.SourceExecID = e.interRuns[sid][row.ExecID]
+			if row.SourceExecID == "" {
+				row.SourceExecID = row.ExecID
+			}
+			row.ResponderScope = slices.Clone(row.ResponderScope)
+			if e.interRows[sid] == nil {
+				e.interRows[sid] = map[string]storage.InteractionRecord{}
+			}
+			if _, exists := e.interRows[sid][row.ID]; !exists {
+				e.interRows[sid][row.ID] = row
+			}
+		},
+		Settle: func(id, responseID, digest string, seq uint64, consume bool) {
+			rows := e.interRows[sid]
+			if rows == nil {
+				return
+			}
+			row, ok := rows[id]
+			if !ok {
+				return
+			}
+			if consume {
+				if row.RespondedSeq == 0 {
+					row.RespondedSeq = seq
+					row.ResponseID = responseID
+					row.ResponseDigest = digest
+					rows[id] = row
+				}
+				return
+			}
+			if row.InvalidatedSeq == 0 {
+				row.InvalidatedSeq = seq
+				rows[id] = row
+			}
+		},
+		Invalidate: func(runID, kind string, seq uint64) {
+			rows := e.interRows[sid]
+			for id, row := range rows {
+				if row.InvalidatedSeq != 0 {
+					continue
+				}
+				if runID != "" && row.SourceExecID != runID {
+					continue
+				}
+				if kind != "" && row.Kind != kind {
+					continue
+				}
+				row.InvalidatedSeq = seq
+				rows[id] = row
+			}
+		},
 	}
 }
 
@@ -799,27 +898,19 @@ func (e *Engine) indexAppendLocked(sid string, expectedSeq uint64, events []*v1.
 	// Input index update (idempotent prefix skip).
 	inSt := e.inputState[sid]
 	if inSt.IndexedThroughSeq == expectedSeq {
-		var rows []storage.InputAcceptance
-		for i, ev := range events {
-			var hit *storage.InputAcceptance
-			inSt, hit = storage.ExtractInputAcceptance(inSt, sid, expectedSeq+uint64(i)+1, ev)
-			if hit != nil {
-				rows = append(rows, *hit)
+		if nextSt, rows, err := storage.ApplyInputPage(inSt, sid, expectedSeq, events); err == nil {
+			e.inputState[sid] = nextSt
+			if len(rows) > 0 {
+				e.inputRows[sid] = append(e.inputRows[sid], rows...)
 			}
-		}
-		e.inputState[sid] = inSt
-		if len(rows) > 0 {
-			e.inputRows[sid] = append(e.inputRows[sid], rows...)
 		}
 	}
 	// Interaction index update.
 	wm := e.interWatermark[sid]
 	if wm == expectedSeq {
-		changes := engineInteractionChanges{e: e, sid: sid}
-		for i, ev := range events {
-			storage.ApplyInteractionEvent(changes, expectedSeq+uint64(i)+1, ev)
+		if nextWM, err := storage.ApplyInteractionPage(e.interactionApplierLocked(sid), wm, sid, expectedSeq, events); err == nil {
+			e.interWatermark[sid] = nextWM
 		}
-		e.interWatermark[sid] = expectedSeq + uint64(len(events))
 	}
 }
 

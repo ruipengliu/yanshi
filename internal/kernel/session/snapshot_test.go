@@ -20,7 +20,8 @@ func TestMemSnapshots(t *testing.T) {
 
 func TestMemHeadRepair(t *testing.T) {
 	snaps := session.NewTestSnapshots()
-	snapshottest.RunHeadRepair(t, memstore.New(memstore.Options{}).CoreStores().Log, snaps, func(_ *testing.T, id string) { snaps.CorruptSnapshot(id) })
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	snapshottest.RunHeadRepair(t, cores.Log, cores.SessionTx, snaps, func(_ *testing.T, id string) { snaps.CorruptSnapshot(id) })
 }
 
 // richLog 覆盖核心事件类型，供快照与信封测试共用；末尾以 SessionClosed 收尾。

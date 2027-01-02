@@ -97,18 +97,43 @@ func (x Index) Get(ctx context.Context, endUser, id string) (*lifecycle.Session,
 	return s, err
 }
 
-func (x Index) List(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
-	q := `SELECT ` + columns + ` FROM sessions WHERE business_line = $1 AND ($2 = '' OR end_user = $2) AND NOT hidden_from_list`
-	args := []any{businessLine, endUser, limit + 1}
-	if cursor != "" {
-		t, id, err := lifecycle.DecodeCursor(cursor)
+func (x Index) List(ctx context.Context, q storage.SessionListQuery) ([]*lifecycle.Session, string, error) {
+	if q.OrderByID {
+		if q.BusinessLine == "" || q.EndUser == "" || q.Limit < 1 || q.Limit > 200 {
+			return nil, "", fmt.Errorf("%w: invalid stable list scope or limit", storage.ErrInvalid)
+		}
+		stmt := `SELECT ` + columns + ` FROM sessions WHERE business_line=$1 AND end_user=$2 AND session_id COLLATE "C">$3`
+		if !q.IncludeHidden {
+			stmt += ` AND NOT hidden_from_list`
+		}
+		stmt += ` ORDER BY session_id COLLATE "C" LIMIT $4`
+		rows, err := x.Pool.Query(ctx, stmt, q.BusinessLine, q.EndUser, q.Cursor, q.Limit+1)
 		if err != nil {
 			return nil, "", err
 		}
-		q += ` AND (last_input_at, session_id) < ($4, $5)`
+		page, err := pgx.CollectRows(rows, scan)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(page) <= q.Limit {
+			return page, "", nil
+		}
+		return page[:q.Limit], page[q.Limit-1].ID, nil
+	}
+	stmt := `SELECT ` + columns + ` FROM sessions WHERE business_line = $1 AND ($2 = '' OR end_user = $2)`
+	if !q.IncludeHidden {
+		stmt += ` AND NOT hidden_from_list`
+	}
+	args := []any{q.BusinessLine, q.EndUser, q.Limit + 1}
+	if q.Cursor != "" {
+		t, id, err := lifecycle.DecodeCursor(q.Cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		stmt += ` AND (last_input_at, session_id) < ($4, $5)`
 		args = append(args, t, id)
 	}
-	rows, err := x.Pool.Query(ctx, q+` ORDER BY last_input_at DESC, session_id DESC LIMIT $3`, args...)
+	rows, err := x.Pool.Query(ctx, stmt+` ORDER BY last_input_at DESC, session_id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -116,41 +141,10 @@ func (x Index) List(ctx context.Context, businessLine, endUser, cursor string, l
 	if err != nil {
 		return nil, "", err
 	}
-	if len(page) <= limit {
+	if len(page) <= q.Limit {
 		return page, "", nil
 	}
-	return page[:limit], lifecycle.EncodeCursor(page[limit-1]), nil
-}
-
-func (x Index) ListStable(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
-	return x.listStableFiltered(ctx, businessLine, endUser, cursor, limit, false)
-}
-
-func (x Index) ListStableVisible(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
-	return x.listStableFiltered(ctx, businessLine, endUser, cursor, limit, true)
-}
-
-func (x Index) listStableFiltered(ctx context.Context, businessLine, endUser, cursor string, limit int, excludeHidden bool) ([]*lifecycle.Session, string, error) {
-	if businessLine == "" || endUser == "" || limit < 1 || limit > 200 {
-		return nil, "", fmt.Errorf("%w: invalid stable list scope or limit", storage.ErrInvalid)
-	}
-	q := `SELECT ` + columns + ` FROM sessions WHERE business_line=$1 AND end_user=$2 AND session_id COLLATE "C">$3`
-	if excludeHidden {
-		q += ` AND NOT hidden_from_list`
-	}
-	q += ` ORDER BY session_id COLLATE "C" LIMIT $4`
-	rows, err := x.Pool.Query(ctx, q, businessLine, endUser, cursor, limit+1)
-	if err != nil {
-		return nil, "", err
-	}
-	page, err := pgx.CollectRows(rows, scan)
-	if err != nil {
-		return nil, "", err
-	}
-	if len(page) <= limit {
-		return page, "", nil
-	}
-	return page[:limit], page[limit-1].ID, nil
+	return page[:q.Limit], lifecycle.EncodeCursor(page[q.Limit-1]), nil
 }
 
 func (x Index) ids(ctx context.Context, q string, args ...any) ([]string, error) {
@@ -168,15 +162,15 @@ func (x Index) IDsOf(ctx context.Context, businessLine, endUser string) ([]strin
 
 const targetMatch = `($3 = '' AND NOT (target_id = ANY($4)) OR target_id = $3)`
 
-func (x Index) IdleBefore(ctx context.Context, businessLine string, targets lifecycle.TargetFilter, t time.Time, limit int) ([]string, error) {
+func (x Index) IdleBefore(ctx context.Context, businessLine string, targets lifecycle.TargetFilter, t time.Time, afterID string, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+targetMatch+` AND closed_at IS NULL AND next_due IS NULL
 		AND last_input_at < $2 AND session_id > $6
-		ORDER BY session_id LIMIT $5`, businessLine, t, targets.Only, except(targets), limit, lifecycle.ScanAfter(ctx))
+		ORDER BY session_id LIMIT $5`, businessLine, t, targets.Only, except(targets), limit, afterID)
 }
 
-func (x Index) ClosedBefore(ctx context.Context, businessLine string, targets lifecycle.TargetFilter, t time.Time, limit int) ([]string, error) {
+func (x Index) ClosedBefore(ctx context.Context, businessLine string, targets lifecycle.TargetFilter, t time.Time, afterID string, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+targetMatch+` AND closed_at < $2 AND session_id > $6
-		ORDER BY session_id LIMIT $5`, businessLine, t, targets.Only, except(targets), limit, lifecycle.ScanAfter(ctx))
+		ORDER BY session_id LIMIT $5`, businessLine, t, targets.Only, except(targets), limit, afterID)
 }
 
 func except(f lifecycle.TargetFilter) []string {
@@ -212,12 +206,6 @@ var (
 	_ lifecycle.Deletions = Deletions{}
 	_ lifecycle.Watcher   = Deletions{}
 )
-
-// IntegratedWithLog 报告删除记录是否与给定 EventLog 共用同一个 PostgreSQL 连接池。
-func (d Deletions) IntegratedWithLog(log storage.EventLog) bool {
-	l, ok := log.(interface{ UsesPool(*pgxpool.Pool) bool })
-	return ok && l.UsesPool(d.Pool)
-}
 
 func (d Deletions) ConfirmCreationReplay(ctx context.Context, id string) error {
 	return pg.BeginSessionTx(ctx, d.Pool, id, func(ctx context.Context, tx pgx.Tx) error {
@@ -337,10 +325,10 @@ func (d Deletions) Complete(ctx context.Context, id string, at time.Time) error 
 	return err
 }
 
-func (d Deletions) Pending(ctx context.Context, limit int) ([]string, error) {
+func (d Deletions) Pending(ctx context.Context, afterID string, limit int) ([]string, error) {
 	rows, err := d.Pool.Query(ctx, `SELECT session_id FROM session_tombstones
 		WHERE completed_at IS NULL AND session_id > $2
-		ORDER BY session_id LIMIT $1`, limit, lifecycle.ScanAfter(ctx))
+		ORDER BY session_id LIMIT $1`, limit, afterID)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +366,7 @@ func (d Deletions) CountRequest(ctx context.Context, id string) (int, int, error
 	return total, completed, err
 }
 
-func (x Index) DueBefore(ctx context.Context, businessLine string, t time.Time, limit int) ([]string, error) {
+func (x Index) DueBefore(ctx context.Context, businessLine string, t time.Time, afterID string, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE ($1 = '' OR business_line = $1) AND delete_at < $2 AND session_id > $4
-		ORDER BY session_id LIMIT $3`, businessLine, t, limit, lifecycle.ScanAfter(ctx))
+		ORDER BY session_id LIMIT $3`, businessLine, t, limit, afterID)
 }

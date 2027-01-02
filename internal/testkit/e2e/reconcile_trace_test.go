@@ -46,7 +46,7 @@ func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
 			key, err := effect.NewKey(gen, sid)
 			executionMust(t, err)
 			const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-			ledger := core.Stores.Effects
+			ledger := effect.NewLedger(core.Stores.Effects, clk, core.Stores.Deletions)
 			_, err = ledger.Create(ctx, effect.Effect{
 				Key: key, ExecID: "exec", AdapterID: "adapter", CapabilityID: "tool", CapabilityVersion: "v1",
 				Recipient: "recipient", Resource: "resource", DispatchStage: effect.Ready,
@@ -145,7 +145,7 @@ func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
 					}
 				}
 				// 此用例只测调用预算，披露策略由独立用例覆盖。
-				ledger := stores.Effects
+				ledger := effect.NewLedger(stores.Effects, clk, stores.Deletions)
 				_, err = ledger.Create(ctx, row)
 				executionMust(t, err)
 				_, err = ledger.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: clk.Now()})

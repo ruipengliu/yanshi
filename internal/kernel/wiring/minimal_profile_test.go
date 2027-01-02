@@ -15,12 +15,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/spi"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-func minimalMemoryStores(clk clock.Clock) wiring.Stores {
+func minimalMemoryStores(clk clock.Clock) storage.CoreStores {
 	s := wiring.Memory(clk)
 	s.Outbox = nil
-	s.Dir = nil
+	s.Nodes = nil
 	s.Inbox = nil
 	s.ArtifactMeta = nil
 	s.Snapshots = nil
@@ -38,9 +40,12 @@ func TestMinimalProfileCoreLifecycleAndCrashReconciliation(t *testing.T) {
 	clk := clock.NewFake(now)
 
 	stores := minimalMemoryStores(clk)
-	if stores.Outbox != nil || stores.Dir != nil || stores.Inbox != nil || stores.Archives != nil ||
+	if stores.Outbox != nil || stores.Nodes != nil || stores.Inbox != nil || stores.Archives != nil ||
 		stores.JanitorQueue != nil || stores.Snapshots != nil || stores.ArtifactMeta != nil {
 		t.Fatal("minimalMemoryStores must omit all optional capability stores")
+	}
+	if err := stores.ValidateForRoles(true, map[spi.Role]bool{spi.RoleGateway: true, spi.RoleWorker: true}); err != nil {
+		t.Fatalf("ValidateForRoles(minimal, gateway+worker) = %v, want nil", err)
 	}
 
 	keys, err := auth.NewKernelKeyring(clk, 0)
@@ -173,7 +178,7 @@ func TestMinimalProfileCoreLifecycleAndCrashReconciliation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApproveEffect: %v", err)
 	}
-	row, err := k.Stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effID})
+	row, err := k.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effID})
 	if err != nil {
 		t.Fatalf("Effects.Get: %v", err)
 	}
@@ -199,7 +204,7 @@ func TestMinimalProfileCoreLifecycleAndCrashReconciliation(t *testing.T) {
 
 	// 2. 超时崩溃后账本诚实停留在 DispatchStarted + Pending（绝不猜测成功或失败）；
 	// 随后外部对账查得真实银行成功回执，记录终态证据。
-	row, err = k.Stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effID})
+	row, err = k.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effID})
 	if err != nil || row.DispatchStage != effect.DispatchStarted || row.OutcomeKnowledge != effect.Pending {
 		t.Fatalf("after timeout: row=(%s,%s,%v), want (dispatch_started,pending)", row.DispatchStage, row.OutcomeKnowledge, err)
 	}
@@ -214,7 +219,7 @@ func TestMinimalProfileCoreLifecycleAndCrashReconciliation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RecordEffectEvidence: %v", err)
 	}
-	row, err = k.Stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effID})
+	row, err = k.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effID})
 	if err != nil || row.OutcomeKnowledge != effect.Succeeded {
 		t.Fatalf("after reconcile: row=(%s, %v), want succeeded", row.OutcomeKnowledge, err)
 	}

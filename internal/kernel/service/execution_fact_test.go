@@ -103,7 +103,9 @@ func TestCommitBarrierUsesFullLogBeforeFiltering(t *testing.T) {
 		SessionId: "s", Seq: 1, Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "old"}},
 	}}}
 	p := &v1.Proposal{Control: &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS}
-	conflict, err := checkCommitBarrier(t.Context(), history, st, &session.Execution{StateRev: 2}, p)
+	conflict, err := checkCommitBarrier(st, &session.Execution{StateRev: 2}, p, func(after uint64, limit int) ([]*v1.Event, error) {
+		return history.Read(t.Context(), st.SessionID, after, limit)
+	})
 	if !errors.Is(err, ErrConflict) || conflict.GetFactsThrough() != st.Seq || conflict.GetStateRev() != 2 || len(conflict.GetNewFacts()) != 0 ||
 		len(conflict.GetSupersededFacts()) != 1 || !proto.Equal(conflict.SupersededFacts[0], &v1.SupersededFactRange{FromSeq: 1, ThroughSeq: 1}) {
 		t.Fatalf("屏障与可见范围不一致: %v, %v", conflict, err)

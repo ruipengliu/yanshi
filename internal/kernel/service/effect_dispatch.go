@@ -127,7 +127,7 @@ func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, know
 			return txPlan{}, err
 		}
 		command.ApprovalTarget = approvalTarget(st, row, command.Approver, command.RevocationEpoch)
-		verified, needApprove, err := s.authorizeEffectDispatchPlan(ctx, row, command, proof)
+		verified, needApprove, err := s.authorizeEffectDispatchPlan(ctx, view, row, command, proof)
 		if err != nil {
 			return txPlan{}, err
 		}
@@ -288,11 +288,12 @@ func (s *Service) effectCallTimeout() time.Duration {
 	return effectCallTimeout
 }
 
-func (s *Service) authorizeEffectDispatchPlan(ctx context.Context, row effect.Effect,
+func (s *Service) authorizeEffectDispatchPlan(ctx context.Context, view storage.SessionView, row effect.Effect,
 	command effect.ApprovalInput, proof effect.ApprovalProof) (effect.VerifiedApproval, *effect.VerifiedApproval, error) {
+	approval := s.approvalInTx(view)
 	var verified effect.VerifiedApproval
 	if row.DispatchStage == effect.Ready && row.ApprovalProofID == "" {
-		binding, err := s.EffectApproval.Bind(ctx, command)
+		binding, err := approval.Bind(ctx, command)
 		if err == nil && (binding.ParamsSHA256 != row.ParamsSHA256 || binding.ProjectionSHA256 != row.ProjectionSHA256) {
 			err = effect.ErrInvalid
 		}
@@ -303,12 +304,12 @@ func (s *Service) authorizeEffectDispatchPlan(ctx context.Context, row effect.Ef
 	}
 	var needApprove *effect.VerifiedApproval
 	if row.DispatchStage == effect.AwaitingApproval || row.DispatchStage == effect.Planned {
-		approved, err := s.EffectApproval.VerifyApproval(ctx, s.KernelKeys, proof.Token, command)
+		approved, err := approval.VerifyApproval(ctx, s.KernelKeys, proof.Token, command)
 		if err != nil {
 			return verified, nil, err
 		}
 		needApprove = &approved
 	}
-	verified, err := s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command)
+	verified, err := approval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command)
 	return verified, needApprove, err
 }

@@ -59,11 +59,8 @@ func untrustedWatch() policy.AuthorityWatch {
 	return policy.AuthorityWatch{Stop: func() {}}
 }
 
-func (s Stores) authorityWatcher() policy.AuthorityWatcher {
-	if s.AuthorityWatch != nil {
-		return s.AuthorityWatch
-	}
-	if s.EventBus == nil {
+func authorityWatcher(bus eventbus.Bus) policy.AuthorityWatcher {
+	if bus == nil {
 		return nil
 	}
 	return func(ctx context.Context, sid, eu string) policy.AuthorityWatch {
@@ -77,6 +74,6 @@ func (s Stores) authorityWatcher() policy.AuthorityWatcher {
 		if eu != "" {
 			specs = append(specs, busSpec{topic: eventbus.TopicAuthority, key: "eu:" + eu})
 		}
-		return watchEventBusTopics(ctx, s.EventBus, specs...)
+		return watchEventBusTopics(ctx, bus, specs...)
 	}
 }

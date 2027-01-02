@@ -14,14 +14,12 @@ import (
 
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/kernel/session/pgsnapshot"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -143,7 +141,7 @@ func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 	blobs := newCountingBlobStore()
 
 	store := &session.Store{
-		Log: log, IDs: ids.Sequential("ev"), Clock: clk,
+		Log: log, SessionTx: cores.SessionTx, IDs: ids.Sequential("ev"), Clock: clk,
 		Snapshots: snaps, Deletions: dels, Archives: archives, Blobs: blobs,
 	}
 
@@ -416,7 +414,7 @@ func TestChaosConcurrentArchiveAndReconcile(t *testing.T) {
 	runChaos(t, "memory", func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveStore) {
 		cores := memstore.New(memstore.Options{Now: clk.Now, CanRepairSnapshot: session.CanRepairDecodedSnapshot}).CoreStores()
 		store := &session.Store{
-			Log: cores.Log, IDs: ids.Random(), Clock: clk,
+			Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Random(), Clock: clk,
 			Snapshots: cores.Snapshots, Deletions: cores.Deletions, Archives: cores.Archives, Blobs: blobs,
 		}
 		return store, cores.Deletions, cores.Archives
@@ -425,14 +423,12 @@ func TestChaosConcurrentArchiveAndReconcile(t *testing.T) {
 	if os.Getenv("YANSHI_TEST_PG") != "" {
 		runChaos(t, "postgres", func(t *testing.T, blobs *countingBlobStore, clk *clock.Fake) (*session.Store, lifecycle.Deletions, storage.ArchiveStore) {
 			pool, notifier := pgtest.Fresh(t)
-			log := pglog.New(pool, notifier)
-			snaps := pgsnapshot.Store{Pool: pool}
-			dels := pglifecycle.Deletions{Pool: pool, Notifier: notifier}
+			cores := pgwiring.Postgres(pool, notifier, clk)
 			store := &session.Store{
-				Log: log, IDs: ids.Random(), Clock: clk,
-				Snapshots: snaps, Deletions: dels, Archives: log, Blobs: blobs,
+				Log: cores.Log, SessionTx: cores.SessionTx, IDs: ids.Random(), Clock: clk,
+				Snapshots: cores.Snapshots, Deletions: cores.Deletions, Archives: cores.Archives, Blobs: blobs,
 			}
-			return store, dels, log
+			return store, cores.Deletions, cores.Archives
 		})
 	}
 }

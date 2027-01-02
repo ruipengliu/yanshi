@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 
 	"github.com/ruipengliu/yanshi/spi"
-	"github.com/ruipengliu/yanshi/spi/eventbus"
 	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
@@ -71,10 +70,8 @@ type FakeBackend struct {
 	engine   *memstore.Engine
 }
 
-func (b *FakeBackend) Close() error                   { return b.engine.Close() }
-func (b *FakeBackend) EventBus() eventbus.Bus         { return b.engine.EventBus() }
-func (b *FakeBackend) IsUnavailable(err error) bool   { return b.engine.IsUnavailable(err) }
-func (b *FakeBackend) CoreStores() storage.CoreStores { return b.engine.CoreStores() }
+func (b *FakeBackend) Close(ctx context.Context) error { return b.engine.Close(ctx) }
+func (b *FakeBackend) CoreStores() storage.CoreStores  { return b.engine.CoreStores() }
 
 func (b *FakeBackend) Health() storage.HealthChecker { return b }
 

@@ -88,8 +88,12 @@ func TestProposalWriteIsConfinedToOneSession(t *testing.T) {
 			}
 			checkNothing()
 		}
-		if _, err := effect.CommitProposal(ctx, svc.Effects, svc.ProposalReceipts, r, []effect.Effect{one, two}); !errors.Is(err, effect.ErrInvalid) {
-			t.Errorf("unscoped batch accepted, err=%v", err)
+		foreignReceipt := r
+		foreignReceipt.SessionID = foreign.SessionID
+		if _, err := svc.SessionTx.Transact(ctx, lifecycle.Scope{SessionID: sid}, func(context.Context, storage.SessionView) (storage.SessionCommit, error) {
+			return storage.SessionCommit{Proposal: &storage.ProposalCommit{Receipt: foreignReceipt, Effects: []effect.Effect{one, two}}}, nil
+		}); !errors.Is(err, storage.ErrInvalid) {
+			t.Errorf("cross-session proposal receipt accepted, err=%v", err)
 		}
 		checkNothing()
 		stop := errors.New("rollback after insert")

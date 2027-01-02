@@ -7,22 +7,23 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/live/pglive"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring/pgwiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/server"
 	"github.com/ruipengliu/yanshi/spi"
 	"github.com/ruipengliu/yanshi/spi/eventbus"
+	"github.com/ruipengliu/yanshi/spi/livebus"
+	"github.com/ruipengliu/yanshi/spi/secrets"
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -31,8 +32,9 @@ import (
 type PostgresStorageProvider struct{}
 
 var (
-	_ storage.Provider  = PostgresStorageProvider{}
-	_ storage.Diagnoser = PostgresStorageProvider{}
+	_ storage.Provider        = PostgresStorageProvider{}
+	_ storage.Diagnoser       = PostgresStorageProvider{}
+	_ storage.LiveBusProvider = (*postgresBackend)(nil)
 )
 
 func decodePGConfig(raw spi.RawConfig) (PostgresStorageConfig, error) {
@@ -40,18 +42,18 @@ func decodePGConfig(raw spi.RawConfig) (PostgresStorageConfig, error) {
 	if err := raw.Decode(&cfg); err != nil {
 		return PostgresStorageConfig{}, err
 	}
-	if cfg.NotifyShards <= 0 {
-		cfg.NotifyShards = 1
+	if cfg.Shards <= 0 {
+		cfg.Shards = 1
 	}
 	return cfg, nil
 }
 
-func (c PostgresStorageConfig) explicitDSN() string {
-	return cmp.Or(strings.TrimSpace(c.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")))
-}
-
-func (c PostgresStorageConfig) effectiveDSN(prod spi.ProductionMode) (string, error) {
-	if dsn := c.explicitDSN(); dsn != "" {
+func (c PostgresStorageConfig) resolveDSN(ctx context.Context, store secrets.SecretStore, prod spi.ProductionMode) (string, error) {
+	dsn, err := server.ResolveCredential(ctx, store, c.DSN, "env:YANSHI_PG_DSN")
+	if err != nil {
+		return "", fmt.Errorf("resolve postgres dsn: %w", err)
+	}
+	if dsn != "" {
 		return dsn, nil
 	}
 	if bool(prod) {
@@ -60,18 +62,23 @@ func (c PostgresStorageConfig) effectiveDSN(prod spi.ProductionMode) (string, er
 	return DevPGDSN, nil
 }
 
-func (c PostgresStorageConfig) effectiveListenDSN() string {
-	return cmp.Or(strings.TrimSpace(c.ListenDSN), strings.TrimSpace(os.Getenv("YANSHI_PG_LISTEN_DSN")))
+func (c PostgresStorageConfig) resolveListenDSN(ctx context.Context, store secrets.SecretStore) (string, error) {
+	dsn, err := server.ResolveCredential(ctx, store, c.ListenDSN, "env:YANSHI_PG_LISTEN_DSN")
+	if err != nil {
+		return "", fmt.Errorf("resolve postgres listen_dsn: %w", err)
+	}
+	return dsn, nil
 }
 
-func (c PostgresStorageConfig) effectiveDirectDSN(prod spi.ProductionMode) (string, error) {
-	if dsn := cmp.Or(c.effectiveListenDSN(), c.explicitDSN()); dsn != "" {
-		return dsn, nil
+func (c PostgresStorageConfig) resolveDirectDSN(ctx context.Context, store secrets.SecretStore, prod spi.ProductionMode) (string, error) {
+	listenDSN, err := c.resolveListenDSN(ctx, store)
+	if err != nil {
+		return "", err
 	}
-	if bool(prod) {
-		return "", errors.New("production postgres storage requires dsn in config or YANSHI_PG_DSN")
+	if listenDSN != "" {
+		return listenDSN, nil
 	}
-	return DevPGDSN, nil
+	return c.resolveDSN(ctx, store, prod)
 }
 
 func (PostgresStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts storage.OpenOptions) (storage.Backend, error) {
@@ -79,7 +86,11 @@ func (PostgresStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts
 	if err != nil {
 		return nil, err
 	}
-	dsn, err := pgCfg.effectiveDSN(opts.Production)
+	dsn, err := pgCfg.resolveDSN(ctx, opts.Secrets, opts.Production)
+	if err != nil {
+		return nil, err
+	}
+	listenDSN, err := pgCfg.resolveListenDSN(ctx, opts.Secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +99,7 @@ func (PostgresStorageProvider) Open(ctx context.Context, raw spi.RawConfig, opts
 		migrateOnStart = *pgCfg.MigrateOnStart
 	}
 	clk := clockFromOpenOptions(opts)
-	return openSinglePostgres(ctx, dsn, pgCfg.effectiveListenDSN(), pgCfg.NotifyShards, migrateOnStart, clk, opts.Logger, opts.EventBus)
+	return openSinglePostgres(ctx, dsn, listenDSN, pgCfg.Shards, migrateOnStart, clk, opts.Logger, opts.EventBus)
 }
 
 func (PostgresStorageProvider) Migrate(ctx context.Context, raw spi.RawConfig, opts storage.OpenOptions, out io.Writer) error {
@@ -96,7 +107,7 @@ func (PostgresStorageProvider) Migrate(ctx context.Context, raw spi.RawConfig, o
 	if err != nil {
 		return err
 	}
-	dsn, err := pgCfg.effectiveDirectDSN(opts.Production)
+	dsn, err := pgCfg.resolveDirectDSN(ctx, opts.Secrets, opts.Production)
 	if err != nil {
 		return err
 	}
@@ -118,12 +129,20 @@ func (PostgresStorageProvider) Migrate(ctx context.Context, raw spi.RawConfig, o
 	return nil
 }
 
-func (PostgresStorageProvider) RotateOutboxEpoch(ctx context.Context, raw spi.RawConfig, _ storage.OpenOptions, out io.Writer) error {
+func (PostgresStorageProvider) RotateOutboxEpoch(ctx context.Context, raw spi.RawConfig, opts storage.OpenOptions, out io.Writer) error {
 	pgCfg, err := decodePGConfig(raw)
 	if err != nil {
 		return err
 	}
-	dsn := cmp.Or(strings.TrimSpace(pgCfg.ListenDSN), strings.TrimSpace(pgCfg.DSN), strings.TrimSpace(os.Getenv("YANSHI_PG_LISTEN_DSN")), strings.TrimSpace(os.Getenv("YANSHI_PG_DSN")))
+	listenDSN, err := pgCfg.resolveListenDSN(ctx, opts.Secrets)
+	if err != nil {
+		return err
+	}
+	mainDSN, err := server.ResolveCredential(ctx, opts.Secrets, pgCfg.DSN, "env:YANSHI_PG_DSN")
+	if err != nil {
+		return fmt.Errorf("resolve postgres dsn: %w", err)
+	}
+	dsn := cmp.Or(listenDSN, mainDSN)
 	if dsn == "" {
 		return errors.New("outbox rotate-epoch requires postgres dsn in config or YANSHI_PG_DSN")
 	}
@@ -152,7 +171,7 @@ func (PostgresStorageProvider) Diagnose(ctx context.Context, raw spi.RawConfig, 
 			Summary: "invalid postgres storage configuration",
 		}}
 	}
-	dsn, err := pgCfg.effectiveDSN(opts.Production)
+	dsn, err := pgCfg.resolveDSN(ctx, opts.Secrets, opts.Production)
 	if err != nil {
 		return []storage.DiagnosticItem{{
 			Name:    "storage.postgres.config",
@@ -179,7 +198,15 @@ func (PostgresStorageProvider) Diagnose(ctx context.Context, raw spi.RawConfig, 
 	}}
 
 	direct := pool
-	if listenDSN := pgCfg.effectiveListenDSN(); listenDSN != "" && listenDSN != dsn {
+	listenDSN, listenErr := pgCfg.resolveListenDSN(ctx, opts.Secrets)
+	if listenErr != nil {
+		items = append(items, storage.DiagnosticItem{
+			Name:    "storage.postgres.notify_pools",
+			Status:  storage.DiagnosticFail,
+			Summary: listenErr.Error(),
+		})
+		direct = nil
+	} else if listenDSN != "" && listenDSN != dsn {
 		direct, err = pg.OpenDirect(ctx, listenDSN)
 		if err != nil {
 			items = append(items, storage.DiagnosticItem{
@@ -276,9 +303,10 @@ func (PostgresStorageProvider) Diagnose(ctx context.Context, raw spi.RawConfig, 
 }
 
 type postgresBackend struct {
-	stores   wiring.Stores
+	stores   storage.CoreStores
 	clk      clock.Clock
 	pool     *pgxpool.Pool
+	direct   *pgxpool.Pool
 	notifier *pg.Notifier
 	logger   *slog.Logger
 	closeFn  func()
@@ -287,7 +315,7 @@ type postgresBackend struct {
 	migrated time.Time
 }
 
-func (b *postgresBackend) Close() error {
+func (b *postgresBackend) Close(context.Context) error {
 	if b.closeFn != nil {
 		b.closeFn()
 	}
@@ -295,9 +323,27 @@ func (b *postgresBackend) Close() error {
 }
 
 func (b *postgresBackend) Health() storage.HealthChecker  { return b }
-func (b *postgresBackend) EventBus() eventbus.Bus         { return b.stores.EventBus }
-func (b *postgresBackend) IsUnavailable(err error) bool   { return pg.IsUnavailable(err) }
-func (b *postgresBackend) CoreStores() storage.CoreStores { return b.stores.CoreStores() }
+func (b *postgresBackend) CoreStores() storage.CoreStores { return b.stores }
+
+// OpenLiveBus opens a cross-instance pg-live bus sharing the primary storage
+// backend's SQL and LISTEN pools without duplicating database connections.
+func (b *postgresBackend) OpenLiveBus(ctx context.Context, local livebus.Bus, shards int) (livebus.Bus, error) {
+	if b.pool == nil {
+		return nil, errors.New("postgres backend has no active pool")
+	}
+	listenPool := b.direct
+	if listenPool == nil {
+		listenPool = b.pool
+	}
+	return pglive.New(ctx, pglive.Config{
+		Pool:       b.pool,
+		ListenPool: listenPool,
+		Local:      local,
+		Shards:     shards,
+		Logger:     b.logger,
+		ClosePools: false,
+	})
+}
 
 func (b *postgresBackend) CheckHealth(ctx context.Context, _ map[spi.Role]bool) storage.HealthReport {
 	if b.pool == nil {
@@ -333,7 +379,7 @@ func (b *postgresBackend) CheckHealth(ctx context.Context, _ map[spi.Role]bool) 
 	return storage.HealthReport{Ready: true}
 }
 
-func openSinglePostgres(ctx context.Context, dsn, listenDSN string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger, customBus eventbus.Bus) (*postgresBackend, error) {
+func openSinglePostgres(ctx context.Context, dsn, listenDSN string, shards int, migrate bool, clk clock.Clock, logger *slog.Logger, customBus eventbus.Bus) (*postgresBackend, error) {
 	pool, err := pg.Open(ctx, dsn, "")
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
@@ -363,7 +409,7 @@ func openSinglePostgres(ctx context.Context, dsn, listenDSN string, notifyShards
 		s := pool.Stat()
 		return s.AcquiredConns(), s.TotalConns(), s.MaxConns(), s.AcquireCount(), s.EmptyAcquireCount(), s.AcquireDuration()
 	})
-	n := pg.NewNotifier(direct, logger).WithShards(notifyShards).WithAuthority(pool)
+	n := pg.NewNotifier(direct, logger).WithShards(shards).WithAuthority(pool)
 	nctx, cancel := context.WithCancel(ctx)
 	notifierDone := make(chan struct{})
 	go func() {
@@ -378,6 +424,7 @@ func openSinglePostgres(ctx context.Context, dsn, listenDSN string, notifyShards
 		stores:   stores,
 		clk:      clk,
 		pool:     pool,
+		direct:   direct,
 		notifier: n,
 		logger:   logger,
 		closeFn: func() {

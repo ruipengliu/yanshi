@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"slices"
 	"testing"
 )
@@ -147,4 +148,22 @@ func TestBuildPlan(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSimDetRegexMatchesDeterministicSuite(t *testing.T) {
+	re := regexp.MustCompile(simDetRegex)
+	for _, name := range []string{
+		"TestDeterministic",
+		"TestFaultMatrix",
+		"TestLifecycle",
+		"TestArchiveSimulation",
+		"TestGatewaySimulation",
+	} {
+		if !re.MatchString(name) {
+			t.Fatalf("simDetRegex %q did not match %s", simDetRegex, name)
+		}
+	}
+	if re.MatchString("TestPostgresMatchesMemory") {
+		t.Fatalf("simDetRegex %q must not match PG-only simulation test", simDetRegex)
+	}
 }

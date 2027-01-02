@@ -96,16 +96,33 @@ func (g guardedSessionView) LookupInteraction(ctx context.Context, interactionID
 	return g.view.LookupInteraction(ctx, interactionID, throughSeq)
 }
 
-func (g guardedSessionView) Blocked(ctx context.Context) (bool, error) {
+func (g guardedSessionView) Blocked(ctx context.Context, owner Scope) (bool, error) {
 	if err := g.checkOpen(); err != nil {
 		return false, err
 	}
-	return g.view.Blocked(ctx)
+	if owner.SessionID != "" && owner.SessionID != g.Scope().SessionID {
+		return false, fmt.Errorf("%w: blocked scope mismatch", ErrInvalid)
+	}
+	return g.view.Blocked(ctx, owner)
 }
 
-// ResolveCommitScope validates and resolves the effective owner scope for a
+func (g guardedSessionView) ArchiveSegments(ctx context.Context) ([]ArchiveSegment, error) {
+	if err := g.checkOpen(); err != nil {
+		return nil, err
+	}
+	return g.view.ArchiveSegments(ctx)
+}
+
+func (g guardedSessionView) GetArtifactMeta(ctx context.Context, artifactID string) (*ArtifactMeta, error) {
+	if err := g.checkOpen(); err != nil {
+		return nil, err
+	}
+	return g.view.GetArtifactMeta(ctx, artifactID)
+}
+
+// resolveCommitScope validates and resolves the effective owner scope for a
 // SessionCommit against the transaction's initial scope.
-func ResolveCommitScope(txScope, commitScope Scope) (Scope, error) {
+func resolveCommitScope(txScope, commitScope Scope) (Scope, error) {
 	if err := txScope.Validate(); err != nil {
 		return Scope{}, err
 	}
@@ -122,44 +139,38 @@ func ResolveCommitScope(txScope, commitScope Scope) (Scope, error) {
 }
 
 // ValidateSessionCommit validates structural ownership constraints on a
-// declarative SessionCommit before any backend write is issued.
-func ValidateSessionCommit(scope Scope, c SessionCommit) error {
-	scope, err := ResolveCommitScope(scope, c.Scope)
+// declarative SessionCommit before any backend write is issued and returns
+// the resolved effective owner Scope.
+func ValidateSessionCommit(scope Scope, c SessionCommit) (Scope, error) {
+	scope, err := resolveCommitScope(scope, c.Scope)
 	if err != nil {
-		return err
+		return Scope{}, err
 	}
 	if c.Wake != nil {
 		if len(c.Events) == 0 {
-			return fmt.Errorf("%w: wake requires events", ErrInvalid)
+			return Scope{}, fmt.Errorf("%w: wake requires events", ErrInvalid)
 		}
 		if err := c.Wake.Validate(); err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalid, err)
+			return Scope{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 	}
 	if len(c.Outbox) > 0 && len(c.Events) == 0 {
-		return fmt.Errorf("%w: outbox envelopes require events", ErrInvalid)
+		return Scope{}, fmt.Errorf("%w: outbox envelopes require events", ErrInvalid)
 	}
 	if c.Proposal != nil {
 		if c.Proposal.Receipt.SessionID != scope.SessionID || c.Proposal.Receipt.ProposalID == "" {
-			return fmt.Errorf("%w: proposal receipt scope mismatch", ErrInvalid)
+			return Scope{}, fmt.Errorf("%w: proposal receipt scope mismatch", ErrInvalid)
 		}
 		for _, eff := range c.Proposal.Effects {
 			if eff.SessionID != scope.SessionID || eff.EffectID == "" {
-				return fmt.Errorf("%w: proposal effect scope mismatch", ErrInvalid)
+				return Scope{}, fmt.Errorf("%w: proposal effect scope mismatch", ErrInvalid)
 			}
 		}
 	}
 	for _, mut := range c.Effects {
-		if mut.EffectID == "" {
-			return fmt.Errorf("%w: effect mutation missing effect_id", ErrInvalid)
-		}
-		if (mut.FastCAS == nil) == (mut.Apply == nil) {
-			return fmt.Errorf("%w: effect mutation requires exactly one of FastCAS or Apply", ErrInvalid)
-		}
-		if mut.FastCAS != nil && (mut.FastCAS.Expected.SessionID != scope.SessionID || mut.FastCAS.Expected.EffectID != mut.EffectID ||
-			mut.FastCAS.Updated.SessionID != scope.SessionID || mut.FastCAS.Updated.EffectID != mut.EffectID || mut.FastCAS.ReceiptID == "") {
-			return fmt.Errorf("%w: fast CAS scope mismatch", ErrInvalid)
+		if mut.EffectID == "" || mut.Apply == nil {
+			return Scope{}, fmt.Errorf("%w: effect mutation requires effect_id and apply", ErrInvalid)
 		}
 	}
-	return nil
+	return scope, nil
 }

@@ -240,6 +240,44 @@ func (s *Service) checkExecutionArtifact(ctx context.Context, sid, ref string) e
 	return err
 }
 
+func checkExecutionArtifactInTx(ctx context.Context, view storage.SessionView, ref string) error {
+	_, err := executionArtifactInTx(ctx, view, ref)
+	return err
+}
+
+func executionArtifactInTx(ctx context.Context, view storage.SessionView, ref string) (*artifact.Meta, error) {
+	id, ok := artifact.ParseURI(ref)
+	if !ok {
+		return nil, fmt.Errorf("%w: expected a managed session artifact", ErrInvalid)
+	}
+	meta, err := view.GetArtifactMeta(ctx, id)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil, errors.Join(artifact.ErrNotFound, err)
+		}
+		return nil, err
+	}
+	if meta == nil || meta.ID != id || meta.SessionID != view.Scope().SessionID || meta.Blocked() || artifact.IsReservedMediaType(meta.MimeType) {
+		return nil, artifact.ErrNotFound
+	}
+	return meta, nil
+}
+
+func checkSnapshotArtifactInTx(ctx context.Context, view storage.SessionView, ref string) error {
+	id, ok := artifact.ParseURI(ref)
+	if !ok {
+		return ErrInvalid
+	}
+	meta, err := view.GetArtifactMeta(ctx, id)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			return errors.Join(artifact.ErrNotFound, err)
+		}
+		return err
+	}
+	return artifact.ValidateSnapshotMeta(view.Scope().SessionID, id, meta)
+}
+
 func (s *Service) executionArtifact(ctx context.Context, sid, ref string) (*artifact.Meta, error) {
 	id, ok := artifact.ParseURI(ref)
 	if !ok || s.Artifacts == nil {
@@ -311,22 +349,7 @@ func walkFacts(ctx context.Context, log eventlog.Log, sid string, after, through
 	return nil
 }
 
-func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State, exec *session.Execution, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
-	need := core.NeedsBarrierFacts(st, p)
-	if !need.AllFacts && !need.ControlFacts {
-		return nil, nil
-	}
-	facts, err := executionFactsFromState(ctx, log, st, st.SessionID, p.GetConsumedSeq(), st.Seq)
-	if err != nil {
-		return nil, err
-	}
-	if conflict := core.EvaluateBarrier(st, exec, p, facts); conflict != nil {
-		return conflict, ErrConflict
-	}
-	return nil, nil
-}
-
-func checkCommitBarrierInTx(ctx context.Context, store *session.Store, view storage.SessionView, st *session.State, exec *session.Execution, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
+func checkCommitBarrier(st *session.State, exec *session.Execution, p *v1.Proposal, readPage func(after uint64, limit int) ([]*v1.Event, error)) (*v1.SubmitProposalResponse, error) {
 	need := core.NeedsBarrierFacts(st, p)
 	if !need.AllFacts && !need.ControlFacts {
 		return nil, nil
@@ -344,7 +367,7 @@ func checkCommitBarrierInTx(ctx context.Context, store *session.Store, view stor
 	}
 	var facts []*v1.Event
 	for after < through {
-		page, err := store.ReadHistoryPageInTx(ctx, st.SessionID, view, after, int(min(through-after, 512)))
+		page, err := readPage(after, int(min(through-after, 512)))
 		if err != nil {
 			return nil, err
 		}

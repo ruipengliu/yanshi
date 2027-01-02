@@ -164,10 +164,7 @@ func (w *World) checkDeletedStore(ctx context.Context, sid string) error {
 
 func (w *World) checkDeletedEffects(ctx context.Context, sid string) error {
 	if has, err := w.stores.Effects.HasSession(ctx, sid); err != nil || has {
-		return fmt.Errorf("invariant: deleted session %s retains effects: %v, %w", sid, has, err)
-	}
-	if has, err := w.stores.ProposalReceipts.HasSession(ctx, sid); err != nil || has {
-		return fmt.Errorf("invariant: deleted session %s retains proposal receipts: %v, %w", sid, has, err)
+		return fmt.Errorf("invariant: deleted session %s retains effects or proposal receipts: %v, %w", sid, has, err)
 	}
 	return nil
 }
