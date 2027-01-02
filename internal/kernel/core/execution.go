@@ -35,24 +35,15 @@ func (s ExecutionStatus) Terminal() bool {
 // Execution 是 Session 内唯一的一等执行状态机，统一承接租约 Fencing、快照与效果跟踪。
 type Execution struct {
 	ExecID, RootExecID, ParentExecID, BizVersion string
-	ExecEpoch                                    uint64
-	StateRev                                     uint64
-	ConsumedSeq                                  uint64
-	StartSeq                                     uint64
+	ExecEpoch, StateRev, ConsumedSeq, StartSeq   uint64
 	ExactSnapshot                                []byte
-	ExactSnapshotRef                             string
-	BizStateVersion                              string
+	ExactSnapshotRef, BizStateVersion            string
 	Active                                       bool
 	Status                                       ExecutionStatus
 	ControlKind                                  v1.ExecutionControlKind
-	WaitEffectIDs                                []string
-	EffectIDs                                    []string
-	ResumeAt                                     time.Time
-	FailureCode                                  string
-	RequestedAt                                  time.Time
-	WorkerID                                     string
-	SuspendReason                                string
-	SuspendedUntil                               time.Time
+	WaitEffectIDs, EffectIDs                     []string
+	ResumeAt, RequestedAt, SuspendedUntil        time.Time
+	FailureCode, WorkerID, SuspendReason         string
 	// Resume 表示用户刚做出审批或交互回应，下一次状态推进前应优先于普通后台任务被认领。
 	Resume bool
 }
@@ -283,6 +274,7 @@ func (s *State) applyExecution(e *v1.Event) error {
 			track.CancelDisposition = v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED
 			track.OutcomeSeq = e.GetSeq()
 			s.setEffectTrack(id, track)
+			s.refreshEffectOwner(track.ownerID)
 			return nil
 		}
 		isOutputBlock := m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT
@@ -472,12 +464,16 @@ func (e *Execution) UnhandledFailedEffects(st *State) []string {
 
 // UnhandledFailedEffectReason 返回未消费异常效果对应的精确失败码。
 func (e *Execution) UnhandledFailedEffectReason(st *State) string {
+	reason := "effect_failed_after_done"
 	for _, id := range e.UnhandledFailedEffects(st) {
-		if st.EffectStates.Get(id).OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
-			return "effect_outcome_unknown_after_done"
+		switch st.EffectStates.Get(id).OutcomeKnowledge {
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+			return "effect_conflicted_review_after_done"
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
+			reason = "effect_outcome_unknown_after_done"
 		}
 	}
-	return "effect_failed_after_done"
+	return reason
 }
 
 // EventSuperseded 报告事件 e 是否归属于已被 Redo 替代的旧 Execution。

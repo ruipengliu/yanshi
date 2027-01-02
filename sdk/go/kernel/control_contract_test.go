@@ -63,11 +63,13 @@ func TestControlContract(t *testing.T) {
 		t.Fatalf("miss: %v", err)
 	}
 	hit, err := c.InputStatus(t.Context(), "s1", "i1")
-	if err != nil || !hit.GetFound() || hit.GetAsOfSeq() != seq || hit.GetAcceptedSeq() != seq-1 || hit.GetExecEpoch() != math.MaxUint64 || hit.GetEffects().GetDispatchedPending() != 1 {
+	if err != nil || !hit.GetFound() || hit.GetAsOfSeq() != seq || hit.GetAcceptedSeq() != seq-1 || hit.GetExecEpoch() != math.MaxUint64 ||
+		hit.GetEffects().GetDispatchedPending() != 1 || hit.GetEffects().ConflictedReview == nil || hit.GetEffects().GetConflictedReview() != 0 {
 		t.Fatalf("hit: %v", err)
 	}
 	since := hit.GetSinceAcceptance()
-	if since.GetAttemptsWithoutPriorSuspend() != 2 || since.GetEffects() == nil || since.GetEffects().GetDispatchedPending() != 0 {
+	if since.GetAttemptsWithoutPriorSuspend() != 2 || since.GetEffects() == nil || since.GetEffects().GetDispatchedPending() != 0 ||
+		since.GetEffects().ConflictedReview == nil || since.GetEffects().GetConflictedReview() != 0 {
 		t.Fatal("lost evidence since steering")
 	}
 	_, err = c.GetInputStatus(t.Context(), "s1", "duplicate")
@@ -108,8 +110,14 @@ func TestKeyedTextAndInputEvidence(t *testing.T) {
 			fmt.Fprintf(w, `{"execId":"e1","steered":false,"duplicate":%t}`, calls > 1)
 			return
 		}
-		if r.URL.Query().Get("input_id") == "i1" {
+		switch r.URL.Query().Get("input_id") {
+		case "i1":
 			_, _ = w.Write([]byte(strings.Replace(string(fixtures["hit"]), `"attemptsWithoutPriorSuspend": 2,`, "", 1)))
+			return
+		case "missing_conflicted":
+			raw := strings.Replace(string(fixtures["hit"]), `"inputId": "i1"`, `"inputId": "missing_conflicted"`, 1)
+			raw = strings.Replace(raw, `"conflictedReview": 0,`, "", 1)
+			_, _ = w.Write([]byte(raw))
 			return
 		}
 		_, _ = w.Write(fixtures["hit"])
@@ -127,6 +135,9 @@ func TestKeyedTextAndInputEvidence(t *testing.T) {
 	}
 	if _, err := c.InputStatus(t.Context(), "s1", "i1"); !errors.Is(err, kernel.ErrInvalidResponse) {
 		t.Fatal("incomplete nested evidence accepted")
+	}
+	if _, err := c.InputStatus(t.Context(), "s1", "missing_conflicted"); !errors.Is(err, kernel.ErrInvalidResponse) {
+		t.Fatal("missing conflictedReview accepted")
 	}
 	if _, err := c.InputStatus(t.Context(), "s1", "different"); !errors.Is(err, kernel.ErrInvalidResponse) {
 		t.Fatal("wrong key accepted")

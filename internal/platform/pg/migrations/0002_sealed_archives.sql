@@ -1,11 +1,14 @@
 -- yanshi:min-compatible-version=1
--- 封存冷归档清单表（Expand 迁移，完全向前兼容 v1 进程零停机滚动升级）。
+-- 封存冷归档不可变分段清单表（按会话与起始序号聚簇有序）。
 
 CREATE TABLE IF NOT EXISTS session_archives (
-    session_id TEXT PRIMARY KEY,
-    archived_through_seq BIGINT NOT NULL CHECK (archived_through_seq > 0),
-    blob_key TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    from_seq BIGINT NOT NULL CHECK (from_seq > 0),
+    to_seq BIGINT NOT NULL CHECK (to_seq >= from_seq),
+    blob_key TEXT NOT NULL UNIQUE,
     sha256 TEXT NOT NULL,
-    size_bytes BIGINT NOT NULL CHECK (size_bytes >= 0),
-    sealed_at TIMESTAMPTZ NOT NULL
+    size_bytes BIGINT NOT NULL CHECK (size_bytes > 0),
+    sealed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (session_id, from_seq),
+    UNIQUE (session_id, to_seq)
 );

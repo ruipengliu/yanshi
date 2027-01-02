@@ -1518,7 +1518,11 @@ components:
           type: integer
           minimum: 0
           maximum: 4294967295
-      required: [dispatchedPending, succeeded, failedConfirmed, outcomeUnknown, resumesWithPendingEffects]
+        conflictedReview:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+      required: [dispatchedPending, succeeded, failedConfirmed, outcomeUnknown, resumesWithPendingEffects, conflictedReview]
     InputStatusResponse:
       type: object
       properties:

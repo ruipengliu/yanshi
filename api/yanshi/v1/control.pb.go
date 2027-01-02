@@ -923,6 +923,7 @@ type InputEffectEvidence struct {
 	FailedConfirmed           *uint32                `protobuf:"varint,3,opt,name=failed_confirmed,json=failedConfirmed,proto3,oneof" json:"failed_confirmed,omitempty"`
 	OutcomeUnknown            *uint32                `protobuf:"varint,4,opt,name=outcome_unknown,json=outcomeUnknown,proto3,oneof" json:"outcome_unknown,omitempty"`
 	ResumesWithPendingEffects *uint32                `protobuf:"varint,5,opt,name=resumes_with_pending_effects,json=resumesWithPendingEffects,proto3,oneof" json:"resumes_with_pending_effects,omitempty"`
+	ConflictedReview          *uint32                `protobuf:"varint,6,opt,name=conflicted_review,json=conflictedReview,proto3,oneof" json:"conflicted_review,omitempty"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -988,6 +989,13 @@ func (x *InputEffectEvidence) GetOutcomeUnknown() uint32 {
 func (x *InputEffectEvidence) GetResumesWithPendingEffects() uint32 {
 	if x != nil && x.ResumesWithPendingEffects != nil {
 		return *x.ResumesWithPendingEffects
+	}
+	return 0
+}
+
+func (x *InputEffectEvidence) GetConflictedReview() uint32 {
+	if x != nil && x.ConflictedReview != nil {
+		return *x.ConflictedReview
 	}
 	return 0
 }
@@ -2112,19 +2120,21 @@ const file_yanshi_v1_control_proto_rawDesc = "" +
 	"\x13SubmitInputResponse\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x18\n" +
 	"\asteered\x18\x02 \x01(\bR\asteered\x12\x1c\n" +
-	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"\xff\x02\n" +
+	"\tduplicate\x18\x03 \x01(\bR\tduplicate\"\xc7\x03\n" +
 	"\x13InputEffectEvidence\x122\n" +
 	"\x12dispatched_pending\x18\x01 \x01(\rH\x00R\x11dispatchedPending\x88\x01\x01\x12!\n" +
 	"\tsucceeded\x18\x02 \x01(\rH\x01R\tsucceeded\x88\x01\x01\x12.\n" +
 	"\x10failed_confirmed\x18\x03 \x01(\rH\x02R\x0ffailedConfirmed\x88\x01\x01\x12,\n" +
 	"\x0foutcome_unknown\x18\x04 \x01(\rH\x03R\x0eoutcomeUnknown\x88\x01\x01\x12D\n" +
-	"\x1cresumes_with_pending_effects\x18\x05 \x01(\rH\x04R\x19resumesWithPendingEffects\x88\x01\x01B\x15\n" +
+	"\x1cresumes_with_pending_effects\x18\x05 \x01(\rH\x04R\x19resumesWithPendingEffects\x88\x01\x01\x120\n" +
+	"\x11conflicted_review\x18\x06 \x01(\rH\x05R\x10conflictedReview\x88\x01\x01B\x15\n" +
 	"\x13_dispatched_pendingB\f\n" +
 	"\n" +
 	"_succeededB\x13\n" +
 	"\x11_failed_confirmedB\x12\n" +
 	"\x10_outcome_unknownB\x1f\n" +
-	"\x1d_resumes_with_pending_effects\"\xcd\x01\n" +
+	"\x1d_resumes_with_pending_effectsB\x14\n" +
+	"\x12_conflicted_review\"\xcd\x01\n" +
 	"\x17InputAcceptanceEvidence\x12H\n" +
 	"\x1eattempts_without_prior_suspend\x18\x01 \x01(\rH\x00R\x1battemptsWithoutPriorSuspend\x88\x01\x01\x128\n" +
 	"\aeffects\x18\x03 \x01(\v2\x1e.yanshi.v1.InputEffectEvidenceR\aeffectsB!\n" +

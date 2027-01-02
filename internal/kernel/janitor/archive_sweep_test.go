@@ -1,6 +1,8 @@
 package janitor_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestJanitorSweepArchivesClosedAndIdleSessions(t *testing.T) {
@@ -135,4 +138,121 @@ func TestJanitorSweepArchivesClosedAndIdleSessions(t *testing.T) {
 		t.Fatalf("second Sweep: %v", err)
 	}
 	var _ = janitor.Janitor{}
+}
+
+type cappedSafeArchiveStore struct {
+	storage.ArchiveStore
+	capSafe map[string]uint64
+}
+
+func (c cappedSafeArchiveStore) GetManifest(ctx context.Context, sid string) (storage.ArchiveManifest, bool, error) {
+	m, ok, err := c.ArchiveStore.GetManifest(ctx, sid)
+	if err != nil {
+		return m, ok, err
+	}
+	if capSeq, exists := c.capSafe[sid]; exists && m.SafeThroughSeq > capSeq {
+		m.SafeThroughSeq = capSeq
+	}
+	return m, ok, nil
+}
+
+func TestJanitorArchiveOutboxSafetyFailClosedAndWatermarkClamp(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC))
+	stores := wiring.Memory(clk)
+	blobs := artifact.NewMemBlobs()
+	k := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Blobs: blobs})
+
+	seed := func(sid string, count int, closed bool) uint64 {
+		t.Helper()
+		st := &session.State{SessionID: sid}
+		evs := []*v1.Event{{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "bl", EndUser: "u1", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}}}}
+		for i := 1; i < count; i++ {
+			evs = append(evs, &v1.Event{Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+				ExecId: fmt.Sprintf("exec-%d", i),
+				Input:  []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "msg"}}}},
+			}}})
+		}
+		if err := k.Store.Commit(ctx, st, evs...); err != nil {
+			t.Fatal(err)
+		}
+		var tail []*v1.Event
+		for _, ex := range st.Executions.All {
+			if ex != nil && ex.Active {
+				tail = append(tail, &v1.Event{Payload: &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: ex.ExecID, By: "user"}}})
+			}
+		}
+		if closed {
+			tail = append(tail, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}})
+		}
+		if len(tail) > 0 {
+			if err := k.Store.Commit(ctx, st, tail...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		idx := &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: "u1", TargetID: "t1", CreatedAt: clk.Now(), LastInputAt: clk.Now()}
+		if closed {
+			idx.ClosedAt = clk.Now()
+		}
+		if _, err := stores.Index.Put(ctx, idx); err != nil {
+			t.Fatal(err)
+		}
+		return st.Seq
+	}
+
+	const closedSID = "ses_v1_000_000_closed_failclosed"
+	const idleSID = "ses_v1_000_000_idle_failclosed"
+	closedHead := seed(closedSID, 10, true)
+	idleHead := seed(idleSID, 240, false)
+
+	ret := map[string]lifecycle.Retention{
+		"bl": {ArchiveAfterClose: 10 * time.Minute, ArchiveAfterIdle: 5 * time.Minute, ArchiveHotTail: 20},
+	}
+
+	// 1. OutboxSafety 返回 error 时必须 Fail-Closed：0 归档、0 热事件裁剪。
+	j := k.Janitor("j-failclosed", ret)
+	j.OutboxSafety = func(context.Context) (time.Duration, error) { return 0, errors.New("outbox db down") }
+	clk.Advance(30 * time.Minute)
+	if err := j.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep with failing OutboxSafety: %v", err)
+	}
+	for _, sid := range []string{closedSID, idleSID} {
+		if m, ok, err := stores.Archives.GetManifest(ctx, sid); err != nil || ok {
+			t.Fatalf("session %s archived despite OutboxSafety error: %+v ok=%v err=%v", sid, m, ok, err)
+		}
+	}
+	if hot, err := stores.Log.Read(ctx, closedSID, 0, int(closedHead)+5); err != nil || uint64(len(hot)) != closedHead {
+		t.Fatalf("closed hot log pruned despite OutboxSafety error: len=%d want %d", len(hot), closedHead)
+	}
+	if hot, err := stores.Log.Read(ctx, idleSID, 0, int(idleHead)+5); err != nil || uint64(len(hot)) != idleHead {
+		t.Fatalf("idle hot log pruned despite OutboxSafety error: len=%d want %d", len(hot), idleHead)
+	}
+
+	// 2. OutboxSafety 恢复但存储层报告较低的 SafeThroughSeq：Janitor 必须钳制水位，绝不裁剪未越过水位的事件。
+	capped := cappedSafeArchiveStore{
+		ArchiveStore: stores.Archives,
+		capSafe:      map[string]uint64{closedSID: 5, idleSID: 250},
+	}
+	k.Store.Archives = capped
+	j.OutboxSafety = func(context.Context) (time.Duration, error) { return 0, nil }
+	if err := j.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep with capped SafeThroughSeq: %v", err)
+	}
+	cm, ok, err := stores.Archives.GetManifest(ctx, closedSID)
+	if err != nil || !ok || cm.ArchivedThroughSeq != 5 {
+		t.Fatalf("closed manifest = (%+v, %v, %v), want clamped seq 5", cm, ok, err)
+	}
+	// 热库必须保留 seq=5..closedHead（未越过水位的事件 6..closedHead 完好无损）。
+	if hot, err := stores.Log.Read(ctx, closedSID, 0, int(closedHead)+5); err != nil || len(hot) == 0 || hot[0].GetSeq() != 5 {
+		t.Fatalf("closed hot log after clamped archive: first=%v err=%v, want 5", hot, err)
+	}
+	im, ok, err := stores.Archives.GetManifest(ctx, idleSID)
+	if err != nil || !ok || im.ArchivedThroughSeq != 250 {
+		t.Fatalf("idle manifest = (%+v, %v, %v), want clamped seq 250", im, ok, err)
+	}
+	if hot, err := stores.Log.Read(ctx, idleSID, 0, 5); err != nil || len(hot) == 0 || hot[0].GetSeq() != 250 {
+		t.Fatalf("idle hot log after clamped archive: first=%v err=%v, want 250", hot, err)
+	}
 }

@@ -56,6 +56,7 @@ test("input status and error classification use structured fields", () => {
   assert.equal(hit.effects?.succeeded, 0);
   assert.equal(hit.effects?.failedConfirmed, 0);
   assert.equal(hit.effects?.outcomeUnknown, 0);
+  assert.equal(hit.effects?.conflictedReview, 0);
   assert.equal(hit.effects?.resumesWithPendingEffects, 0);
   for (const error of ["", "unrelated text", vectors.error.error!]) {
     const { code, reason } = fromJson(ErrorResponseSchema, { ...vectors.error, error });
@@ -89,8 +90,10 @@ test("HTTP input status uses fresh credentials and validates effect evidence", a
   assert.equal(hit.acceptedSeq, seq - 1n);
   assert.equal(hit.effects?.dispatchedPending, 1);
   assert.equal(hit.effects?.succeeded, 0);
+  assert.equal(hit.effects?.conflictedReview, 0);
   assert.equal(hit.sinceAcceptance?.attemptsWithoutPriorSuspend, 2);
   assert.equal(hit.sinceAcceptance?.effects?.dispatchedPending, 0);
+  assert.equal(hit.sinceAcceptance?.effects?.conflictedReview, 0);
   assert.equal(hit.sinceAcceptance?.effects?.resumesWithPendingEffects, 0);
   const miss = await client.getInputStatus("s/1", "missing +&?");
   assert.equal(miss.asOfSeq, seq);
@@ -111,9 +114,20 @@ test("input status fails closed on malformed responses, invalid baseUrl, and cre
   for (const doc of [
     { ...vectors.hit, inputId: "other" },
     { ...vectors.hit, effects: {} },
-    { ...vectors.hit, effects: { dispatchedPending: 0, succeeded: 0, failedConfirmed: 0, outcomeUnknown: 0 } },
+    { ...vectors.hit, effects: { dispatchedPending: 0, succeeded: 0, failedConfirmed: 0, outcomeUnknown: 0, conflictedReview: 0 } },
+    {
+      ...vectors.hit,
+      effects: { dispatchedPending: 0, succeeded: 0, failedConfirmed: 0, outcomeUnknown: 0, resumesWithPendingEffects: 0 },
+    },
     { ...vectors.hit, sinceAcceptance: {} },
     { ...vectors.hit, sinceAcceptance: { attemptsWithoutPriorSuspend: 0, effects: { dispatchedPending: 0 } } },
+    {
+      ...vectors.hit,
+      sinceAcceptance: {
+        attemptsWithoutPriorSuspend: 0,
+        effects: { dispatchedPending: 0, succeeded: 0, failedConfirmed: 0, outcomeUnknown: 0, resumesWithPendingEffects: 0 },
+      },
+    },
     { ...vectors.hit, acceptedSeq: "0" },
     { ...vectors.hit, asOfSeq: "1" },
     { ...vectors.miss, effects: {} },

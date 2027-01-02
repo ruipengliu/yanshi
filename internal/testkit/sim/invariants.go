@@ -131,7 +131,7 @@ func (w *World) CheckInvariants() error {
 			return err
 		}
 	}
-	liveManifests := map[string]bool{}
+	liveBlobs := map[string]bool{}
 	for _, sid := range w.known() {
 		if _, deleted := slices.BinarySearch(completed, sid); deleted {
 			continue
@@ -150,8 +150,22 @@ func (w *World) CheckInvariants() error {
 				if manifest.ArchivedThroughSeq == 0 || manifest.ArchivedThroughSeq > c.seq {
 					return fmt.Errorf("invariant(SealedArchive): session %s archivedThrough=%d out of [1..%d]", sid, manifest.ArchivedThroughSeq, c.seq)
 				}
-				if !w.archiveBlobs.hasKey(manifest.BlobKey) {
-					return fmt.Errorf("invariant(SealedArchive): session %s missing archive blob %s", sid, manifest.BlobKey)
+				if len(manifest.Segments) == 0 {
+					return fmt.Errorf("invariant(SealedArchive): session %s manifest has empty segments", sid)
+				}
+				var covered uint64
+				for _, seg := range manifest.Segments {
+					if seg.FromSeq != covered+1 || seg.ToSeq < seg.FromSeq || seg.BlobKey == "" {
+						return fmt.Errorf("invariant(SealedArchive): session %s non-contiguous segment [%d..%d] after %d", sid, seg.FromSeq, seg.ToSeq, covered)
+					}
+					if !w.archiveBlobs.hasKey(seg.BlobKey) {
+						return fmt.Errorf("invariant(SealedArchive): session %s missing archive blob %s", sid, seg.BlobKey)
+					}
+					liveBlobs[seg.BlobKey] = true
+					covered = seg.ToSeq
+				}
+				if covered != manifest.ArchivedThroughSeq {
+					return fmt.Errorf("invariant(SealedArchive): session %s segments cover %d != archivedThrough %d", sid, covered, manifest.ArchivedThroughSeq)
 				}
 				readAfter := uint64(0)
 				if manifest.ArchivedThroughSeq > 0 {
@@ -168,7 +182,6 @@ func (w *World) CheckInvariants() error {
 					}
 					return fmt.Errorf("invariant(SealedArchive): session %s hot anchor seq=%d want %d", sid, gotSeq, manifest.ArchivedThroughSeq)
 				}
-				liveManifests[sid] = true
 			}
 		}
 		loaded, err := w.store.Load(ctx, sid)
@@ -211,7 +224,7 @@ func (w *World) CheckInvariants() error {
 			return err
 		}
 	}
-	if err := w.checkArchiveInvariants(ctx, completed, liveManifests); err != nil {
+	if err := w.checkArchiveInvariants(ctx, completed, liveBlobs); err != nil {
 		return err
 	}
 	if err := w.checkOutbox(); err != nil {

@@ -20,7 +20,7 @@ type takeoverReadLog struct {
 }
 
 func (l *takeoverReadLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
-	if limit > 0 && l.readPage != nil {
+	if limit > 0 && limit <= 32 && l.readPage != nil {
 		return l.readPage()
 	}
 	return l.Log.Read(ctx, sid, after, limit)

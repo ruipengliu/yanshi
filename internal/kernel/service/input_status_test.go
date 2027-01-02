@@ -354,6 +354,12 @@ func TestInputStatusReplayAgreement(t *testing.T) {
 				effects.OutcomeUnknown = 0
 				effects.Succeeded = 1
 				check("steer", effects, session.ExecutionDone, 2)
+				commit(
+					evidence("pending", v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW),
+				)
+				effects.Succeeded = 0
+				effects.ConflictedReview = 1
+				check("steer", effects, session.ExecutionDone, 2)
 			} else {
 				commit(&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
 					ExecId: execID, ProposalId: "fail", ExecEpoch: 2, StateRev: 1, ConsumedSeq: st.Seq,
@@ -401,7 +407,7 @@ func referenceInputEvidence(events []*v1.Event) service.InputAcceptanceEvidence 
 	var epoch uint64
 	var suspended bool
 	recount := func() {
-		var pending, succeeded, failed, unknown int
+		var pending, succeeded, failed, unknown, conflicted int
 		for _, k := range states {
 			switch k {
 			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
@@ -410,15 +416,17 @@ func referenceInputEvidence(events []*v1.Event) service.InputAcceptanceEvidence 
 				succeeded++
 			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 				failed++
-			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
-				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
 				unknown++
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+				conflicted++
 			}
 		}
 		out.Effects.DispatchedPending = pending
 		out.Effects.Succeeded = succeeded
 		out.Effects.FailedConfirmed = failed
 		out.Effects.OutcomeUnknown = unknown
+		out.Effects.ConflictedReview = conflicted
 	}
 	for _, e := range events {
 		switch p := e.GetPayload().(type) {

@@ -15,6 +15,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/ruipengliu/yanshi/spi/memstore"
 	"github.com/ruipengliu/yanshi/spi/storage"
@@ -44,19 +45,47 @@ type Options struct {
 	CompactThresholdBytes int64
 }
 
+type walFile interface {
+	io.Reader
+	io.Writer
+	io.Seeker
+	io.Closer
+	Sync() error
+	Truncate(size int64) error
+	Stat() (os.FileInfo, error)
+}
+
 type journal struct {
-	dir             string
-	lockFile        *os.File
-	walFile         *os.File
-	lsn             uint64
-	framesSinceSnap int
-	walBytes        int64
-	disableSync     bool
-	compactFrames   int
-	compactBytes    int64
+	compactMu          sync.Mutex
+	mu                 sync.Mutex
+	dir                string
+	lockFile           *os.File
+	walFile            walFile
+	lsn                uint64
+	lastCompactedLSN   uint64
+	framesSinceSnap    int
+	walBytes           int64
+	disableSync        bool
+	compactFrames      int
+	compactBytes       int64
+	broken             error
+	lastCompactErr     error
+	backoffUntilFrames int
+	backoffUntilBytes  int64
+	closed             bool
+	writeSnapFn        func(dir string, lsn uint64, body []byte, disableSync bool) error
+	openWALFn          func(path string) (walFile, error)
 }
 
 func (j *journal) Close() error {
+	j.compactMu.Lock()
+	defer j.compactMu.Unlock()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed {
+		return nil
+	}
+	j.closed = true
 	var err error
 	if j.walFile != nil {
 		err = errors.Join(err, j.walFile.Close())
@@ -65,6 +94,35 @@ func (j *journal) Close() error {
 		err = errors.Join(err, unlockFile(j.lockFile), j.lockFile.Close())
 	}
 	return err
+}
+
+func (j *journal) Err() error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed {
+		return storage.ErrUnavailable
+	}
+	if j.broken != nil {
+		return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+	}
+	return nil
+}
+
+func (j *journal) CurrentLSN() uint64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.lsn
+}
+
+func (j *journal) ShouldCompact() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed || j.broken != nil {
+		return false
+	}
+	minFrames := max(j.compactFrames, j.backoffUntilFrames)
+	minBytes := max(j.compactBytes, j.backoffUntilBytes)
+	return j.framesSinceSnap >= minFrames || j.walBytes >= minBytes
 }
 
 func syncDir(dir string) error {
@@ -98,15 +156,32 @@ func (j *journal) Append(op uint8, payload []byte) error {
 	if len(payload) > maxWALFrameBytes {
 		return fmt.Errorf("%w: wal frame exceeds limit", storage.ErrInvalid)
 	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed {
+		return storage.ErrUnavailable
+	}
+	if j.broken != nil {
+		return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+	}
+	prevOffset := j.walBytes
 	nextLSN := j.lsn + 1
 	frame := encodeWALFrame(nextLSN, op, payload)
-	if _, err := j.walFile.Write(frame); err != nil {
-		return err
+	n, err := j.walFile.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
 	}
-	if !j.disableSync {
-		if err := j.walFile.Sync(); err != nil {
-			return err
+	if err == nil && !j.disableSync {
+		err = j.walFile.Sync()
+	}
+	if err != nil {
+		truncErr := j.walFile.Truncate(prevOffset)
+		_, seekErr := j.walFile.Seek(prevOffset, io.SeekStart)
+		if truncErr != nil || seekErr != nil {
+			j.broken = errors.Join(err, truncErr, seekErr)
+			return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
 		}
+		return err
 	}
 	j.lsn = nextLSN
 	j.framesSinceSnap++
@@ -114,30 +189,185 @@ func (j *journal) Append(op uint8, payload []byte) error {
 	return nil
 }
 
-func (j *journal) MaybeCompact(exportSnapshot func() ([]byte, error)) error {
-	if j.framesSinceSnap < j.compactFrames && j.walBytes < j.compactBytes {
+func (j *journal) Compact(lsn uint64, snapshot []byte) error {
+	j.compactMu.Lock()
+	defer j.compactMu.Unlock()
+
+	j.mu.Lock()
+	if j.closed {
+		j.mu.Unlock()
+		return storage.ErrUnavailable
+	}
+	if j.broken != nil {
+		err := fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+		j.mu.Unlock()
+		return err
+	}
+	if lsn == 0 || lsn <= j.lastCompactedLSN {
+		j.mu.Unlock()
 		return nil
 	}
-	body, err := exportSnapshot()
-	if err != nil {
-		return err
+	writeSnap := j.writeSnapFn
+	if writeSnap == nil {
+		writeSnap = writeSnapshotFile
 	}
-	if err := writeSnapshotFile(j.dir, j.lsn, body, j.disableSync); err != nil {
-		return err
+	dir := j.dir
+	disableSync := j.disableSync
+	j.mu.Unlock()
+
+	// 在不持有 Engine.mu 与 j.mu 的情况下将快照原子落盘，避免阻塞并发读与追加。
+	snapErr := writeSnap(dir, lsn, snapshot, disableSync)
+
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed {
+		return storage.ErrUnavailable
 	}
-	if err := j.walFile.Truncate(0); err != nil {
-		return err
+	if snapErr != nil {
+		j.lastCompactErr = snapErr
+		j.backoffUntilFrames = j.framesSinceSnap + max(64, j.compactFrames/4)
+		j.backoffUntilBytes = j.walBytes + max(int64(256<<10), j.compactBytes/4)
+		return snapErr
 	}
+	if j.broken != nil {
+		return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+	}
+	j.lastCompactedLSN = lsn
+	if j.lsn == lsn {
+		if err := j.walFile.Truncate(0); err != nil {
+			j.broken = err
+			return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+		}
+		if _, err := j.walFile.Seek(0, io.SeekStart); err != nil {
+			j.broken = err
+			return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+		}
+		if !j.disableSync {
+			if err := j.walFile.Sync(); err != nil {
+				j.broken = err
+				return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+			}
+		}
+		j.framesSinceSnap = 0
+		j.walBytes = 0
+		j.lastCompactErr = nil
+		j.backoffUntilFrames = 0
+		j.backoffUntilBytes = 0
+		return nil
+	}
+	if err := j.rewriteWALTailLocked(lsn); err != nil {
+		j.broken = err
+		return fmt.Errorf("%w: journal broken: %w", storage.ErrUnavailable, j.broken)
+	}
+	return nil
+}
+
+func (j *journal) rewriteWALTailLocked(snapLSN uint64) error {
 	if _, err := j.walFile.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	tmp, err := os.CreateTemp(j.dir, ".wal-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+
+	var offset, newBytes int64
+	var keptFrames int
+	var hdr [13]byte
+	for offset < j.walBytes {
+		if _, err := io.ReadFull(j.walFile, hdr[:]); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		plen := int64(binary.BigEndian.Uint32(hdr[0:4]))
+		if plen < 0 || plen > maxWALFrameBytes {
+			_ = tmp.Close()
+			return errors.New("filestore: invalid WAL frame length during compaction")
+		}
+		rest := make([]byte, plen+4)
+		if _, err := io.ReadFull(j.walFile, rest); err != nil {
+			_ = tmp.Close()
+			return err
+		}
+		wantCRC := binary.BigEndian.Uint32(rest[plen:])
+		crc := crc32.New(crc32cTable)
+		_, _ = crc.Write(hdr[4:])
+		_, _ = crc.Write(rest[:plen])
+		if crc.Sum32() != wantCRC {
+			_ = tmp.Close()
+			return errors.New("filestore: WAL checksum mismatch during compaction")
+		}
+		frameLen := int64(len(hdr)) + plen + 4
+		frameLSN := binary.BigEndian.Uint64(hdr[4:12])
+		offset += frameLen
+		if frameLSN > snapLSN {
+			if _, err := tmp.Write(hdr[:]); err != nil {
+				_ = tmp.Close()
+				return err
+			}
+			if _, err := tmp.Write(rest); err != nil {
+				_ = tmp.Close()
+				return err
+			}
+			newBytes += frameLen
+			keptFrames++
+		}
+	}
+	if uint64(keptFrames) != j.lsn-snapLSN {
+		_ = tmp.Close()
+		return fmt.Errorf("filestore: compacted WAL tail count mismatch (kept %d, want %d)", keptFrames, j.lsn-snapLSN)
+	}
 	if !j.disableSync {
-		if err := j.walFile.Sync(); err != nil {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
 			return err
 		}
 	}
-	j.framesSinceSnap = 0
-	j.walBytes = 0
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	walPath := filepath.Join(j.dir, walFileName)
+	if err := os.Rename(tmpName, walPath); err != nil {
+		return err
+	}
+	cleanup = false
+	if !j.disableSync {
+		if err := syncDir(j.dir); err != nil {
+			return err
+		}
+	}
+	openWAL := j.openWALFn
+	if openWAL == nil {
+		openWAL = func(p string) (walFile, error) {
+			return os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+		}
+	}
+	newF, err := openWAL(walPath)
+	if err != nil {
+		return err
+	}
+	if _, err := newF.Seek(0, io.SeekEnd); err != nil {
+		_ = newF.Close()
+		return err
+	}
+	_ = j.walFile.Close()
+	j.walFile = newF
+	j.walBytes = newBytes
+	j.framesSinceSnap = keptFrames
+	j.lastCompactErr = nil
+	j.backoffUntilFrames = 0
+	j.backoffUntilBytes = 0
 	return nil
 }
 
@@ -315,14 +545,16 @@ func OpenDir(ctx context.Context, dir string, migrate bool, opts Options) (*mems
 		cb = defaultCompactBytes
 	}
 	eng.AttachJournal(&journal{
-		dir:           dir,
-		lockFile:      lockFile,
-		walFile:       walFile,
-		lsn:           lsn,
-		walBytes:      walSize,
-		disableSync:   opts.DisableSync,
-		compactFrames: cf,
-		compactBytes:  cb,
+		dir:              dir,
+		lockFile:         lockFile,
+		walFile:          walFile,
+		lsn:              lsn,
+		lastCompactedLSN: appliedLSN,
+		framesSinceSnap:  int(lsn - appliedLSN), //nolint:gosec // bounded by WAL replay count
+		walBytes:         walSize,
+		disableSync:      opts.DisableSync,
+		compactFrames:    cf,
+		compactBytes:     cb,
 	})
 	keepLock = true
 	return eng, nil
@@ -509,11 +741,8 @@ func replayWAL(eng *memstore.Engine, f *os.File, baseLSN uint64) (lsn uint64, va
 		_, _ = crc.Write(hdr[4:])
 		_, _ = crc.Write(payload)
 		if crc.Sum32() != wantCRC {
-			if offset+frameLen == fileSize {
-				// Treat checksum mismatch on the very last frame only as a torn tail; middle corruption fails closed.
-				return lsn, offset, true, offset, nil
-			}
-			return 0, 0, false, 0, errors.New("filestore: WAL checksum mismatch in middle of log")
+			// 已完整读取整帧仍发生 CRC32C 失配属于磁盘位翻转（bit-rot），哪怕位于文件末帧也必须安全失败。
+			return 0, 0, false, 0, errors.New("filestore: WAL checksum mismatch")
 		}
 		frameLSN := binary.BigEndian.Uint64(hdr[4:12])
 		op := hdr[12]

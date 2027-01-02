@@ -187,6 +187,7 @@ func validEffectEvidence(e *v1.InputEffectEvidence) bool {
 		e.Succeeded != nil &&
 		e.FailedConfirmed != nil &&
 		e.OutcomeUnknown != nil &&
+		e.ConflictedReview != nil &&
 		e.ResumesWithPendingEffects != nil
 }
 

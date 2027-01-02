@@ -31,6 +31,7 @@ CREATE TABLE events (
     session_id     text        NOT NULL,
     seq            bigint      NOT NULL,
     data           bytea       NOT NULL,
+    xid            xid8        NOT NULL DEFAULT pg_current_xact_id(),
     created_at     timestamptz NOT NULL DEFAULT now(),
     schema_version smallint    NOT NULL DEFAULT 1,
     PRIMARY KEY (session_id, seq)

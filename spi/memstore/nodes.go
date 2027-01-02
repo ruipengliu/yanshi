@@ -42,9 +42,9 @@ func (d nodeDirectory) Register(ctx context.Context, info storage.NodeInfo) (str
 		return "", 0, err
 	}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	k := nodeKey{endUser: info.Scope.EndUser, nodeID: info.NodeID}
 	if old := d.e.nodes[k]; old != nil && old.Scope != info.Scope {
+		d.e.mu.Unlock()
 		return "", 0, fmt.Errorf("node %s belongs to another scope", info.NodeID)
 	}
 	base := sanitizeNodeLabel(info.Label)
@@ -60,10 +60,14 @@ func (d nodeDirectory) Register(ctx context.Context, info storage.NodeInfo) (str
 	cp.DispatchSelection = v1.CloneDispatchSelection(info.DispatchSelection)
 	gen := d.e.nodeGens[k] + 1
 	if err := d.e.persistNodeLocked(cp, gen); err != nil {
+		d.e.mu.Unlock()
 		return "", 0, err
 	}
 	d.e.nodes[k] = &cp
 	d.e.nodeGens[k] = gen
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return label, gen, nil
 }
 
@@ -81,13 +85,14 @@ func (d nodeDirectory) SetOffline(ctx context.Context, endUser, nodeID string, g
 		return err
 	}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	k := nodeKey{endUser: endUser, nodeID: nodeID}
 	n := d.e.nodes[k]
 	if n == nil {
+		d.e.mu.Unlock()
 		return storage.ErrNodeNotFound
 	}
 	if d.e.nodeGens[k] != gen {
+		d.e.mu.Unlock()
 		return nil
 	}
 	cp := *n
@@ -96,9 +101,13 @@ func (d nodeDirectory) SetOffline(ctx context.Context, endUser, nodeID string, g
 	cp.Capabilities = v1.CloneNodeCapabilities(n.Capabilities)
 	cp.DispatchSelection = v1.CloneDispatchSelection(n.DispatchSelection)
 	if err := d.e.persistNodeLocked(cp, d.e.nodeGens[k]); err != nil {
+		d.e.mu.Unlock()
 		return err
 	}
 	d.e.nodes[k] = &cp
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -142,11 +151,15 @@ func (d nodeDirectory) DeleteScope(ctx context.Context, scope storage.NodeScope)
 		return nil, err
 	}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	if err := d.e.persistLocked(walOpDeleteNodesEU, [2]string{scope.BusinessLine, scope.EndUser}); err != nil {
+		d.e.mu.Unlock()
 		return nil, err
 	}
-	return d.e.applyDeleteNodesEULocked(scope.BusinessLine, scope.EndUser), nil
+	ids := d.e.applyDeleteNodesEULocked(scope.BusinessLine, scope.EndUser)
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
+	return ids, nil
 }
 
 func (e *Engine) applyDeleteNodesEULocked(businessLine, endUser string) []string {
@@ -267,7 +280,9 @@ func (in nodeInbox) PutItem(ctx context.Context, endUser, nodeID string, item *v
 		b.items = append(b.items, row)
 	}
 	in.notifyLocked(k)
+	compact := in.e.prepareCompactLocked()
 	in.e.mu.Unlock()
+	compact.run()
 	in.e.notify(eventbus.TopicInbox, endUser+":"+nodeID)
 	return nil
 }
@@ -319,12 +334,13 @@ func (in nodeInbox) remove(ctx context.Context, endUser, nodeID, callID string, 
 	}
 	k := nodeKey{endUser: endUser, nodeID: nodeID}
 	in.e.mu.Lock()
-	defer in.e.mu.Unlock()
 	b := in.e.inbox[k]
 	if b == nil {
+		in.e.mu.Unlock()
 		return nil
 	}
 	if err := in.e.persistLocked(walOpAckInbox, walAckInbox{EndUser: endUser, NodeID: nodeID, CallID: callID, DropEmpty: dropEmpty}); err != nil {
+		in.e.mu.Unlock()
 		return err
 	}
 	b.items = slices.DeleteFunc(b.items, func(r inboxRow) bool { return r.callID == callID })
@@ -334,6 +350,9 @@ func (in nodeInbox) remove(ctx context.Context, endUser, nodeID, callID string, 
 		b.version++
 	}
 	in.notifyLocked(k)
+	compact := in.e.prepareCompactLocked()
+	in.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -411,11 +430,14 @@ func (in nodeInbox) RemoveSession(ctx context.Context, endUser, sessionID string
 		return err
 	}
 	in.e.mu.Lock()
-	defer in.e.mu.Unlock()
 	if err := in.e.persistLocked(walOpRemoveInboxSession, walRemoveInboxSession{EndUser: endUser, SessionID: sessionID}); err != nil {
+		in.e.mu.Unlock()
 		return err
 	}
 	in.e.applyRemoveInboxSessionLocked(endUser, sessionID)
+	compact := in.e.prepareCompactLocked()
+	in.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 

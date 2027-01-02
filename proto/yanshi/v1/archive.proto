@@ -1,12 +1,11 @@
 syntax = "proto3";
 
-// 封存冷归档（Sealed Compaction）契约：将已封闭会话或超长会话的前缀事件连同快照与副作用摘要
-// 封存至对象存储，再裁剪热库前缀并保留单条锚点事件，保证零停机升级与 SHA-256 Fail-Closed 校验。
+// 封存冷归档（Sealed Compaction）契约：将会话的连续事件区间 [from_seq..to_seq] 与外部副作用摘要
+// 封存至对象存储作为不可变增量冷归档段，再裁剪热库前缀并保留单条锚点事件，保证零停机升级与 SHA-256 Fail-Closed 校验。
 package yanshi.v1;
 
 import "google/protobuf/timestamp.proto";
 import "yanshi/v1/event.proto";
-import "yanshi/v1/snapshot.proto";
 
 option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1";
 
@@ -20,24 +19,34 @@ message EffectDisclosureDigest {
   OutcomeKnowledge outcome_knowledge = 6;
 }
 
-// SealedArchiveSegment 是写入对象存储的不可变封存归档段。
+// SealedArchiveSegment 是写入对象存储的不可变增量冷归档段，覆盖连续事件区间 [from_seq..to_seq]。
 message SealedArchiveSegment {
+  reserved 5;
+  reserved "sealed_snapshot";
   uint32 segment_version = 1;
   string session_id = 2;
   uint64 from_seq = 3;
   uint64 to_seq = 4;
-  SessionSnapshot sealed_snapshot = 5;
   repeated Event events = 6;
   repeated EffectDisclosureDigest effect_disclosures = 7;
   google.protobuf.Timestamp sealed_at = 8;
 }
 
-// SessionArchiveManifest 记录会话已封存至对象存储的最高序号与内容摘要。
-message SessionArchiveManifest {
-  string session_id = 1;
-  uint64 archived_through_seq = 2;
+// ArchiveSegmentDescriptor 描述会话冷归档清单中的单个不可变冷段元数据。
+message ArchiveSegmentDescriptor {
+  uint64 from_seq = 1;
+  uint64 to_seq = 2;
   string blob_key = 3;
   string sha256 = 4;
   int64 size_bytes = 5;
   google.protobuf.Timestamp sealed_at = 6;
+}
+
+// SessionArchiveManifest 记录会话已封存至对象存储的最高序号与有序不可变冷段清单。
+message SessionArchiveManifest {
+  reserved 3, 4, 5, 6;
+  reserved "blob_key", "sha256", "size_bytes", "sealed_at";
+  string session_id = 1;
+  uint64 archived_through_seq = 2;
+  repeated ArchiveSegmentDescriptor segments = 7;
 }

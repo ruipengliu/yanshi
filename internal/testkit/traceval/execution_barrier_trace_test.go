@@ -1,19 +1,27 @@
 package traceval
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	kernelcore "github.com/ruipengliu/yanshi/internal/kernel/core"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 func TestTraceExecutionBarrier(t *testing.T) {
@@ -49,6 +57,17 @@ func TestTraceExecutionBarrier(t *testing.T) {
 	}
 	baseOffset := baseSt.Seq
 
+	// 真实 ProposalDigest -> 规约符号摘要（"d1"/"d2"/"d3"）双射表。
+	digestToModel := map[string]string{}
+	registerDigest := func(p *v1.Proposal, sym string) {
+		t.Helper()
+		dig, derr := kernelcore.ProposalDigest(p)
+		if derr != nil {
+			t.Fatalf("ProposalDigest(%s): %v", p.GetProposalId(), derr)
+		}
+		digestToModel[dig] = sym
+	}
+
 	var records []string
 	observe := func(action, worker, barrier, propID, digest string, finish bool) {
 		t.Helper()
@@ -66,6 +85,57 @@ func TestTraceExecutionBarrier(t *testing.T) {
 			modelConsumed = int(ex.ConsumedSeq - baseOffset)
 		}
 		interrupted := ex.Status == session.ExecutionInterrupted
+
+		// 从真实事件日志采样 controlSeqs。
+		hist, err := core.Store.ReadHistoryPage(ctx, sid, baseOffset, 100)
+		if err != nil {
+			t.Fatalf("observe(%s) ReadHistoryPage: %v", action, err)
+		}
+		var controlSeqs []int
+		for _, ev := range hist {
+			if kernelcore.IsControlFact(ev) {
+				controlSeqs = append(controlSeqs, int(ev.GetSeq()-baseOffset))
+			}
+		}
+
+		// 从真实持久回执存储采样 receipts[p1/p2/p3]（与 service.SubmitProposal 相同的派生回执键）。
+		receiptFields := make([]tlaField, 0, 3)
+		for _, pid := range []string{"p1", "p2", "p3"} {
+			h := sha256.New()
+			_, _ = fmt.Fprintf(h, "%d:%s%d:%s", len(sid), sid, len(pid), pid)
+			receiptID, kerr := ids.WithSession("prop", hex.EncodeToString(h.Sum(nil)), sid)
+			if kerr != nil {
+				t.Fatalf("observe(%s) derive receipt key(%s): %v", action, pid, kerr)
+			}
+			rec, rerr := core.Stores.ProposalReceipts.GetProposalReceipt(ctx, sid, receiptID)
+			if errors.Is(rerr, storage.ErrNotFound) || errors.Is(rerr, effect.ErrNotFound) {
+				receiptFields = append(receiptFields, tlaField{pid, tlaRecord(
+					tlaField{"valid", tlaBool(false)},
+					tlaField{"digest", tlaStr("d1")},
+					tlaField{"stateRev", "0"},
+					tlaField{"seq", "0"},
+				)})
+				continue
+			}
+			if rerr != nil {
+				t.Fatalf("observe(%s) GetProposalReceipt(%s): %v", action, pid, rerr)
+			}
+			var resp v1.SubmitProposalResponse
+			if uerr := protojson.Unmarshal(rec.ResultJSON, &resp); uerr != nil {
+				t.Fatalf("observe(%s) unmarshal receipt(%s): %v", action, pid, uerr)
+			}
+			symDig, ok := digestToModel[rec.ProposalDigest]
+			if !ok {
+				t.Fatalf("observe(%s): unknown receipt digest %q for %s", action, rec.ProposalDigest, pid)
+			}
+			receiptFields = append(receiptFields, tlaField{pid, tlaRecord(
+				tlaField{"valid", tlaBool(true)},
+				tlaField{"digest", tlaStr(symDig)},
+				tlaField{"stateRev", strconv.Itoa(int(resp.GetStateRev()))},
+				tlaField{"seq", strconv.Itoa(int(uint64(rec.AcceptedSeq) - baseOffset))},
+			)})
+		}
+
 		records = append(records, tlaRecord(
 			tlaField{"action", tlaStr(action)},
 			tlaField{"worker", tlaStr(worker)},
@@ -74,11 +144,13 @@ func TestTraceExecutionBarrier(t *testing.T) {
 			tlaField{"digest", tlaStr(digest)},
 			tlaField{"finish", tlaBool(finish)},
 			tlaField{"seq", strconv.Itoa(modelSeq)},
+			tlaField{"controlSeqs", tlaIntSet(controlSeqs)},
 			tlaField{"execEpoch", strconv.Itoa(int(ex.ExecEpoch))},
 			tlaField{"stateRev", strconv.Itoa(int(ex.StateRev))},
 			tlaField{"consumedSeq", strconv.Itoa(modelConsumed)},
 			tlaField{"active", tlaBool(ex.Active)},
 			tlaField{"interrupted", tlaBool(interrupted)},
+			tlaField{"receipts", tlaRecord(receiptFields...)},
 		))
 	}
 
@@ -107,6 +179,7 @@ func TestTraceExecutionBarrier(t *testing.T) {
 		Barrier:          v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
 		Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
+	registerDigest(p1, "d1")
 	if _, err := core.Service.SubmitProposal(ctx, sid, p1, nil); err != nil {
 		t.Fatalf("SubmitProposal p1: %v", err)
 	}
@@ -163,6 +236,7 @@ func TestTraceExecutionBarrier(t *testing.T) {
 		Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS,
 		Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
+	registerDigest(p2, "d2")
 	resp1, err := core.Service.SubmitProposal(ctx, sid, p2, nil)
 	if err != nil {
 		t.Fatalf("SubmitProposal p2: %v", err)
@@ -192,6 +266,7 @@ func TestTraceExecutionBarrier(t *testing.T) {
 		Barrier:          v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Control:          &v1.WaitOrDone{Kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
+	registerDigest(p3, "d3")
 	if _, err := core.Service.SubmitProposal(ctx, sid, p3, nil); err != nil {
 		t.Fatalf("SubmitProposal p3 DONE: %v", err)
 	}

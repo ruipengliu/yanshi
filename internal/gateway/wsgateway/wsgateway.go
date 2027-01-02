@@ -54,6 +54,9 @@ type activeConn struct {
 
 // Shutdown 封住新握手，取消并等待已接入的连接。HTTP Server.Shutdown 不会处理升级后的 WebSocket。
 func (g *Gateway) Shutdown() {
+	if g == nil {
+		return
+	}
 	g.mu.Lock()
 	g.stopping = true
 	for _, ac := range g.active {
@@ -210,6 +213,12 @@ func decodeNode(typ websocket.MessageType, b []byte) (*v1.NodeMessage, error) {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if g == nil || g.Hub == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotImplemented)
+		_, _ = w.Write([]byte(`{"error":"device node hub is not configured","code":"unimplemented"}`))
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	c := &conn{}

@@ -4,6 +4,6 @@
   "max_spi_exported_symbols": 389,
   "max_sdk_go_exported_symbols": 350,
   "max_yaml_config_keys": 85,
-  "max_kernel_non_test_loc": 40184,
-  "max_core_non_test_loc": 4544
+  "max_kernel_non_test_loc": 40160,
+  "max_core_non_test_loc": 4540
 }

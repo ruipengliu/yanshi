@@ -65,4 +65,23 @@ func TestEvidenceTracksUnknownReconciliationAndOutputBlock(t *testing.T) {
 	if got := scan.facts.Effects; got != (InputEffectEvidence{Succeeded: 1, FailedConfirmed: 1}) {
 		t.Fatalf("after reconcile = %+v", got)
 	}
+	// 迟到冲突证据将 SUCCEEDED 转为 CONFLICTED_REVIEW：Succeeded 减 1、ConflictedReview 加 1、不折叠进 OutcomeUnknown。
+	scan.observe(&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+		EffectId: "eff_1", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW,
+	}}})
+	if got := scan.facts.Effects; got != (InputEffectEvidence{FailedConfirmed: 1, ConflictedReview: 1}) {
+		t.Fatalf("after conflicted_review = %+v", got)
+	}
+	// 同状态重复上报保持幂等，总账恒等无漂移。
+	scan.observe(&v1.Event{Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+		EffectId: "eff_1", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW,
+	}}})
+	if got := scan.facts.Effects; got != (InputEffectEvidence{FailedConfirmed: 1, ConflictedReview: 1}) {
+		t.Fatalf("after duplicate conflicted_review = %+v", got)
+	}
+	// CONFLICTED_REVIEW 不是 pending，下一次启动不计入 ResumesWithPendingEffects。
+	scan.observe(&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "x", ExecEpoch: 3}}})
+	if scan.facts.Effects.ResumesWithPendingEffects != 0 {
+		t.Fatalf("conflicted_review counted as pending resume: %+v", scan.facts.Effects)
+	}
 }

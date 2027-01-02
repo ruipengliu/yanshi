@@ -15,6 +15,7 @@ func inputEffectEvidence(e service.InputEffectEvidence) *v1.InputEffectEvidence 
 		Succeeded:                 proto.Uint32(clampUint32(e.Succeeded)),
 		FailedConfirmed:           proto.Uint32(clampUint32(e.FailedConfirmed)),
 		OutcomeUnknown:            proto.Uint32(clampUint32(e.OutcomeUnknown)),
+		ConflictedReview:          proto.Uint32(clampUint32(e.ConflictedReview)),
 		ResumesWithPendingEffects: proto.Uint32(clampUint32(e.ResumesWithPendingEffects)),
 	}
 }

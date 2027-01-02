@@ -46,15 +46,18 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 	kopts := k.Options()
 	feeds := &feed.Hub{Log: k.Store.History(), Tracer: kopts.Observability.Tracer}
 
-	ws := &wsgateway.Gateway{
-		CheckExecution: func(ctx context.Context, nc *node.Conn, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
-			return k.Service.CheckExecution(ctx, req, service.ExecutionCaller{Kind: service.CallerNode, BusinessLine: nc.BusinessLine, EndUser: nc.EndUser, NodeID: nc.NodeID})
-		},
-		Hub:           k.Hub,
-		Logger:        kopts.Observability.Logger,
-		PingInterval:  opts.PingInterval,
-		MaxHandshakes: opts.MaxHandshakes,
-		HandshakeWait: opts.HandshakeWait,
+	var ws *wsgateway.Gateway
+	if k.Hub != nil {
+		ws = &wsgateway.Gateway{
+			CheckExecution: func(ctx context.Context, nc *node.Conn, req *v1.ExecutionCheckRequest) (*v1.ExecutionCheckResponse, error) {
+				return k.Service.CheckExecution(ctx, req, service.ExecutionCaller{Kind: service.CallerNode, BusinessLine: nc.BusinessLine, EndUser: nc.EndUser, NodeID: nc.NodeID})
+			},
+			Hub:           k.Hub,
+			Logger:        kopts.Observability.Logger,
+			PingInterval:  opts.PingInterval,
+			MaxHandshakes: opts.MaxHandshakes,
+			HandshakeWait: opts.HandshakeWait,
+		}
 	}
 
 	var jwks http.Handler
@@ -156,8 +159,18 @@ func (r *Runtime) DisconnectBusinessLines(changed map[string]bool) {
 func (r *Runtime) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", r.HTTP.Handler())
-	mux.Handle("/v1/connect", r.WS)
-	mux.Handle("/v1/nodes/connect", r.WS)
+	var wsHandler http.Handler
+	if r.WS != nil {
+		wsHandler = r.WS
+	} else {
+		wsHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"error":"device node hub is not configured","code":"unimplemented"}`))
+		})
+	}
+	mux.Handle("/v1/connect", wsHandler)
+	mux.Handle("/v1/nodes/connect", wsHandler)
 	for pattern, h := range r.opts.Extensions {
 		if h != nil {
 			mux.Handle(pattern, h)

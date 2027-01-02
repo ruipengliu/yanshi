@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/spi/blob"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
 var errSimArchiveFault = errors.New("sim: injected archive blob fault")
@@ -163,10 +164,10 @@ func (w *World) stepArchive(ctx context.Context) error {
 	}
 	_, compacted, err := w.store.ArchiveSession(ctx, sid, throughSeq)
 	if err != nil {
-		if w.faults && (errors.Is(err, errSimArchiveFault) || errors.Is(err, session.ErrArchiveUnavailable) || errors.Is(err, session.ErrArchiveTooLarge) || errors.Is(err, session.ErrGone) || errors.Is(err, eventlog.ErrConflict)) {
+		if w.faults && (errors.Is(err, errSimArchiveFault) || errors.Is(err, session.ErrArchiveUnavailable) || errors.Is(err, session.ErrArchiveTooLarge) || errors.Is(err, session.ErrGone) || errors.Is(err, eventlog.ErrConflict) || errors.Is(err, storage.ErrNotReady)) {
 			return nil
 		}
-		if errors.Is(err, session.ErrArchiveTooLarge) || errors.Is(err, session.ErrGone) || errors.Is(err, eventlog.ErrConflict) {
+		if errors.Is(err, session.ErrArchiveTooLarge) || errors.Is(err, session.ErrGone) || errors.Is(err, eventlog.ErrConflict) || errors.Is(err, storage.ErrNotReady) {
 			return nil
 		}
 		return fmt.Errorf("archive %s through %d: %w", sid, throughSeq, err)
@@ -177,7 +178,7 @@ func (w *World) stepArchive(ctx context.Context) error {
 	return nil
 }
 
-func (w *World) checkArchiveInvariants(ctx context.Context, completed []string, liveManifests map[string]bool) error {
+func (w *World) checkArchiveInvariants(ctx context.Context, completed []string, liveBlobs map[string]bool) error {
 	if !w.opts.Archives || w.store.Archives == nil || w.archiveBlobs == nil {
 		return nil
 	}
@@ -200,8 +201,13 @@ func (w *World) checkArchiveInvariants(ctx context.Context, completed []string, 
 	} else if ok && (st.Staging != 0 || st.Obsolete != 0) {
 		return fmt.Errorf("invariant(SealedArchive): residual archive objects staging=%d obsolete=%d", st.Staging, st.Obsolete)
 	}
-	if len(keys) != len(liveManifests) {
-		return fmt.Errorf("invariant(SealedArchive): archive blob count %d != live manifest count %d", len(keys), len(liveManifests))
+	if len(keys) != len(liveBlobs) {
+		return fmt.Errorf("invariant(SealedArchive): archive blob count %d != live segment blob count %d", len(keys), len(liveBlobs))
+	}
+	for _, k := range keys {
+		if !liveBlobs[k] {
+			return fmt.Errorf("invariant(SealedArchive): orphan archive blob %s not referenced by live segments", k)
+		}
 	}
 	return nil
 }

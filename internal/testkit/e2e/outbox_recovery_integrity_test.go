@@ -122,8 +122,13 @@ func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
 			if !did {
 				t.Fatal("janitor did not run")
 			}
-			if _, err := blobs.Get(ctx, manifest.BlobKey); !errors.Is(err, artifact.ErrNotFound) {
-				t.Fatal("cold object survived deletion")
+			if len(manifest.Segments) == 0 {
+				t.Fatal("archive manifest missing segments")
+			}
+			for _, seg := range manifest.Segments {
+				if _, err := blobs.Get(ctx, seg.BlobKey); !errors.Is(err, artifact.ErrNotFound) {
+					t.Fatalf("cold object %s survived deletion: %v", seg.BlobKey, err)
+				}
 			}
 			if _, found, err := stores.Archives.GetManifest(ctx, present); found || err != nil {
 				t.Fatal("manifest survived deletion")

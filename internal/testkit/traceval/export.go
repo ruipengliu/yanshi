@@ -41,6 +41,22 @@ func tlaIntSet(vals []int) string {
 	return "{" + strings.Join(parts, ", ") + "}"
 }
 
+func tlaIntSeq(vals []int) string {
+	parts := make([]string, len(vals))
+	for i, v := range vals {
+		parts[i] = strconv.Itoa(v)
+	}
+	return "<<" + strings.Join(parts, ", ") + ">>"
+}
+
+func tlaStrSeq(vals []string) string {
+	parts := make([]string, len(vals))
+	for i, v := range vals {
+		parts[i] = tlaStr(v)
+	}
+	return "<<" + strings.Join(parts, ", ") + ">>"
+}
+
 type tlaField struct {
 	key string
 	val string

@@ -149,7 +149,15 @@ func TestTraceEffectLifecycle(t *testing.T) {
 
 	// Real receiver-side JTI deduper (sdk/go/adapter.MemDeduper) + durable effect_id ledger.
 	deduper := adapter.NewMemDeduper(clk.Now, 10*time.Minute)
-	effectLedger := map[string]bool{}
+	tamperedSHA := strings.Repeat("f", 64)
+	digestID := map[string]int{
+		bound.ParamsSHA256: 1,
+		tamperedSHA:        2,
+	}
+	tamperBlocked := 0
+	receiverExecJTIs := []int{}
+	effectLedger := map[string]string{}
+	executedDigests := []int{}
 	executions := 0
 
 	var records []string
@@ -158,6 +166,18 @@ func TestTraceEffectLifecycle(t *testing.T) {
 		row, err := ledger.Get(ctx, key)
 		if err != nil {
 			t.Fatalf("observe(%s) ledger.Get: %v", action, err)
+		}
+		approvalDigest := 0
+		if row.ApprovalProofID != "" {
+			approvalDigest = digestID[row.ParamsSHA256]
+		}
+		dispatchDigest := 0
+		if row.DeliveryNo > 0 {
+			dispatchDigest = digestID[row.ParamsSHA256]
+		}
+		recOutcome, recRecorded := effectLedger[key.EffectID]
+		if !recRecorded {
+			recOutcome = "none"
 		}
 		records = append(records, tlaRecord(
 			tlaField{"action", tlaStr(action)},
@@ -169,9 +189,16 @@ func TestTraceEffectLifecycle(t *testing.T) {
 			tlaField{"nextOutcome", tlaStr(nextOutcome)},
 			tlaField{"stage", tlaStr(tlaDispatchStage(row.DispatchStage))},
 			tlaField{"approved", tlaBool(row.ApprovalProofID != "")},
+			tlaField{"approvalDigest", strconv.Itoa(approvalDigest)},
+			tlaField{"dispatchDigest", strconv.Itoa(dispatchDigest)},
 			tlaField{"authEpoch", strconv.Itoa(int(row.AuthorizationEpoch))},
 			tlaField{"deliveryNo", strconv.Itoa(int(row.DeliveryNo))},
 			tlaField{"consumedDeliv", strconv.Itoa(int(row.ConsumedDeliveryNo))},
+			tlaField{"tamperBlocked", strconv.Itoa(tamperBlocked)},
+			tlaField{"receiverExecJTIs", tlaIntSet(receiverExecJTIs)},
+			tlaField{"receiverEffectLedger", tlaBool(recRecorded)},
+			tlaField{"receiverOutcome", tlaStr(recOutcome)},
+			tlaField{"executedDigests", tlaIntSet(executedDigests)},
 			tlaField{"executions", strconv.Itoa(executions)},
 			tlaField{"outcome", tlaStr(tlaOutcome(row.OutcomeKnowledge))},
 			tlaField{"cancelState", tlaStr(tlaCancel(row.CancelDisposition))},
@@ -233,14 +260,16 @@ func TestTraceEffectLifecycle(t *testing.T) {
 
 	// 3. TamperAttempt(2) -> online verification MUST reject tampered params digest!
 	observe("TamperAttempt", 2, 1, 1, "succeeded", "succeeded", "succeeded")
-	tampered := signPermit(row, "jti-1", strings.Repeat("f", 64))
+	tampered := signPermit(row, "jti-1", tamperedSHA)
 	if _, err := approval.VerifyControlledExecution(ctx, keys, tampered); !errors.Is(err, auth.ErrInvalidKernelToken) {
 		t.Fatalf("tampered VerifyControlledExecution = %v, want ErrInvalidKernelToken", err)
 	}
+	tamperBlocked++
 	observe("AdapterOnlineCheckAndConsume", 2, 1, 1, "succeeded", "succeeded", "succeeded")
 
 	// 4. Valid AdapterOnlineCheckAndConsume on delivery #1.
-	permit1, err := approval.VerifyControlledExecution(ctx, keys, signPermit(row, "jti-1", row.ParamsSHA256))
+	in1 := signPermit(row, "jti-1", row.ParamsSHA256)
+	permit1, err := approval.VerifyControlledExecution(ctx, keys, in1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,12 +279,14 @@ func TestTraceEffectLifecycle(t *testing.T) {
 	observe("AdapterOnlineCheckAndConsume", 1, 1, 1, "succeeded", "succeeded", "succeeded")
 
 	// 5. ReceiverExecuteWithJTILedger executes physical side effect ONCE via MemDeduper + effect_id ledger, then receipt is dropped in flight.
-	replay1, err := deduper.Claim(ctx, key.EffectID, "jti-1", v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY)
+	replay1, err := deduper.Claim(ctx, key.EffectID, permit1.ExecutionJTI(), v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY)
 	if err != nil || replay1 {
 		t.Fatalf("first Claim = (replay=%v, err=%v), want (false, nil)", replay1, err)
 	}
-	if !effectLedger[key.EffectID] {
-		effectLedger[key.EffectID] = true
+	receiverExecJTIs = append(receiverExecJTIs, int(in1.Binding.DeliveryNo))
+	if _, exists := effectLedger[key.EffectID]; !exists {
+		effectLedger[key.EffectID] = "succeeded"
+		executedDigests = append(executedDigests, digestID[in1.Binding.ParamsSHA256])
 		executions++
 	}
 	observe("ReceiverExecuteWithJTILedger", 1, 1, 1, "succeeded", "succeeded", "succeeded")
@@ -280,7 +311,8 @@ func TestTraceEffectLifecycle(t *testing.T) {
 	observe("ReconcileRetry", 1, 2, 1, "succeeded", "succeeded", "succeeded")
 
 	// 7. Online check & consume delivery #2; receiver MemDeduper recognizes duplicate effect_id -> NO second execution!
-	permit2, err := approval.VerifyControlledExecution(ctx, keys, signPermit(row2, "jti-2", row2.ParamsSHA256))
+	in2 := signPermit(row2, "jti-2", row2.ParamsSHA256)
+	permit2, err := approval.VerifyControlledExecution(ctx, keys, in2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,13 +321,15 @@ func TestTraceEffectLifecycle(t *testing.T) {
 	}
 	observe("AdapterOnlineCheckAndConsume", 1, 2, 1, "succeeded", "succeeded", "succeeded")
 
-	replay2, err := deduper.Claim(ctx, key.EffectID, "jti-2", v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY)
+	replay2, err := deduper.Claim(ctx, key.EffectID, permit2.ExecutionJTI(), v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY)
 	if err != nil || replay2 {
 		t.Fatalf("second delivery Claim = (replay=%v, err=%v), want (false, nil)", replay2, err)
 	}
+	receiverExecJTIs = append(receiverExecJTIs, int(in2.Binding.DeliveryNo))
 	// Receiver effect_id ledger recognizes duplicate effect_id across deliveries: executions stays 1!
-	if !effectLedger[key.EffectID] {
-		effectLedger[key.EffectID] = true
+	if _, exists := effectLedger[key.EffectID]; !exists {
+		effectLedger[key.EffectID] = "succeeded"
+		executedDigests = append(executedDigests, digestID[in2.Binding.ParamsSHA256])
 		executions++
 	}
 	observe("ReceiverExecuteWithJTILedger", 1, 2, 1, "succeeded", "succeeded", "succeeded")

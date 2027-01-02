@@ -191,3 +191,65 @@ func TestGatewayAssemblyEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected WS welcome: %v err=%v", &gm, err)
 	}
 }
+
+// TestGatewayAssemblyWithoutNodeHubFailsClosed 验证最小存储剖面（Dir == nil && Inbox == nil，
+// 即 k.Hub == nil）下，rt.WS 保持 nil，且对 /v1/connect 与 /v1/nodes/connect 的 HTTP/WS 请求
+// 均不 panic，安全返回 501 unimplemented。
+func TestGatewayAssemblyWithoutNodeHubFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
+	stores := wiring.Memory(clk)
+	stores.Dir = nil
+	stores.Inbox = nil
+	k := wiring.New(stores, wiring.Options{Clock: clk})
+	if k.Hub != nil {
+		t.Fatalf("expected nil Hub when Dir and Inbox are nil, got %v", k.Hub)
+	}
+	rt := gateway.New(k, gateway.Options{})
+	if rt.WS != nil {
+		t.Fatalf("expected nil Runtime.WS when Hub is nil, got %v", rt.WS)
+	}
+	srv := httptest.NewServer(rt.Handler())
+	defer srv.Close()
+	defer rt.Shutdown()
+
+	for _, path := range []string{"/v1/connect", "/v1/nodes/connect"} {
+		// 1. 普通 HTTP 请求
+		resp, err := srv.Client().Get(srv.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		var body struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotImplemented || body.Code != "unimplemented" {
+			t.Fatalf("GET %s = %d %+v, want 501 unimplemented", path, resp.StatusCode, body)
+		}
+
+		// 2. WebSocket Dial 请求
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + path
+		ws, wsResp, wsErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPClient: srv.Client()})
+		if ws != nil {
+			_ = ws.CloseNow()
+			t.Fatalf("Dial %s succeeded unexpectedly", path)
+		}
+		if wsErr == nil || wsResp == nil || wsResp.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("Dial %s = resp %v err %v, want 501", path, wsResp, wsErr)
+		}
+		var wsBody struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(wsResp.Body).Decode(&wsBody); err != nil {
+			t.Fatalf("decode ws %s: %v", path, err)
+		}
+		_ = wsResp.Body.Close()
+		if wsBody.Code != "unimplemented" {
+			t.Fatalf("Dial %s code = %q, want unimplemented", path, wsBody.Code)
+		}
+	}
+}

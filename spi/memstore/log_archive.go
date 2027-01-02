@@ -68,18 +68,20 @@ func (e *Engine) append(ctx context.Context, scope storage.Scope, expectedSeq ui
 		clones[i] = cp
 	}
 	_, unlock := e.lockSessionCtx(ctx, scope.SessionID)
-	defer unlock()
 
 	e.mu.Lock()
 	if err := errIfClosed(e.closed); err != nil {
 		e.mu.Unlock()
+		unlock()
 		return 0, err
 	}
-	head, lines, err := e.appendLocked(scope, expectedSeq, wake, envelopes, clones)
+	head, lines, compact, err := e.appendLocked(scope, expectedSeq, wake, envelopes, clones)
 	e.mu.Unlock()
+	unlock()
 	if err != nil {
 		return 0, err
 	}
+	compact.run()
 	for i, ev := range events {
 		ev.SessionId = scope.SessionID
 		ev.Seq = expectedSeq + uint64(i) + 1
@@ -94,39 +96,42 @@ func (e *Engine) append(ctx context.Context, scope storage.Scope, expectedSeq ui
 	return head, nil
 }
 
-func (e *Engine) appendLocked(scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, clones []*v1.Event) (uint64, map[string]bool, error) {
+func (e *Engine) appendLocked(scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, clones []*v1.Event) (uint64, map[string]bool, pendingCompaction, error) {
 	if e.blockedLocked(scope) {
-		return 0, nil, storage.ErrGone
+		return 0, nil, pendingCompaction{}, storage.ErrGone
 	}
 	if err := e.validateEnvelopesLocked(scope, expectedSeq, len(clones), envelopes); err != nil {
-		return 0, nil, err
+		return 0, nil, pendingCompaction{}, err
 	}
 	var head uint64
 	if s := e.logs[scope.SessionID]; s != nil {
 		head = s.baseSeq + uint64(len(s.events))
 	}
 	if head != expectedSeq {
-		return 0, nil, storage.ErrConflict
+		return 0, nil, pendingCompaction{}, storage.ErrConflict
 	}
 	if expectedSeq > 0 && storage.InteractionRequiresWatermark(clones) && e.interWatermark[scope.SessionID] != expectedSeq {
-		return 0, nil, storage.ErrNotReady
+		return 0, nil, pendingCompaction{}, storage.ErrNotReady
 	}
 	if wake != nil {
 		if err := e.checkAdmissionLocked(e.queue, scope.SessionID, *wake); err != nil {
-			return 0, nil, err
+			return 0, nil, pendingCompaction{}, err
 		}
 	}
 	if err := e.persistAppendLocked(scope, expectedSeq, wake, envelopes, clones); err != nil {
-		return 0, nil, err
+		return 0, nil, pendingCompaction{}, err
 	}
 	newHead := e.applyAppendLocked(scope, expectedSeq, wake, envelopes, clones)
-	e.maybeCompactLocked()
-	return newHead, e.lastOutboxLines(envelopes), nil
+	return newHead, e.lastOutboxLines(envelopes), e.prepareCompactLocked(), nil
 }
 
 func (e *Engine) applyAppendLocked(scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, clones []*v1.Event) uint64 {
+	txID := e.allocTxIDLocked()
 	s := e.streamLocked(scope.SessionID)
 	s.events = append(s.events, clones...)
+	for range clones {
+		s.txIDs = append(s.txIDs, txID)
+	}
 	newHead := s.baseSeq + uint64(len(s.events))
 	if newHead > 1 {
 		e.confirmedCreations[scope.SessionID] = true
@@ -134,7 +139,7 @@ func (e *Engine) applyAppendLocked(scope storage.Scope, expectedSeq uint64, wake
 	close(s.changed)
 	s.changed = make(chan struct{})
 	e.indexAppendLocked(scope.SessionID, expectedSeq, clones)
-	lines := e.appendOutboxLocked(envelopes)
+	lines := e.appendOutboxLocked(envelopes, txID)
 	if len(lines) > 0 {
 		e.notifyOutboxLinesLocked(lines)
 	}
@@ -214,13 +219,17 @@ func (l eventLog) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	_, unlock := l.e.lockSessionCtx(ctx, sessionID)
-	defer unlock()
 	l.e.mu.Lock()
-	defer l.e.mu.Unlock()
 	if err := l.e.persistLocked(walOpDeleteLog, sessionID); err != nil {
+		l.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	delete(l.e.logs, sessionID)
+	compact := l.e.prepareCompactLocked()
+	l.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -396,7 +405,7 @@ func (l eventLog) CheckLiveHead(ctx context.Context, scope storage.Scope, expect
 	return false, nil
 }
 
-// --- ArchiveStore (including crash-safe ArchiveObject lifecycle ledger) ---
+// --- ArchiveStore (multi-segment cold archive + crash-safe ArchiveObject lifecycle ledger) ---
 
 func (a archiveStore) GetManifest(ctx context.Context, sessionID string) (storage.ArchiveManifest, bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -404,8 +413,24 @@ func (a archiveStore) GetManifest(ctx context.Context, sessionID string) (storag
 	}
 	a.e.mu.Lock()
 	defer a.e.mu.Unlock()
-	m, ok := a.e.archives[sessionID]
-	return m, ok, nil
+	m := storage.ArchiveManifest{
+		SessionID:      sessionID,
+		SafeThroughSeq: a.e.safeArchiveThroughSeqLocked(sessionID),
+	}
+	segs := a.e.archives[sessionID]
+	if len(segs) > 0 {
+		m.Segments = slices.Clone(segs)
+		m.ArchivedThroughSeq = segs[len(segs)-1].ToSeq
+	}
+	for _, obj := range a.e.archiveObjects {
+		if obj.SessionID == sessionID {
+			m.Objects = append(m.Objects, obj)
+		}
+	}
+	slices.SortFunc(m.Objects, func(x, y storage.ArchiveObject) int {
+		return strings.Compare(x.BlobKey, y.BlobKey)
+	})
+	return m, len(segs) > 0, nil
 }
 
 func (a archiveStore) StageArchiveObject(ctx context.Context, sessionID, blobKey string, now, expiresAt time.Time) error {
@@ -416,13 +441,15 @@ func (a archiveStore) StageArchiveObject(ctx context.Context, sessionID, blobKey
 		return fmt.Errorf("%w: invalid archive object stage arguments", storage.ErrInvalid)
 	}
 	_, unlock := a.e.lockSessionCtx(ctx, sessionID)
-	defer unlock()
 	a.e.mu.Lock()
-	defer a.e.mu.Unlock()
 	if a.e.blockedLocked(storage.Scope{SessionID: sessionID}) {
+		a.e.mu.Unlock()
+		unlock()
 		return storage.ErrGone
 	}
 	if _, exists := a.e.archiveObjects[blobKey]; exists {
+		a.e.mu.Unlock()
+		unlock()
 		return storage.ErrConflict
 	}
 	obj := storage.ArchiveObject{
@@ -434,116 +461,128 @@ func (a archiveStore) StageArchiveObject(ctx context.Context, sessionID, blobKey
 		UpdatedAt: now.UTC(),
 	}
 	if err := a.e.persistLocked(walOpStageArchive, obj); err != nil {
+		a.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	a.e.archiveObjects[blobKey] = obj
+	compact := a.e.prepareCompactLocked()
+	a.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
-func (a archiveStore) CommitArchiveAndPrune(ctx context.Context, manifest storage.ArchiveManifest, sealedSnapshot *v1.SessionSnapshot) error {
-	return a.commit(ctx, manifest, sealedSnapshot, false)
-}
-
-func (a archiveStore) CommitStagedArchiveAndPrune(ctx context.Context, manifest storage.ArchiveManifest, sealedSnapshot *v1.SessionSnapshot) error {
-	return a.commit(ctx, manifest, sealedSnapshot, true)
-}
-
-func (a archiveStore) commit(ctx context.Context, manifest storage.ArchiveManifest, sealedSnapshot *v1.SessionSnapshot, requireStaged bool) error {
+func (a archiveStore) CommitStagedArchiveAndPrune(ctx context.Context, sessionID string, seg storage.ArchiveSegment, anchorSnapshot *v1.SessionSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if manifest.SessionID == "" || manifest.ArchivedThroughSeq == 0 || manifest.BlobKey == "" || manifest.SHA256 == "" || manifest.SizeBytes <= 0 {
-		return fmt.Errorf("%w: invalid archive manifest", storage.ErrInvalid)
+	if sessionID == "" || seg.FromSeq == 0 || seg.ToSeq < seg.FromSeq || seg.BlobKey == "" || seg.SHA256 == "" || seg.SizeBytes <= 0 ||
+		anchorSnapshot == nil || anchorSnapshot.GetSessionId() != sessionID || anchorSnapshot.GetSeq() < seg.ToSeq {
+		return fmt.Errorf("%w: invalid archive segment or anchor snapshot", storage.ErrInvalid)
 	}
-	if sealedSnapshot.GetSessionId() != manifest.SessionID || sealedSnapshot.GetSeq() != manifest.ArchivedThroughSeq {
-		return fmt.Errorf("%w: sealed snapshot does not match manifest", storage.ErrInvalid)
-	}
-	snapBytes, err := v1.MarshalSnapshot(sealedSnapshot)
+	snapBytes, err := v1.MarshalSnapshot(anchorSnapshot)
 	if err != nil {
 		return err
 	}
-	_, unlock := a.e.lockSessionCtx(ctx, manifest.SessionID)
-	defer unlock()
+	_, unlock := a.e.lockSessionCtx(ctx, sessionID)
 	a.e.mu.Lock()
-	defer a.e.mu.Unlock()
-	if a.e.blockedLocked(storage.Scope{SessionID: manifest.SessionID}) {
+	if a.e.blockedLocked(storage.Scope{SessionID: sessionID}) {
+		a.e.mu.Unlock()
+		unlock()
 		return storage.ErrGone
 	}
-	if existing, ok := a.e.archiveObjects[manifest.BlobKey]; ok {
-		if existing.SessionID != manifest.SessionID || existing.State == storage.ArchiveObjectObsolete || (requireStaged && existing.State != storage.ArchiveObjectStaging) {
-			return fmt.Errorf("%w: archive object fenced or mismatched", storage.ErrConflict)
-		}
-	} else if requireStaged {
-		return fmt.Errorf("%w: staged archive object missing or already reclaimed", storage.ErrConflict)
+	existing, ok := a.e.archiveObjects[seg.BlobKey]
+	if !ok || existing.SessionID != sessionID || existing.State != storage.ArchiveObjectStaging {
+		a.e.mu.Unlock()
+		unlock()
+		return fmt.Errorf("%w: staged archive object missing, fenced, or mismatched", storage.ErrConflict)
 	}
-	s := a.e.logs[manifest.SessionID]
+	s := a.e.logs[sessionID]
 	if s == nil {
+		a.e.mu.Unlock()
+		unlock()
 		return storage.ErrNotFound
 	}
 	head := s.baseSeq + uint64(len(s.events))
-	if manifest.ArchivedThroughSeq > head || manifest.ArchivedThroughSeq <= s.baseSeq {
-		return fmt.Errorf("%w: archive seq %d outside hot range (%d, %d]", storage.ErrConflict, manifest.ArchivedThroughSeq, s.baseSeq, head)
+	var prevThrough uint64
+	if segs := a.e.archives[sessionID]; len(segs) > 0 {
+		prevThrough = segs[len(segs)-1].ToSeq
 	}
-	prev, hasPrev := a.e.archives[manifest.SessionID]
-	if hasPrev && prev.ArchivedThroughSeq >= manifest.ArchivedThroughSeq {
-		return storage.ErrConflict
+	if seg.FromSeq != prevThrough+1 || seg.ToSeq <= s.baseSeq || seg.ToSeq > head ||
+		anchorSnapshot.GetSeq() <= s.baseSeq || anchorSnapshot.GetSeq() > head {
+		a.e.mu.Unlock()
+		unlock()
+		return fmt.Errorf("%w: archive segment [%d..%d] or anchor %d invalid for prev=%d hot=(%d, %d]",
+			storage.ErrConflict, seg.FromSeq, seg.ToSeq, anchorSnapshot.GetSeq(), prevThrough, s.baseSeq, head)
+	}
+	if safeSeq := a.e.safeArchiveThroughSeqLocked(sessionID); seg.ToSeq > safeSeq {
+		a.e.mu.Unlock()
+		unlock()
+		return fmt.Errorf("%w: archive seq %d exceeds outbox watermark %d", storage.ErrNotReady, seg.ToSeq, safeSeq)
 	}
 	if err := a.e.persistLocked(walOpCommitArchive, walCommitArchive{
-		Manifest:      manifest,
+		SessionID:     sessionID,
+		Segment:       seg,
+		SnapshotSeq:   anchorSnapshot.GetSeq(),
 		SnapshotBytes: snapBytes,
-		RequireStaged: requireStaged,
 	}); err != nil {
+		a.e.mu.Unlock()
+		unlock()
 		return err
 	}
-	a.e.applyCommitArchiveLocked(manifest, snapBytes)
+	a.e.applyCommitArchiveLocked(sessionID, seg, anchorSnapshot.GetSeq(), snapBytes)
+	compact := a.e.prepareCompactLocked()
+	a.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
-func (e *Engine) applyCommitArchiveLocked(manifest storage.ArchiveManifest, snapBytes []byte) {
-	if old, ok := e.snapshots[manifest.SessionID]; !ok || old.seq <= manifest.ArchivedThroughSeq {
-		e.snapshots[manifest.SessionID] = memSnapshotRow{seq: manifest.ArchivedThroughSeq, data: slices.Clone(snapBytes)}
+func (e *Engine) applyCommitArchiveLocked(sessionID string, seg storage.ArchiveSegment, snapSeq uint64, snapBytes []byte) {
+	if old, ok := e.snapshots[sessionID]; !ok || old.seq <= snapSeq {
+		e.snapshots[sessionID] = memSnapshotRow{seq: snapSeq, data: slices.Clone(snapBytes)}
 	}
-	now := manifest.SealedAt.UTC()
+	now := seg.SealedAt.UTC()
 	if now.IsZero() {
 		now = e.now().UTC()
 	}
-	prev, hasPrev := e.archives[manifest.SessionID]
-	e.archives[manifest.SessionID] = manifest
-	if hasPrev && prev.BlobKey != "" && prev.BlobKey != manifest.BlobKey {
-		prevObj, ok := e.archiveObjects[prev.BlobKey]
-		if !ok {
-			prevCreated := prev.SealedAt.UTC()
-			if prevCreated.IsZero() {
-				prevCreated = now
-			}
-			prevObj = storage.ArchiveObject{BlobKey: prev.BlobKey, SessionID: manifest.SessionID, CreatedAt: prevCreated}
-		}
-		prevObj.State = storage.ArchiveObjectObsolete
-		prevObj.ExpiresAt = now
-		prevObj.UpdatedAt = now
-		e.archiveObjects[prev.BlobKey] = prevObj
-	}
-	curObj, ok := e.archiveObjects[manifest.BlobKey]
+	e.archives[sessionID] = append(e.archives[sessionID], seg)
+	curObj, ok := e.archiveObjects[seg.BlobKey]
 	if !ok {
-		curObj = storage.ArchiveObject{BlobKey: manifest.BlobKey, SessionID: manifest.SessionID, CreatedAt: now}
+		curObj = storage.ArchiveObject{BlobKey: seg.BlobKey, SessionID: sessionID, CreatedAt: now}
 	}
 	curObj.State = storage.ArchiveObjectActive
 	curObj.ExpiresAt = now
 	curObj.UpdatedAt = now
-	e.archiveObjects[manifest.BlobKey] = curObj
+	e.archiveObjects[seg.BlobKey] = curObj
 
-	// Prune events strictly before ArchivedThroughSeq, keeping the single anchor event.
-	if s := e.logs[manifest.SessionID]; s != nil {
-		keepFrom := manifest.ArchivedThroughSeq - 1
+	// 裁剪 seg.ToSeq 之前的热事件，保留 seg.ToSeq 锚点及之后事件，并同步裁剪 txIDs。
+	if s := e.logs[sessionID]; s != nil {
+		keepFrom := seg.ToSeq - 1
 		if keepFrom > s.baseSeq {
 			delta := keepFrom - s.baseSeq
 			if delta <= uint64(len(s.events)) {
 				drop := int(delta) //nolint:gosec // bounded by len(s.events) above
 				s.events = slices.Clone(s.events[drop:])
+				if drop <= len(s.txIDs) {
+					s.txIDs = slices.Clone(s.txIDs[drop:])
+				} else {
+					s.txIDs = make([]uint64, len(s.events))
+				}
 				s.baseSeq = keepFrom
 			}
 		}
 	}
+}
+
+func (e *Engine) archiveSegmentReferencedLocked(sessionID, blobKey string) bool {
+	for _, seg := range e.archives[sessionID] {
+		if seg.BlobKey == blobKey {
+			return true
+		}
+	}
+	return false
 }
 
 func (a archiveStore) FenceSessionArchiveObjects(ctx context.Context, sessionID string, now time.Time) ([]storage.ArchiveObject, error) {
@@ -559,13 +598,18 @@ func (a archiveStore) FenceSessionArchiveObjects(ctx context.Context, sessionID 
 		now = now.UTC()
 	}
 	_, unlock := a.e.lockSessionCtx(ctx, sessionID)
-	defer unlock()
 	a.e.mu.Lock()
-	defer a.e.mu.Unlock()
 	if err := a.e.persistLocked(walOpFenceArchive, walFenceArchive{SessionID: sessionID, Now: now}); err != nil {
+		a.e.mu.Unlock()
+		unlock()
 		return nil, err
 	}
-	return a.e.applyFenceArchiveLocked(sessionID, now), nil
+	out := a.e.applyFenceArchiveLocked(sessionID, now)
+	compact := a.e.prepareCompactLocked()
+	a.e.mu.Unlock()
+	unlock()
+	compact.run()
+	return out, nil
 }
 
 func (e *Engine) applyFenceArchiveLocked(sessionID string, now time.Time) []storage.ArchiveObject {
@@ -603,11 +647,15 @@ func (a archiveStore) ReclaimableArchiveObjects(ctx context.Context, now time.Ti
 		now = now.UTC()
 	}
 	a.e.mu.Lock()
-	defer a.e.mu.Unlock()
 	if err := a.e.persistLocked(walOpReclaimArchive, now); err != nil {
+		a.e.mu.Unlock()
 		return nil, err
 	}
-	return a.e.applyReclaimArchiveLocked(now, limit), nil
+	out := a.e.applyReclaimArchiveLocked(now, limit)
+	compact := a.e.prepareCompactLocked()
+	a.e.mu.Unlock()
+	compact.run()
+	return out, nil
 }
 
 func (e *Engine) applyReclaimArchiveLocked(now time.Time, limit int) []storage.ArchiveObject {
@@ -615,7 +663,7 @@ func (e *Engine) applyReclaimArchiveLocked(now time.Time, limit int) []storage.A
 		if obj.State != storage.ArchiveObjectStaging || obj.ExpiresAt.After(now) {
 			continue
 		}
-		if m, ok := e.archives[obj.SessionID]; ok && m.BlobKey == key {
+		if e.archiveSegmentReferencedLocked(obj.SessionID, key) {
 			obj.State = storage.ArchiveObjectActive
 			obj.UpdatedAt = now
 		} else {
@@ -650,18 +698,19 @@ func (a archiveStore) CompleteArchiveObjectDelete(ctx context.Context, blobKey s
 		return nil
 	}
 	a.e.mu.Lock()
-	defer a.e.mu.Unlock()
 	obj, ok := a.e.archiveObjects[blobKey]
-	if !ok || obj.State == storage.ArchiveObjectActive {
-		return nil
-	}
-	if m, has := a.e.archives[obj.SessionID]; has && m.BlobKey == blobKey {
+	if !ok || obj.State == storage.ArchiveObjectActive || a.e.archiveSegmentReferencedLocked(obj.SessionID, blobKey) {
+		a.e.mu.Unlock()
 		return nil
 	}
 	if err := a.e.persistLocked(walOpCompleteArchiveDel, blobKey); err != nil {
+		a.e.mu.Unlock()
 		return err
 	}
 	delete(a.e.archiveObjects, blobKey)
+	compact := a.e.prepareCompactLocked()
+	a.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -690,13 +739,17 @@ func (a archiveStore) DeleteSession(ctx context.Context, sessionID string) error
 		return err
 	}
 	_, unlock := a.e.lockSessionCtx(ctx, sessionID)
-	defer unlock()
 	a.e.mu.Lock()
-	defer a.e.mu.Unlock()
 	if err := a.e.persistLocked(walOpDeleteArchive, sessionID); err != nil {
+		a.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	delete(a.e.archives, sessionID)
+	compact := a.e.prepareCompactLocked()
+	a.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -706,7 +759,7 @@ func (a archiveStore) HasSession(ctx context.Context, sessionID string) (bool, e
 	}
 	a.e.mu.Lock()
 	defer a.e.mu.Unlock()
-	if _, ok := a.e.archives[sessionID]; ok {
+	if segs := a.e.archives[sessionID]; len(segs) > 0 {
 		return true, nil
 	}
 	for _, obj := range a.e.archiveObjects {

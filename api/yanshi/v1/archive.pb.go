@@ -4,8 +4,8 @@
 // 	protoc        (unknown)
 // source: yanshi/v1/archive.proto
 
-// 封存冷归档（Sealed Compaction）契约：将已封闭会话或超长会话的前缀事件连同快照与副作用摘要
-// 封存至对象存储，再裁剪热库前缀并保留单条锚点事件，保证零停机升级与 SHA-256 Fail-Closed 校验。
+// 封存冷归档（Sealed Compaction）契约：将会话的连续事件区间 [from_seq..to_seq] 与外部副作用摘要
+// 封存至对象存储作为不可变增量冷归档段，再裁剪热库前缀并保留单条锚点事件，保证零停机升级与 SHA-256 Fail-Closed 校验。
 
 package yanshiv1
 
@@ -110,14 +110,13 @@ func (x *EffectDisclosureDigest) GetOutcomeKnowledge() OutcomeKnowledge {
 	return OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED
 }
 
-// SealedArchiveSegment 是写入对象存储的不可变封存归档段。
+// SealedArchiveSegment 是写入对象存储的不可变增量冷归档段，覆盖连续事件区间 [from_seq..to_seq]。
 type SealedArchiveSegment struct {
 	state             protoimpl.MessageState    `protogen:"open.v1"`
 	SegmentVersion    uint32                    `protobuf:"varint,1,opt,name=segment_version,json=segmentVersion,proto3" json:"segment_version,omitempty"`
 	SessionId         string                    `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	FromSeq           uint64                    `protobuf:"varint,3,opt,name=from_seq,json=fromSeq,proto3" json:"from_seq,omitempty"`
 	ToSeq             uint64                    `protobuf:"varint,4,opt,name=to_seq,json=toSeq,proto3" json:"to_seq,omitempty"`
-	SealedSnapshot    *SessionSnapshot          `protobuf:"bytes,5,opt,name=sealed_snapshot,json=sealedSnapshot,proto3" json:"sealed_snapshot,omitempty"`
 	Events            []*Event                  `protobuf:"bytes,6,rep,name=events,proto3" json:"events,omitempty"`
 	EffectDisclosures []*EffectDisclosureDigest `protobuf:"bytes,7,rep,name=effect_disclosures,json=effectDisclosures,proto3" json:"effect_disclosures,omitempty"`
 	SealedAt          *timestamppb.Timestamp    `protobuf:"bytes,8,opt,name=sealed_at,json=sealedAt,proto3" json:"sealed_at,omitempty"`
@@ -183,13 +182,6 @@ func (x *SealedArchiveSegment) GetToSeq() uint64 {
 	return 0
 }
 
-func (x *SealedArchiveSegment) GetSealedSnapshot() *SessionSnapshot {
-	if x != nil {
-		return x.SealedSnapshot
-	}
-	return nil
-}
-
 func (x *SealedArchiveSegment) GetEvents() []*Event {
 	if x != nil {
 		return x.Events
@@ -211,22 +203,104 @@ func (x *SealedArchiveSegment) GetSealedAt() *timestamppb.Timestamp {
 	return nil
 }
 
-// SessionArchiveManifest 记录会话已封存至对象存储的最高序号与内容摘要。
+// ArchiveSegmentDescriptor 描述会话冷归档清单中的单个不可变冷段元数据。
+type ArchiveSegmentDescriptor struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FromSeq       uint64                 `protobuf:"varint,1,opt,name=from_seq,json=fromSeq,proto3" json:"from_seq,omitempty"`
+	ToSeq         uint64                 `protobuf:"varint,2,opt,name=to_seq,json=toSeq,proto3" json:"to_seq,omitempty"`
+	BlobKey       string                 `protobuf:"bytes,3,opt,name=blob_key,json=blobKey,proto3" json:"blob_key,omitempty"`
+	Sha256        string                 `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	SizeBytes     int64                  `protobuf:"varint,5,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	SealedAt      *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=sealed_at,json=sealedAt,proto3" json:"sealed_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ArchiveSegmentDescriptor) Reset() {
+	*x = ArchiveSegmentDescriptor{}
+	mi := &file_yanshi_v1_archive_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ArchiveSegmentDescriptor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ArchiveSegmentDescriptor) ProtoMessage() {}
+
+func (x *ArchiveSegmentDescriptor) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_archive_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ArchiveSegmentDescriptor.ProtoReflect.Descriptor instead.
+func (*ArchiveSegmentDescriptor) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_archive_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ArchiveSegmentDescriptor) GetFromSeq() uint64 {
+	if x != nil {
+		return x.FromSeq
+	}
+	return 0
+}
+
+func (x *ArchiveSegmentDescriptor) GetToSeq() uint64 {
+	if x != nil {
+		return x.ToSeq
+	}
+	return 0
+}
+
+func (x *ArchiveSegmentDescriptor) GetBlobKey() string {
+	if x != nil {
+		return x.BlobKey
+	}
+	return ""
+}
+
+func (x *ArchiveSegmentDescriptor) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *ArchiveSegmentDescriptor) GetSizeBytes() int64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
+func (x *ArchiveSegmentDescriptor) GetSealedAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SealedAt
+	}
+	return nil
+}
+
+// SessionArchiveManifest 记录会话已封存至对象存储的最高序号与有序不可变冷段清单。
 type SessionArchiveManifest struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	SessionId          string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	ArchivedThroughSeq uint64                 `protobuf:"varint,2,opt,name=archived_through_seq,json=archivedThroughSeq,proto3" json:"archived_through_seq,omitempty"`
-	BlobKey            string                 `protobuf:"bytes,3,opt,name=blob_key,json=blobKey,proto3" json:"blob_key,omitempty"`
-	Sha256             string                 `protobuf:"bytes,4,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	SizeBytes          int64                  `protobuf:"varint,5,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
-	SealedAt           *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=sealed_at,json=sealedAt,proto3" json:"sealed_at,omitempty"`
+	state              protoimpl.MessageState      `protogen:"open.v1"`
+	SessionId          string                      `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ArchivedThroughSeq uint64                      `protobuf:"varint,2,opt,name=archived_through_seq,json=archivedThroughSeq,proto3" json:"archived_through_seq,omitempty"`
+	Segments           []*ArchiveSegmentDescriptor `protobuf:"bytes,7,rep,name=segments,proto3" json:"segments,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SessionArchiveManifest) Reset() {
 	*x = SessionArchiveManifest{}
-	mi := &file_yanshi_v1_archive_proto_msgTypes[2]
+	mi := &file_yanshi_v1_archive_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -238,7 +312,7 @@ func (x *SessionArchiveManifest) String() string {
 func (*SessionArchiveManifest) ProtoMessage() {}
 
 func (x *SessionArchiveManifest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_archive_proto_msgTypes[2]
+	mi := &file_yanshi_v1_archive_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -251,7 +325,7 @@ func (x *SessionArchiveManifest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionArchiveManifest.ProtoReflect.Descriptor instead.
 func (*SessionArchiveManifest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_archive_proto_rawDescGZIP(), []int{2}
+	return file_yanshi_v1_archive_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *SessionArchiveManifest) GetSessionId() string {
@@ -268,30 +342,9 @@ func (x *SessionArchiveManifest) GetArchivedThroughSeq() uint64 {
 	return 0
 }
 
-func (x *SessionArchiveManifest) GetBlobKey() string {
+func (x *SessionArchiveManifest) GetSegments() []*ArchiveSegmentDescriptor {
 	if x != nil {
-		return x.BlobKey
-	}
-	return ""
-}
-
-func (x *SessionArchiveManifest) GetSha256() string {
-	if x != nil {
-		return x.Sha256
-	}
-	return ""
-}
-
-func (x *SessionArchiveManifest) GetSizeBytes() int64 {
-	if x != nil {
-		return x.SizeBytes
-	}
-	return 0
-}
-
-func (x *SessionArchiveManifest) GetSealedAt() *timestamppb.Timestamp {
-	if x != nil {
-		return x.SealedAt
+		return x.Segments
 	}
 	return nil
 }
@@ -300,33 +353,37 @@ var File_yanshi_v1_archive_proto protoreflect.FileDescriptor
 
 const file_yanshi_v1_archive_proto_rawDesc = "" +
 	"\n" +
-	"\x17yanshi/v1/archive.proto\x12\tyanshi.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15yanshi/v1/event.proto\x1a\x18yanshi/v1/snapshot.proto\"\xa2\x02\n" +
+	"\x17yanshi/v1/archive.proto\x12\tyanshi.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15yanshi/v1/event.proto\"\xa2\x02\n" +
 	"\x16EffectDisclosureDigest\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12#\n" +
 	"\rcapability_id\x18\x02 \x01(\tR\fcapabilityId\x12#\n" +
 	"\rparams_sha256\x18\x03 \x01(\tR\fparamsSha256\x12+\n" +
 	"\x11projection_sha256\x18\x04 \x01(\tR\x10projectionSha256\x12*\n" +
 	"\x11approval_proof_id\x18\x05 \x01(\tR\x0fapprovalProofId\x12H\n" +
-	"\x11outcome_knowledge\x18\x06 \x01(\x0e2\x1b.yanshi.v1.OutcomeKnowledgeR\x10outcomeKnowledge\"\x8a\x03\n" +
+	"\x11outcome_knowledge\x18\x06 \x01(\x0e2\x1b.yanshi.v1.OutcomeKnowledgeR\x10outcomeKnowledge\"\xdc\x02\n" +
 	"\x14SealedArchiveSegment\x12'\n" +
 	"\x0fsegment_version\x18\x01 \x01(\rR\x0esegmentVersion\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x19\n" +
 	"\bfrom_seq\x18\x03 \x01(\x04R\afromSeq\x12\x15\n" +
-	"\x06to_seq\x18\x04 \x01(\x04R\x05toSeq\x12C\n" +
-	"\x0fsealed_snapshot\x18\x05 \x01(\v2\x1a.yanshi.v1.SessionSnapshotR\x0esealedSnapshot\x12(\n" +
+	"\x06to_seq\x18\x04 \x01(\x04R\x05toSeq\x12(\n" +
 	"\x06events\x18\x06 \x03(\v2\x10.yanshi.v1.EventR\x06events\x12P\n" +
 	"\x12effect_disclosures\x18\a \x03(\v2!.yanshi.v1.EffectDisclosureDigestR\x11effectDisclosures\x127\n" +
-	"\tsealed_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bsealedAt\"\xf4\x01\n" +
-	"\x16SessionArchiveManifest\x12\x1d\n" +
-	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\x120\n" +
-	"\x14archived_through_seq\x18\x02 \x01(\x04R\x12archivedThroughSeq\x12\x19\n" +
+	"\tsealed_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bsealedAtJ\x04\b\x05\x10\x06R\x0fsealed_snapshot\"\xd7\x01\n" +
+	"\x18ArchiveSegmentDescriptor\x12\x19\n" +
+	"\bfrom_seq\x18\x01 \x01(\x04R\afromSeq\x12\x15\n" +
+	"\x06to_seq\x18\x02 \x01(\x04R\x05toSeq\x12\x19\n" +
 	"\bblob_key\x18\x03 \x01(\tR\ablobKey\x12\x16\n" +
 	"\x06sha256\x18\x04 \x01(\tR\x06sha256\x12\x1d\n" +
 	"\n" +
 	"size_bytes\x18\x05 \x01(\x03R\tsizeBytes\x127\n" +
-	"\tsealed_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\bsealedAtB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
+	"\tsealed_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\bsealedAt\"\xeb\x01\n" +
+	"\x16SessionArchiveManifest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x120\n" +
+	"\x14archived_through_seq\x18\x02 \x01(\x04R\x12archivedThroughSeq\x12?\n" +
+	"\bsegments\x18\a \x03(\v2#.yanshi.v1.ArchiveSegmentDescriptorR\bsegmentsJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05J\x04\b\x05\x10\x06J\x04\b\x06\x10\aR\bblob_keyR\x06sha256R\n" +
+	"size_bytesR\tsealed_atB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_archive_proto_rawDescOnce sync.Once
@@ -340,23 +397,23 @@ func file_yanshi_v1_archive_proto_rawDescGZIP() []byte {
 	return file_yanshi_v1_archive_proto_rawDescData
 }
 
-var file_yanshi_v1_archive_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_yanshi_v1_archive_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_yanshi_v1_archive_proto_goTypes = []any{
-	(*EffectDisclosureDigest)(nil), // 0: yanshi.v1.EffectDisclosureDigest
-	(*SealedArchiveSegment)(nil),   // 1: yanshi.v1.SealedArchiveSegment
-	(*SessionArchiveManifest)(nil), // 2: yanshi.v1.SessionArchiveManifest
-	(OutcomeKnowledge)(0),          // 3: yanshi.v1.OutcomeKnowledge
-	(*SessionSnapshot)(nil),        // 4: yanshi.v1.SessionSnapshot
-	(*Event)(nil),                  // 5: yanshi.v1.Event
-	(*timestamppb.Timestamp)(nil),  // 6: google.protobuf.Timestamp
+	(*EffectDisclosureDigest)(nil),   // 0: yanshi.v1.EffectDisclosureDigest
+	(*SealedArchiveSegment)(nil),     // 1: yanshi.v1.SealedArchiveSegment
+	(*ArchiveSegmentDescriptor)(nil), // 2: yanshi.v1.ArchiveSegmentDescriptor
+	(*SessionArchiveManifest)(nil),   // 3: yanshi.v1.SessionArchiveManifest
+	(OutcomeKnowledge)(0),            // 4: yanshi.v1.OutcomeKnowledge
+	(*Event)(nil),                    // 5: yanshi.v1.Event
+	(*timestamppb.Timestamp)(nil),    // 6: google.protobuf.Timestamp
 }
 var file_yanshi_v1_archive_proto_depIdxs = []int32{
-	3, // 0: yanshi.v1.EffectDisclosureDigest.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
-	4, // 1: yanshi.v1.SealedArchiveSegment.sealed_snapshot:type_name -> yanshi.v1.SessionSnapshot
-	5, // 2: yanshi.v1.SealedArchiveSegment.events:type_name -> yanshi.v1.Event
-	0, // 3: yanshi.v1.SealedArchiveSegment.effect_disclosures:type_name -> yanshi.v1.EffectDisclosureDigest
-	6, // 4: yanshi.v1.SealedArchiveSegment.sealed_at:type_name -> google.protobuf.Timestamp
-	6, // 5: yanshi.v1.SessionArchiveManifest.sealed_at:type_name -> google.protobuf.Timestamp
+	4, // 0: yanshi.v1.EffectDisclosureDigest.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
+	5, // 1: yanshi.v1.SealedArchiveSegment.events:type_name -> yanshi.v1.Event
+	0, // 2: yanshi.v1.SealedArchiveSegment.effect_disclosures:type_name -> yanshi.v1.EffectDisclosureDigest
+	6, // 3: yanshi.v1.SealedArchiveSegment.sealed_at:type_name -> google.protobuf.Timestamp
+	6, // 4: yanshi.v1.ArchiveSegmentDescriptor.sealed_at:type_name -> google.protobuf.Timestamp
+	2, // 5: yanshi.v1.SessionArchiveManifest.segments:type_name -> yanshi.v1.ArchiveSegmentDescriptor
 	6, // [6:6] is the sub-list for method output_type
 	6, // [6:6] is the sub-list for method input_type
 	6, // [6:6] is the sub-list for extension type_name
@@ -370,14 +427,13 @@ func file_yanshi_v1_archive_proto_init() {
 		return
 	}
 	file_yanshi_v1_event_proto_init()
-	file_yanshi_v1_snapshot_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_archive_proto_rawDesc), len(file_yanshi_v1_archive_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

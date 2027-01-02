@@ -21,6 +21,25 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
+func waitArchiveSafe(t *testing.T, log *pglog.Log, sid string, want uint64) {
+	t.Helper()
+	ctx := t.Context()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m, _, err := log.GetManifest(ctx, sid)
+		if err != nil {
+			t.Fatalf("GetManifest: %v", err)
+		}
+		if m.SafeThroughSeq >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("SafeThroughSeq = %d, want >= %d", m.SafeThroughSeq, want)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
 func TestPGSealedArchiveAndPrune(t *testing.T) {
 	pool, notifier := pgtest.Fresh(t)
 	ctx := context.Background()
@@ -70,6 +89,9 @@ func TestPGSealedArchiveAndPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	// 等待集群级 xmin 越过本会话前 6 条事件，避免并行测试包的短事务干扰锁等待断言。
+	waitArchiveSafe(t, log, sid, 6)
 
 	// 主写入持锁时，归档事务必须等候同一把锁。
 	_, tx, err := pg.BeginLockedSessionTx(ctx, pool, sid)
@@ -193,6 +215,7 @@ func TestPGArchiveObjectLedgerReconciliation(t *testing.T) {
 	if err := blobs.Put(ctx, orphanKey, strings.NewReader("orphan-pg-segment")); err != nil {
 		t.Fatal(err)
 	}
+	waitArchiveSafe(t, log, sid, 5)
 	m1, ok, err := store.ArchiveSession(ctx, sid, 3)
 	if err != nil || !ok {
 		t.Fatalf("ArchiveSession(3) = (%+v, %v, %v)", m1, ok, err)
@@ -231,5 +254,95 @@ func TestPGArchiveObjectLedgerReconciliation(t *testing.T) {
 	}
 	if has, err := log.HasSession(ctx, sid); err != nil || has {
 		t.Fatalf("HasSession after PG purge = (%v, %v), want (false, nil)", has, err)
+	}
+}
+
+func TestPGArchiveMultiSegmentAndOutboxWatermark(t *testing.T) {
+	pool, notifier := pgtest.Fresh(t)
+	ctx := context.Background()
+	clk := clock.NewFake(time.Date(2026, 6, 3, 12, 0, 0, 0, time.UTC))
+	log := pglog.New(pool, notifier)
+	snaps := pgsnapshot.Store{Pool: pool}
+	dels := pglifecycle.Deletions{Pool: pool, Notifier: notifier}
+	blobs := artifact.NewMemBlobs()
+
+	store := &session.Store{
+		Log: log, IDs: ids.Sequential("ev"), Clock: clk,
+		Snapshots: snaps, Deletions: dels, Archives: log, Blobs: blobs,
+	}
+
+	sid := "pg-arch-watermark-1"
+	st := &session.State{SessionID: sid}
+	if err := store.Commit(ctx, st, &v1.Event{
+		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+			BusinessLine: "acme", EndUser: "alice", Target: &v1.TargetRef{TargetId: "t1", Version: "1"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := store.Commit(ctx, st, &v1.Event{
+			Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+				ExecId: "exec-1", Steered: st.Seq > 1,
+				Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "safe-part"}}}},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitArchiveSafe(t, log, sid, 4)
+
+	// 打开旁路未提交写事务压住集群级 xmin，再提交 seq=5..6。
+	sideTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sideTx.Rollback(ctx) }()
+	var sideXID string
+	if err := sideTx.QueryRow(ctx, `SELECT pg_current_xact_id()::text`).Scan(&sideXID); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := store.Commit(ctx, st, &v1.Event{
+			Payload: &v1.Event_InputAccepted{InputAccepted: &v1.InputAccepted{
+				ExecId: "exec-1", Steered: true,
+				Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "unsafe-part"}}}},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m0, has0, err := log.GetManifest(ctx, sid)
+	if err != nil || has0 || m0.SafeThroughSeq != 4 {
+		t.Fatalf("GetManifest under side tx = (%+v, %v, %v), want SafeThroughSeq=4", m0, has0, err)
+	}
+	// 超出安全水位的归档必须 Fail-Closed 返回 storage.ErrNotReady。
+	if _, _, err := store.ArchiveSession(ctx, sid, 6); !errors.Is(err, storage.ErrNotReady) {
+		t.Fatalf("ArchiveSession(6) under side tx = %v, want storage.ErrNotReady", err)
+	}
+	// 安全水位以内的增量归档 [1..4] 正常提交。
+	m1, ok, err := store.ArchiveSession(ctx, sid, 4)
+	if err != nil || !ok || len(m1.Segments) != 1 || m1.Segments[0].FromSeq != 1 || m1.Segments[0].ToSeq != 4 {
+		t.Fatalf("ArchiveSession(4) = (%+v, %v, %v)", m1, ok, err)
+	}
+	// 释放旁路事务后水位推进至 6，增量归档第二段 [5..6]，首段保持 active 且不重写。
+	if err := sideTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitArchiveSafe(t, log, sid, 6)
+	m2, ok, err := store.ArchiveSession(ctx, sid, 6)
+	if err != nil || !ok || len(m2.Segments) != 2 ||
+		m2.Segments[0].BlobKey != m1.Segments[0].BlobKey ||
+		m2.Segments[1].FromSeq != 5 || m2.Segments[1].ToSeq != 6 {
+		t.Fatalf("ArchiveSession(6) = (%+v, %v, %v)", m2, ok, err)
+	}
+	stats, _, err := store.ArchiveObjectStats(ctx)
+	if err != nil || stats.Active != 2 || stats.Obsolete != 0 {
+		t.Fatalf("ArchiveObjectStats = (%+v, %v), want active=2 obsolete=0", stats, err)
+	}
+	full, err := store.ReadHistoryPage(ctx, sid, 0, 100)
+	if err != nil || len(full) != 6 || full[0].GetSeq() != 1 || full[5].GetSeq() != 6 {
+		t.Fatalf("ReadHistoryPage multi-segment = (%d, %v)", len(full), err)
 	}
 }

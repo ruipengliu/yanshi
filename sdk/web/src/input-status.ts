@@ -49,6 +49,7 @@ function isValidEffects(effects: InputStatusResponse["effects"]): boolean {
     effects.succeeded !== undefined &&
     effects.failedConfirmed !== undefined &&
     effects.outcomeUnknown !== undefined &&
+    effects.conflictedReview !== undefined &&
     effects.resumesWithPendingEffects !== undefined
   );
 }

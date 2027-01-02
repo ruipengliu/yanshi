@@ -115,6 +115,7 @@ message InputEffectEvidence {
   optional uint32 failed_confirmed = 3;
   optional uint32 outcome_unknown = 4;
   optional uint32 resumes_with_pending_effects = 5;
+  optional uint32 conflicted_review = 6;
 }
 
 message InputAcceptanceEvidence {

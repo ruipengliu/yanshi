@@ -172,6 +172,7 @@ async function main(): Promise<void> {
         evidence.effects.succeeded !== undefined &&
         evidence.effects.failedConfirmed !== undefined &&
         evidence.effects.outcomeUnknown !== undefined &&
+        evidence.effects.conflictedReview !== undefined &&
         evidence.effects.resumesWithPendingEffects !== undefined,
     );
     assert.equal(evidence.execId, first.execId);

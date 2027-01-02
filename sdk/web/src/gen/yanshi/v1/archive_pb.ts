@@ -2,8 +2,8 @@
 // @generated from file yanshi/v1/archive.proto (package yanshi.v1, syntax proto3)
 /* eslint-disable */
 
-// 封存冷归档（Sealed Compaction）契约：将已封闭会话或超长会话的前缀事件连同快照与副作用摘要
-// 封存至对象存储，再裁剪热库前缀并保留单条锚点事件，保证零停机升级与 SHA-256 Fail-Closed 校验。
+// 封存冷归档（Sealed Compaction）契约：将会话的连续事件区间 [from_seq..to_seq] 与外部副作用摘要
+// 封存至对象存储作为不可变增量冷归档段，再裁剪热库前缀并保留单条锚点事件，保证零停机升级与 SHA-256 Fail-Closed 校验。
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
@@ -11,15 +11,13 @@ import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { Event, OutcomeKnowledge } from "./event_pb.js";
 import { file_yanshi_v1_event } from "./event_pb.js";
-import type { SessionSnapshot } from "./snapshot_pb.js";
-import { file_yanshi_v1_snapshot } from "./snapshot_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file yanshi/v1/archive.proto.
  */
 export const file_yanshi_v1_archive: GenFile = /*@__PURE__*/
-  fileDesc("Chd5YW5zaGkvdjEvYXJjaGl2ZS5wcm90bxIJeWFuc2hpLnYxIscBChZFZmZlY3REaXNjbG9zdXJlRGlnZXN0EhEKCWVmZmVjdF9pZBgBIAEoCRIVCg1jYXBhYmlsaXR5X2lkGAIgASgJEhUKDXBhcmFtc19zaGEyNTYYAyABKAkSGQoRcHJvamVjdGlvbl9zaGEyNTYYBCABKAkSGQoRYXBwcm92YWxfcHJvb2ZfaWQYBSABKAkSNgoRb3V0Y29tZV9rbm93bGVkZ2UYBiABKA4yGy55YW5zaGkudjEuT3V0Y29tZUtub3dsZWRnZSKqAgoUU2VhbGVkQXJjaGl2ZVNlZ21lbnQSFwoPc2VnbWVudF92ZXJzaW9uGAEgASgNEhIKCnNlc3Npb25faWQYAiABKAkSEAoIZnJvbV9zZXEYAyABKAQSDgoGdG9fc2VxGAQgASgEEjMKD3NlYWxlZF9zbmFwc2hvdBgFIAEoCzIaLnlhbnNoaS52MS5TZXNzaW9uU25hcHNob3QSIAoGZXZlbnRzGAYgAygLMhAueWFuc2hpLnYxLkV2ZW50Ej0KEmVmZmVjdF9kaXNjbG9zdXJlcxgHIAMoCzIhLnlhbnNoaS52MS5FZmZlY3REaXNjbG9zdXJlRGlnZXN0Ei0KCXNlYWxlZF9hdBgIIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAirwEKFlNlc3Npb25BcmNoaXZlTWFuaWZlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIcChRhcmNoaXZlZF90aHJvdWdoX3NlcRgCIAEoBBIQCghibG9iX2tleRgDIAEoCRIOCgZzaGEyNTYYBCABKAkSEgoKc2l6ZV9ieXRlcxgFIAEoAxItCglzZWFsZWRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wQjVaM2dpdGh1Yi5jb20vcnVpcGVuZ2xpdS95YW5zaGkvYXBpL3lhbnNoaS92MTt5YW5zaGl2MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_yanshi_v1_event, file_yanshi_v1_snapshot]);
+  fileDesc("Chd5YW5zaGkvdjEvYXJjaGl2ZS5wcm90bxIJeWFuc2hpLnYxIscBChZFZmZlY3REaXNjbG9zdXJlRGlnZXN0EhEKCWVmZmVjdF9pZBgBIAEoCRIVCg1jYXBhYmlsaXR5X2lkGAIgASgJEhUKDXBhcmFtc19zaGEyNTYYAyABKAkSGQoRcHJvamVjdGlvbl9zaGEyNTYYBCABKAkSGQoRYXBwcm92YWxfcHJvb2ZfaWQYBSABKAkSNgoRb3V0Y29tZV9rbm93bGVkZ2UYBiABKA4yGy55YW5zaGkudjEuT3V0Y29tZUtub3dsZWRnZSKMAgoUU2VhbGVkQXJjaGl2ZVNlZ21lbnQSFwoPc2VnbWVudF92ZXJzaW9uGAEgASgNEhIKCnNlc3Npb25faWQYAiABKAkSEAoIZnJvbV9zZXEYAyABKAQSDgoGdG9fc2VxGAQgASgEEiAKBmV2ZW50cxgGIAMoCzIQLnlhbnNoaS52MS5FdmVudBI9ChJlZmZlY3RfZGlzY2xvc3VyZXMYByADKAsyIS55YW5zaGkudjEuRWZmZWN0RGlzY2xvc3VyZURpZ2VzdBItCglzZWFsZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wSgQIBRAGUg9zZWFsZWRfc25hcHNob3QioQEKGEFyY2hpdmVTZWdtZW50RGVzY3JpcHRvchIQCghmcm9tX3NlcRgBIAEoBBIOCgZ0b19zZXEYAiABKAQSEAoIYmxvYl9rZXkYAyABKAkSDgoGc2hhMjU2GAQgASgJEhIKCnNpemVfYnl0ZXMYBSABKAMSLQoJc2VhbGVkX2F0GAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCLCAQoWU2Vzc2lvbkFyY2hpdmVNYW5pZmVzdBISCgpzZXNzaW9uX2lkGAEgASgJEhwKFGFyY2hpdmVkX3Rocm91Z2hfc2VxGAIgASgEEjUKCHNlZ21lbnRzGAcgAygLMiMueWFuc2hpLnYxLkFyY2hpdmVTZWdtZW50RGVzY3JpcHRvckoECAMQBEoECAQQBUoECAUQBkoECAYQB1IIYmxvYl9rZXlSBnNoYTI1NlIKc2l6ZV9ieXRlc1IJc2VhbGVkX2F0QjVaM2dpdGh1Yi5jb20vcnVpcGVuZ2xpdS95YW5zaGkvYXBpL3lhbnNoaS92MTt5YW5zaGl2MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_yanshi_v1_event]);
 
 /**
  * EffectDisclosureDigest 保留冷段中每个外部副作用的最小可审计摘要。
@@ -66,7 +64,7 @@ export const EffectDisclosureDigestSchema: GenMessage<EffectDisclosureDigest> = 
   messageDesc(file_yanshi_v1_archive, 0);
 
 /**
- * SealedArchiveSegment 是写入对象存储的不可变封存归档段。
+ * SealedArchiveSegment 是写入对象存储的不可变增量冷归档段，覆盖连续事件区间 [from_seq..to_seq]。
  *
  * @generated from message yanshi.v1.SealedArchiveSegment
  */
@@ -92,11 +90,6 @@ export type SealedArchiveSegment = Message<"yanshi.v1.SealedArchiveSegment"> & {
   toSeq: bigint;
 
   /**
-   * @generated from field: yanshi.v1.SessionSnapshot sealed_snapshot = 5;
-   */
-  sealedSnapshot?: SessionSnapshot | undefined;
-
-  /**
    * @generated from field: repeated yanshi.v1.Event events = 6;
    */
   events: Event[];
@@ -120,20 +113,20 @@ export const SealedArchiveSegmentSchema: GenMessage<SealedArchiveSegment> = /*@_
   messageDesc(file_yanshi_v1_archive, 1);
 
 /**
- * SessionArchiveManifest 记录会话已封存至对象存储的最高序号与内容摘要。
+ * ArchiveSegmentDescriptor 描述会话冷归档清单中的单个不可变冷段元数据。
  *
- * @generated from message yanshi.v1.SessionArchiveManifest
+ * @generated from message yanshi.v1.ArchiveSegmentDescriptor
  */
-export type SessionArchiveManifest = Message<"yanshi.v1.SessionArchiveManifest"> & {
+export type ArchiveSegmentDescriptor = Message<"yanshi.v1.ArchiveSegmentDescriptor"> & {
   /**
-   * @generated from field: string session_id = 1;
+   * @generated from field: uint64 from_seq = 1;
    */
-  sessionId: string;
+  fromSeq: bigint;
 
   /**
-   * @generated from field: uint64 archived_through_seq = 2;
+   * @generated from field: uint64 to_seq = 2;
    */
-  archivedThroughSeq: bigint;
+  toSeq: bigint;
 
   /**
    * @generated from field: string blob_key = 3;
@@ -157,9 +150,38 @@ export type SessionArchiveManifest = Message<"yanshi.v1.SessionArchiveManifest">
 };
 
 /**
+ * Describes the message yanshi.v1.ArchiveSegmentDescriptor.
+ * Use `create(ArchiveSegmentDescriptorSchema)` to create a new message.
+ */
+export const ArchiveSegmentDescriptorSchema: GenMessage<ArchiveSegmentDescriptor> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_archive, 2);
+
+/**
+ * SessionArchiveManifest 记录会话已封存至对象存储的最高序号与有序不可变冷段清单。
+ *
+ * @generated from message yanshi.v1.SessionArchiveManifest
+ */
+export type SessionArchiveManifest = Message<"yanshi.v1.SessionArchiveManifest"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: uint64 archived_through_seq = 2;
+   */
+  archivedThroughSeq: bigint;
+
+  /**
+   * @generated from field: repeated yanshi.v1.ArchiveSegmentDescriptor segments = 7;
+   */
+  segments: ArchiveSegmentDescriptor[];
+};
+
+/**
  * Describes the message yanshi.v1.SessionArchiveManifest.
  * Use `create(SessionArchiveManifestSchema)` to create a new message.
  */
 export const SessionArchiveManifestSchema: GenMessage<SessionArchiveManifest> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_archive, 2);
+  messageDesc(file_yanshi_v1_archive, 3);
 

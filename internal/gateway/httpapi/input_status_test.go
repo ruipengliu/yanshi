@@ -53,8 +53,9 @@ func TestInputStatusHTTP(t *testing.T) {
 			if _, ok := body["acceptedSeq"].(string); !ok {
 				t.Fatalf("acceptedSeq is not a decimal string: %v", body)
 			}
-			if body["found"] != true || body["inputId"] != "lookup" || body["execId"] != res.ExecID ||
-				body["eventId"] == "" || body["acceptanceKind"] != "steered" || body["effects"] == nil {
+			effects, ok := body["effects"].(map[string]any)
+			if !ok || body["found"] != true || body["inputId"] != "lookup" || body["execId"] != res.ExecID ||
+				body["eventId"] == "" || body["acceptanceKind"] != "steered" || effects["conflictedReview"] != float64(0) {
 				t.Fatalf("hit: %v", body)
 			}
 		} else if body["code"] != "not_found" {

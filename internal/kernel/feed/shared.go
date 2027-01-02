@@ -10,28 +10,23 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-// Hub 是本进程各 Session 的共享事件流：同一 Session 的本地订阅者共用一个读者，它等待日志
-// 前进、读一次新事件，再分发给每个订阅者。订阅数增加不增加日志的等待与读取；读者随第一个订阅者开始、随最后
-// 一个离开而结束。
+// Hub 是本进程各 Session 的共享事件流：同 Session 本地订阅者共用一个读者，随首个订阅者启动、随末个离开结束。
 type Hub struct {
-	Log    eventlog.Log
-	Tracer *tracing.Tracer
-
+	Log      eventlog.Log
+	Tracer   *tracing.Tracer
 	mu       sync.Mutex
 	sessions map[string]*shared
 }
 
 type shared struct {
-	// refs 由 h.mu 保护，包含已取得读者、正在等候加入 subs 的订阅者。
-	refs int
+	refs int // 由 h.mu 保护
 	mu   sync.Mutex
 	done chan struct{}
 	subs map[*follower]struct{}
 	stop context.CancelFunc
 }
 
-// follower 是一个订阅者在共享流上的位置：读者把新事件成批送到 batches；缓冲已满时丢弃这一批、通知 lagged，
-// 订阅者自己从日志补读（慢订阅者不拖慢其他订阅者，也不丢事件）。
+// follower 是订阅者在共享流上的通道；缓冲满时丢弃并置 lagged 由订阅者自行补读。
 type follower struct {
 	batches chan []*v1.Event
 	lagged  chan struct{}
@@ -39,7 +34,6 @@ type follower struct {
 
 const followerBuffer = 64
 
-// join 加入 Session 的共享流，此后读到的新事件都送到返回的 follower。没有读者时以 after 为起点创建一个。
 func (h *Hub) join(id string, after uint64) (*follower, func()) {
 	f := &follower{batches: make(chan []*v1.Event, followerBuffer), lagged: make(chan struct{}, 1)}
 	h.mu.Lock()
@@ -68,7 +62,6 @@ func (h *Hub) join(id string, after uint64) (*follower, func()) {
 		if !joined {
 			return
 		}
-
 		h.mu.Lock()
 		sh.refs--
 		last := sh.refs == 0
@@ -91,7 +84,7 @@ func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
 		head, err := h.Log.Wait(ctx, id, pos)
 		var events []*v1.Event
 		if err == nil && head > pos && ctx.Err() == nil {
-			events, err = eventlog.ReadAll(ctx, h.Log, id, pos)
+			events, err = eventlog.ReadPage(ctx, h.Log, id, pos, feedPageSize)
 		}
 		if errors.Is(err, eventlog.ErrInvalidPage) && head > pos {
 			// 共享批次不完整时只通知补读。订阅者仍以自己的已交付水位从权威日志取回整页。

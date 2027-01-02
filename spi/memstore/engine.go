@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -28,11 +29,15 @@ import (
 	"github.com/ruipengliu/yanshi/spi/storage"
 )
 
-// Journal receives serialized WAL frames from Engine mutations and triggers
-// periodic snapshot compaction. Nil disables persistence (pure in-memory mode).
+// Journal receives serialized WAL frames from Engine mutations and coordinates
+// periodic snapshot compaction outside the engine state lock. Nil disables
+// persistence (pure in-memory mode).
 type Journal interface {
 	Append(op uint8, payload []byte) error
-	MaybeCompact(exportSnapshot func() ([]byte, error)) error
+	ShouldCompact() bool
+	CurrentLSN() uint64
+	Compact(lsn uint64, snapshot []byte) error
+	Err() error
 	Close() error
 }
 
@@ -69,6 +74,7 @@ type logStream struct {
 	// events[0].Seq == baseSeq + 1 when len(events) > 0.
 	baseSeq uint64
 	events  []*v1.Event
+	txIDs   []uint64
 	changed chan struct{}
 }
 
@@ -76,6 +82,7 @@ type outboxRow struct {
 	storage.OutboxEnvelope
 	ordinal   uint64
 	watermark uint64
+	txID      uint64
 }
 
 type outboxCheckpoint struct {
@@ -224,22 +231,59 @@ func (it *queueItem) claimable(now time.Time) bool {
 }
 
 type memQueue struct {
-	items []*queueItem
-	next  uint64
-	ready chan struct{}
+	items     []*queueItem
+	bySession map[string]int
+	next      uint64
+	ready     chan struct{}
 }
 
 func newMemQueue() *memQueue {
-	return &memQueue{ready: make(chan struct{}, 1)}
+	return &memQueue{
+		bySession: map[string]int{},
+		ready:     make(chan struct{}, 1),
+	}
 }
 
 func (q *memQueue) find(id string) (int, *queueItem) {
-	for i, it := range q.items {
-		if it.sessionID == id {
-			return i, it
-		}
+	if i, ok := q.bySession[id]; ok {
+		return i, q.items[i]
 	}
 	return -1, nil
+}
+
+func (q *memQueue) push(it *queueItem) {
+	q.bySession[it.sessionID] = len(q.items)
+	q.items = append(q.items, it)
+}
+
+func (q *memQueue) removeAt(i int) {
+	delete(q.bySession, q.items[i].sessionID)
+	copy(q.items[i:], q.items[i+1:])
+	q.items[len(q.items)-1] = nil
+	q.items = q.items[:len(q.items)-1]
+	for j := i; j < len(q.items); j++ {
+		q.bySession[q.items[j].sessionID] = j
+	}
+}
+
+func (q *memQueue) rotateToTail(i int) {
+	last := len(q.items) - 1
+	if i == last {
+		return
+	}
+	it := q.items[i]
+	copy(q.items[i:], q.items[i+1:])
+	q.items[last] = it
+	for j := i; j < len(q.items); j++ {
+		q.bySession[q.items[j].sessionID] = j
+	}
+}
+
+func (q *memQueue) rebuildIndex() {
+	clear(q.bySession)
+	for i, it := range q.items {
+		q.bySession[it.sessionID] = i
+	}
 }
 
 func (q *memQueue) signal() {
@@ -255,23 +299,25 @@ type memSnapshotRow struct {
 }
 
 // Engine is the canonical in-memory (and optionally WAL-backed) storage engine.
-// Lock ordering: per-session lock (sessionMu[sid]) -> engine state lock (mu).
-// Per-session locks never acquire another session's lock, eliminating deadlocks
-// while guaranteeing atomic tombstone serialization and cross-session concurrency.
+// Lock ordering: fixed session shard lock (sessionShards[shard]) -> engine state lock (mu) -> journal lock.
+// Shard locks never acquire another shard's lock, eliminating deadlocks while
+// guaranteeing atomic tombstone serialization and cross-session concurrency without unbounded lock-map growth.
 type Engine struct {
 	opts Options
 	bus  eventbus.Bus
 	wal  Journal
 
-	// sessionMu serializes per-session Transact callbacks without blocking other sessions.
-	sessionMuLock sync.Mutex
-	sessionMus    map[string]*sync.Mutex
+	// sessionShards serializes per-session mutations using fixed 256-bucket FNV-1a sharding.
+	sessionShards [256]sync.Mutex
 
 	// mu protects all in-memory maps and slices.
 	mu                 sync.Mutex
 	logs               map[string]*logStream
-	archives           map[string]storage.ArchiveManifest
+	archives           map[string][]storage.ArchiveSegment
 	archiveObjects     map[string]storage.ArchiveObject
+	nextTxID           uint64
+	pinnedTxIDs        map[uint64]struct{}
+	compactInFlight    bool
 	effects            map[storage.Key]storage.Effect
 	effectReceipts     map[storage.Key]map[string]storage.EffectReceipt
 	proposals          map[[2]string]storage.ProposalReceipt
@@ -316,10 +362,10 @@ func New(opts Options) *Engine {
 		opts:               opts,
 		bus:                bus,
 		wal:                opts.Journal,
-		sessionMus:         map[string]*sync.Mutex{},
 		logs:               map[string]*logStream{},
-		archives:           map[string]storage.ArchiveManifest{},
+		archives:           map[string][]storage.ArchiveSegment{},
 		archiveObjects:     map[string]storage.ArchiveObject{},
+		pinnedTxIDs:        map[uint64]struct{}{},
 		effects:            map[storage.Key]storage.Effect{},
 		effectReceipts:     map[storage.Key]map[string]storage.EffectReceipt{},
 		proposals:          map[[2]string]storage.ProposalReceipt{},
@@ -356,35 +402,109 @@ func (e *Engine) notify(topic eventbus.Topic, key string) {
 
 func (e *Engine) now() time.Time { return e.opts.now() }
 
-type heldSessionLockKey struct {
-	e   *Engine
-	sid string
-}
+const (
+	fnvOffset64 = 14695981039346656037
+	fnvPrime64  = 1099511628211
+)
 
-func (e *Engine) lockSession(sid string) func() {
-	e.sessionMuLock.Lock()
-	m := e.sessionMus[sid]
-	if m == nil {
-		m = &sync.Mutex{}
-		e.sessionMus[sid] = m
+func sessionShard(sid string) uint8 {
+	var h uint64 = fnvOffset64
+	for i := 0; i < len(sid); i++ {
+		h ^= uint64(sid[i])
+		h *= fnvPrime64
 	}
-	e.sessionMuLock.Unlock()
-	m.Lock()
-	return m.Unlock
+	return uint8(h & 0xff)
 }
 
-// lockSessionCtx acquires the per-session lock once per call chain so nested
-// fault-injection wrappers calling back into the same engine with txCtx do not deadlock.
+type heldShardLockKey struct {
+	e     *Engine
+	shard uint8
+}
+
+// lockSessionCtx acquires the fixed shard lock for sid once per call chain so
+// nested callbacks (including hash-colliding session IDs) cannot self-deadlock.
 func (e *Engine) lockSessionCtx(ctx context.Context, sid string) (context.Context, func()) {
-	key := heldSessionLockKey{e: e, sid: sid}
+	shard := sessionShard(sid)
+	key := heldShardLockKey{e: e, shard: shard}
 	if ctx != nil && ctx.Value(key) != nil {
 		return ctx, func() {}
 	}
-	unlock := e.lockSession(sid)
+	m := &e.sessionShards[shard]
+	m.Lock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return context.WithValue(ctx, key, true), unlock
+	return context.WithValue(ctx, key, true), m.Unlock
+}
+
+func (e *Engine) allocTxIDLocked() uint64 {
+	e.nextTxID++
+	return e.nextTxID
+}
+
+// HoldOutboxWatermark pins the current transaction watermark so concurrent
+// commits cannot advance SafeThroughSeq past the pinned transaction boundary
+// until release is invoked (isomorphic to PostgreSQL pg_snapshot_xmin).
+func (e *Engine) HoldOutboxWatermark() (release func()) {
+	e.mu.Lock()
+	pin := e.allocTxIDLocked()
+	e.pinnedTxIDs[pin] = struct{}{}
+	e.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			e.mu.Lock()
+			delete(e.pinnedTxIDs, pin)
+			e.mu.Unlock()
+		})
+	}
+}
+
+func (e *Engine) safeTxWatermarkLocked() uint64 {
+	if len(e.pinnedTxIDs) == 0 {
+		return e.nextTxID + 1
+	}
+	var minPin uint64
+	for id := range e.pinnedTxIDs {
+		if minPin == 0 || id < minPin {
+			minPin = id
+		}
+	}
+	return minPin
+}
+
+func (e *Engine) safeArchiveThroughSeqLocked(sessionID string) uint64 {
+	var headSeq uint64
+	s := e.logs[sessionID]
+	if s != nil && len(s.events) > 0 {
+		headSeq = s.baseSeq + uint64(len(s.events))
+	}
+	if segs := e.archives[sessionID]; len(segs) > 0 {
+		headSeq = max(headSeq, segs[len(segs)-1].ToSeq)
+	}
+	safeXmin := e.safeTxWatermarkLocked()
+	var minUnsafeSeq uint64
+	if s != nil {
+		for i, ev := range s.events {
+			if i < len(s.txIDs) && s.txIDs[i] >= safeXmin {
+				seq := ev.GetSeq()
+				if seq > 0 && (minUnsafeSeq == 0 || seq < minUnsafeSeq) {
+					minUnsafeSeq = seq
+				}
+			}
+		}
+	}
+	for _, row := range e.outboxRows {
+		if row.SessionID == sessionID && row.Seq > 0 && row.txID >= safeXmin {
+			if minUnsafeSeq == 0 || row.Seq < minUnsafeSeq {
+				minUnsafeSeq = row.Seq
+			}
+		}
+	}
+	if minUnsafeSeq > 0 {
+		return minUnsafeSeq - 1
+	}
+	return headSeq
 }
 
 func (e *Engine) Close() error {
@@ -410,9 +530,27 @@ func (e *Engine) AttachJournal(j Journal) {
 	e.mu.Unlock()
 }
 
-func (e *Engine) Health() storage.HealthChecker { return storage.StaticHealth{} }
+type engineHealth struct{ e *Engine }
+
+func (h engineHealth) CheckHealth(context.Context, map[spi.Role]bool) storage.HealthReport {
+	h.e.mu.Lock()
+	closed := h.e.closed
+	w := h.e.wal
+	h.e.mu.Unlock()
+	if closed {
+		return storage.HealthReport{Ready: false, Err: storage.ErrUnavailable}
+	}
+	if w != nil {
+		if err := w.Err(); err != nil {
+			return storage.HealthReport{Ready: false, Err: err}
+		}
+	}
+	return storage.HealthReport{Ready: true}
+}
+
+func (e *Engine) Health() storage.HealthChecker { return engineHealth{e: e} }
 func (e *Engine) EventBus() eventbus.Bus        { return e.bus }
-func (e *Engine) IsUnavailable(error) bool      { return false }
+func (e *Engine) IsUnavailable(err error) bool  { return errors.Is(err, storage.ErrUnavailable) }
 
 // CoreStores returns the canonical flat store contract backed by this Engine.
 func (e *Engine) CoreStores() storage.CoreStores {
@@ -437,6 +575,9 @@ func (e *Engine) CoreStores() storage.CoreStores {
 }
 
 func (e *Engine) persistLocked(op walOp, payload any) error {
+	if err := errIfClosed(e.closed); err != nil {
+		return err
+	}
 	if e.wal == nil {
 		return nil
 	}
@@ -447,10 +588,38 @@ func (e *Engine) persistLocked(op walOp, payload any) error {
 	return e.wal.Append(uint8(op), raw)
 }
 
-func (e *Engine) maybeCompactLocked() {
-	if e.wal != nil {
-		_ = e.wal.MaybeCompact(e.exportSnapshotBytesLocked)
+type pendingCompaction struct {
+	e     *Engine
+	wal   Journal
+	lsn   uint64
+	bytes []byte
+}
+
+func (c pendingCompaction) run() {
+	if c.wal == nil {
+		return
 	}
+	defer func() {
+		c.e.mu.Lock()
+		c.e.compactInFlight = false
+		c.e.mu.Unlock()
+	}()
+	_ = c.wal.Compact(c.lsn, c.bytes)
+}
+
+// prepareCompactLocked captures a consistent snapshot under e.mu when WAL
+// compaction is due. Callers must invoke run() after releasing e.mu.
+func (e *Engine) prepareCompactLocked() pendingCompaction {
+	if e.wal == nil || e.compactInFlight || !e.wal.ShouldCompact() {
+		return pendingCompaction{}
+	}
+	lsn := e.wal.CurrentLSN()
+	raw, err := e.exportSnapshotBytesLocked()
+	if err != nil {
+		return pendingCompaction{}
+	}
+	e.compactInFlight = true
+	return pendingCompaction{e: e, wal: e.wal, lsn: lsn, bytes: raw}
 }
 
 func (e *Engine) blockedLocked(scope storage.Scope) bool {
@@ -539,7 +708,7 @@ func (e *Engine) validateEnvelopesLocked(scope storage.Scope, expectedSeq uint64
 	return nil
 }
 
-func (e *Engine) appendOutboxLocked(envelopes []storage.OutboxEnvelope) map[string]bool {
+func (e *Engine) appendOutboxLocked(envelopes []storage.OutboxEnvelope, txID uint64) map[string]bool {
 	if len(envelopes) == 0 {
 		return nil
 	}
@@ -552,6 +721,7 @@ func (e *Engine) appendOutboxLocked(envelopes []storage.OutboxEnvelope) map[stri
 			OutboxEnvelope: env,
 			ordinal:        e.outboxNextOrdinal,
 			watermark:      e.outboxNextWM,
+			txID:           txID,
 		})
 		lines[env.BusinessLine] = true
 	}

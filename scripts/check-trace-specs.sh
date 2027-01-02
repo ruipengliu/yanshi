@@ -57,12 +57,16 @@ for model in SealedArchiveTrace ExecutionBarrierTrace EffectLifecycleTrace Event
   run_tlc "$model" "$spec_work"
 done
 
-echo "=== 3. Negative self-test: verifying TLC rejects mutated kernel traces ==="
+echo "=== 3. Negative self-test: verifying TLC rejects mutated kernel traces (5/5) ==="
 neg_work="$work/negative"
 mkdir -p "$neg_work"
 cp "$spec_work"/*.tla "$spec_work"/*.cfg "$neg_work/"
 
 sed 's/archivedSeq |-> [0-9][0-9]*/archivedSeq |-> 6/' "$spec_work/SealedArchiveTraceData.tla" > "$neg_work/SealedArchiveTraceData.tla"
+if cmp -s "$spec_work/SealedArchiveTraceData.tla" "$neg_work/SealedArchiveTraceData.tla"; then
+  echo "check-trace-specs: ERROR — SealedArchive negative mutation did not match!" >&2
+  exit 1
+fi
 if (cd "$neg_work" && java -Xmx512m -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
   -metadir "$neg_work/meta-neg-arch" -config SealedArchiveTrace.cfg SealedArchiveTrace.tla >/dev/null 2>&1); then
   echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted SealedArchive trace!" >&2
@@ -90,4 +94,26 @@ if (cd "$neg_work" && java -Xmx512m -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
   echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted OutboxWatermark trace!" >&2
   exit 1
 fi
-echo "Negative self-test passed: TLC rejected all mutated traces as expected."
+
+sed 's/executions |-> 1/executions |-> 2/' "$spec_work/EffectLifecycleTraceData.tla" > "$neg_work/EffectLifecycleTraceData.tla"
+if cmp -s "$spec_work/EffectLifecycleTraceData.tla" "$neg_work/EffectLifecycleTraceData.tla"; then
+  echo "check-trace-specs: ERROR — EffectLifecycle negative mutation did not match!" >&2
+  exit 1
+fi
+if (cd "$neg_work" && java -Xmx512m -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+  -metadir "$neg_work/meta-neg-eff" -config EffectLifecycleTrace.cfg EffectLifecycleTrace.tla >/dev/null 2>&1); then
+  echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted EffectLifecycle trace!" >&2
+  exit 1
+fi
+
+sed 's/stateRev |-> 2/stateRev |-> 3/' "$spec_work/ExecutionBarrierTraceData.tla" > "$neg_work/ExecutionBarrierTraceData.tla"
+if cmp -s "$spec_work/ExecutionBarrierTraceData.tla" "$neg_work/ExecutionBarrierTraceData.tla"; then
+  echo "check-trace-specs: ERROR — ExecutionBarrier negative mutation did not match!" >&2
+  exit 1
+fi
+if (cd "$neg_work" && java -Xmx512m -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
+  -metadir "$neg_work/meta-neg-eb" -config ExecutionBarrierTrace.cfg ExecutionBarrierTrace.tla >/dev/null 2>&1); then
+  echo "check-trace-specs: ERROR — TLC accepted a deliberately corrupted ExecutionBarrier trace!" >&2
+  exit 1
+fi
+echo "Negative self-test passed: TLC rejected all 5/5 mutated traces as expected."

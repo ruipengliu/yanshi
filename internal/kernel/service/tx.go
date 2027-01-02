@@ -76,8 +76,7 @@ func (s *Service) checkExecutionDeletion(ctx context.Context, sid string) error 
 	return err
 }
 
-// SessionScope 只读取不可变的创建事件。没有现成投影的回执、审批等也必须在选定
-// 事务前知道用户归属，不能从适配器的收件人或会话索引推断。
+// SessionScope 只读取不可变的创建事件，用于选定事务前确定用户归属。
 func SessionScope(ctx context.Context, store *session.Store, sid string) (lifecycle.Scope, error) {
 	events, err := store.ReadHistoryPage(ctx, sid, 0, 1)
 	if err != nil {
@@ -109,21 +108,19 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 		}
 		scope = session.LifecycleScope(known)
 	}
-	curKnown := known
-	for range session.MaxCommitRetries {
-		var st *session.State
+	curKnown, txCtx := known, ctx
+	const maxColdHydrations = 64
+	for conflicts, coldOps := 0, 0; conflicts < session.MaxCommitRetries; {
+		var st, nextSt *session.State
 		var baseSeq uint64
 		var committed []*v1.Event
-		var nextSt *session.State
 		txStore := s.Store.TransactionView()
-		_, err := s.SessionTx.Transact(ctx, scope, func(tx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
-			if txStore == nil || txStore.Log == nil || txStore.IDs == nil ||
-				txStore.Clock == nil || s.ProposalReceipts == nil || s.Effects == nil {
+		_, err := s.SessionTx.Transact(txCtx, scope, func(tx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+			if txStore == nil || txStore.Log == nil || txStore.IDs == nil || txStore.Clock == nil || s.ProposalReceipts == nil || s.Effects == nil {
 				return storage.SessionCommit{}, ErrExecutionConfiguration
 			}
 			var err error
-			st, baseSeq, err = txStore.LoadOrSyncInTx(tx, scope, view, curKnown)
-			if err != nil {
+			if st, baseSeq, err = txStore.LoadOrSyncInTx(tx, scope, view, curKnown); err != nil {
 				return storage.SessionCommit{}, err
 			}
 			if !hasSessionAccess(tx, st) || st.Created.GetEndUser() == "" || st.Created.GetBusinessLine() == "" {
@@ -153,35 +150,49 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			if len(plan.Decision.Events) == 0 && plan.Proposal == nil && len(plan.Effects) == 0 {
 				return storage.SessionCommit{Scope: actual}, nil
 			}
-			commit := storage.SessionCommit{
-				Scope:       actual,
-				ExpectedSeq: st.Seq,
-				Proposal:    plan.Proposal,
-				Effects:     plan.Effects,
-			}
+			commit := storage.SessionCommit{Scope: actual, ExpectedSeq: st.Seq, Proposal: plan.Proposal, Effects: plan.Effects}
 			if len(plan.Decision.Events) > 0 {
 				prepared, err := txStore.PrepareCommit(st, plan.Decision)
 				if err != nil {
 					return storage.SessionCommit{}, err
 				}
-				commit.Events = prepared.Events
-				commit.Outbox = prepared.Outbox
-				commit.Wake = prepared.Wake
-				nextSt = prepared.NextState
-				committed = prepared.Events
+				commit.Events, commit.Outbox, commit.Wake = prepared.Events, prepared.Outbox, prepared.Wake
+				nextSt, committed = prepared.NextState, prepared.Events
 			}
 			return commit, nil
 		})
+		if varCold := new(session.ColdReadRequestError); errors.As(err, &varCold) {
+			if coldOps++; coldOps > maxColdHydrations {
+				return nil, nil, session.ErrArchiveUnavailable
+			}
+			if varCold.HydrateState || (varCold.Limit == 0 && varCold.After == 0) {
+				hydrated, base, herr := s.Store.LoadReadOnly(ctx, sid)
+				if herr != nil {
+					return nil, nil, herr
+				}
+				_ = s.Store.SnapshotIfDue(ctx, hydrated, base)
+				curKnown = hydrated
+				continue
+			}
+			var perr error
+			if txCtx, perr = s.Store.PrefetchColdHistory(txCtx, varCold.SessionID, varCold.After, varCold.Limit); perr != nil {
+				return nil, nil, perr
+			}
+			continue
+		}
 		if errors.Is(err, eventlog.ErrConflict) {
 			metrics.CommitConflicts.WithLabelValues().Inc()
+			conflicts++
 			curKnown = nil
 			continue
 		}
-		if err == nil && nextSt != nil {
-			st = nextSt
-		}
-		if err == nil && st != nil {
-			_ = s.Store.SnapshotIfDue(ctx, st, baseSeq)
+		if err == nil {
+			if nextSt != nil {
+				st = nextSt
+			}
+			if st != nil {
+				_ = s.Store.SnapshotIfDue(ctx, st, baseSeq)
+			}
 		}
 		if errors.Is(err, effect.ErrDeleted) {
 			return st, committed, errors.Join(session.ErrGone, err)
@@ -192,8 +203,5 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 }
 
 func executionSourceRunOpen(st *session.State, exec *session.Execution) bool {
-	if !core.ExecutionSourceRunOpen(st, exec) || st.Closed != nil {
-		return false
-	}
-	return !executionAborted(exec.Status)
+	return core.ExecutionSourceRunOpen(st, exec) && st.Closed == nil && !executionAborted(exec.Status)
 }

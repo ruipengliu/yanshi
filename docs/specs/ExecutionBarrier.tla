@@ -4,7 +4,7 @@ EXTENDS Naturals, Sequences, FiniteSets
 (*
   形式化模型：Worker 租约代次围栏（exec_epoch）、提案乐观修订（state_rev）、
   提交屏障（CommitBarrier）与幂等提案回执（proposal_id）的一致性协议。
-  对应实现：internal/kernel/transition/proposal.go、
+  对应实现：internal/kernel/core/proposal.go、
             internal/kernel/service/execution_proposal.go、
             internal/kernel/runtime/execution.go。
 *)

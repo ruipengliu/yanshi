@@ -40,6 +40,7 @@ type InputEffectEvidence struct {
 	Succeeded                 int `json:"succeeded"`
 	FailedConfirmed           int `json:"failed_confirmed"`
 	OutcomeUnknown            int `json:"outcome_unknown"`
+	ConflictedReview          int `json:"conflicted_review"`
 	ResumesWithPendingEffects int `json:"resumes_with_pending_effects"`
 }
 
@@ -255,11 +256,8 @@ func (s *inputEvidenceScan) observe(e *v1.Event) {
 			if !s.suspended {
 				s.facts.AttemptsWithoutPriorSuspend++
 			}
-			for _, k := range s.states {
-				if k == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
-					s.facts.Effects.ResumesWithPendingEffects++
-					break
-				}
+			if s.facts.Effects.DispatchedPending > 0 {
+				s.facts.Effects.ResumesWithPendingEffects++
 			}
 		}
 		if ep > s.epoch {
@@ -274,12 +272,8 @@ func (s *inputEvidenceScan) observe(e *v1.Event) {
 		if id == "" {
 			return
 		}
-		if s.states == nil {
-			s.states = map[string]v1.OutcomeKnowledge{}
-		}
 		if _, seen := s.states[id]; !seen {
-			s.states[id] = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
-			s.recount()
+			s.setEffectState(id, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING)
 		}
 	case *v1.Event_EffectCancelRequested:
 		m := p.EffectCancelRequested
@@ -290,12 +284,8 @@ func (s *inputEvidenceScan) observe(e *v1.Event) {
 		if id == "" {
 			return
 		}
-		if s.states == nil {
-			s.states = map[string]v1.OutcomeKnowledge{}
-		}
 		if _, seen := s.states[id]; !seen && m.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT {
-			s.states[id] = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
-			s.recount()
+			s.setEffectState(id, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED)
 		}
 	case *v1.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
@@ -304,29 +294,36 @@ func (s *inputEvidenceScan) observe(e *v1.Event) {
 			return
 		}
 		if _, ok := s.states[m.GetEffectId()]; ok {
-			s.states[m.GetEffectId()] = k
-			s.recount()
+			s.setEffectState(m.GetEffectId(), k)
 		}
 	}
 }
 
-func (s *inputEvidenceScan) recount() {
-	var pending, succeeded, failed, unknown int
-	for _, k := range s.states {
-		switch k {
-		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
-			pending++
-		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
-			succeeded++
-		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
-			failed++
-		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
-			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
-			unknown++
-		}
+func (s *inputEvidenceScan) setEffectState(id string, next v1.OutcomeKnowledge) {
+	if s.states == nil {
+		s.states = map[string]v1.OutcomeKnowledge{}
 	}
-	s.facts.Effects.DispatchedPending = pending
-	s.facts.Effects.Succeeded = succeeded
-	s.facts.Effects.FailedConfirmed = failed
-	s.facts.Effects.OutcomeUnknown = unknown
+	if prev, ok := s.states[id]; ok {
+		if prev == next {
+			return
+		}
+		s.addCount(prev, -1)
+	}
+	s.states[id] = next
+	s.addCount(next, 1)
+}
+
+func (s *inputEvidenceScan) addCount(k v1.OutcomeKnowledge, delta int) {
+	switch k {
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
+		s.facts.Effects.DispatchedPending += delta
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+		s.facts.Effects.Succeeded += delta
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+		s.facts.Effects.FailedConfirmed += delta
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
+		s.facts.Effects.OutcomeUnknown += delta
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+		s.facts.Effects.ConflictedReview += delta
+	}
 }

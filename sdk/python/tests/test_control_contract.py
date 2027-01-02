@@ -63,8 +63,10 @@ def test_control_contract() -> None:
         assert hit["found"] and hit["execEpoch"] == 2**64 - 1
         assert hit["asOfSeq"] == SEQ and hit["acceptedSeq"] == SEQ - 1
         assert hit["effects"]["dispatchedPending"] == 1
+        assert hit["effects"]["conflictedReview"] == 0
         assert hit["sinceAcceptance"]["attemptsWithoutPriorSuspend"] == 2
         assert hit["sinceAcceptance"]["effects"]["dispatchedPending"] == 0
+        assert hit["sinceAcceptance"]["effects"]["conflictedReview"] == 0
         with pytest.raises(KernelStatusError) as exc:
             client.get_input_status("s1", "duplicate")
         err = exc.value
@@ -92,6 +94,7 @@ def test_keyed_text_and_input_evidence() -> None:
         VECTORS["miss"] | {"effects": {}},
         VECTORS["hit"] | {"inputId": "other"},
         VECTORS["hit"] | {"effects": {}},
+        VECTORS["hit"] | {"effects": {k: v for k, v in VECTORS["hit"]["effects"].items() if k != "conflictedReview"}},
         VECTORS["hit"] | {"acceptedSeq": "0"},
     ]:
         with patch.object(client, "_request_json", return_value=doc), pytest.raises(KernelTransportError):

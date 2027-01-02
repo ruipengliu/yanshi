@@ -69,9 +69,10 @@ type walAppend struct {
 }
 
 type walCommitArchive struct {
-	Manifest      storage.ArchiveManifest
+	SessionID     string
+	Segment       storage.ArchiveSegment
+	SnapshotSeq   uint64
 	SnapshotBytes []byte
-	RequireStaged bool
 }
 
 type walFenceArchive struct {
@@ -255,9 +256,60 @@ type snapshotEffectReceiptsJSON struct {
 	Receipts map[string]storage.EffectReceipt `json:"receipts"`
 }
 
+type snapshotArchiveJSON struct {
+	SessionID string                   `json:"session_id"`
+	Segments  []storage.ArchiveSegment `json:"segments"`
+}
+
+type snapshotQueueItemJSON struct {
+	SessionID   string            `json:"session_id"`
+	Class       storage.WorkClass `json:"class"`
+	User        storage.UserTag   `json:"user"`
+	Holder      string            `json:"holder,omitempty"`
+	Token       uint64            `json:"token,omitempty"`
+	Expires     time.Time         `json:"expires,omitempty"`
+	Leased      bool              `json:"leased,omitempty"`
+	Dirty       bool              `json:"dirty,omitempty"`
+	WakeSeq     uint64            `json:"wake_seq,omitempty"`
+	ParkedUntil time.Time         `json:"parked_until,omitempty"`
+	ReadyAt     time.Time         `json:"ready_at,omitempty"`
+}
+
+func toSnapshotQueueItem(it *queueItem) snapshotQueueItemJSON {
+	return snapshotQueueItemJSON{
+		SessionID:   it.sessionID,
+		Class:       it.class,
+		User:        it.user,
+		Holder:      it.holder,
+		Token:       it.token,
+		Expires:     it.expires,
+		Leased:      it.leased,
+		Dirty:       it.dirty,
+		WakeSeq:     it.wakeSeq,
+		ParkedUntil: it.parkedUntil,
+		ReadyAt:     it.readyAt,
+	}
+}
+
+func fromSnapshotQueueItem(s snapshotQueueItemJSON) *queueItem {
+	return &queueItem{
+		sessionID:   s.SessionID,
+		class:       s.Class,
+		user:        s.User,
+		holder:      s.Holder,
+		token:       s.Token,
+		expires:     s.Expires,
+		leased:      s.Leased,
+		dirty:       s.Dirty,
+		wakeSeq:     s.WakeSeq,
+		parkedUntil: s.ParkedUntil,
+		readyAt:     s.ReadyAt,
+	}
+}
+
 type snapshotStateJSON struct {
 	Logs               []snapshotLogJSON                               `json:"logs,omitempty"`
-	Archives           []storage.ArchiveManifest                       `json:"archives,omitempty"`
+	Archives           []snapshotArchiveJSON                           `json:"archives,omitempty"`
 	ArchiveObjects     []storage.ArchiveObject                         `json:"archive_objects,omitempty"`
 	Effects            []storage.Effect                                `json:"effects,omitempty"`
 	EffectReceipts     []snapshotEffectReceiptsJSON                    `json:"effect_receipts,omitempty"`
@@ -271,9 +323,9 @@ type snapshotStateJSON struct {
 	Snapshots          []walPutSnapshot                                `json:"snapshots,omitempty"`
 	Nodes              []snapshotNodeJSON                              `json:"nodes,omitempty"`
 	Inbox              []snapshotInboxJSON                             `json:"inbox,omitempty"`
-	Queue              []queueItem                                     `json:"queue,omitempty"`
+	Queue              []snapshotQueueItemJSON                         `json:"queue,omitempty"`
 	QueueNext          uint64                                          `json:"queue_next"`
-	JanitorQueue       []queueItem                                     `json:"janitor_queue,omitempty"`
+	JanitorQueue       []snapshotQueueItemJSON                         `json:"janitor_queue,omitempty"`
 	JanitorQueueNext   uint64                                          `json:"janitor_queue_next"`
 	InputState         map[string]storage.InputIndexState              `json:"input_state,omitempty"`
 	InputRows          map[string][]storage.InputAcceptance            `json:"input_rows,omitempty"`
@@ -361,6 +413,9 @@ func (e *Engine) SnapshotStats() SnapshotStats {
 }
 
 func (e *Engine) persistAppendLocked(scope storage.Scope, expectedSeq uint64, wake *storage.Wake, envelopes []storage.OutboxEnvelope, clones []*v1.Event) error {
+	if err := errIfClosed(e.closed); err != nil {
+		return err
+	}
 	if e.wal == nil {
 		return nil
 	}
@@ -424,6 +479,9 @@ func decodeNodeProto(info *storage.NodeInfo, capsRaw [][]byte, selRaw []byte) er
 }
 
 func (e *Engine) persistNodeLocked(info storage.NodeInfo, gen uint64) error {
+	if err := errIfClosed(e.closed); err != nil {
+		return err
+	}
 	if e.wal == nil {
 		return nil
 	}
@@ -470,7 +528,7 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 		if err := json.Unmarshal(payload, &m); err != nil {
 			return err
 		}
-		e.applyCommitArchiveLocked(m.Manifest, m.SnapshotBytes)
+		e.applyCommitArchiveLocked(m.SessionID, m.Segment, m.SnapshotSeq, m.SnapshotBytes)
 	case walOpFenceArchive:
 		var m walFenceArchive
 		if err := json.Unmarshal(payload, &m); err != nil {
@@ -580,7 +638,7 @@ func (e *Engine) replayOpLocked(op walOp, payload []byte) error {
 			q = e.janitorQueue
 		}
 		if i, _ := q.find(m.SessionID); i >= 0 {
-			q.items = append(q.items[:i], q.items[i+1:]...)
+			q.removeAt(i)
 		}
 	case walOpQueueClaim:
 		var m walQueueClaim
@@ -882,8 +940,13 @@ func (e *Engine) exportSnapshotLocked() (snapshotStateJSON, error) {
 		}
 		st.Logs = append(st.Logs, snapshotLogJSON{SessionID: sid, BaseSeq: s.baseSeq, Events: raw})
 	}
-	for _, m := range e.archives {
-		st.Archives = append(st.Archives, m)
+	for sid, segs := range e.archives {
+		if len(segs) > 0 {
+			st.Archives = append(st.Archives, snapshotArchiveJSON{
+				SessionID: sid,
+				Segments:  slices.Clone(segs),
+			})
+		}
 	}
 	for _, obj := range e.archiveObjects {
 		st.ArchiveObjects = append(st.ArchiveObjects, obj)
@@ -936,10 +999,10 @@ func (e *Engine) exportSnapshotLocked() (snapshotStateJSON, error) {
 		st.Inbox = append(st.Inbox, snapshotInboxJSON{EndUser: k.endUser, NodeID: k.nodeID, Version: b.version, Items: items})
 	}
 	for _, it := range e.queue.items {
-		st.Queue = append(st.Queue, *it)
+		st.Queue = append(st.Queue, toSnapshotQueueItem(it))
 	}
 	for _, it := range e.janitorQueue.items {
-		st.JanitorQueue = append(st.JanitorQueue, *it)
+		st.JanitorQueue = append(st.JanitorQueue, toSnapshotQueueItem(it))
 	}
 	return st, nil
 }
@@ -954,10 +1017,17 @@ func (e *Engine) importSnapshotLocked(st snapshotStateJSON) error {
 			}
 			evs[i] = ev
 		}
-		e.logs[lg.SessionID] = &logStream{baseSeq: lg.BaseSeq, events: evs, changed: make(chan struct{})}
+		e.logs[lg.SessionID] = &logStream{
+			baseSeq: lg.BaseSeq,
+			events:  evs,
+			txIDs:   make([]uint64, len(evs)),
+			changed: make(chan struct{}),
+		}
 	}
-	for _, m := range st.Archives {
-		e.archives[m.SessionID] = m
+	for _, ar := range st.Archives {
+		if len(ar.Segments) > 0 {
+			e.archives[ar.SessionID] = slices.Clone(ar.Segments)
+		}
 	}
 	for _, obj := range st.ArchiveObjects {
 		e.archiveObjects[obj.BlobKey] = obj
@@ -1014,15 +1084,21 @@ func (e *Engine) importSnapshotLocked(st snapshotStateJSON) error {
 		e.inbox[nodeKey{endUser: bx.EndUser, nodeID: bx.NodeID}] = &inboxBox{items: items, version: bx.Version}
 	}
 	e.queue.next = st.QueueNext
+	e.queue.items = e.queue.items[:0]
 	for _, it := range st.Queue {
-		cp := it
-		e.queue.items = append(e.queue.items, &cp)
+		if it.SessionID != "" {
+			e.queue.items = append(e.queue.items, fromSnapshotQueueItem(it))
+		}
 	}
+	e.queue.rebuildIndex()
 	e.janitorQueue.next = st.JanitorQueueNext
+	e.janitorQueue.items = e.janitorQueue.items[:0]
 	for _, it := range st.JanitorQueue {
-		cp := it
-		e.janitorQueue.items = append(e.janitorQueue.items, &cp)
+		if it.SessionID != "" {
+			e.janitorQueue.items = append(e.janitorQueue.items, fromSnapshotQueueItem(it))
+		}
 	}
+	e.janitorQueue.rebuildIndex()
 	if st.InputState != nil {
 		e.inputState = st.InputState
 	}

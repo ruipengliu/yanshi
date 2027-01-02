@@ -104,14 +104,18 @@ func (d deletionStore) ConfirmCreationReplay(ctx context.Context, sessionID stri
 		return err
 	}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	if d.e.tombstones[sessionID] != nil {
+		d.e.mu.Unlock()
 		return storage.ErrGone
 	}
 	if err := d.e.persistLocked(walOpConfirmCreation, sessionID); err != nil {
+		d.e.mu.Unlock()
 		return err
 	}
 	d.e.confirmedCreations[sessionID] = true
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -150,7 +154,9 @@ func (d deletionStore) WithdrawCreation(ctx context.Context, t *storage.SessionT
 		return false, err
 	}
 	d.e.applyMarkSessionLocked(cp, env)
+	compact := d.e.prepareCompactLocked()
 	d.e.mu.Unlock()
+	compact.run()
 	d.e.notify(eventbus.TopicDeletions, t.SessionID)
 	d.e.notify(eventbus.TopicAuthority, "ses:"+t.SessionID)
 	d.e.notify(eventbus.TopicOutbox, "")
@@ -184,7 +190,9 @@ func (d deletionStore) Mark(ctx context.Context, t *storage.SessionTombstone) (b
 		return false, err
 	}
 	d.e.applyMarkSessionLocked(cp, env)
+	compact := d.e.prepareCompactLocked()
 	d.e.mu.Unlock()
+	compact.run()
 	d.e.notify(eventbus.TopicDeletions, t.SessionID)
 	d.e.notify(eventbus.TopicAuthority, "ses:"+t.SessionID)
 	d.e.notify(eventbus.TopicOutbox, "")
@@ -201,7 +209,7 @@ func (e *Engine) applyMarkSessionLocked(t storage.SessionTombstone, env storage.
 	}
 	if !e.outboxIDs[env.EnvelopeID] {
 		if err := storage.ValidateOutboxEnvelope(env); err == nil {
-			lines := e.appendOutboxLocked([]storage.OutboxEnvelope{env})
+			lines := e.appendOutboxLocked([]storage.OutboxEnvelope{env}, e.allocTxIDLocked())
 			if len(lines) > 0 {
 				e.notifyOutboxLinesLocked(lines)
 			}
@@ -214,15 +222,19 @@ func (d deletionStore) Complete(ctx context.Context, sessionID string, at time.T
 		return err
 	}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	t := d.e.tombstones[sessionID]
 	if t == nil || !t.CompletedAt.IsZero() {
+		d.e.mu.Unlock()
 		return nil
 	}
 	if err := d.e.persistLocked(walOpCompleteSession, walCompleteSession{SessionID: sessionID, At: at}); err != nil {
+		d.e.mu.Unlock()
 		return err
 	}
 	t.CompletedAt = at
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -284,15 +296,19 @@ func (d deletionStore) CreateRequest(ctx context.Context, r *storage.DeletionReq
 		return err
 	}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	if _, exists := d.e.delRequests[r.ID]; exists {
+		d.e.mu.Unlock()
 		return nil
 	}
 	cp := *r
 	if err := d.e.persistLocked(walOpCreateDelRequest, cp); err != nil {
+		d.e.mu.Unlock()
 		return err
 	}
 	d.e.delRequests[r.ID] = &cp
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -338,7 +354,9 @@ func (d deletionStore) MarkEndUser(ctx context.Context, b *storage.EndUserTombst
 	d.e.euTombstones[k] = &cp
 	out := cp
 	out.Sessions = slices.Clone(cp.Sessions)
+	compact := d.e.prepareCompactLocked()
 	d.e.mu.Unlock()
+	compact.run()
 	d.e.notify(eventbus.TopicAuthority, "eu:"+b.EndUser)
 	return &out, nil
 }
@@ -349,9 +367,9 @@ func (d deletionStore) AddEndUserSessions(ctx context.Context, b *storage.EndUse
 	}
 	k := [2]string{b.BusinessLine, b.EndUser}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	cur := d.e.euTombstones[k]
 	if cur == nil || cur.RequestID != b.RequestID || !cur.CompletedAt.IsZero() {
+		d.e.mu.Unlock()
 		return nil
 	}
 	seen := make(map[string]bool, len(cur.Sessions))
@@ -368,15 +386,20 @@ func (d deletionStore) AddEndUserSessions(ctx context.Context, b *storage.EndUse
 		}
 	}
 	if !added {
+		d.e.mu.Unlock()
 		return nil
 	}
 	cp := *cur
 	cp.Sessions = merged
 	cp.Revision++
 	if err := d.e.persistLocked(walOpPutEndUser, cp); err != nil {
+		d.e.mu.Unlock()
 		return err
 	}
 	d.e.euTombstones[k] = &cp
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -386,18 +409,22 @@ func (d deletionStore) SealEndUser(ctx context.Context, b *storage.EndUserTombst
 	}
 	k := [2]string{b.BusinessLine, b.EndUser}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	cur := d.e.euTombstones[k]
 	if cur == nil || cur.RequestID != b.RequestID || !cur.CompletedAt.IsZero() || cur.Sealed {
+		d.e.mu.Unlock()
 		return nil
 	}
 	cp := *cur
 	cp.Sessions = slices.Clone(cur.Sessions)
 	cp.Sealed = true
 	if err := d.e.persistLocked(walOpPutEndUser, cp); err != nil {
+		d.e.mu.Unlock()
 		return err
 	}
 	d.e.euTombstones[k] = &cp
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -433,9 +460,9 @@ func (d deletionStore) CompleteEndUser(ctx context.Context, b *storage.EndUserTo
 	}
 	k := [2]string{b.BusinessLine, b.EndUser}
 	d.e.mu.Lock()
-	defer d.e.mu.Unlock()
 	cur := d.e.euTombstones[k]
 	if cur == nil || cur.RequestID != b.RequestID || !cur.Sealed || cur.Revision != b.Revision || !cur.CompletedAt.IsZero() {
+		d.e.mu.Unlock()
 		return nil
 	}
 	cp := *cur
@@ -443,9 +470,13 @@ func (d deletionStore) CompleteEndUser(ctx context.Context, b *storage.EndUserTo
 	cp.CompletedAt = at
 	cp.ExpiresAt = expires
 	if err := d.e.persistLocked(walOpPutEndUser, cp); err != nil {
+		d.e.mu.Unlock()
 		return err
 	}
 	d.e.euTombstones[k] = &cp
+	compact := d.e.prepareCompactLocked()
+	d.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -481,6 +512,7 @@ func (d deletionStore) PruneEndUsers(ctx context.Context, now time.Time, limit i
 		}
 		k := [2]string{b.BusinessLine, b.EndUser}
 		d.e.mu.Lock()
+		var compact pendingCompaction
 		if cur := d.e.euTombstones[k]; cur != nil && cur.RequestID == b.RequestID && cur.Revision == b.Revision {
 			if err := d.e.persistLocked(walOpDeleteEndUser, k); err != nil {
 				d.e.mu.Unlock()
@@ -488,8 +520,10 @@ func (d deletionStore) PruneEndUsers(ctx context.Context, now time.Time, limit i
 				continue
 			}
 			delete(d.e.euTombstones, k)
+			compact = d.e.prepareCompactLocked()
 		}
 		d.e.mu.Unlock()
+		compact.run()
 	}
 	return errors.Join(errs...)
 }
@@ -501,15 +535,19 @@ func (idx sessionIndex) Put(ctx context.Context, s *storage.SessionRecord) (bool
 		return false, err
 	}
 	idx.e.mu.Lock()
-	defer idx.e.mu.Unlock()
 	if _, exists := idx.e.sessions[s.ID]; exists {
+		idx.e.mu.Unlock()
 		return false, nil
 	}
 	cp := *s
 	if err := idx.e.persistLocked(walOpPutSession, cp); err != nil {
+		idx.e.mu.Unlock()
 		return false, err
 	}
 	idx.e.sessions[s.ID] = &cp
+	compact := idx.e.prepareCompactLocked()
+	idx.e.mu.Unlock()
+	compact.run()
 	return true, nil
 }
 
@@ -518,17 +556,21 @@ func (idx sessionIndex) Touch(ctx context.Context, endUser, id string, at time.T
 		return err
 	}
 	idx.e.mu.Lock()
-	defer idx.e.mu.Unlock()
 	s := idx.e.sessions[id]
 	if s == nil || s.EndUser != endUser || !at.After(s.LastInputAt) {
+		idx.e.mu.Unlock()
 		return nil
 	}
 	cp := *s
 	cp.LastInputAt = at
 	if err := idx.e.persistLocked(walOpPutSession, cp); err != nil {
+		idx.e.mu.Unlock()
 		return err
 	}
 	idx.e.sessions[id] = &cp
+	compact := idx.e.prepareCompactLocked()
+	idx.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -537,17 +579,21 @@ func (idx sessionIndex) SetNextDue(ctx context.Context, endUser, id string, at t
 		return err
 	}
 	idx.e.mu.Lock()
-	defer idx.e.mu.Unlock()
 	s := idx.e.sessions[id]
 	if s == nil || s.EndUser != endUser {
+		idx.e.mu.Unlock()
 		return nil
 	}
 	cp := *s
 	cp.NextDue = at
 	if err := idx.e.persistLocked(walOpPutSession, cp); err != nil {
+		idx.e.mu.Unlock()
 		return err
 	}
 	idx.e.sessions[id] = &cp
+	compact := idx.e.prepareCompactLocked()
+	idx.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -575,17 +621,21 @@ func (idx sessionIndex) MarkClosed(ctx context.Context, endUser, id string, at t
 		return err
 	}
 	idx.e.mu.Lock()
-	defer idx.e.mu.Unlock()
 	s := idx.e.sessions[id]
 	if s == nil || s.EndUser != endUser || !s.ClosedAt.IsZero() {
+		idx.e.mu.Unlock()
 		return nil
 	}
 	cp := *s
 	cp.ClosedAt = at
 	if err := idx.e.persistLocked(walOpPutSession, cp); err != nil {
+		idx.e.mu.Unlock()
 		return err
 	}
 	idx.e.sessions[id] = &cp
+	compact := idx.e.prepareCompactLocked()
+	idx.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -819,15 +869,19 @@ func (idx sessionIndex) Delete(ctx context.Context, endUser, id string) error {
 		return err
 	}
 	idx.e.mu.Lock()
-	defer idx.e.mu.Unlock()
 	s := idx.e.sessions[id]
 	if s == nil || s.EndUser != endUser {
+		idx.e.mu.Unlock()
 		return nil
 	}
 	if err := idx.e.persistLocked(walOpDeleteSession, id); err != nil {
+		idx.e.mu.Unlock()
 		return err
 	}
 	delete(idx.e.sessions, id)
+	compact := idx.e.prepareCompactLocked()
+	idx.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -837,14 +891,16 @@ func (a artifactMetaStore) Create(ctx context.Context, m *storage.ArtifactMeta) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	unlock := a.e.lockSession(m.SessionID)
-	defer unlock()
+	_, unlock := a.e.lockSessionCtx(ctx, m.SessionID)
 	a.e.mu.Lock()
-	defer a.e.mu.Unlock()
 	if a.e.blockedLocked(storage.Scope{SessionID: m.SessionID}) {
+		a.e.mu.Unlock()
+		unlock()
 		return storage.ErrGone
 	}
 	if old := a.e.artifacts[m.ID]; old != nil && old.Blocked() {
+		a.e.mu.Unlock()
+		unlock()
 		return storage.ErrNotFound
 	}
 	cp := *m
@@ -852,9 +908,15 @@ func (a artifactMetaStore) Create(ctx context.Context, m *storage.ArtifactMeta) 
 		cp.PurgeState = storage.ArtifactPurgeActive
 	}
 	if err := a.e.persistLocked(walOpPutArtifact, cp); err != nil {
+		a.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	a.e.artifacts[m.ID] = &cp
+	compact := a.e.prepareCompactLocked()
+	a.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -925,7 +987,9 @@ func (a artifactMetaStore) BlockSession(ctx context.Context, sessionID string, a
 			a.e.artifacts[id] = &cp
 		}
 	}
+	compact := a.e.prepareCompactLocked()
 	a.e.mu.Unlock()
+	compact.run()
 	a.e.notify(eventbus.TopicAuthority, "ses:"+sessionID)
 	return nil
 }
@@ -945,7 +1009,9 @@ func (a artifactMetaStore) Delete(ctx context.Context, sessionID, id string) err
 		return err
 	}
 	delete(a.e.artifacts, id)
+	compact := a.e.prepareCompactLocked()
 	a.e.mu.Unlock()
+	compact.run()
 	a.e.notify(eventbus.TopicAuthority, "ses:"+sessionID)
 	return nil
 }
@@ -990,31 +1056,43 @@ func (s snapshotStore) Put(ctx context.Context, snap *v1.SessionSnapshot) error 
 	}
 	sid := snap.GetSessionId()
 	seq := snap.GetSeq()
-	unlock := s.e.lockSession(sid)
-	defer unlock()
+	_, unlock := s.e.lockSessionCtx(ctx, sid)
 	s.e.mu.Lock()
-	defer s.e.mu.Unlock()
 	if s.e.blockedLocked(storage.Scope{SessionID: sid}) {
+		s.e.mu.Unlock()
+		unlock()
 		return nil
 	}
 	if old, ok := s.e.snapshots[sid]; ok {
 		if old.seq > seq {
+			s.e.mu.Unlock()
+			unlock()
 			return nil
 		}
 		if old.seq == seq {
 			if string(old.data) == string(b) || s.e.opts.CanRepairSnapshot == nil {
+				s.e.mu.Unlock()
+				unlock()
 				return nil
 			}
 			oldSnap, err := v1.UnmarshalSnapshot(old.data)
 			if err != nil || !s.e.opts.CanRepairSnapshot(oldSnap, snap) {
+				s.e.mu.Unlock()
+				unlock()
 				return nil
 			}
 		}
 	}
 	if err := s.e.persistLocked(walOpPutSnapshot, walPutSnapshot{SessionID: sid, Seq: seq, Data: b}); err != nil {
+		s.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	s.e.snapshots[sid] = memSnapshotRow{seq: seq, data: b}
+	compact := s.e.prepareCompactLocked()
+	s.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -1023,11 +1101,14 @@ func (s snapshotStore) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	s.e.mu.Lock()
-	defer s.e.mu.Unlock()
 	if err := s.e.persistLocked(walOpDeleteSnapshot, sessionID); err != nil {
+		s.e.mu.Unlock()
 		return err
 	}
 	delete(s.e.snapshots, sessionID)
+	compact := s.e.prepareCompactLocked()
+	s.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -1075,32 +1156,42 @@ func (i inputIndexStore) BackfillPage(ctx context.Context, sid string, after uin
 	if err := storage.ValidateEventPage(sid, after, events); err != nil {
 		return err
 	}
-	unlock := i.e.lockSession(sid)
-	defer unlock()
+	_, unlock := i.e.lockSessionCtx(ctx, sid)
 	i.e.mu.Lock()
-	defer i.e.mu.Unlock()
 	if i.e.blockedLocked(storage.Scope{SessionID: sid}) {
+		i.e.mu.Unlock()
+		unlock()
 		return storage.ErrGone
 	}
 	nextState, newRows, err := storage.ApplyInputPage(i.e.inputState[sid], sid, after, events)
 	if err != nil {
+		i.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	raw := make([][]byte, len(events))
 	for idx, ev := range events {
 		b, err := v1.MarshalEvent(ev)
 		if err != nil {
+			i.e.mu.Unlock()
+			unlock()
 			return err
 		}
 		raw[idx] = b
 	}
 	if err := i.e.persistLocked(walOpBackfillInput, walBackfill{SessionID: sid, After: after, Events: raw}); err != nil {
+		i.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	i.e.inputState[sid] = nextState
 	if len(newRows) > 0 {
 		i.e.inputRows[sid] = append(i.e.inputRows[sid], newRows...)
 	}
+	compact := i.e.prepareCompactLocked()
+	i.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -1109,12 +1200,15 @@ func (i inputIndexStore) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	i.e.mu.Lock()
-	defer i.e.mu.Unlock()
 	if err := i.e.persistLocked(walOpDeleteInputIndex, sid); err != nil {
+		i.e.mu.Unlock()
 		return err
 	}
 	delete(i.e.inputState, sid)
 	delete(i.e.inputRows, sid)
+	compact := i.e.prepareCompactLocked()
+	i.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 
@@ -1165,29 +1259,39 @@ func (i interactionIndexStore) BackfillPage(ctx context.Context, sid string, aft
 	if err := storage.ValidateEventPage(sid, after, events); err != nil {
 		return err
 	}
-	unlock := i.e.lockSession(sid)
-	defer unlock()
+	_, unlock := i.e.lockSessionCtx(ctx, sid)
 	i.e.mu.Lock()
-	defer i.e.mu.Unlock()
 	if i.e.blockedLocked(storage.Scope{SessionID: sid}) {
+		i.e.mu.Unlock()
+		unlock()
 		return storage.ErrGone
 	}
 	wm := i.e.interWatermark[sid]
 	if after > wm {
+		i.e.mu.Unlock()
+		unlock()
 		return storage.ErrGap
 	}
 	raw := make([][]byte, len(events))
 	for idx, ev := range events {
 		b, err := v1.MarshalEvent(ev)
 		if err != nil {
+			i.e.mu.Unlock()
+			unlock()
 			return err
 		}
 		raw[idx] = b
 	}
 	if err := i.e.persistLocked(walOpBackfillInter, walBackfill{SessionID: sid, After: after, Events: raw}); err != nil {
+		i.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	i.e.applyBackfillInterLocked(sid, after, events)
+	compact := i.e.prepareCompactLocked()
+	i.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -1210,13 +1314,16 @@ func (i interactionIndexStore) DeleteSession(ctx context.Context, sid string) er
 		return err
 	}
 	i.e.mu.Lock()
-	defer i.e.mu.Unlock()
 	if err := i.e.persistLocked(walOpDeleteInterIndex, sid); err != nil {
+		i.e.mu.Unlock()
 		return err
 	}
 	delete(i.e.interWatermark, sid)
 	delete(i.e.interRows, sid)
 	delete(i.e.interRuns, sid)
+	compact := i.e.prepareCompactLocked()
+	i.e.mu.Unlock()
+	compact.run()
 	return nil
 }
 

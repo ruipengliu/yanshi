@@ -34,6 +34,7 @@ import (
 type countingBlobStore struct {
 	mu        sync.Mutex
 	data      map[string][]byte
+	getsByKey map[string]int64
 	gets      atomic.Int64
 	bytesRead atomic.Int64
 	failPutN  atomic.Int64
@@ -42,7 +43,20 @@ type countingBlobStore struct {
 }
 
 func newCountingBlobStore() *countingBlobStore {
-	return &countingBlobStore{data: map[string][]byte{}}
+	return &countingBlobStore{data: map[string][]byte{}, getsByKey: map[string]int64{}}
+}
+
+func (b *countingBlobStore) resetGetCounts() {
+	b.gets.Store(0)
+	b.mu.Lock()
+	clear(b.getsByKey)
+	b.mu.Unlock()
+}
+
+func (b *countingBlobStore) getsOf(key string) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.getsByKey[key]
 }
 
 type countingReader struct {
@@ -73,6 +87,7 @@ func (b *countingBlobStore) Put(_ context.Context, key string, r io.Reader) erro
 func (b *countingBlobStore) Get(_ context.Context, key string) (io.ReadCloser, error) {
 	b.gets.Add(1)
 	b.mu.Lock()
+	b.getsByKey[key]++
 	raw, ok := b.data[key]
 	b.mu.Unlock()
 	if !ok {
@@ -115,10 +130,11 @@ func (b *countingBlobStore) keys() map[string]bool {
 	return out
 }
 
-// TestSealedArchiveCapacityAndOOMGate 校验长历史（2000 事件）封存冷归档后的：
-// 1. 热路径 Store.Load 零冷读不变量（SnapshotAnchorInvariant）；
-// 2. 跨冷热边界与全量历史透明回放完整性；
-// 3. 超限冷段 Fail-Closed（ErrArchiveTooLarge）且读取字节数严格受限防 OOM。
+// TestSealedArchiveCapacityAndOOMGate 校验长历史（2000 事件）多段增量封存冷归档后的：
+// 1. 第 2 次增量归档零旧段回读与零旧段重写；
+// 2. 热路径 Store.Load 零冷读不变量（SnapshotAnchorInvariant）；
+// 3. 二分按需单段读取（早段/后段各仅触发 1 次冷段读取）与跨冷热边界/全量透明回放完整性；
+// 4. 超限冷段 Fail-Closed（ErrArchiveTooLarge）且读取字节数严格受限防 OOM。
 func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC))
@@ -133,7 +149,8 @@ func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 
 	const (
 		totalEvents = 2000
-		archiveAt   = 1500
+		archiveAt1  = 800
+		archiveAt2  = 1500
 		sid         = "ses_cap_archive_2000"
 	)
 	st := &session.State{SessionID: sid}
@@ -155,13 +172,30 @@ func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 		}
 	}
 
-	manifest, ok, err := store.ArchiveSession(ctx, sid, archiveAt)
-	if err != nil || !ok || manifest.ArchivedThroughSeq != archiveAt {
-		t.Fatalf("ArchiveSession(%d) = (%+v, %v, %v)", archiveAt, manifest, ok, err)
+	// Segment 1: [1..800].
+	m1, ok, err := store.ArchiveSession(ctx, sid, archiveAt1)
+	if err != nil || !ok || m1.ArchivedThroughSeq != archiveAt1 || len(m1.Segments) != 1 || m1.Segments[0].FromSeq != 1 || m1.Segments[0].ToSeq != archiveAt1 {
+		t.Fatalf("ArchiveSession(%d) = (%+v, %v, %v)", archiveAt1, m1, ok, err)
 	}
+	seg1Key := m1.Segments[0].BlobKey
+
+	// Segment 2: incremental [801..1500] MUST perform 0 reads of segment 1 and leave segment 1 intact!
+	blobs.resetGetCounts()
+	manifest, ok, err := store.ArchiveSession(ctx, sid, archiveAt2)
+	if err != nil || !ok || manifest.ArchivedThroughSeq != archiveAt2 || len(manifest.Segments) != 2 {
+		t.Fatalf("ArchiveSession(%d) = (%+v, %v, %v)", archiveAt2, manifest, ok, err)
+	}
+	if manifest.Segments[0].BlobKey != seg1Key || manifest.Segments[0].FromSeq != 1 || manifest.Segments[0].ToSeq != archiveAt1 ||
+		manifest.Segments[1].FromSeq != archiveAt1+1 || manifest.Segments[1].ToSeq != archiveAt2 {
+		t.Fatalf("unexpected segments after incremental archive: %+v", manifest.Segments)
+	}
+	if got := blobs.getsOf(seg1Key); got != 0 {
+		t.Fatalf("incremental ArchiveSession re-read segment 1 %d times, want 0", got)
+	}
+	seg2Key := manifest.Segments[1].BlobKey
 
 	// 1. Hot-path Load MUST perform 0 cold blob reads!
-	blobs.gets.Store(0)
+	blobs.resetGetCounts()
 	loaded, err := store.Load(ctx, sid)
 	if err != nil || loaded.Seq != totalEvents {
 		t.Fatalf("Load = (seq=%d, err=%v), want seq=%d", loaded.Seq, err, totalEvents)
@@ -170,16 +204,37 @@ func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 		t.Fatalf("hot-path Load performed %d cold blob reads, want 0", got)
 	}
 
-	// 2. Boundary-spanning ReadHistoryPage [1451..1550] reads cold blob once and stitches contiguously.
+	// 2a. Early page [101..150] binary-searches directly to segment 1 (1 get total, 0 gets on segment 2).
+	blobs.resetGetCounts()
+	earlyPage, err := store.ReadHistoryPage(ctx, sid, 100, 50)
+	if err != nil || len(earlyPage) != 50 || earlyPage[0].GetSeq() != 101 || earlyPage[49].GetSeq() != 150 {
+		t.Fatalf("early page = (len=%d, err=%v), want 50 [101..150]", len(earlyPage), err)
+	}
+	if blobs.gets.Load() != 1 || blobs.getsOf(seg1Key) != 1 || blobs.getsOf(seg2Key) != 0 {
+		t.Fatalf("early page reads = (total=%d seg1=%d seg2=%d), want (1, 1, 0)", blobs.gets.Load(), blobs.getsOf(seg1Key), blobs.getsOf(seg2Key))
+	}
+
+	// 2b. Later cold page [901..950] skips segment 1 via binary search (1 get total, only segment 2).
+	blobs.resetGetCounts()
+	latePage, err := store.ReadHistoryPage(ctx, sid, 900, 50)
+	if err != nil || len(latePage) != 50 || latePage[0].GetSeq() != 901 || latePage[49].GetSeq() != 950 {
+		t.Fatalf("late page = (len=%d, err=%v), want 50 [901..950]", len(latePage), err)
+	}
+	if blobs.gets.Load() != 1 || blobs.getsOf(seg1Key) != 0 || blobs.getsOf(seg2Key) != 1 {
+		t.Fatalf("late page reads = (total=%d seg1=%d seg2=%d), want (1, 0, 1)", blobs.gets.Load(), blobs.getsOf(seg1Key), blobs.getsOf(seg2Key))
+	}
+
+	// 2c. Boundary-spanning ReadHistoryPage [1451..1550] reads segment 2 once and stitches contiguously.
+	blobs.resetGetCounts()
 	page, err := store.ReadHistoryPage(ctx, sid, 1450, 100)
 	if err != nil || len(page) != 100 || page[0].GetSeq() != 1451 || page[99].GetSeq() != 1550 {
 		t.Fatalf("boundary page = (len=%d, err=%v), want 100 [1451..1550]", len(page), err)
 	}
-	if got := blobs.gets.Load(); got != 1 {
-		t.Fatalf("boundary ReadHistoryPage cold gets = %d, want 1", got)
+	if blobs.gets.Load() != 1 || blobs.getsOf(seg1Key) != 0 || blobs.getsOf(seg2Key) != 1 {
+		t.Fatalf("boundary page reads = (total=%d seg1=%d seg2=%d), want (1, 0, 1)", blobs.gets.Load(), blobs.getsOf(seg1Key), blobs.getsOf(seg2Key))
 	}
 
-	// 3. Full replay [1..2000] returns exact contiguous sequence.
+	// 3. Full replay [1..2000] returns exact contiguous sequence across both cold segments and hot tail.
 	full, err := store.ReadHistoryPage(ctx, sid, 0, totalEvents)
 	if err != nil || len(full) != totalEvents || full[0].GetSeq() != 1 || full[totalEvents-1].GetSeq() != totalEvents {
 		t.Fatalf("full replay = (len=%d, err=%v), want %d [1..%d]", len(full), err, totalEvents, totalEvents)
@@ -189,7 +244,7 @@ func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 	const tinyLimit int64 = 1024
 	store.MaxArchiveSegmentBytes = tinyLimit
 	// First verify declared oversized manifest fails closed with 0 blob reads.
-	blobs.gets.Store(0)
+	blobs.resetGetCounts()
 	blobs.bytesRead.Store(0)
 	if _, err := store.ReadHistoryPage(ctx, sid, 0, 10); !errors.Is(err, session.ErrArchiveTooLarge) {
 		t.Fatalf("declared oversized err = %v, want ErrArchiveTooLarge", err)
@@ -198,14 +253,15 @@ func TestSealedArchiveCapacityAndOOMGate(t *testing.T) {
 		t.Fatalf("declared oversized still fetched blob (%d gets)", blobs.gets.Load())
 	}
 
-	// Now raise limit above manifest.SizeBytes but replace underlying blob with 4 MiB payload -> bounded read!
-	limit := manifest.SizeBytes + 64
+	// Now raise limit above segLast.SizeBytes but replace underlying blob with 4 MiB payload -> bounded read!
+	segLast := manifest.Segments[len(manifest.Segments)-1]
+	limit := segLast.SizeBytes + 64
 	store.MaxArchiveSegmentBytes = limit
 	blobs.mu.Lock()
-	blobs.data[manifest.BlobKey] = bytes.Repeat([]byte("Z"), int(limit)+(4<<20))
+	blobs.data[segLast.BlobKey] = bytes.Repeat([]byte("Z"), int(limit)+(4<<20))
 	blobs.mu.Unlock()
 	blobs.bytesRead.Store(0)
-	if _, err := store.ReadHistoryPage(ctx, sid, 0, 10); !errors.Is(err, session.ErrArchiveTooLarge) {
+	if _, err := store.ReadHistoryPage(ctx, sid, archiveAt1, 10); !errors.Is(err, session.ErrArchiveTooLarge) {
 		t.Fatalf("actual oversized err = %v, want ErrArchiveTooLarge", err)
 	}
 	if read := blobs.bytesRead.Load(); read > limit+1 {
@@ -335,7 +391,9 @@ func TestChaosConcurrentArchiveAndReconcile(t *testing.T) {
 				if m, ok, err := store.Archives.GetManifest(ctx, sid); err != nil {
 					t.Fatalf("GetManifest(%s): %v", sid, err)
 				} else if ok {
-					expectedBlobs[m.BlobKey] = true
+					for _, seg := range m.Segments {
+						expectedBlobs[seg.BlobKey] = true
+					}
 				}
 			}
 

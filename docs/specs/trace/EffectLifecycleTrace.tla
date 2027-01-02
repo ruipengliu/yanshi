@@ -43,9 +43,16 @@ TraceStep ==
             \/ (step.action = "ConflictingLateReceipt" /\ ConflictingLateReceipt(step.receipt)) )
        /\ stage' = step.stage
        /\ approved' = step.approved
+       /\ approvalDigest' = step.approvalDigest
+       /\ dispatchDigest' = step.dispatchDigest
        /\ authEpoch' = step.authEpoch
        /\ deliveryNo' = step.deliveryNo
        /\ consumedDeliv' = step.consumedDeliv
+       /\ tamperBlocked' = step.tamperBlocked
+       /\ receiverExecJTIs' = step.receiverExecJTIs
+       /\ receiverEffectLedger' = step.receiverEffectLedger
+       /\ receiverOutcome' = step.receiverOutcome
+       /\ executedDigests' = step.executedDigests
        /\ executions' = step.executions
        /\ outcome' = step.outcome
        /\ cancelState' = step.cancelState

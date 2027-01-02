@@ -24,19 +24,27 @@ func (b effectBackend) Insert(ctx context.Context, row storage.Effect) error {
 		return err
 	}
 	_, unlock := b.e.lockSessionCtx(ctx, row.SessionID)
-	defer unlock()
 	b.e.mu.Lock()
-	defer b.e.mu.Unlock()
 	if b.e.blockedLocked(storage.Scope{SessionID: row.SessionID}) {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.ErrGone
 	}
 	if _, exists := b.e.effects[row.Key]; exists {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.ErrConflict
 	}
 	if err := b.e.persistLocked(walOpInsertEffect, row); err != nil {
+		b.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	b.e.effects[row.Key] = row
+	compact := b.e.prepareCompactLocked()
+	b.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -68,14 +76,16 @@ func (b effectBackend) Update(ctx context.Context, key storage.Key, fn func(*sto
 		return storage.Effect{}, err
 	}
 	_, unlock := b.e.lockSessionCtx(ctx, key.SessionID)
-	defer unlock()
 	b.e.mu.Lock()
-	defer b.e.mu.Unlock()
 	if b.e.blockedLocked(storage.Scope{SessionID: key.SessionID}) {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.Effect{}, storage.ErrGone
 	}
 	row, ok := b.e.effects[key]
 	if !ok {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.Effect{}, storage.ErrNotFound
 	}
 	cur := row
@@ -99,12 +109,20 @@ func (b effectBackend) Update(ctx context.Context, key storage.Key, fn func(*sto
 		return true, nil
 	}
 	if err := fn(&cur, put); err != nil {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.Effect{}, err
 	}
 	if err := b.e.persistLocked(walOpUpdateEffect, walUpdateEffect{Effect: cur, Receipts: staged}); err != nil {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.Effect{}, err
 	}
 	b.e.applyEffectWriteLocked(cur, staged)
+	compact := b.e.prepareCompactLocked()
+	b.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return cur, nil
 }
 
@@ -125,7 +143,6 @@ func (b effectBackend) Claim(ctx context.Context, now, leaseUntil time.Time, lim
 		return nil, err
 	}
 	b.e.mu.Lock()
-	defer b.e.mu.Unlock()
 	var due []storage.Effect
 	for _, row := range b.e.effects {
 		if row.DispatchStage != storage.EffectDispatchStarted || row.NextReconcileAt.IsZero() || row.NextReconcileAt.After(now) {
@@ -152,6 +169,7 @@ func (b effectBackend) Claim(ctx context.Context, now, leaseUntil time.Time, lim
 		due = due[:limit]
 	}
 	if len(due) == 0 {
+		b.e.mu.Unlock()
 		return nil, nil
 	}
 	keys := make([]storage.Key, len(due))
@@ -159,6 +177,7 @@ func (b effectBackend) Claim(ctx context.Context, now, leaseUntil time.Time, lim
 		keys[i] = row.Key
 	}
 	if err := b.e.persistLocked(walOpClaimEffects, walClaimEffects{Keys: keys, Now: now, LeaseUntil: leaseUntil}); err != nil {
+		b.e.mu.Unlock()
 		return nil, err
 	}
 	out := make([]storage.Effect, len(due))
@@ -169,6 +188,9 @@ func (b effectBackend) Claim(ctx context.Context, now, leaseUntil time.Time, lim
 		b.e.effects[row.Key] = row
 		out[i] = row
 	}
+	compact := b.e.prepareCompactLocked()
+	b.e.mu.Unlock()
+	compact.run()
 	return out, nil
 }
 
@@ -215,14 +237,16 @@ func (b effectBackend) PutProposalReceipt(ctx context.Context, rec storage.Propo
 		return storage.ProposalReceipt{}, err
 	}
 	_, unlock := b.e.lockSessionCtx(ctx, rec.SessionID)
-	defer unlock()
 	b.e.mu.Lock()
-	defer b.e.mu.Unlock()
 	if b.e.blockedLocked(storage.Scope{SessionID: rec.SessionID}) {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.ProposalReceipt{}, storage.ErrGone
 	}
 	k := [2]string{rec.SessionID, rec.ProposalID}
 	if old, ok := b.e.proposals[k]; ok {
+		b.e.mu.Unlock()
+		unlock()
 		if old.ProposalDigest != rec.ProposalDigest {
 			return storage.ProposalReceipt{}, storage.ErrProposalDigestConflict
 		}
@@ -232,9 +256,15 @@ func (b effectBackend) PutProposalReceipt(ctx context.Context, rec storage.Propo
 	cp := rec
 	cp.ResultJSON = slices.Clone(rec.ResultJSON)
 	if err := b.e.persistLocked(walOpPutProposal, cp); err != nil {
+		b.e.mu.Unlock()
+		unlock()
 		return storage.ProposalReceipt{}, err
 	}
 	b.e.proposals[k] = cp
+	compact := b.e.prepareCompactLocked()
+	b.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return cp, nil
 }
 
@@ -243,13 +273,17 @@ func (b effectBackend) DeleteSession(ctx context.Context, sessionID string) erro
 		return err
 	}
 	_, unlock := b.e.lockSessionCtx(ctx, sessionID)
-	defer unlock()
 	b.e.mu.Lock()
-	defer b.e.mu.Unlock()
 	if err := b.e.persistLocked(walOpDeleteEffects, sessionID); err != nil {
+		b.e.mu.Unlock()
+		unlock()
 		return err
 	}
 	b.e.applyDeleteEffectsLocked(sessionID)
+	compact := b.e.prepareCompactLocked()
+	b.e.mu.Unlock()
+	unlock()
+	compact.run()
 	return nil
 }
 
@@ -391,14 +425,23 @@ func (v sessionView) Blocked(ctx context.Context) (bool, error) {
 }
 
 func (t sessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, error) {
-	if err := scope.Validate(); err != nil {
-		return storage.SessionCommitResult{}, err
-	}
-	txCtx, err := storage.EnterSessionTxContext(ctx, scope.SessionID)
+	res, compact, err := t.transactLocked(ctx, scope, fn)
 	if err != nil {
 		return storage.SessionCommitResult{}, err
 	}
-	// Hold only this session's lock across planning and commit so unrelated sessions proceed concurrently.
+	compact.run()
+	return res, nil
+}
+
+func (t sessionTx) transactLocked(ctx context.Context, scope storage.Scope, fn func(ctx context.Context, view storage.SessionView) (storage.SessionCommit, error)) (storage.SessionCommitResult, pendingCompaction, error) {
+	if err := scope.Validate(); err != nil {
+		return storage.SessionCommitResult{}, pendingCompaction{}, err
+	}
+	txCtx, err := storage.EnterSessionTxContext(ctx, scope.SessionID)
+	if err != nil {
+		return storage.SessionCommitResult{}, pendingCompaction{}, err
+	}
+	// Hold only this session's shard lock across planning and commit so unrelated sessions proceed concurrently.
 	txCtx, unlock := t.e.lockSessionCtx(txCtx, scope.SessionID)
 	defer unlock()
 
@@ -407,27 +450,28 @@ func (t sessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ct
 	commit, err := fn(txCtx, storage.GuardSessionView(closed, view))
 	closed.Store(true)
 	if err != nil {
-		return storage.SessionCommitResult{}, err
+		return storage.SessionCommitResult{}, pendingCompaction{}, err
 	}
 	effectiveScope, err := storage.ResolveCommitScope(scope, commit.Scope)
 	if err != nil {
-		return storage.SessionCommitResult{}, err
+		return storage.SessionCommitResult{}, pendingCompaction{}, err
 	}
 	if err := storage.ValidateSessionCommit(effectiveScope, commit); err != nil {
-		return storage.SessionCommitResult{}, err
+		return storage.SessionCommitResult{}, pendingCompaction{}, err
 	}
 	if commit.Empty() {
 		t.e.mu.Lock()
 		blocked := t.e.blockedLocked(effectiveScope)
 		t.e.mu.Unlock()
 		if blocked {
-			return storage.SessionCommitResult{}, storage.ErrGone
+			return storage.SessionCommitResult{}, pendingCompaction{}, storage.ErrGone
 		}
-		return storage.SessionCommitResult{}, nil
+		return storage.SessionCommitResult{}, pendingCompaction{}, nil
 	}
 	// External log override path (used by fault-injection test wrappers in sim/e2e).
 	if t.log != nil || t.waking != nil {
-		return t.transactWithOverride(txCtx, effectiveScope, commit)
+		res, err := t.transactWithOverride(txCtx, effectiveScope, commit)
+		return res, pendingCompaction{}, err
 	}
 
 	var clones []*v1.Event
@@ -436,7 +480,7 @@ func (t sessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ct
 		for i, ev := range commit.Events {
 			cp, err := v1.CloneEvent(ev)
 			if err != nil {
-				return storage.SessionCommitResult{}, err
+				return storage.SessionCommitResult{}, pendingCompaction{}, err
 			}
 			cp.SessionId = effectiveScope.SessionID
 			cp.Seq = commit.ExpectedSeq + uint64(i) + 1
@@ -447,16 +491,16 @@ func (t sessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ct
 	t.e.mu.Lock()
 	if err := errIfClosed(t.e.closed); err != nil {
 		t.e.mu.Unlock()
-		return storage.SessionCommitResult{}, err
+		return storage.SessionCommitResult{}, pendingCompaction{}, err
 	}
 	if t.e.blockedLocked(effectiveScope) {
 		t.e.mu.Unlock()
-		return storage.SessionCommitResult{}, storage.ErrGone
+		return storage.SessionCommitResult{}, pendingCompaction{}, storage.ErrGone
 	}
-	head, err := t.e.applySessionCommitLocked(effectiveScope, commit, clones)
+	head, compact, err := t.e.applySessionCommitLocked(effectiveScope, commit, clones)
 	t.e.mu.Unlock()
 	if err != nil {
-		return storage.SessionCommitResult{}, err
+		return storage.SessionCommitResult{}, pendingCompaction{}, err
 	}
 	for i, ev := range commit.Events {
 		ev.SessionId = effectiveScope.SessionID
@@ -471,26 +515,26 @@ func (t sessionTx) Transact(ctx context.Context, scope storage.Scope, fn func(ct
 	if len(commit.Outbox) > 0 {
 		t.e.notify(eventbus.TopicOutbox, "")
 	}
-	return storage.SessionCommitResult{HeadSeq: head}, nil
+	return storage.SessionCommitResult{HeadSeq: head}, compact, nil
 }
 
 // applySessionCommitLocked executes all mutations in commit with O(touched) undo rollback.
-func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.SessionCommit, clones []*v1.Event) (uint64, error) {
+func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.SessionCommit, clones []*v1.Event) (uint64, pendingCompaction, error) {
 	// 1. Validate log head, outbox envelopes, and admission before mutating anything.
 	if len(clones) > 0 {
 		if err := e.validateEnvelopesLocked(scope, commit.ExpectedSeq, len(clones), commit.Outbox); err != nil {
-			return 0, err
+			return 0, pendingCompaction{}, err
 		}
 		var head uint64
 		if s := e.logs[scope.SessionID]; s != nil {
 			head = s.baseSeq + uint64(len(s.events))
 		}
 		if head != commit.ExpectedSeq {
-			return 0, storage.ErrConflict
+			return 0, pendingCompaction{}, storage.ErrConflict
 		}
 		if commit.Wake != nil {
 			if err := e.checkAdmissionLocked(e.queue, scope.SessionID, *commit.Wake); err != nil {
-				return 0, err
+				return 0, pendingCompaction{}, err
 			}
 		}
 	}
@@ -503,10 +547,10 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 		k := [2]string{rec.SessionID, rec.ProposalID}
 		if old, exists := e.proposals[k]; exists {
 			if old.ProposalDigest != rec.ProposalDigest {
-				return 0, storage.ErrProposalDigestConflict
+				return 0, pendingCompaction{}, storage.ErrProposalDigestConflict
 			}
 			if old.AcceptedSeq != rec.AcceptedSeq {
-				return 0, storage.ErrConflict
+				return 0, pendingCompaction{}, storage.ErrConflict
 			}
 		} else {
 			cp := rec
@@ -517,10 +561,10 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 		seenEffects := make(map[storage.Key]bool, len(commit.Proposal.Effects))
 		for i, eff := range commit.Proposal.Effects {
 			if seenEffects[eff.Key] {
-				return 0, storage.ErrConflict
+				return 0, pendingCompaction{}, storage.ErrConflict
 			}
 			if _, exists := e.effects[eff.Key]; exists {
-				return 0, storage.ErrConflict
+				return 0, pendingCompaction{}, storage.ErrConflict
 			}
 			seenEffects[eff.Key] = true
 			newEffects[i] = eff
@@ -545,15 +589,15 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 		if mut.FastCAS != nil {
 			cur, ok := lookupEffect(key)
 			if !ok {
-				return 0, storage.ErrNotFound
+				return 0, pendingCompaction{}, storage.ErrNotFound
 			}
 			if cur != mut.FastCAS.Expected {
-				return 0, storage.ErrConflict
+				return 0, pendingCompaction{}, storage.ErrConflict
 			}
 			stagedEffects[key] = mut.FastCAS.Updated
 			if old, exists := e.effectReceipts[key][mut.FastCAS.ReceiptID]; exists {
 				if old != mut.FastCAS.Receipt {
-					return 0, storage.ErrConflict
+					return 0, pendingCompaction{}, storage.ErrConflict
 				}
 			} else {
 				stagedReceipts = append(stagedReceipts, walReceiptWrite{
@@ -564,7 +608,7 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 		}
 		cur, ok := lookupEffect(key)
 		if !ok {
-			return 0, storage.ErrNotFound
+			return 0, pendingCompaction{}, storage.ErrNotFound
 		}
 		put := func(id string, rec storage.EffectReceipt, createdAt time.Time) (bool, error) {
 			if old, exists := e.effectReceipts[key][id]; exists {
@@ -585,7 +629,7 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 			return true, nil
 		}
 		if err := mut.Apply(&cur, put); err != nil {
-			return 0, err
+			return 0, pendingCompaction{}, err
 		}
 		stagedEffects[key] = cur
 	}
@@ -596,7 +640,7 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 		for i, ev := range clones {
 			b, err := v1.MarshalEvent(ev)
 			if err != nil {
-				return 0, err
+				return 0, pendingCompaction{}, err
 			}
 			rawEvents[i] = b
 		}
@@ -614,7 +658,7 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 			EffectList:  effList,
 			Receipts:    stagedReceipts,
 		}); err != nil {
-			return 0, err
+			return 0, pendingCompaction{}, err
 		}
 	}
 
@@ -635,8 +679,7 @@ func (e *Engine) applySessionCommitLocked(scope storage.Scope, commit storage.Se
 	if len(clones) > 0 {
 		head = e.applyAppendLocked(scope, commit.ExpectedSeq, commit.Wake, commit.Outbox, clones)
 	}
-	e.maybeCompactLocked()
-	return head, nil
+	return head, e.prepareCompactLocked(), nil
 }
 
 // transactWithOverride preserves rollback across custom test EventLog/WakingLog wrappers.

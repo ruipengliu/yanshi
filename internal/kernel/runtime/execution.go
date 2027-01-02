@@ -131,10 +131,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 			defer watchGeneration(opCtx, func() { w.cancelGeneration(stream, "interrupted") })()
 		}
 		if debouncing {
-			// 已撤权时不进入等待。这里只校验必需的历史和恢复快照，窗口结束后
-			// 再构建最新决策视图、逐项裁决证据正文，避免提前签发步令牌。
-			base := &v1.DecideRequest{SessionId: w.st.SessionID, ExactSnapshotArtifactRef: exec.ExactSnapshotRef}
-			if err := w.authorizeDecideDisclosure(opCtx, tgt, base); err != nil {
+			if err := w.authorizeDecideDisclosure(opCtx, tgt, &v1.DecideRequest{SessionId: w.st.SessionID, ExactSnapshotArtifactRef: exec.ExactSnapshotRef}); err != nil {
 				return err
 			}
 			timer := time.NewTimer(loop.Debounce())
@@ -198,13 +195,13 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		streamCtx, cancelStream := context.WithCancel(callCtx)
 		defer cancelStream()
 		var disclosureErr error
-		onDelta := func(d decider.DraftDelta) {
+		proposal, err = streamingLoop.DecideStream(streamCtx, req, func(d decider.DraftDelta) {
 			if disclosureErr != nil || streamCtx.Err() != nil {
 				return
 			}
-			allow, err := disclosure.allow(streamCtx)
-			if err != nil {
-				disclosureErr = err
+			allow, derr := disclosure.allow(streamCtx)
+			if derr != nil {
+				disclosureErr = derr
 				w.cancelGeneration(draft, "disclosure")
 				cancelStream()
 				return
@@ -222,14 +219,12 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 			end.ChunkSeq = draft.ChunkSeq + 1
 			draft.Text, draft.Reasoning = d.Text, d.Reasoning
 			w.cfg.Live.Publish(draft)
-		}
-		var callErr error
-		proposal, callErr = streamingLoop.DecideStream(streamCtx, req, onDelta)
+		})
 		if disclosureErr != nil {
 			disclosureFailed = true
 			return disclosureErr
 		}
-		return callErr
+		return err
 	})
 	if errors.Is(err, workqueue.ErrLeaseLost) {
 		w.drop()
@@ -311,13 +306,11 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 	if updated := w.st.Executions.Get(exec.ExecID); updated != nil {
 		switch core.ClassifyPostCommit(w.st, exec.ExecID, hasDispatchWork(w.st, updated, w.now())) {
 		case core.PostCommitDispatchWaiting:
-			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
-			if handled || err != nil {
+			if _, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed); err != nil {
 				return err
 			}
 		case core.PostCommitDispatchOrParkDone:
-			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
-			if handled || err != nil {
+			if handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed); handled || err != nil {
 				return err
 			}
 			return w.parkExecution(ctx, updated, w.now().Add(w.cfg.ApprovalTimeout))
@@ -365,15 +358,29 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 		if cur == nil || !w.owns(cur) || cur.StateRev != exec.StateRev {
 			return session.Decision{}, nil
 		}
-		eventsAfter, err := eventlog.ReadAll(ctx, w.cfg.Store.History(), st.SessionID, cur.ConsumedSeq)
-		if err != nil {
-			return session.Decision{}, err
+		const barrierPageSize = 256
+		var steered []*v1.Event
+		for after := cur.ConsumedSeq; after < st.Seq; {
+			need := int(min(st.Seq-after, barrierPageSize))
+			page, err := eventlog.ReadPage(ctx, w.cfg.Store.History(), st.SessionID, after, need)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if len(page) == 0 {
+				break
+			}
+			for _, e := range page {
+				after = e.GetSeq()
+				if acc := e.GetInputAccepted(); acc != nil && acc.GetSteered() && acc.GetExecId() == cur.ExecID {
+					steered = append(steered, e)
+				}
+			}
 		}
 		events, ok := core.PlanBarrierExhaustion(core.BarrierExhaustionInput{
 			State:            st,
 			Exec:             cur,
 			ExpectedStateRev: exec.StateRev,
-			TrailingEvents:   eventsAfter,
+			TrailingEvents:   steered,
 			NextExecID:       nextExecID,
 		})
 		if !ok || w.leaseExpired() {
@@ -397,23 +404,17 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 
 func (w *Worker) executionEnvelope(execID string, epoch uint64, bizVersion string) *v1.EventEnvelope {
 	return &v1.EventEnvelope{
-		ExecId:       execID,
-		ExecEpoch:    epoch,
-		BizVersion:   bizVersion,
-		BusinessLine: w.st.Created.GetBusinessLine(),
-		EndUser:      w.st.Created.GetEndUser(),
-		Provenance:   v1.Provenance_PROVENANCE_PLATFORM_SYSTEM,
+		ExecId: execID, ExecEpoch: epoch, BizVersion: bizVersion,
+		BusinessLine: w.st.Created.GetBusinessLine(), EndUser: w.st.Created.GetEndUser(),
+		Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM,
 	}
 }
 
 func (w *Worker) backoffExecution(ctx context.Context, failures int) {
-	base := w.cfg.ExecutionBackoff
-	if base <= 0 {
+	if w.cfg.ExecutionBackoff <= 0 {
 		return
 	}
-	shift := min(failures, 5)
-	delay := min(base<<shift, 5*time.Second)
-	timer := time.NewTimer(delay)
+	timer := time.NewTimer(min(w.cfg.ExecutionBackoff<<min(failures, 5), 5*time.Second))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -440,22 +441,19 @@ func sanitizeV2Error(err error) error {
 		return nil
 	}
 	for _, sentinel := range []error{
-		context.Canceled, context.DeadlineExceeded, policy.ErrDenied,
-		policy.ErrCheckUnavailable, session.ErrGone, session.ErrInvalid,
-		decider.ErrRequestTooLarge, decider.ErrInvalidProposal,
+		context.Canceled, context.DeadlineExceeded, policy.ErrDenied, policy.ErrCheckUnavailable,
+		session.ErrGone, session.ErrInvalid, decider.ErrRequestTooLarge, decider.ErrInvalidProposal,
 		decider.ErrRequestFailed, decider.ErrResponseSize,
 	} {
 		if errors.Is(err, sentinel) {
 			return sentinel
 		}
 	}
-	var contract *v1.ContractDecodeError
-	if errors.As(err, &contract) {
+	if varC := new(v1.ContractDecodeError); errors.As(err, &varC) {
 		return decider.ErrInvalidProposal
 	}
-	var status *decider.StatusError
-	if errors.As(err, &status) {
-		return &decider.StatusError{Status: status.Status}
+	if varS := new(decider.StatusError); errors.As(err, &varS) {
+		return &decider.StatusError{Status: varS.Status}
 	}
 	return ErrExternalExecutionFailed
 }

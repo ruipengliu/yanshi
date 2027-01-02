@@ -75,10 +75,9 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 			startSeq = w.st.Seq
 		}
 		if bizVersion == "" {
-			bizVersion = w.st.Target.GetVersion()
-		}
-		if bizVersion == "" {
-			bizVersion = "1"
+			if bizVersion = w.st.Target.GetVersion(); bizVersion == "" {
+				bizVersion = "1"
+			}
 		}
 	}
 	if w.dropExpired() {
@@ -91,13 +90,8 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	span := w.cfg.Tracer.Start(tracing.ExecAttempt,
 		tracing.Session(w.st.SessionID), tracing.Exec(exec.ExecID), tracing.ExecEpoch(nextEpoch), tracing.Worker(w.cfg.ID))
 	started := &v1.ExecutionStarted{
-		ExecId:       exec.ExecID,
-		ExecEpoch:    nextEpoch,
-		BizVersion:   bizVersion,
-		RootExecId:   root,
-		ParentExecId: exec.ParentExecID,
-		StartSeq:     startSeq,
-		WorkerId:     w.cfg.ID,
+		ExecId: exec.ExecID, ExecEpoch: nextEpoch, BizVersion: bizVersion,
+		RootExecId: root, ParentExecId: exec.ParentExecID, StartSeq: startSeq, WorkerId: w.cfg.ID,
 	}
 	events := []*v1.Event{{
 		Envelope: w.executionEnvelope(exec.ExecID, nextEpoch, bizVersion),
@@ -199,13 +193,10 @@ func (w *Worker) failureEvent(cur *session.Execution, epoch uint64, code string)
 	return &v1.Event{
 		Envelope: w.executionEnvelope(cur.ExecID, epoch, cur.BizVersion),
 		Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
-			ExecId:      cur.ExecID,
-			ExecEpoch:   epoch,
-			ProposalId:  "sys:" + code + ":" + cur.ExecID + ":" + strconv.FormatUint(cur.StateRev, 10),
-			StateRev:    cur.StateRev + 1,
-			ConsumedSeq: cur.ConsumedSeq,
-			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-			FailureCode: code,
+			ExecId: cur.ExecID, ExecEpoch: epoch,
+			ProposalId: "sys:" + code + ":" + cur.ExecID + ":" + strconv.FormatUint(cur.StateRev, 10),
+			StateRev:   cur.StateRev + 1, ConsumedSeq: cur.ConsumedSeq,
+			ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: code,
 		}},
 	}
 }
@@ -276,14 +267,9 @@ func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(co
 
 	lease := *w.lease
 	sid, execID, after := w.st.SessionID, exec.ExecID, w.st.Seq
-	wg.Go(func() {
-		w.watchSupersede(opCtx, cancel, sid, execID, after)
-	})
-	var heartbeatDone chan struct{}
+	wg.Go(func() { w.watchSupersede(opCtx, cancel, sid, execID, after) })
 	if w.cfg.Heartbeat > 0 {
-		heartbeatDone = make(chan struct{})
-		go func() {
-			defer close(heartbeatDone)
+		wg.Go(func() {
 			tick, stop := w.cfg.HeartbeatTicker(w.cfg.Heartbeat)
 			defer stop()
 			for {
@@ -305,14 +291,10 @@ func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(co
 					w.expiryMu.Unlock()
 				}
 			}
-		}()
+		})
 	}
-
 	err := fn(opCtx)
 	cancel(context.Cause(opCtx))
-	if heartbeatDone != nil {
-		<-heartbeatDone
-	}
 	wg.Wait()
 	if errors.Is(context.Cause(opCtx), errSuperseded) {
 		return context.Cause(opCtx)
@@ -325,26 +307,20 @@ func (w *Worker) watchSupersede(ctx context.Context, cancel context.CancelCauseF
 		if _, err := w.cfg.Store.Log.Wait(ctx, sid, after); err != nil {
 			return
 		}
-		events, err := eventlog.ReadAll(ctx, w.cfg.Store.History(), sid, after)
-		if err != nil {
-			return
-		}
-		for _, e := range events {
-			after = e.GetSeq()
-			switch p := e.GetPayload().(type) {
-			case *v1.Event_ExecutionInterrupted:
-				if p.ExecutionInterrupted.GetExecId() == execID {
-					cancel(errSuperseded)
-					return
-				}
-			case *v1.Event_ExecutionStarted:
-				if p.ExecutionStarted.GetExecId() == execID {
-					cancel(errSuperseded)
-					return
-				}
-			case *v1.Event_SessionClosed:
-				cancel(errSuperseded)
+		for {
+			events, err := eventlog.ReadPage(ctx, w.cfg.Store.History(), sid, after, 256)
+			if err != nil {
 				return
+			}
+			for _, e := range events {
+				after = e.GetSeq()
+				if (execID != "" && (e.GetExecutionInterrupted().GetExecId() == execID || e.GetExecutionStarted().GetExecId() == execID)) || e.GetSessionClosed() != nil {
+					cancel(errSuperseded)
+					return
+				}
+			}
+			if len(events) < 256 {
+				break
 			}
 		}
 	}

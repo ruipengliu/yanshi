@@ -323,3 +323,131 @@ func TestTailCacheForkIsolation(t *testing.T) {
 		}
 	}
 }
+
+// TestScheduleCancelTrimsSettledSnapshot 验证 Done 执行名下最后一个待定效果为 Schedule 时，
+// 收到 EffectCancelRequested(EFFECT_KIND_SCHEDULE) 后立即触发 trimSettled 清空 ExactSnapshot。
+func TestScheduleCancelTrimsSettledSnapshot(t *testing.T) {
+	due := timestamppb.New(time.Unix(2000, 0).UTC())
+	effectID := ScheduleEffectID("s1")
+	st, err := Reduce(build(
+		created(),
+		requested("r1"),
+		attempt("r1", 1),
+		&v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", StateRev: 1, ConsumedSeq: 3,
+			ExactSnapshot: []byte("exact-state"),
+			EffectIds:     []string{effectID},
+			ControlKind:   v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+		}}},
+		&v1.Event{Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: effectID, AdapterId: "schedule", CapabilityVersion: "1",
+			Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE,
+			Disclosure: &v1.EffectDispatched_Schedule{Schedule: &v1.ScheduleDisclosure{
+				ScheduleId: "s1", DueAt: due, Input: textBlocks("wake up"), By: "agent",
+			}},
+		}}},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := st.Executions.Get("r1")
+	if exec == nil || exec.Status != ExecutionDone || string(exec.ExactSnapshot) != "exact-state" {
+		t.Fatalf("before schedule cancel: exec=%+v", exec)
+	}
+	cancelEv := &v1.Event{
+		Id: "cancel-1", SessionId: st.SessionID, Seq: st.Seq + 1, Time: timestamppb.New(time.Unix(1000, 0).UTC()),
+		Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+			EffectId: effectID, Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, By: "end_user",
+		}},
+	}
+	if err := st.Apply(cancelEv); err != nil {
+		t.Fatal(err)
+	}
+	after := st.Executions.Get("r1")
+	if len(after.ExactSnapshot) != 0 || after.ExactSnapshotRef != "" {
+		t.Fatalf("ExactSnapshot was not trimmed after schedule cancel: snapshot=%q ref=%q", after.ExactSnapshot, after.ExactSnapshotRef)
+	}
+}
+
+// TestUnhandledFailedEffectReasonPriority 验证未消费异常效果的失败码按严格严重度归类：
+// CONFLICTED_REVIEW > UNKNOWN > FAILED_CONFIRMED。
+func TestUnhandledFailedEffectReasonPriority(t *testing.T) {
+	cases := []struct {
+		name     string
+		outcomes []v1.OutcomeKnowledge
+		want     string
+	}{
+		{
+			name:     "failed_confirmed_only",
+			outcomes: []v1.OutcomeKnowledge{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED},
+			want:     "effect_failed_after_done",
+		},
+		{
+			name:     "unknown_only",
+			outcomes: []v1.OutcomeKnowledge{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN},
+			want:     "effect_outcome_unknown_after_done",
+		},
+		{
+			name:     "conflicted_review_only",
+			outcomes: []v1.OutcomeKnowledge{v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW},
+			want:     "effect_conflicted_review_after_done",
+		},
+		{
+			name: "failed_then_unknown",
+			outcomes: []v1.OutcomeKnowledge{
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+			},
+			want: "effect_outcome_unknown_after_done",
+		},
+		{
+			name: "unknown_then_failed",
+			outcomes: []v1.OutcomeKnowledge{
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+			},
+			want: "effect_outcome_unknown_after_done",
+		},
+		{
+			name: "failed_unknown_conflicted",
+			outcomes: []v1.OutcomeKnowledge{
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW,
+			},
+			want: "effect_conflicted_review_after_done",
+		},
+		{
+			name: "unknown_before_conflicted",
+			outcomes: []v1.OutcomeKnowledge{
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW,
+			},
+			want: "effect_conflicted_review_after_done",
+		},
+		{
+			name: "conflicted_before_unknown",
+			outcomes: []v1.OutcomeKnowledge{
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+			},
+			want: "effect_conflicted_review_after_done",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			effects := make(map[string]EffectTrack, len(tc.outcomes))
+			ids := make([]string, len(tc.outcomes))
+			for i, outcome := range tc.outcomes {
+				id := "eff_" + string(rune('a'+i))
+				ids[i] = id
+				effects[id] = EffectTrack{OutcomeKnowledge: outcome, OutcomeSeq: 5}
+			}
+			exec := &Execution{ExecID: "r1", Status: ExecutionDone, ConsumedSeq: 3, EffectIDs: ids}
+			st := &State{EffectStates: NewEffectIndex(effects)}
+			if got := exec.UnhandledFailedEffectReason(st); got != tc.want {
+				t.Fatalf("UnhandledFailedEffectReason() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

@@ -436,6 +436,7 @@ MESSAGES = {
         "failedConfirmed": ("uint32", ""),
         "outcomeUnknown": ("uint32", ""),
         "resumesWithPendingEffects": ("uint32", ""),
+        "conflictedReview": ("uint32", ""),
     },
     "InputStatusResponse": {
         "found": ("bool", ""),

@@ -103,7 +103,7 @@ func TestArchiveBoundaryErrorsAndIdempotentPurge(t *testing.T) {
 	t.Run("missing_artifact_err_not_found_is_corrupt_not_unavailable", func(t *testing.T) {
 		blobs := artifact.NewMemBlobs()
 		st, _, sid, manifest := seedArchiveStore(t, blobs)
-		if err := blobs.Delete(ctx, manifest.BlobKey); err != nil {
+		if err := blobs.Delete(ctx, manifest.Segments[0].BlobKey); err != nil {
 			t.Fatal(err)
 		}
 		_, err := st.ReadHistoryPage(ctx, sid, 0, 10)
@@ -115,7 +115,8 @@ func TestArchiveBoundaryErrorsAndIdempotentPurge(t *testing.T) {
 	t.Run("truncated_blob_is_corrupt", func(t *testing.T) {
 		blobs := &customErrBlobStore{data: map[string][]byte{}}
 		st, _, sid, manifest := seedArchiveStore(t, blobs)
-		blobs.data[manifest.BlobKey] = blobs.data[manifest.BlobKey][:len(blobs.data[manifest.BlobKey])-3]
+		key := manifest.Segments[0].BlobKey
+		blobs.data[key] = blobs.data[key][:len(blobs.data[key])-3]
 		_, err := st.ReadHistoryPage(ctx, sid, 0, 10)
 		if !errors.Is(err, session.ErrArchiveCorrupt) {
 			t.Fatalf("truncated blob err = %v, want ErrArchiveCorrupt", err)
@@ -125,9 +126,10 @@ func TestArchiveBoundaryErrorsAndIdempotentPurge(t *testing.T) {
 	t.Run("digest_mismatch_same_size_is_corrupt", func(t *testing.T) {
 		blobs := &customErrBlobStore{data: map[string][]byte{}}
 		st, _, sid, manifest := seedArchiveStore(t, blobs)
-		raw := append([]byte(nil), blobs.data[manifest.BlobKey]...)
+		key := manifest.Segments[0].BlobKey
+		raw := append([]byte(nil), blobs.data[key]...)
 		raw[0] ^= 0xff
-		blobs.data[manifest.BlobKey] = raw
+		blobs.data[key] = raw
 		_, err := st.ReadHistoryPage(ctx, sid, 0, 10)
 		if !errors.Is(err, session.ErrArchiveCorrupt) {
 			t.Fatalf("corrupt digest err = %v, want ErrArchiveCorrupt", err)
@@ -137,14 +139,15 @@ func TestArchiveBoundaryErrorsAndIdempotentPurge(t *testing.T) {
 	t.Run("oversized_declared_and_actual_fail_closed_with_too_large", func(t *testing.T) {
 		blobs := &customErrBlobStore{data: map[string][]byte{}}
 		st, _, sid, manifest := seedArchiveStore(t, blobs)
-		st.MaxArchiveSegmentBytes = manifest.SizeBytes - 1
+		seg := manifest.Segments[0]
+		st.MaxArchiveSegmentBytes = seg.SizeBytes - 1
 		_, err := st.ReadHistoryPage(ctx, sid, 0, 10)
 		if !errors.Is(err, session.ErrArchiveTooLarge) || !errors.Is(err, session.ErrArchiveUnavailable) {
 			t.Fatalf("declared oversized err = %v, want ErrArchiveTooLarge+ErrArchiveUnavailable", err)
 		}
 		// 恢复上限但把底层对象替换为超过硬上限的载荷，防止 manifest 虚报小尺寸引发 OOM。
-		st.MaxArchiveSegmentBytes = manifest.SizeBytes + 4
-		blobs.data[manifest.BlobKey] = bytes.Repeat([]byte("A"), int(manifest.SizeBytes+16))
+		st.MaxArchiveSegmentBytes = seg.SizeBytes + 4
+		blobs.data[seg.BlobKey] = bytes.Repeat([]byte("A"), int(seg.SizeBytes+16))
 		_, err = st.ReadHistoryPage(ctx, sid, 0, 10)
 		if !errors.Is(err, session.ErrArchiveTooLarge) || !errors.Is(err, session.ErrArchiveUnavailable) {
 			t.Fatalf("actual oversized err = %v, want ErrArchiveTooLarge+ErrArchiveUnavailable", err)
@@ -164,7 +167,7 @@ func TestArchiveBoundaryErrorsAndIdempotentPurge(t *testing.T) {
 	t.Run("purge_idempotent_when_blob_delete_returns_not_found", func(t *testing.T) {
 		blobs := &customErrBlobStore{data: map[string][]byte{}}
 		st, _, sid, manifest := seedArchiveStore(t, blobs)
-		delete(blobs.data, manifest.BlobKey)
+		delete(blobs.data, manifest.Segments[0].BlobKey)
 		// 首次 Purge：Blob 已缺失返回 blob.ErrNotFound，应幂等收敛并清理清单。
 		if err := st.PurgeArchive(ctx, sid); err != nil {
 			t.Fatalf("first PurgeArchive with missing blob = %v, want nil", err)

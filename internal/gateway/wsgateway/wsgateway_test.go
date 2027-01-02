@@ -2,11 +2,13 @@ package wsgateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -98,7 +100,7 @@ func TestInvokeDeliveryTrace(t *testing.T) {
 // TestHandshakesAreLimited：同时进行的握手达到上限时，新的接入在排队 HandshakeWait 后以 503 拒绝，并给出
 // Retry-After；握手名额在连接完成握手或放弃后归还。
 func TestHandshakesAreLimited(t *testing.T) {
-	g := &Gateway{MaxHandshakes: 1, HandshakeWait: 50 * time.Millisecond}
+	g := &Gateway{Hub: &node.Hub{}, MaxHandshakes: 1, HandshakeWait: 50 * time.Millisecond}
 	srv := httptest.NewTestServer(t, g)
 	ctx := context.Background()
 
@@ -127,5 +129,65 @@ func TestHandshakesAreLimited(t *testing.T) {
 			t.Fatalf("handshake slot not released: resp %v, err %v", resp, err)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestGatewayNilAndUnconfiguredHubFailsClosed 验证 Gateway 为 nil 或未配置 Hub 时，
+// Shutdown、普通 HTTP 请求与 WebSocket 握手均安全失败（返回 501 unimplemented）而不 panic。
+func TestGatewayNilAndUnconfiguredHubFailsClosed(t *testing.T) {
+	var nilGW *Gateway
+	nilGW.Shutdown()
+	for _, tc := range []struct {
+		name string
+		gw   *Gateway
+	}{
+		{name: "nil_gateway", gw: nil},
+		{name: "nil_hub", gw: &Gateway{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer tc.gw.Shutdown()
+			srv := httptest.NewServer(tc.gw)
+			defer srv.Close()
+
+			for _, path := range []string{"/v1/connect", "/v1/nodes/connect"} {
+				// 1. 普通 HTTP 请求
+				resp, err := srv.Client().Get(srv.URL + path)
+				if err != nil {
+					t.Fatalf("GET %s: %v", path, err)
+				}
+				var body struct {
+					Code  string `json:"code"`
+					Error string `json:"error"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+					t.Fatalf("decode %s: %v", path, err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusNotImplemented || body.Code != "unimplemented" {
+					t.Fatalf("GET %s = %d %+v, want 501 unimplemented", path, resp.StatusCode, body)
+				}
+
+				// 2. WebSocket Dial 请求
+				wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + path
+				ws, wsResp, wsErr := websocket.Dial(t.Context(), wsURL, &websocket.DialOptions{HTTPClient: srv.Client()})
+				if ws != nil {
+					_ = ws.CloseNow()
+					t.Fatalf("Dial %s succeeded unexpectedly", path)
+				}
+				if wsErr == nil || wsResp == nil || wsResp.StatusCode != http.StatusNotImplemented {
+					t.Fatalf("Dial %s = resp %v err %v, want 501", path, wsResp, wsErr)
+				}
+				var wsBody struct {
+					Code string `json:"code"`
+				}
+				if err := json.NewDecoder(wsResp.Body).Decode(&wsBody); err != nil {
+					t.Fatalf("decode ws %s: %v", path, err)
+				}
+				_ = wsResp.Body.Close()
+				if wsBody.Code != "unimplemented" {
+					t.Fatalf("Dial %s code = %q, want unimplemented", path, wsBody.Code)
+				}
+			}
+		})
 	}
 }

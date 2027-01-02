@@ -22,24 +22,11 @@ type lostReplyLedger struct {
 	failBeforeWrite bool
 }
 
-func (l *lostReplyLedger) CommitArchiveAndPrune(ctx context.Context, m storage.ArchiveManifest, snap *v1.SessionSnapshot) error {
+func (l *lostReplyLedger) CommitStagedArchiveAndPrune(ctx context.Context, sessionID string, seg storage.ArchiveSegment, snap *v1.SessionSnapshot) error {
 	if l.failBeforeWrite {
 		return context.DeadlineExceeded
 	}
-	if err := l.ArchiveStore.CommitArchiveAndPrune(ctx, m, snap); err != nil {
-		return err
-	}
-	if l.dropCommitReply {
-		return context.DeadlineExceeded
-	}
-	return nil
-}
-
-func (l *lostReplyLedger) CommitStagedArchiveAndPrune(ctx context.Context, m storage.ArchiveManifest, snap *v1.SessionSnapshot) error {
-	if l.failBeforeWrite {
-		return context.DeadlineExceeded
-	}
-	if err := l.ArchiveStore.CommitStagedArchiveAndPrune(ctx, m, snap); err != nil {
+	if err := l.ArchiveStore.CommitStagedArchiveAndPrune(ctx, sessionID, seg, snap); err != nil {
 		return err
 	}
 	if l.dropCommitReply {
@@ -107,39 +94,37 @@ func TestArchiveObjectLedgerReconcilesCrashesSupersededAndLostReplies(t *testing
 		t.Fatal("early reconcile deleted unexpired staging blob")
 	}
 
-	// 2. 正常封存至 seq=2，再升级封存至 seq=4 时故意让旧段即时删除失败 -> 旧段留在 obsolete 待对账。
+	// 2. 增量多段封存：先封存 [1..2]，再增量封存 [3..4]；两段均保持 active 不被删除或重写。
 	m1, ok, err := store.ArchiveSession(ctx, sid, 2)
-	if err != nil || !ok {
+	if err != nil || !ok || len(m1.Segments) != 1 {
 		t.Fatalf("ArchiveSession(2) = (%+v, %v, %v)", m1, ok, err)
 	}
-	blobs.deleteErr = errors.New("transient s3 503")
 	m2, ok, err := store.ArchiveSession(ctx, sid, 4)
-	if err != nil || !ok {
+	if err != nil || !ok || len(m2.Segments) != 2 {
 		t.Fatalf("ArchiveSession(4) = (%+v, %v, %v)", m2, ok, err)
 	}
-	if _, exists := blobs.data[m1.BlobKey]; !exists {
-		t.Fatal("expected superseded blob m1 to remain while blob store rejects deletes")
+	if _, exists := blobs.data[m1.Segments[0].BlobKey]; !exists {
+		t.Fatal("expected first immutable segment m1 to remain active after incremental archive")
 	}
 
-	// 3. 恢复对象存储并推进时钟越过 crashedKey 租约 -> 一次对账同时回收崩溃孤儿与旧段，且绝不触碰活跃段 m2。
-	blobs.deleteErr = nil
+	// 3. 推进时钟越过 crashedKey 租约 -> 对账仅回收崩溃孤儿，绝不触碰两段活跃冷对象。
 	clk.Advance(11 * time.Minute)
 	reclaimed, err := store.ReconcileArchiveObjects(ctx, 10)
-	if err != nil || reclaimed != 2 {
-		t.Fatalf("ReconcileArchiveObjects = (%d, %v), want (2, nil)", reclaimed, err)
+	if err != nil || reclaimed != 1 {
+		t.Fatalf("ReconcileArchiveObjects = (%d, %v), want (1, nil)", reclaimed, err)
 	}
 	if _, exists := blobs.data[crashedKey]; exists {
 		t.Fatal("crashed staging blob was not reclaimed")
 	}
-	if _, exists := blobs.data[m1.BlobKey]; exists {
-		t.Fatal("superseded obsolete blob m1 was not reclaimed")
+	if _, exists := blobs.data[m1.Segments[0].BlobKey]; !exists {
+		t.Fatal("active segment 1 blob was erroneously deleted")
 	}
-	if _, exists := blobs.data[m2.BlobKey]; !exists {
-		t.Fatal("active blob m2 was erroneously deleted")
+	if _, exists := blobs.data[m2.Segments[1].BlobKey]; !exists {
+		t.Fatal("active segment 2 blob was erroneously deleted")
 	}
 	stats, hasStats, err := store.ArchiveObjectStats(ctx)
-	if err != nil || !hasStats || stats.Active != 1 || stats.Staging != 0 || stats.Obsolete != 0 {
-		t.Fatalf("stats after reconcile = (%+v, %v, %v), want active=1 staging=0 obsolete=0", stats, hasStats, err)
+	if err != nil || !hasStats || stats.Active != 2 || stats.Staging != 0 || stats.Obsolete != 0 {
+		t.Fatalf("stats after reconcile = (%+v, %v, %v), want active=2 staging=0 obsolete=0", stats, hasStats, err)
 	}
 
 	// 4. 提交回包丢失（已提交 vs 已回滚）两种分支：
@@ -218,7 +203,7 @@ func TestPurgeArchiveFencesConcurrentStagingAndSweepsLateUpload(t *testing.T) {
 		t.Fatalf("PurgeArchive: %v", err)
 	}
 	// m1 立即被物理删除；lateKey 保留围栏行等待租约到期二次清扫。
-	if _, exists := blobs.data[m1.BlobKey]; exists {
+	if _, exists := blobs.data[m1.Segments[0].BlobKey]; exists {
 		t.Fatal("active blob m1 survived PurgeArchive")
 	}
 	if has, err := archives.HasSession(ctx, sid); err != nil || !has {

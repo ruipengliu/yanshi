@@ -26,6 +26,8 @@ import (
 // waitRetryMin 与 waitRetryMax 是日志等待出错后重试的退避范围。
 var waitRetryMin, waitRetryMax = 500 * time.Millisecond, 5 * time.Second
 
+const feedPageSize = 256
+
 // ErrDeleted 表示 Session 在订阅期间被删除。
 var ErrDeleted = tracing.NewError("feed_deleted", "feed: session deleted")
 
@@ -43,30 +45,22 @@ type Sink interface {
 }
 
 type Source struct {
-	Log  eventlog.Log
-	Live live.Bus
-	// Deletions 非 nil 时，Session 被删除后流主动结束（删除后日志不再增长）：实现了 lifecycle.Watcher 的，
-	// 等删除通知；否则借保活周期复查删除记录。
-	Deletions lifecycle.Deletions
-	// WatchAuthority 非 nil 时，在可信推送监听下对高频帧交付复用短周期删除屏障租约；不可信或断链时自动退回逐帧直查。
-	WatchAuthority policy.AuthorityWatcher
-	// Clock 为 nil 时使用系统时钟。
-	Clock clock.Clock
-	// PingInterval 默认 15 秒。
-	PingInterval time.Duration
-	// Hub 非 nil 时，本进程同一 Session 的流共用一个读者（Hub）；否则每个流各自等待并读取日志。
-	Hub *Hub
-	// Tracer 为 nil 时可沿用共享 Hub 的追踪配置。
-	Tracer *tracing.Tracer
+	Log            eventlog.Log
+	Live           live.Bus
+	Deletions      lifecycle.Deletions     // 非 nil 时删除后主动结束流
+	WatchAuthority policy.AuthorityWatcher // 非 nil 时在可信监听下复用短周期删除屏障租约
+	Clock          clock.Clock             // 为 nil 时使用系统时钟
+	PingInterval   time.Duration           // 默认 15 秒
+	Hub            *Hub                    // 非 nil 时本进程同 Session 共用一个读者
+	Tracer         *tracing.Tracer
 }
 
-// Stream 推送 seq 大于 after 的公开已提交事件，之后持续推送新事件与增量，直到 ctx 结束、
-// Sink 返回错误或 Session 被删除（ErrDeleted）。st 是调用方已读到的投影。
+// Stream 推送 seq 大于 after 的公开已提交事件及实时增量。
 func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sink Sink) error {
 	return s.stream(ctx, st, after, false, sink)
 }
 
-// StreamInteractions 供已经授权读取 Session 的端侧订阅方显式选择 v1 交互视图。
+// StreamInteractions 供已授权的端侧订阅方显式选择 v1 交互视图。
 func (s Source) StreamInteractions(ctx context.Context, st *session.State, after uint64, sink Sink) error {
 	return s.stream(ctx, st, after, true, sink)
 }
@@ -99,15 +93,12 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 	var batches <-chan []*v1.Event
 	var lagged <-chan struct{}
 	if s.Hub != nil {
-		// 共享读者以第一个订阅者的位置为起点。客户端给的游标不可信（可能超过日志末尾），超过投影位置时以投影为准：
-		// 否则读者一直等到日志超过那个值，之后加入的订阅者都收不到新事件。本订阅者自己仍只推送
-		// seq 大于 after 的事件。
 		f, leave := s.Hub.join(id, min(after, st.Seq))
 		defer leave()
 		batches, lagged = f.batches, f.lagged
 	} else {
 		ch := make(chan struct{}, 1)
-		from := after // 闭包不能引用之后会被改写的 after
+		from := after
 		wg.Go(func() { waitHeads(ctx, s.Log, id, from, ch) })
 		heads = ch
 	}
@@ -123,7 +114,6 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 	ping := time.NewTicker(interval)
 	defer ping.Stop()
 
-	// 慢端写出期间可能收到删除通知，批内也要停止后续交付。
 	stopped := func() error {
 		select {
 		case <-deleted:
@@ -132,8 +122,6 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 			return ctx.Err()
 		}
 	}
-	// 通知用于尽早结束空闲连接，不能证明仍可交付。慢端可能在同批两次写出之间被删除；
-	// 仅当存在可信权威监听（覆盖会话与用户级删除及断链信号）时才复用短周期租约。
 	clk := s.Clock
 	if clk == nil {
 		clk = clock.Real{}
@@ -153,17 +141,12 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 			return nil
 		}
 		return authLease.Check(ctx, func(ctx context.Context) (time.Time, error) {
-			gone, err := lifecycle.Blocked(ctx, s.Deletions, scope)
-			if err != nil {
+			if gone, err := lifecycle.Blocked(ctx, s.Deletions, scope); err != nil {
 				return time.Time{}, err
-			}
-			if gone {
+			} else if gone {
 				return time.Time{}, ErrDeleted
 			}
-			if err := stopped(); err != nil {
-				return time.Time{}, err
-			}
-			return time.Time{}, nil
+			return time.Time{}, stopped()
 		})
 	}
 	ds := newDrafts(st, deltas)
@@ -183,8 +166,6 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 		}
 		return nil
 	}
-
-	// deliver 推送 seq 大于 after 的事件（共享流的一批可能与已读到的重叠）。
 	deliver := func(events []*v1.Event) error {
 		for _, e := range events {
 			if e.GetSeq() <= after {
@@ -212,27 +193,28 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 		}
 		return ds.flush()
 	}
-	// 只在日志前进时读日志：增量逐 token 到达，不应每个都引起一次读取。共享流只在开始时（补齐此前的事件）、
-	// 批次不连续与跟不上时读日志。
-	read := true
-	for {
+	for read := true; ; {
 		if read {
-			if err := stopped(); err != nil {
-				return err
-			}
-			events, err := eventlog.ReadAll(ctx, s.Log, id, after)
-			if err != nil {
-				return err
-			}
-			if err := deliver(events); err != nil {
-				return err
+			for {
+				if err := stopped(); err != nil {
+					return err
+				}
+				events, err := eventlog.ReadPage(ctx, s.Log, id, after, feedPageSize)
+				if err != nil {
+					return err
+				}
+				if err := deliver(events); err != nil {
+					return err
+				}
+				if len(events) < feedPageSize {
+					break
+				}
 			}
 			read = false
 		}
 		if err := sink.Flush(); err != nil {
 			return err
 		}
-
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -251,7 +233,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, int
 			read = true
 		case batch := <-batches:
 			if batch[0].GetSeq() > after+1 {
-				read = true // 加入之前的事件尚未读到
+				read = true
 				continue
 			}
 			if err := deliver(batch); err != nil {
@@ -321,43 +303,34 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 	}
 	switch p := payload.(type) {
 	case *v1.Event_ProposalAccepted:
-		// 只公开执行状态。快照、动作列表、失败原因和未知字段不得从提案透传。
 		m := p.ProposalAccepted
 		if m.GetExecId() == "" || (m.GetControlKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE &&
 			m.GetControlKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
 			return nil, false
 		}
 		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
-			Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
-				ExecId: m.GetExecId(), ControlKind: m.GetControlKind(),
-			}}}, true
+			Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: m.GetExecId(), ControlKind: m.GetControlKind()}}}, true
 	case *v1.Event_EffectDispatched:
 		m := p.EffectDispatched
 		if m == nil || m.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT || m.GetOutput() == nil {
 			return nil, false
 		}
 		out := m.GetOutput()
-		return &v1.Event{
-			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
 			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 				EffectId: m.GetEffectId(), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
-				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
-					ExecId: out.GetExecId(), ProposalId: out.GetProposalId(), ParamsJson: slices.Clone(out.GetParamsJson()),
-				}},
-			}},
-		}, true
+				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: out.GetExecId(), ProposalId: out.GetProposalId(), ParamsJson: slices.Clone(out.GetParamsJson())}},
+			}}}, true
 	case *v1.Event_EffectCancelRequested:
 		m := p.EffectCancelRequested
 		if m == nil || m.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT {
 			return nil, false
 		}
-		return &v1.Event{
-			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
 			Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
 				EffectId: m.GetEffectId(), Reason: m.GetReason(), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
 				ExecId: m.GetExecId(), ExecEpoch: m.GetExecEpoch(), ProposalId: m.GetProposalId(), Labels: slices.Clone(m.GetLabels()),
-			}},
-		}, true
+			}}}, true
 	}
 
 	// 信封仅供内部使用。二进制端侧通道也不得转发未知的顶层字段。
@@ -427,8 +400,7 @@ func waitDeleted(ctx context.Context, w lifecycle.Watcher, id string, deleted ch
 	}
 }
 
-// waitHeads 每当日志前进时向 heads 发一个合并后的通知。等待出错（如数据库短暂不可用）时退避后重试：
-// 它是流推进的唯一来源，退出会让连接看似健康、却再也收不到新事件。重试从同一位置等待，期间追加的事件不会漏掉。
+// waitHeads 每当日志前进时向 heads 发合并通知，出错退避重试。
 func waitHeads(ctx context.Context, log eventlog.Log, id string, after uint64, heads chan<- struct{}) {
 	backoff := waitRetryMin
 	for ctx.Err() == nil {

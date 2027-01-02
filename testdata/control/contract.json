@@ -46,6 +46,7 @@
       "succeeded": 0,
       "failedConfirmed": 0,
       "outcomeUnknown": 0,
+      "conflictedReview": 0,
       "resumesWithPendingEffects": 0
     },
     "sinceAcceptance": {
@@ -55,6 +56,7 @@
         "succeeded": 0,
         "failedConfirmed": 0,
         "outcomeUnknown": 0,
+        "conflictedReview": 0,
         "resumesWithPendingEffects": 0
       }
     }

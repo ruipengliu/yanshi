@@ -35,12 +35,8 @@ func (j *Janitor) maintainOutbox(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, err := bm.MaintainBatch(ctx, j.Clock.Now, outboxMaintainBatch)
-		if err != nil {
+		if n, err := bm.MaintainBatch(ctx, j.Clock.Now, outboxMaintainBatch); err != nil || n < outboxMaintainBatch {
 			return err
-		}
-		if n < outboxMaintainBatch {
-			return nil
 		}
 	}
 	return nil
@@ -61,36 +57,48 @@ func pruneCursorMap(m map[string]string, active map[string]bool) {
 	}
 }
 
-func (j *Janitor) archiveCutoff(ctx context.Context, now time.Time, age, extraLag time.Duration) time.Time {
+func (j *Janitor) archiveCutoff(ctx context.Context, now time.Time, age, extraLag time.Duration) (time.Time, bool) {
 	cutoff := now.Add(-age - extraLag)
 	if j.OutboxSafety != nil {
-		if oldest, err := j.OutboxSafety(ctx); err == nil && oldest > 0 {
+		oldest, err := j.OutboxSafety(ctx)
+		if err != nil {
+			j.Logger.Warn("archive skipped: outbox safety unavailable", "err_code", tracing.ErrorCode(err))
+			return time.Time{}, false
+		}
+		if oldest > 0 {
 			safe := now.Add(-oldest - time.Second)
 			if safe.Before(cutoff) {
 				cutoff = safe
 			}
 		}
 	}
-	return cutoff
+	return cutoff, true
 }
 
 func (j *Janitor) recordArchiveOutcome(trigger, result string, start time.Time, prevSeq uint64, manifest storage.ArchiveManifest, compacted bool) {
 	metrics.ArchiveCompactionsTotal.WithLabelValues(trigger, result).Inc()
-	if compacted {
-		metrics.ArchiveCompactionDuration.WithLabelValues().Observe(time.Since(start).Seconds())
-		if manifest.ArchivedThroughSeq > prevSeq {
-			metrics.ArchiveCompactedEventsTotal.WithLabelValues().Add(float64(manifest.ArchivedThroughSeq - prevSeq))
+	if !compacted {
+		return
+	}
+	metrics.ArchiveCompactionDuration.WithLabelValues().Observe(time.Since(start).Seconds())
+	if manifest.ArchivedThroughSeq > prevSeq {
+		metrics.ArchiveCompactedEventsTotal.WithLabelValues().Add(float64(manifest.ArchivedThroughSeq - prevSeq))
+	}
+	var compactedBytes int64
+	for _, seg := range manifest.Segments {
+		if seg.ToSeq > prevSeq && seg.SizeBytes > 0 {
+			compactedBytes += seg.SizeBytes
 		}
-		if manifest.SizeBytes > 0 {
-			metrics.ArchiveCompactedBytesTotal.WithLabelValues().Add(float64(manifest.SizeBytes))
-		}
+	}
+	if compactedBytes > 0 {
+		metrics.ArchiveCompactedBytesTotal.WithLabelValues().Add(float64(compactedBytes))
 	}
 }
 
 func (j *Janitor) compactArchiveSession(ctx context.Context, trigger, sid string, prevSeq, throughSeq uint64, start time.Time) {
 	manifest, ok, err := j.Store.ArchiveSession(ctx, sid, throughSeq)
 	if err != nil {
-		if errors.Is(err, session.ErrArchiveTooLarge) || errors.Is(err, session.ErrGone) || errors.Is(err, eventlog.ErrConflict) {
+		if errors.Is(err, session.ErrArchiveTooLarge) || errors.Is(err, session.ErrGone) || errors.Is(err, eventlog.ErrConflict) || errors.Is(err, storage.ErrNotReady) {
 			j.recordArchiveOutcome(trigger, "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
 			return
 		}
@@ -105,21 +113,16 @@ func (j *Janitor) compactArchiveSession(ctx context.Context, trigger, sid string
 	j.recordArchiveOutcome(trigger, "compacted", start, prevSeq, manifest, true)
 }
 
-func (j *Janitor) sweepArchiveClosed(ctx context.Context, bl string, r lifecycle.RetentionRule, now time.Time, key string) {
-	if j.archiveClosedCursors == nil {
-		j.archiveClosedCursors = map[string]string{}
-	}
-	cutoff := j.archiveCutoff(ctx, now, r.ArchiveAfterClose, 0)
-	cur := j.archiveClosedCursors[key]
-	ids, err := j.Index.ClosedBefore(storage.WithScanAfter(ctx, cur), bl, r.Targets, cutoff, archiveSweepBatch)
+func (j *Janitor) sweepArchive(ctx context.Context, trigger string, cursors map[string]string, key string, cutoff time.Time, scan func(context.Context, time.Time) ([]string, error), fastSkip func(string, storage.ArchiveManifest, bool) bool, plan func(*session.State, storage.ArchiveManifest, uint64) uint64) {
+	ids, err := scan(storage.WithScanAfter(ctx, cursors[key]), cutoff)
 	if err != nil {
-		j.Logger.Warn("archive closed scan failed", "err_code", tracing.ErrorCode(err))
+		j.Logger.Warn("archive scan failed", "trigger", trigger, "err_code", tracing.ErrorCode(err))
 		return
 	}
 	if len(ids) == archiveSweepBatch {
-		j.archiveClosedCursors[key] = ids[len(ids)-1]
+		cursors[key] = ids[len(ids)-1]
 	} else {
-		j.archiveClosedCursors[key] = ""
+		cursors[key] = ""
 	}
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -128,110 +131,117 @@ func (j *Janitor) sweepArchiveClosed(ctx context.Context, bl string, r lifecycle
 		start := time.Now()
 		prev, hasPrev, err := j.Store.Archives.GetManifest(ctx, id)
 		if err != nil {
-			j.recordArchiveOutcome("closed", "error", start, 0, storage.ArchiveManifest{}, false)
+			j.recordArchiveOutcome(trigger, "error", start, 0, storage.ArchiveManifest{}, false)
 			continue
 		}
-		var prevSeq uint64
-		if hasPrev {
-			prevSeq = prev.ArchivedThroughSeq
-		}
-		// 快速跳过已完成全量冷归档的已关闭会话，避免水合冷段。
-		if hasPrev && prev.ArchivedThroughSeq > 0 {
-			if err := eventlog.CheckHead(ctx, j.Store.Log, id, prev.ArchivedThroughSeq); err == nil {
-				j.recordArchiveOutcome("closed", "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
-				continue
-			}
+		prevSeq := prev.ArchivedThroughSeq
+		if fastSkip != nil && fastSkip(id, prev, hasPrev) {
+			j.recordArchiveOutcome(trigger, "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
+			continue
 		}
 		st, err := j.Store.Load(ctx, id)
 		if err != nil {
+			res := "error"
 			if errors.Is(err, service.ErrNotFound) || errors.Is(err, session.ErrGone) {
-				j.recordArchiveOutcome("closed", "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
-				continue
+				res = "skipped"
 			}
-			j.recordArchiveOutcome("closed", "error", start, prevSeq, storage.ArchiveManifest{}, false)
+			j.recordArchiveOutcome(trigger, res, start, prevSeq, storage.ArchiveManifest{}, false)
 			continue
 		}
-		if st.Closed == nil || st.Seq == 0 || (hasPrev && prev.ArchivedThroughSeq >= st.Seq) {
-			j.recordArchiveOutcome("closed", "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
+		throughSeq := plan(st, prev, prevSeq)
+		if throughSeq == 0 {
+			j.recordArchiveOutcome(trigger, "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
 			continue
 		}
-		j.compactArchiveSession(ctx, "closed", id, prevSeq, st.Seq, start)
+		j.compactArchiveSession(ctx, trigger, id, prevSeq, throughSeq, start)
 	}
+}
+
+func (j *Janitor) sweepArchiveClosed(ctx context.Context, bl string, r lifecycle.RetentionRule, now time.Time, key string) {
+	if j.archiveClosedCursors == nil {
+		j.archiveClosedCursors = map[string]string{}
+	}
+	cutoff, ok := j.archiveCutoff(ctx, now, r.ArchiveAfterClose, 0)
+	if !ok {
+		return
+	}
+	j.sweepArchive(ctx, "closed", j.archiveClosedCursors, key, cutoff,
+		func(ctx context.Context, c time.Time) ([]string, error) {
+			return j.Index.ClosedBefore(ctx, bl, r.Targets, c, archiveSweepBatch)
+		},
+		func(id string, prev storage.ArchiveManifest, hasPrev bool) bool {
+			return hasPrev && prev.ArchivedThroughSeq > 0 && eventlog.CheckHead(ctx, j.Store.Log, id, prev.ArchivedThroughSeq) == nil
+		},
+		func(st *session.State, prev storage.ArchiveManifest, prevSeq uint64) uint64 {
+			if st.Closed != nil && st.Seq > 0 {
+				if t := min(st.Seq, prev.SafeThroughSeq); t > prevSeq {
+					return t
+				}
+			}
+			return 0
+		})
 }
 
 func (j *Janitor) sweepArchiveIdle(ctx context.Context, bl string, r lifecycle.RetentionRule, now time.Time, key string) {
 	if j.archiveIdleCursors == nil {
 		j.archiveIdleCursors = map[string]string{}
 	}
-	hotTail := r.ArchiveHotTail
-	if hotTail <= 0 {
-		hotTail = lifecycle.DefaultArchiveHotTail
+	hotTail := uint64(lifecycle.DefaultArchiveHotTail)
+	if r.ArchiveHotTail > 0 {
+		hotTail = uint64(r.ArchiveHotTail)
 	}
-	cutoff := j.archiveCutoff(ctx, now, r.ArchiveAfterIdle, lifecycle.TouchEvery)
-	cur := j.archiveIdleCursors[key]
-	ids, err := j.Index.IdleBefore(storage.WithScanAfter(ctx, cur), bl, r.Targets, cutoff, archiveSweepBatch)
-	if err != nil {
-		j.Logger.Warn("archive idle scan failed", "err_code", tracing.ErrorCode(err))
+	cutoff, ok := j.archiveCutoff(ctx, now, r.ArchiveAfterIdle, lifecycle.TouchEvery)
+	if !ok {
 		return
 	}
-	if len(ids) == archiveSweepBatch {
-		j.archiveIdleCursors[key] = ids[len(ids)-1]
-	} else {
-		j.archiveIdleCursors[key] = ""
-	}
+	j.sweepArchive(ctx, "idle", j.archiveIdleCursors, key, cutoff,
+		func(ctx context.Context, c time.Time) ([]string, error) {
+			return j.Index.IdleBefore(ctx, bl, r.Targets, c, archiveSweepBatch)
+		},
+		nil,
+		func(st *session.State, prev storage.ArchiveManifest, prevSeq uint64) uint64 {
+			if st.Closed != nil || st.Seq <= hotTail {
+				return 0
+			}
+			throughSeq := min(st.Seq-hotTail, prev.SafeThroughSeq)
+			for _, ex := range st.Executions.All {
+				if ex != nil && ex.Active {
+					if ex.ConsumedSeq == 0 {
+						return 0
+					}
+					throughSeq = min(throughSeq, ex.ConsumedSeq)
+				}
+			}
+			if throughSeq < prevSeq+lifecycle.DefaultArchiveMinDelta {
+				return 0
+			}
+			return throughSeq
+		})
+}
+
+func (j *Janitor) deleteRetentionSessions(ctx context.Context, ids []string) error {
 	for _, id := range ids {
-		if ctx.Err() != nil {
-			return
+		if err := j.Service.Delete(ctx, id, lifecycle.ReasonRetention, ""); err != nil && !errors.Is(err, service.ErrNotFound) {
+			return err
 		}
-		start := time.Now()
-		prev, hasPrev, err := j.Store.Archives.GetManifest(ctx, id)
-		if err != nil {
-			j.recordArchiveOutcome("idle", "error", start, 0, storage.ArchiveManifest{}, false)
-			continue
-		}
-		var prevSeq uint64
-		if hasPrev {
-			prevSeq = prev.ArchivedThroughSeq
-		}
-		st, err := j.Store.Load(ctx, id)
-		if err != nil {
-			if errors.Is(err, service.ErrNotFound) || errors.Is(err, session.ErrGone) {
-				j.recordArchiveOutcome("idle", "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
-				continue
-			}
-			j.recordArchiveOutcome("idle", "error", start, prevSeq, storage.ArchiveManifest{}, false)
-			continue
-		}
-		if st.Closed != nil || st.Seq <= uint64(hotTail) {
-			j.recordArchiveOutcome("idle", "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
-			continue
-		}
-		throughSeq := st.Seq - uint64(hotTail)
-		skip := false
-		for _, ex := range st.Executions.All {
-			if ex == nil || !ex.Active {
-				continue
-			}
-			if ex.ConsumedSeq == 0 {
-				skip = true
-				break
-			}
-			if ex.ConsumedSeq < throughSeq {
-				throughSeq = ex.ConsumedSeq
-			}
-		}
-		if skip || throughSeq < prevSeq+lifecycle.DefaultArchiveMinDelta {
-			j.recordArchiveOutcome("idle", "skipped", start, prevSeq, storage.ArchiveManifest{}, false)
-			continue
-		}
-		j.compactArchiveSession(ctx, "idle", id, prevSeq, throughSeq, start)
 	}
+	return nil
+}
+
+func (j *Janitor) loadAndSyncSchedule(ctx context.Context, id string) (*session.State, bool, error) {
+	st, err := j.Service.Load(ctx, id)
+	if errors.Is(err, service.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return st, true, j.Service.SyncScheduleIndex(ctx, st)
 }
 
 // Sweep 执行保留策略（自动关闭、删除与冷归档压缩）、Outbox 维护、队列到期推进，以及重新入队未完成的删除。
 func (j *Janitor) Sweep(ctx context.Context) error {
 	j.init()
-
 	if j.Outbox != nil {
 		if err := j.stage(ctx, "outbox"); err != nil {
 			return err
@@ -241,22 +251,19 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		}
 	}
 	deadline := j.Clock.Now().Add(j.PromoteBudget)
-	// 默认 Horizon 一小时覆盖多轮一分钟的 Sweep；停摆超过它会晚到，不能提前执行。
 	for _, item := range j.queues() {
-		if d, ok := item.queue.(workqueue.Deferrer); ok {
-			for {
-				now := j.Clock.Now()
-				if !now.Before(deadline) {
-					break
-				}
-				n, err := d.Promote(ctx, now.Add(d.Horizon()), 1000)
-				metrics.QueuePromoted.WithLabelValues().Add(float64(n))
-				if err != nil {
-					return err
-				}
-				if n < 1000 {
-					break
-				}
+		d, ok := item.queue.(workqueue.Deferrer)
+		if !ok {
+			continue
+		}
+		for now := j.Clock.Now(); now.Before(deadline); now = j.Clock.Now() {
+			n, err := d.Promote(ctx, now.Add(d.Horizon()), 1000)
+			metrics.QueuePromoted.WithLabelValues().Add(float64(n))
+			if err != nil {
+				return err
+			}
+			if n < 1000 {
+				break
 			}
 		}
 	}
@@ -264,23 +271,19 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 	if err := j.sweepEndUsers(ctx, now); err != nil {
 		return err
 	}
-	// 绝对期限独立于 Retention 配置：未配置保留策略的业务线也必须清理。
 	if j.Index != nil {
 		due, err := j.Index.DueBefore(ctx, "", now, 100)
 		if err != nil {
 			return err
 		}
-		for _, id := range due {
-			if err := j.Service.Delete(ctx, id, lifecycle.ReasonRetention, ""); err != nil && !errors.Is(err, service.ErrNotFound) {
-				return err
-			}
+		if err := j.deleteRetentionSessions(ctx, due); err != nil {
+			return err
 		}
 		retentions := j.Retention
 		if j.RetentionLookup != nil {
 			retentions = j.RetentionLookup()
 		}
-		activeClosedKeys := make(map[string]bool)
-		activeIdleKeys := make(map[string]bool)
+		activeClosedKeys, activeIdleKeys := make(map[string]bool), make(map[string]bool)
 		canArchive := j.Store != nil && j.Store.Archives != nil && j.Store.Blobs != nil
 		for bl, retention := range retentions {
 			if err := j.reconcileSchedules(ctx, bl); err != nil {
@@ -294,15 +297,12 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 						return err
 					}
 					for _, id := range ids {
-						st, err := j.Service.Load(ctx, id)
-						if errors.Is(err, service.ErrNotFound) {
-							continue
-						}
+						st, ok, err := j.loadAndSyncSchedule(ctx, id)
 						if err != nil {
 							return err
 						}
-						if err := j.Service.SyncScheduleIndex(ctx, st); err != nil {
-							return err
+						if !ok {
+							continue
 						}
 						if _, active := st.NextScheduleDue(); active {
 							continue
@@ -317,14 +317,12 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 					if err != nil {
 						return err
 					}
-					for _, id := range ids {
-						if err := j.Service.Delete(ctx, id, lifecycle.ReasonRetention, ""); err != nil && !errors.Is(err, service.ErrNotFound) {
-							return err
-						}
+					if err := j.deleteRetentionSessions(ctx, ids); err != nil {
+						return err
 					}
 				}
 			}
-			// 第二遍：策略驱动的自动封存冷归档。单会话故障与超限按会话隔离，不阻塞删除与对象对账。
+			// 第二遍：策略驱动的自动封存冷归档。单会话故障按会话隔离，不阻塞删除与对象对账。
 			if canArchive {
 				for _, r := range retention.Rules() {
 					key := archiveRuleKey(bl, r.Targets)
@@ -357,15 +355,13 @@ func (j *Janitor) Sweep(ctx context.Context) error {
 		if err := j.stage(ctx, "archive_reconcile"); err != nil {
 			return err
 		}
-		if _, err := j.Store.ReconcileArchiveObjects(ctx, 100); err != nil {
-			return err
-		}
+		_, err := j.Store.ReconcileArchiveObjects(ctx, 100)
+		return err
 	}
 	return nil
 }
 
 // reconcileSchedules 修复取消或耗尽写日志后、更新索引前崩溃留下的非零值。
-// 每轮至多一页；游标走到底后回到开头，进程重启也可安全从头重扫。
 func (j *Janitor) reconcileSchedules(ctx context.Context, businessLine string) error {
 	if j.scheduleCursors == nil {
 		j.scheduleCursors = map[string]string{}
@@ -375,21 +371,13 @@ func (j *Janitor) reconcileSchedules(ctx context.Context, businessLine string) e
 		return err
 	}
 	for _, id := range ids {
-		st, err := j.Service.Load(ctx, id)
-		if errors.Is(err, service.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if err := j.Service.SyncScheduleIndex(ctx, st); err != nil {
+		if _, _, err := j.loadAndSyncSchedule(ctx, id); err != nil {
 			return err
 		}
 	}
+	j.scheduleCursors[businessLine] = ""
 	if len(ids) == 100 {
 		j.scheduleCursors[businessLine] = ids[len(ids)-1]
-	} else {
-		j.scheduleCursors[businessLine] = ""
 	}
 	return nil
 }
