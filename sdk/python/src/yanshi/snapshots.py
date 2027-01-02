@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
 
 from ._http import decode_error_fields, make_no_redirect_opener, read_bounded
+from .wire import decode_message, load_json
 
 MAX_SNAPSHOT_ARTIFACT_BYTES = 16 * 1024 * 1024
 
@@ -55,6 +54,8 @@ class SnapshotClient:
         traceparent: str = "",
     ) -> str:
         """Upload an exact snapshot artifact to ``POST /v1/snapshots`` using ``step_token``."""
+        if not isinstance(step_token, str) or not step_token.strip():
+            raise ValueError("step_token is required")
         if not data or len(data) > MAX_SNAPSHOT_ARTIFACT_BYTES:
             raise ValueError("snapshot size out of bounds")
         headers = {
@@ -72,10 +73,22 @@ class SnapshotClient:
         )
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
-                body = json.loads(read_bounded(resp, 64 * 1024).decode("utf-8"))
+                status = int(getattr(resp, "status", 200))
+                if status not in (200, 201):
+                    raise SnapshotError(status, "snapshot_upload_failed", "unexpected snapshot upload status")
+                raw = read_bounded(resp, 64 * 1024)
         except urllib.error.HTTPError as exc:
             _raise_http_error(exc, "snapshot_upload_failed", "snapshot upload failed")
-        uri = body.get("uri", "") if isinstance(body, dict) else ""
+        except SnapshotError:
+            raise
+        except ValueError as exc:
+            raise SnapshotError(502, "invalid_snapshot_response", "gateway returned oversized snapshot upload response") from exc
+        try:
+            doc = load_json(raw)
+            body = decode_message(doc, "UploadSnapshotResponse")
+        except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+            raise SnapshotError(502, "invalid_snapshot_response", "gateway returned invalid snapshot upload response") from exc
+        uri = body.get("uri", "")
         if not isinstance(uri, str) or not uri.startswith("artifact://") or uri == "artifact://":
             raise SnapshotError(502, "invalid_snapshot_uri", "gateway returned invalid snapshot artifact URI")
         return uri
@@ -103,7 +116,9 @@ class SnapshotClient:
         traceparent: str = "",
     ) -> bytes:
         """Download an exact snapshot artifact from ``GET /v1/snapshots/{id}``."""
-        if not artifact_ref.startswith("artifact://"):
+        if not isinstance(step_token, str) or not step_token.strip():
+            raise ValueError("step_token is required")
+        if not isinstance(artifact_ref, str) or not artifact_ref.startswith("artifact://"):
             raise ValueError("invalid snapshot artifact reference")
         artifact_id = artifact_ref[len("artifact://") :]
         if not artifact_id or any(ch in artifact_id for ch in "/?#\\"):
@@ -122,7 +137,12 @@ class SnapshotClient:
         )
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
+                status = int(getattr(resp, "status", 200))
+                if status != 200:
+                    raise SnapshotError(status, "snapshot_download_failed", "unexpected snapshot download status")
                 raw = read_bounded(resp, MAX_SNAPSHOT_ARTIFACT_BYTES)
+        except SnapshotError:
+            raise
         except ValueError as exc:
             raise SnapshotError(413, "snapshot_too_large", "snapshot artifact exceeded maximum size") from exc
         except urllib.error.HTTPError as exc:

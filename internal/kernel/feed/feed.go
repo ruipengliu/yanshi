@@ -321,7 +321,7 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 			return nil, false
 		}
 		out := m.GetOutput()
-		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
 			Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 				EffectId: m.GetEffectId(), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
 				Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{ExecId: out.GetExecId(), ProposalId: out.GetProposalId(), ParamsJson: slices.Clone(out.GetParamsJson())}},
@@ -333,7 +333,7 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 		}
 		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
 			Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
-				EffectId: m.GetEffectId(), Reason: m.GetReason(), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
+				EffectId: m.GetEffectId(), Reason: AuditCode(m.GetReason()), Kind: v1.EffectKind_EFFECT_KIND_OUTPUT,
 				ExecId: m.GetExecId(), ExecEpoch: m.GetExecEpoch(), ProposalId: m.GetProposalId(), Labels: slices.Clone(m.GetLabels()),
 			}}}, true
 	}

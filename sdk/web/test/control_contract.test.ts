@@ -133,9 +133,30 @@ test("input status fails closed on malformed responses, invalid baseUrl, and cre
     { ...vectors.miss, effects: {} },
     { found: false },
     { ...vectors.miss, asOfSeq: 2 ** 54 },
+    { ...vectors.miss, extra: 1 },
+    { ...vectors.hit, extra: 1 },
+    { ...vectors.hit, effects: { ...(vectors.hit.effects as Record<string, JsonValue>), extra: 1 } },
+    { ...vectors.hit, sinceAcceptance: { ...(vectors.hit.sinceAcceptance as Record<string, JsonValue>), extra: 1 } },
+    {
+      ...vectors.hit,
+      sinceAcceptance: {
+        ...(vectors.hit.sinceAcceptance as Record<string, JsonValue>),
+        effects: {
+          ...((vectors.hit.sinceAcceptance as Record<string, Record<string, JsonValue>>).effects ?? {}),
+          extra: 1,
+        },
+      },
+    },
   ]) {
     const c = new Client({ ...cfg, fetch: async () => Response.json(doc) });
-    await assert.rejects(c.getInputStatus("s", "i1"), /invalid input status/);
+    await assert.rejects(c.getInputStatus("s", "i1"), /^Error: invalid input status response$/);
+  }
+  for (const raw of ['{"found":false,"found":false,"asOfSeq":"1"}', '{"found":false,"asOfSeq":"1","as_of_seq":"1"}', "[]", "null"]) {
+    const c = new Client({
+      ...cfg,
+      fetch: async () => new Response(raw, { status: 200, headers: { "Content-Type": "application/json" } }),
+    });
+    await assert.rejects(c.getInputStatus("s", "i1"), /^Error: invalid input status response$/);
   }
   for (const badUrl of ["ws://gw/v1/connect", "http://user:pass@gw", "ftp://gw"]) {
     const c = new Client({ baseUrl: badUrl, fetch: async () => Response.json(vectors.miss) });

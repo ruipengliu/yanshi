@@ -158,9 +158,9 @@ function addSseLine(frame: SseFrame, line: string): void {
   }
 }
 
-function assertJsonObject(raw: string): void {
+function assertEmptyJsonObject(raw: string): void {
   const parsed = parseJsonRejectingDuplicateKeys(raw.trim());
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length !== 0) {
     throw new Error("invalid SSE frame");
   }
 }
@@ -934,7 +934,7 @@ export class Client {
       }
       case "token_expired": {
         try {
-          assertJsonObject(payload);
+          assertEmptyJsonObject(payload);
         } catch {
           throw new Error("invalid SSE frame");
         }
@@ -942,7 +942,7 @@ export class Client {
       }
       case "session_deleted": {
         try {
-          assertJsonObject(payload);
+          assertEmptyJsonObject(payload);
         } catch {
           throw new Error("invalid SSE frame");
         }

@@ -510,6 +510,20 @@ def test_artifact_client_fail_closed_integrity_and_token_source() -> None:
         with pytest.raises(ArtifactError, match="credentials"):
             ArtifactClient(base, token_source=_boom).stat("art_1")
 
+        # Static whitespace token and explicit whitespace/empty per-call token must fail closed without sending HTTP.
+        before = len(seen_auth)
+        with pytest.raises(ArtifactError, match="^artifact credentials unavailable$"):
+            ArtifactClient(base, token="   ").stat("art_1")
+        with pytest.raises(ArtifactError, match="^artifact credentials unavailable$"):
+            ArtifactClient(base, token="\t\n").list_session("ses-1")
+        with pytest.raises(ArtifactError, match="^artifact credentials unavailable$"):
+            ArtifactClient(base, token="tok").stat("art_1", token="   ")
+        with pytest.raises(ArtifactError, match="^artifact credentials unavailable$"):
+            ArtifactClient(base, token="tok").stat("art_1", token="")
+        with pytest.raises(ArtifactError, match="^artifact credentials unavailable$"):
+            ArtifactClient(base, token="tok").upload("ses-1", "a.txt", payload, token="   ")
+        assert len(seen_auth) == before
+
         client = ArtifactClient(base, token="tok")
 
         # Empty/malformed sha256, empty id, missing/wrong uri, wrong sessionId must fail closed with ArtifactIntegrityError.

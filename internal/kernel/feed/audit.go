@@ -27,52 +27,27 @@ func digest(s string) string {
 	return strings.ToLower(s)
 }
 
-var allowedAuditCodes = map[string]bool{
-	"barrier_exhausted":           true,
-	"target_error":                true,
-	"decider_timeout":             true,
-	"decider_unreachable":         true,
-	"invalid_proposal":            true,
-	"mandatory_rejected":          true,
-	"policy_denied":               true,
-	"moderation_blocked":          true,
-	"data_label_blocked":          true,
-	"budget_exceeded":             true,
-	"approval_denied":             true,
-	"approval_expired":            true,
-	"execution_interrupted":       true,
-	"interrupted":                 true,
-	"session_closed":              true,
-	"effect_failed":               true,
-	"effect_unknown":              true,
-	"cancelled":                   true,
-	"max_takeovers_exceeded":      true,
-	"max_decider_errors_exceeded": true,
-	"waiting_effects":             true,
-	"waiting_timer":               true,
-	"timer":                       true,
-	"effects":                     true,
-	"revoked":                     true,
-	"not_found":                   true,
-	"deleted":                     true,
-	"closed":                      true,
-	"expired":                     true,
-	"replayed":                    true,
-	"mismatch":                    true,
-	"invalid":                     true,
-	"business_error":              true,
-}
-
 // AuditCode 仅放行受控闭集中的内核错误/阻断/原因代码；未知值一律脱敏为 "custom_redacted"，
 // 防止业务侧自定义错误或强制约束名称夹带 PII 进入审计与诊断输出。
 func AuditCode(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	if allowedAuditCodes[raw] {
+	switch raw {
+	case "", "barrier_exhausted", "target_error", "decider_timeout", "decider_unreachable",
+		"invalid_proposal", "mandatory_rejected", "policy_denied", "moderation_blocked",
+		"data_label_blocked", "budget_exceeded", "approval_denied", "approval_expired",
+		"execution_interrupted", "interrupted", "session_closed", "effect_failed",
+		"effect_unknown", "cancelled", "max_takeovers_exceeded", "max_decider_errors_exceeded",
+		"waiting_effects", "waiting_timer", "timer", "effects",
+		"revoked", "not_found", "deleted", "closed",
+		"expired", "replayed", "mismatch", "invalid",
+		"business_error", "config_error", "target_not_found", "max_revisions_exceeded",
+		"generation_exhausted", "disclosure_denied", "decider_failed", "proposal_rejected",
+		"internal_error", "effect_failed_after_done", "effect_conflicted_review_after_done", "effect_outcome_unknown_after_done",
+		"invalid_safety_projection", "approval_timeout", "backoff", "handoff",
+		"pool", "shutdown", "kernel.inherited_disclosure", "kernel.effect_disclosures":
 		return raw
+	default:
+		return "custom_redacted"
 	}
-	return "custom_redacted"
 }
 
 func auditTarget(t *v1.TargetRef) *v1.TargetRef {

@@ -200,7 +200,7 @@ def test_snapshot_client_rejects_redirect_and_forwards_traceparent() -> None:
             captured["path"] = self.path
             captured["auth"] = self.headers.get("Authorization", "")
             captured["tp"] = self.headers.get("traceparent", "")
-            body = json.dumps({"artifact_id": "snap1", "uri": "artifact://snap1"}).encode("utf-8")
+            body = json.dumps({"uri": "artifact://snap1"}).encode("utf-8")
             self.send_response(201)
             self.send_header("Content-Type", "application/json")
             self.end_headers()

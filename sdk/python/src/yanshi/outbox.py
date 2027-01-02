@@ -259,7 +259,10 @@ class OutboxClient:
         headers: dict[str, str] = {}
         if self._bearer is not None:
             try:
-                headers["Authorization"] = f"Bearer {self._bearer()}"
+                tok = self._bearer()
+                if not isinstance(tok, str) or not tok.strip():
+                    raise ValueError("empty token")
+                headers["Authorization"] = f"Bearer {tok}"
             except Exception:
                 raise OutboxError("outbox credential provider failed") from None
         try:
@@ -307,9 +310,11 @@ class AsyncOutboxClient:
             token = self._bearer()
             if inspect.isawaitable(token):
                 token = await token
-            value = str(token)
         except Exception:
             raise OutboxError("outbox credential provider failed") from None
+        if not isinstance(token, str) or not token.strip():
+            raise OutboxError("outbox credential provider failed")
+        value = token
         # 每个并发请求独占自己的凭据，复用同步客户端的协议检查。
         client = copy.copy(self._sync)
         client._bearer = lambda: value

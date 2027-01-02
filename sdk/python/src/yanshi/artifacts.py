@@ -189,6 +189,8 @@ class ArtifactClient:
 
     def _resolve_token(self, token: str | None) -> str:
         if token is not None:
+            if not isinstance(token, str) or not token.strip():
+                raise ArtifactError("artifact credentials unavailable")
             return token
         if self._token_source is not None:
             try:
@@ -198,6 +200,8 @@ class ArtifactClient:
             if not isinstance(resolved, str) or not resolved.strip():
                 raise ArtifactError("artifact credentials unavailable")
             return resolved
+        if not isinstance(self._token, str) or (self._token != "" and not self._token.strip()):
+            raise ArtifactError("artifact credentials unavailable")
         return self._token
 
     def _headers(self, *, token: str | None = None, content_type: str = "", traceparent: str = "") -> dict[str, str]:

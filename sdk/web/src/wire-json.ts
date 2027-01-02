@@ -1,5 +1,5 @@
 // JSON wire helpers use standard ProtoJSON camelCase field names to match the gateway format.
-import { fromJson, toJson, type DescMessage, type JsonValue, type MessageShape } from "@bufbuild/protobuf";
+import { fromJson, ScalarType, toJson, type DescMessage, type JsonValue, type MessageShape } from "@bufbuild/protobuf";
 import { GatewayMessageSchema, NodeMessageSchema, type GatewayMessage, type NodeMessage } from "./gen/yanshi/v1/node_pb.js";
 import { parseJsonRejectingDuplicateKeys } from "./jcs.js";
 
@@ -7,10 +7,30 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+function isInt64Scalar(scalar: ScalarType): boolean {
+  return (
+    scalar === ScalarType.INT64 ||
+    scalar === ScalarType.UINT64 ||
+    scalar === ScalarType.FIXED64 ||
+    scalar === ScalarType.SFIXED64 ||
+    scalar === ScalarType.SINT64
+  );
+}
+
+function isInt64Wrapper(typeName: string): boolean {
+  return typeName === "google.protobuf.Int64Value" || typeName === "google.protobuf.UInt64Value";
+}
+
+function assertSafeInt64JsonValue(typeName: string, fieldName: string, value: unknown): void {
+  if (typeof value === "number" && !Number.isSafeInteger(value)) {
+    throw new Error(`unsafe numeric 64-bit integer for ${typeName}.${fieldName}`);
+  }
+}
+
 /**
  * Verifies a raw JSON value has no camelCase/snake_case alias collisions,
- * conflicting oneof members, or malformed non-array list containers before
- * strict ProtoJSON decoding via @bufbuild/protobuf.
+ * conflicting oneof members, imprecise numeric 64-bit integers, or malformed
+ * non-array list containers before strict ProtoJSON decoding via @bufbuild/protobuf.
  */
 export function assertStrictProtoJSONObject(desc: DescMessage, value: unknown): void {
   if (!isPlainObject(value)) {
@@ -34,27 +54,53 @@ export function assertStrictProtoJSONObject(desc: DescMessage, value: unknown): 
       seenOneofs.add(field.oneof.name);
     }
 
-    if (field.fieldKind === "message") {
+    if (field.fieldKind === "scalar") {
+      if (isInt64Scalar(field.scalar)) {
+        assertSafeInt64JsonValue(desc.typeName, field.name, raw);
+      }
+    } else if (field.fieldKind === "message") {
       // Well-known wrappers/timestamps/durations serialize as primitives; only validate regular message descriptors.
-      if (!field.message.typeName.startsWith("google.protobuf.")) {
+      if (isInt64Wrapper(field.message.typeName)) {
+        assertSafeInt64JsonValue(desc.typeName, field.name, raw);
+      } else if (!field.message.typeName.startsWith("google.protobuf.")) {
         assertStrictProtoJSONObject(field.message, raw);
       }
     } else if (field.fieldKind === "list") {
       if (!Array.isArray(raw)) {
         throw new Error(`expected JSON array for ${desc.typeName}.${field.name}`);
       }
-      if (field.listKind === "message" && !field.message.typeName.startsWith("google.protobuf.")) {
+      if (field.listKind === "scalar" && isInt64Scalar(field.scalar)) {
         for (const item of raw) {
-          assertStrictProtoJSONObject(field.message, item);
+          assertSafeInt64JsonValue(desc.typeName, field.name, item);
+        }
+      } else if (field.listKind === "message") {
+        if (isInt64Wrapper(field.message.typeName)) {
+          for (const item of raw) {
+            assertSafeInt64JsonValue(desc.typeName, field.name, item);
+          }
+        } else if (!field.message.typeName.startsWith("google.protobuf.")) {
+          for (const item of raw) {
+            assertStrictProtoJSONObject(field.message, item);
+          }
         }
       }
     } else if (field.fieldKind === "map") {
       if (!isPlainObject(raw)) {
         throw new Error(`expected JSON object for map ${desc.typeName}.${field.name}`);
       }
-      if (field.mapKind === "message" && !field.message.typeName.startsWith("google.protobuf.")) {
+      if (field.mapKind === "scalar" && isInt64Scalar(field.scalar)) {
         for (const item of Object.values(raw)) {
-          assertStrictProtoJSONObject(field.message, item);
+          assertSafeInt64JsonValue(desc.typeName, field.name, item);
+        }
+      } else if (field.mapKind === "message") {
+        if (isInt64Wrapper(field.message.typeName)) {
+          for (const item of Object.values(raw)) {
+            assertSafeInt64JsonValue(desc.typeName, field.name, item);
+          }
+        } else if (!field.message.typeName.startsWith("google.protobuf.")) {
+          for (const item of Object.values(raw)) {
+            assertStrictProtoJSONObject(field.message, item);
+          }
         }
       }
     }

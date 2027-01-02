@@ -440,6 +440,22 @@ test("streamSession enforces SSE frame size limit and reports unannounced EOF & 
     assert.equal(err.lastSeq, 9n);
     return true;
   });
+
+  // OpenAPI contract defines token_expired and session_deleted payloads as empty JSON objects (maxProperties: 0).
+  for (const frame of [
+    'event: token_expired\ndata: {"extra":1}\n\n',
+    "event: token_expired\ndata: []\n\n",
+    "event: token_expired\ndata: null\n\n",
+    'event: session_deleted\ndata: {"extra":1}\n\n',
+    "event: session_deleted\ndata: []\n\n",
+    "event: session_deleted\ndata: null\n\n",
+  ]) {
+    const cInvalid = new Client({
+      baseUrl: "http://gw.example",
+      fetch: async () => sseResponse([frame]),
+    });
+    await assert.rejects(cInvalid.streamSession("s1", 0n, { onEvent() {} }), /^Error: invalid SSE frame$/);
+  }
 });
 
 test("subscribe refreshes token on token_expired with Last-Event-ID and honors interactions.v1 default", async () => {

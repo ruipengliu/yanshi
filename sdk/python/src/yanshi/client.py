@@ -262,15 +262,13 @@ class KernelClient:
         doc = self._request_json("GET", _with_query("/v1/targets", {"business_line": business_line}))
         if not isinstance(doc, dict):
             raise KernelTransportError("invalid targets response")
-        targets = doc.get("targets", [])
-        if not isinstance(targets, list):
+        if "targets" in doc and not isinstance(doc["targets"], list):
             raise KernelTransportError("invalid targets response")
-        out: list[dict[str, Any]] = []
-        for target in targets:
-            if not isinstance(target, dict):
-                raise KernelTransportError("invalid target")
-            out.append(decode_message(target, "TargetView"))
-        return out
+        try:
+            decoded = decode_message(doc, "ListTargetsResponse")
+        except (ValueError, TypeError) as exc:
+            raise KernelTransportError("invalid targets response") from exc
+        return decoded.get("targets", [])
 
     async def alist_targets(self, business_line: str = "") -> list[dict[str, Any]]:
         return await asyncio.to_thread(self.list_targets, business_line)
@@ -332,7 +330,13 @@ class KernelClient:
             if formatted:
                 payload["deleteAt"] = formatted
         doc = self._request_json("POST", "/v1/sessions", body=payload, statuses=(200, 201))
-        sid = doc.get("sessionId") if isinstance(doc, dict) else None
+        if not isinstance(doc, dict):
+            raise KernelTransportError("invalid create_session response")
+        try:
+            decoded = decode_message(doc, "CreateSessionResponse")
+        except (ValueError, TypeError) as exc:
+            raise KernelTransportError("invalid create_session response") from exc
+        sid = decoded.get("sessionId")
         if not isinstance(sid, str) or not sid.strip():
             raise KernelTransportError("invalid create_session response")
         return sid
@@ -361,9 +365,16 @@ class KernelClient:
 
     def get_session(self, session_id: str) -> dict[str, Any]:
         doc = self._request_json("GET", _session_path(session_id))
-        if not isinstance(doc, dict) or not doc.get("sessionId"):
+        if not isinstance(doc, dict):
             raise KernelTransportError("invalid get_session response")
-        return decode_message(doc, "GetSessionResponse")
+        try:
+            decoded = decode_message(doc, "GetSessionResponse")
+        except (ValueError, TypeError) as exc:
+            raise KernelTransportError("invalid get_session response") from exc
+        sid = decoded.get("sessionId")
+        if not isinstance(sid, str) or not sid.strip():
+            raise KernelTransportError("invalid get_session response")
+        return decoded
 
     async def aget_session(self, session_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_session, session_id)

@@ -156,3 +156,28 @@ def test_outbox_rejects_non_utf8(endpoint, encoding: str, status: int) -> None:
     with pytest.raises(OutboxError) as exc:
         OutboxClient(base, "bl").facts("p", "head", "s")
     assert type(exc.value) is OutboxError
+
+
+@pytest.mark.parametrize("cls", [OutboxClient, AsyncOutboxClient])
+@pytest.mark.parametrize("bad_token", [None, "", "   ", "\t\n", 123])
+def test_outbox_rejects_blank_or_non_string_bearer(endpoint, cls, bad_token: Any) -> None:
+    base, state = endpoint
+    state.update(case={"status": 200, "raw": "{}"}, paths=[])
+    with pytest.raises(OutboxError, match="^outbox credential provider failed$") as exc:
+        run(cls(base, "bl", bearer=lambda: bad_token).discover())
+    assert exc.value.__cause__ is None
+    assert state["paths"] == []
+
+
+@pytest.mark.parametrize("bad_token", [None, "", "   ", 123])
+def test_async_outbox_rejects_blank_or_non_string_async_bearer(endpoint, bad_token: Any) -> None:
+    base, state = endpoint
+    state.update(case={"status": 200, "raw": "{}"}, paths=[])
+
+    async def _bearer() -> Any:
+        return bad_token
+
+    with pytest.raises(OutboxError, match="^outbox credential provider failed$") as exc:
+        run(AsyncOutboxClient(base, "bl", bearer=_bearer).discover())
+    assert exc.value.__cause__ is None
+    assert state["paths"] == []

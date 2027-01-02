@@ -1,8 +1,7 @@
-import { fromJson, type JsonObject } from "@bufbuild/protobuf";
 import { InputStatusResponseSchema, type InputStatusResponse } from "./gen/yanshi/v1/control_pb.js";
 import { buildEndpointUrl, encodePathSegment, MAX_ERROR_BODY_BYTES, parseHttpRejection, readBody, readBoundedText } from "./http.js";
-import { canonicalizeJSON } from "./jcs.js";
 import type { ClientConfig } from "./types.js";
+import { strictFromJsonString } from "./wire-json.js";
 
 // Rely directly on proto3 optional presence to verify evidence fields without confusing missing values with zero.
 function isValidInputStatus(result: InputStatusResponse, inputId: string): boolean {
@@ -86,8 +85,7 @@ export async function queryInputStatus(
   if (!response.ok) throw parseHttpRejection(response.status, raw, response.headers.get("Retry-After"));
   try {
     if (response.status !== 200) throw new Error();
-    const doc: JsonObject = JSON.parse(canonicalizeJSON(raw));
-    const result = fromJson(InputStatusResponseSchema, doc);
+    const result = strictFromJsonString(InputStatusResponseSchema, raw);
     if (!isValidInputStatus(result, inputId)) throw new Error();
     return result;
   } catch {

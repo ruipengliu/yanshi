@@ -34,7 +34,10 @@ class _Handler(BaseHTTPRequestHandler):
     sse_stall_after_first: threading.Event | None = None
     artifact_upload_override: dict[str, Any] | None = None
     artifact_download_tamper: bool = False
+    targets_override: Any = None
     nodes_override: dict[str, Any] | None = None
+    create_session_override: Any = None
+    get_session_override: Any = None
     sessions_override: Any = None
     session_deletion_override: Any = None
     respond_interaction_override: Any = None
@@ -68,7 +71,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._check_auth():
             return
         if self.path.startswith("/v1/targets"):
-            self._send_json(200, {"targets": [{"businessLine": "acme", "id": "bot", "version": "v1"}]})
+            if self.__class__.targets_override is not None:
+                self._send_json(200, self.__class__.targets_override)
+            else:
+                self._send_json(200, {"targets": [{"businessLine": "acme", "id": "bot", "version": "v1"}]})
         elif self.path.startswith("/v1/nodes"):
             if self.__class__.nodes_override is not None:
                 self._send_json(200, self.__class__.nodes_override)
@@ -89,10 +95,13 @@ class _Handler(BaseHTTPRequestHandler):
                     },
                 )
         elif self.path == "/v1/sessions/s1":
-            self._send_json(
-                200,
-                {"sessionId": "s1", "seq": "2", "businessLine": "acme", "endUser": "u1", "executions": []},
-            )
+            if self.__class__.get_session_override is not None:
+                self._send_json(200, self.__class__.get_session_override)
+            else:
+                self._send_json(
+                    200,
+                    {"sessionId": "s1", "seq": "2", "businessLine": "acme", "endUser": "u1", "executions": []},
+                )
         elif self.path.startswith("/v1/sessions/s1/events"):
             self._send_json(
                 200,
@@ -213,7 +222,10 @@ class _Handler(BaseHTTPRequestHandler):
         parsed_body: dict[str, Any] = json.loads(raw.decode("utf-8")) if raw else {}
         self.__class__.recorded_posts.append((self.path, parsed_body))
         if self.path == "/v1/sessions":
-            self._send_json(201, {"sessionId": "s1"})
+            if self.__class__.create_session_override is not None:
+                self._send_json(201, self.__class__.create_session_override)
+            else:
+                self._send_json(201, {"sessionId": "s1"})
         elif self.path == "/v1/sessions/s1/inputs":
             self._send_json(202, {"execId": "e1", "steered": False})
         elif self.path in (
@@ -260,7 +272,10 @@ class KernelClientTest(unittest.TestCase):
         _Handler.sse_stall_after_first = None
         _Handler.artifact_upload_override = None
         _Handler.artifact_download_tamper = False
+        _Handler.targets_override = None
         _Handler.nodes_override = None
+        _Handler.create_session_override = None
+        _Handler.get_session_override = None
         _Handler.sessions_override = None
         _Handler.session_deletion_override = None
         _Handler.respond_interaction_override = None
@@ -370,6 +385,49 @@ class KernelClientTest(unittest.TestCase):
 
     def test_strict_response_decoding_fail_closed(self) -> None:
         c = self.client
+
+        # list_targets: empty object defaults to []; rejects unknown top-level/element fields and bad types.
+        _Handler.targets_override = {}
+        self.assertEqual(c.list_targets(), [])
+        for bad in [
+            {"targets": [], "bogus": 1},
+            {"targets": [{"id": "bot", "bogus": 1}]},
+            {"targets": [{"id": 123}]},
+            {"targets": ["not-a-dict"]},
+            {"targets": "not-a-list"},
+            {"targets": None},
+            ["not-a-dict"],
+        ]:
+            _Handler.targets_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"list_targets should reject {bad!r}"):
+                c.list_targets()
+
+        # create_session: rejects unknown fields, bad types, blank/missing sessionId, non-dict.
+        for bad in [
+            {"sessionId": "s1", "bogus": 1},
+            {"sessionId": 123},
+            {"sessionId": "   "},
+            {"sessionId": None},
+            {},
+            ["not-a-dict"],
+        ]:
+            _Handler.create_session_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"create_session should reject {bad!r}"):
+                c.create_session(target_id="bot")
+
+        # get_session: rejects unknown fields, bad types, blank/missing sessionId, non-dict.
+        for bad in [
+            {"sessionId": "s1", "bogus": 1},
+            {"sessionId": "s1", "seq": "not-uint64"},
+            {"sessionId": "s1", "executions": [{"execId": "e1", "bogus": 1}]},
+            {"sessionId": 123},
+            {"sessionId": "   "},
+            {},
+            ["not-a-dict"],
+        ]:
+            _Handler.get_session_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"get_session should reject {bad!r}"):
+                c.get_session("s1")
 
         # list_sessions: empty object defaults sessions to [].
         _Handler.sessions_override = {}
