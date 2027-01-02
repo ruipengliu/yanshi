@@ -83,6 +83,9 @@ func (m *LifecycleManager) StartAll(ctx context.Context) error {
 	defer m.mu.Unlock()
 	for i := range m.components {
 		c := &m.components[i]
+		if c.started {
+			continue
+		}
 		if c.starter == nil {
 			c.started = true
 			continue
@@ -137,6 +140,39 @@ func (m *LifecycleManager) CloseAll(ctx context.Context) error {
 		c.started = false
 	}
 	return errors.Join(errs...)
+}
+
+func (m *LifecycleManager) len() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.components)
+}
+
+// probeRange 对 [from..len) 的新增组件顺序执行 Start（幂等）并在非离线模式下执行 Ready 探测；
+// 失败时仅返回错误，不提前回滚更早启动的组件，交由外层 CloseAll 统一逆序关闭。
+func (m *LifecycleManager) probeRange(ctx context.Context, from int, offline bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if from < 0 {
+		from = 0
+	}
+	for i := from; i < len(m.components); i++ {
+		c := &m.components[i]
+		if !c.started {
+			if c.starter != nil {
+				if err := c.starter.Start(ctx); err != nil {
+					return fmt.Errorf("start %s: %w", c.name, err)
+				}
+			}
+			c.started = true
+		}
+		if !offline && c.ready != nil {
+			if err := c.ready.Ready(ctx); err != nil {
+				return fmt.Errorf("%s not ready: %w", c.name, err)
+			}
+		}
+	}
+	return nil
 }
 
 type closerFunc func(context.Context) error

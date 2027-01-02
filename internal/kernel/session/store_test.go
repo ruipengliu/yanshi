@@ -163,3 +163,83 @@ func TestIntegratedSnapshotBoundToSession(t *testing.T) {
 		})
 	}
 }
+
+type noOwnerLiveLog struct {
+	eventlog.Log
+	inner eventlog.ProjectionLoader
+}
+
+func (l noOwnerLiveLog) LoadProjection(ctx context.Context, sid string, include, _ bool) (eventlog.Projection, error) {
+	// 模拟 sessions 行缺失时 LoadProjection 未能提前判定用户墓碑且 Live.EndUser 为空。
+	p, err := l.inner.LoadProjection(ctx, sid, include, false)
+	if err != nil {
+		return p, err
+	}
+	p.Visibility = eventlog.Visibility{Live: lifecycle.SessionOnly(sid)}
+	return p, nil
+}
+
+func (l noOwnerLiveLog) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (eventlog.ProjectionDelta, error) {
+	return l.inner.SyncProjection(ctx, scope, afterSeq)
+}
+
+type noOwnerLiveView struct {
+	storage.SessionView
+}
+
+func (v noOwnerLiveView) LoadProjection(ctx context.Context, include, _ bool) (storage.LogProjection, error) {
+	p, err := v.SessionView.LoadProjection(ctx, include, false)
+	if err != nil {
+		return p, err
+	}
+	p.Visibility = storage.Visibility{Live: storage.Scope{SessionID: v.Scope().SessionID}}
+	return p, nil
+}
+
+func TestStoreEndUserTombstoneWithoutLiveEndUser(t *testing.T) {
+	ctx := t.Context()
+	cores := memstore.New(memstore.Options{}).CoreStores()
+	const sid = "ses_eu_gone"
+	createdEv := created()
+	bl, eu := createdEv.GetSessionCreated().GetBusinessLine(), createdEv.GetSessionCreated().GetEndUser()
+	if err := testAppend(ctx, cores.SessionTx, sid, 0, build(createdEv)...); err != nil {
+		t.Fatal(err)
+	}
+	baseStore := &Store{Log: cores.Log, SessionTx: cores.SessionTx, Deletions: cores.Deletions}
+	baseStore.BindIntegrated(cores.Snapshots, cores.Deletions)
+	known, err := baseStore.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cores.Deletions.MarkEndUser(ctx, &storage.EndUserTombstone{
+		BusinessLine: bl, EndUser: eu, RequestID: "req-eu",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	wrappedLog := noOwnerLiveLog{Log: cores.Log, inner: cores.Log.(eventlog.ProjectionLoader)}
+	store := &Store{Log: wrappedLog, SessionTx: cores.SessionTx, Deletions: cores.Deletions}
+	store.BindIntegrated(cores.Snapshots, cores.Deletions)
+
+	if _, _, err := store.LoadReadOnly(ctx, sid); !errors.Is(err, ErrGone) {
+		t.Fatalf("LoadReadOnly = %v, want ErrGone", err)
+	}
+	if _, _, err := store.LoadOrSyncReadOnly(ctx, lifecycle.SessionOnly(sid), nil); !errors.Is(err, ErrGone) {
+		t.Fatalf("LoadOrSyncReadOnly(fallback) = %v, want ErrGone", err)
+	}
+	if _, _, err := store.LoadOrSyncReadOnly(ctx, lifecycle.SessionOnly(sid), known); !errors.Is(err, ErrGone) {
+		t.Fatalf("LoadOrSyncReadOnly(sync) = %v, want ErrGone", err)
+	}
+	if _, err := cores.SessionTx.Transact(ctx, storage.Scope{SessionID: sid}, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+		wrappedView := noOwnerLiveView{SessionView: view}
+		if _, _, err := store.LoadOrSyncInTx(txCtx, lifecycle.SessionOnly(sid), wrappedView, nil); !errors.Is(err, ErrGone) {
+			t.Errorf("LoadOrSyncInTx(full) = %v, want ErrGone", err)
+		}
+		if _, _, err := store.LoadOrSyncInTx(txCtx, lifecycle.SessionOnly(sid), wrappedView, known); !errors.Is(err, ErrGone) {
+			t.Errorf("LoadOrSyncInTx(sync) = %v, want ErrGone", err)
+		}
+		return storage.SessionCommit{}, nil
+	}); err != nil && !errors.Is(err, storage.ErrGone) {
+		t.Fatalf("Transact = %v", err)
+	}
+}

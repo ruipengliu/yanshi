@@ -118,11 +118,8 @@ func (v pgSessionView) LoadProjection(ctx context.Context, includeSnapshot, skip
 		return storage.LogProjection{}, err
 	}
 	p, err := v.log.LoadProjection(txCtx, v.scope.SessionID, includeSnapshot, skipIfDeleted)
-	if err == nil && !p.Deleted {
-		v.lazy.markVerified(storage.Scope{SessionID: v.scope.SessionID})
-		if p.Live != (storage.Scope{}) {
-			v.lazy.markVerified(p.Live)
-		}
+	if err == nil && !p.Deleted && p.Live.BusinessLine != "" && p.Live.EndUser != "" {
+		v.lazy.markVerified(p.Live)
 	}
 	return p, err
 }
@@ -133,7 +130,7 @@ func (v pgSessionView) SyncProjection(ctx context.Context, afterSeq uint64) (sto
 		return storage.LogProjectionDelta{}, err
 	}
 	delta, err := v.log.SyncProjection(txCtx, v.scope, afterSeq)
-	if err == nil && !delta.Deleted && delta.AnchorOK {
+	if err == nil && !delta.Deleted && delta.AnchorOK && v.scope.BusinessLine != "" && v.scope.EndUser != "" {
 		v.lazy.markVerified(v.scope)
 	}
 	return delta, err

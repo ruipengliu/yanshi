@@ -161,6 +161,8 @@ class KernelClient:
             if not isinstance(tok, str) or not tok.strip():
                 raise KernelTransportError("kernel credentials unavailable")
             return tok
+        if not isinstance(self.token, str) or (self.token != "" and not self.token.strip()):
+            raise KernelTransportError("kernel credentials unavailable")
         return self.token
 
     def _headers(
@@ -388,11 +390,13 @@ class KernelClient:
         doc = self._request_json("GET", path)
         if not isinstance(doc, dict):
             raise KernelTransportError("invalid list_sessions response")
-        sessions = doc.get("sessions", [])
-        if not isinstance(sessions, list):
+        if "sessions" in doc and not isinstance(doc["sessions"], list):
             raise KernelTransportError("invalid list_sessions response")
-        out = dict(doc)
-        out["sessions"] = sessions
+        try:
+            out = decode_message(doc, "ListSessionsResponse")
+        except ValueError as exc:
+            raise KernelTransportError("invalid list_sessions response") from exc
+        out.setdefault("sessions", [])
         return out
 
     async def alist_sessions(self, **kwargs: Any) -> dict[str, Any]:
@@ -420,9 +424,15 @@ class KernelClient:
     def get_session_deletion(self, session_id: str, *, business_line: str = "") -> dict[str, Any]:
         path = _with_query(f"{_session_path(session_id)}/deletion", {"business_line": business_line})
         doc = self._request_json("GET", path)
-        if not isinstance(doc, dict) or not doc.get("requestedAt"):
+        if not isinstance(doc, dict):
             raise KernelTransportError("invalid get_session_deletion response")
-        return doc
+        try:
+            out = decode_message(doc, "SessionDeletionResponse")
+        except ValueError as exc:
+            raise KernelTransportError("invalid get_session_deletion response") from exc
+        if not out.get("requestedAt"):
+            raise KernelTransportError("invalid get_session_deletion response")
+        return out
 
     async def aget_session_deletion(self, session_id: str, *, business_line: str = "") -> dict[str, Any]:
         return await asyncio.to_thread(self.get_session_deletion, session_id, business_line=business_line)
@@ -904,6 +914,8 @@ class KernelClient:
                             elif cur_event in ("token_expired", "session_deleted"):
                                 if has_id:
                                     raise KernelTransportError(f"SSE {cur_event} must not carry id")
+                                if parsed:
+                                    raise KernelTransportError(f"SSE {cur_event} payload must be empty")
                                 emit("event", {"id": "", "event": cur_event, "data": parsed})
                                 has_id = False
                                 cur_id = ""
@@ -1040,9 +1052,15 @@ class KernelClient:
             payload["dataLabels"] = list(data_labels)
         path = f"{_session_path(session_id)}/interactions/{urllib.parse.quote(interaction_id, safe='')}/responses"
         doc = self._request_json("POST", path, body=payload)
-        if not isinstance(doc, dict) or not doc.get("interactionId"):
+        if not isinstance(doc, dict):
             raise KernelTransportError("invalid respond_interaction response")
-        return doc
+        try:
+            out = decode_message(doc, "RespondInteractionResponse")
+        except ValueError as exc:
+            raise KernelTransportError("invalid respond_interaction response") from exc
+        if not out.get("interactionId"):
+            raise KernelTransportError("invalid respond_interaction response")
+        return out
 
     async def arespond_interaction(self, session_id: str, interaction_id: str, **kwargs: Any) -> dict[str, Any]:
         return await asyncio.to_thread(self.respond_interaction, session_id, interaction_id, **kwargs)
@@ -1064,7 +1082,13 @@ class KernelClient:
             {"business_line": business_line},
         )
         doc = self._request_json("DELETE", path, statuses=(202,))
-        req_id = doc.get("requestId") if isinstance(doc, dict) else None
+        if not isinstance(doc, dict):
+            raise KernelTransportError("invalid delete_end_user response")
+        try:
+            out = decode_message(doc, "DeleteEndUserResponse")
+        except ValueError as exc:
+            raise KernelTransportError("invalid delete_end_user response") from exc
+        req_id = out.get("requestId")
         if not isinstance(req_id, str) or not req_id.strip():
             raise KernelTransportError("invalid delete_end_user response")
         return req_id
@@ -1078,19 +1102,24 @@ class KernelClient:
             {"business_line": business_line},
         )
         doc = self._request_json("GET", path)
+        if not isinstance(doc, dict):
+            raise KernelTransportError("invalid get_deletion response")
+        try:
+            out = decode_message(doc, "DeletionRequestResponse")
+        except ValueError as exc:
+            raise KernelTransportError("invalid get_deletion response") from exc
         if (
-            not isinstance(doc, dict)
-            or not request_id
-            or doc.get("requestId") != request_id
-            or not doc.get("createdAt")
-            or "sessions" not in doc
-            or "completed" not in doc
-            or "done" not in doc
+            not request_id
+            or out.get("requestId") != request_id
+            or not out.get("createdAt")
+            or "sessions" not in out
+            or "completed" not in out
+            or "done" not in out
         ):
             raise KernelTransportError("invalid get_deletion response")
-        sessions = doc["sessions"]
-        completed = doc["completed"]
-        done = doc["done"]
+        sessions = out["sessions"]
+        completed = out["completed"]
+        done = out["done"]
         if (
             not isinstance(sessions, int)
             or isinstance(sessions, bool)
@@ -1102,7 +1131,7 @@ class KernelClient:
             or done != (completed == sessions)
         ):
             raise KernelTransportError("invalid get_deletion response")
-        return dict(doc)
+        return out
 
     async def aget_deletion(self, business_line: str, request_id: str) -> dict[str, Any]:
         return await asyncio.to_thread(self.get_deletion, business_line, request_id)

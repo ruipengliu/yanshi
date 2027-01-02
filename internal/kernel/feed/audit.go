@@ -121,7 +121,7 @@ func Audit(e *v1.Event) *v1.Event {
 			ConsumedSeq:    m.GetConsumedSeq(),
 			ControlKind:    m.GetControlKind(),
 			ProposalSha256: digest(m.GetProposalSha256()),
-			FailureCode:    AuditCode(m.GetFailureCode()),
+			FailureCode:    AuditCode(m.GetFailureCode()), HasOutput: m.GetHasOutput(),
 		}
 		for _, id := range m.GetEffectIds() {
 			q.EffectIds = append(q.EffectIds, AuditID(id))

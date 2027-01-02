@@ -50,7 +50,7 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Snapshots) {
 func RunDeletionBarrier(t *testing.T, s session.Snapshots, d lifecycle.Deletions, checkEmpty func(*testing.T, string)) {
 	ctx := t.Context()
 	put := func(id string, seq uint64) error {
-		return s.Put(ctx, &v1.SessionSnapshot{SessionId: id, Seq: seq, Version: session.ProjectionVersion})
+		return s.Put(ctx, &v1.SessionSnapshot{SessionId: id, Seq: seq, Version: session.ProjectionVersion, Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}})
 	}
 	remove := func(t *testing.T, id string) {
 		t.Helper()

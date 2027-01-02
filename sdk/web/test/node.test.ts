@@ -11,7 +11,7 @@ import {
   type GatewayMessage,
   type NodeMessage,
 } from "../src/gen/yanshi/v1/node_pb.js";
-import { MemoryNodeLedger, NODE_SDK_VERSION, NodeClient, Risk } from "../src/index.js";
+import { MemoryNodeLedger, NODE_SDK_VERSION, NodeClient, Risk, gatewayFromJSON } from "../src/index.js";
 
 class FakeWebSocket extends EventTarget {
   static CONNECTING = 0;
@@ -256,4 +256,23 @@ test("MemoryNodeLedger enforces atomic monotonic (dispatchEpoch, deliveryNo) fen
     commandBindingSha256: "h1",
   });
   assert.equal(ledger.get("call-fence")?.state, "done");
+});
+
+test("gatewayFromJSON decodes valid frames and rejects unknown fields, alias collisions, and multiple oneofs", () => {
+  const ok = gatewayFromJSON({ welcome: { nodeId: "n1", label: "mac" } });
+  assert.equal(ok.msg.case, "welcome");
+  assert.equal(ok.msg.value.nodeId, "n1");
+  assert.equal(ok.msg.value.label, "mac");
+
+  // Unknown nested and top-level fields must fail closed.
+  assert.throws(() => gatewayFromJSON({ welcome: { nodeId: "n1", unknownField: true } }));
+  assert.throws(() => gatewayFromJSON({ unknownTop: {} }));
+  assert.throws(() => gatewayFromJSON({ connected: { nodeId: "n1", unknownField: true } }));
+
+  // camelCase / snake_case alias collisions must fail closed.
+  assert.throws(() => gatewayFromJSON({ welcome: { nodeId: "n1", node_id: "n2" } }), /duplicate field alias/);
+  assert.throws(() => gatewayFromJSON({ resultAck: { callId: "c1" }, result_ack: { callId: "c2" } }), /duplicate field alias/);
+
+  // Multiple oneof members must fail closed.
+  assert.throws(() => gatewayFromJSON({ welcome: { nodeId: "n1" }, cancel: { callId: "c1" } }), /multiple oneof fields/);
 });

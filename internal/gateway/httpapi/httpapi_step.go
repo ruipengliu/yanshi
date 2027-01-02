@@ -31,7 +31,7 @@ func (s *Server) stepTokenRequest(w http.ResponseWriter, r *http.Request) (conte
 		writeStepTokenError(w)
 		return nil, nil, auth.StepTokenBinding{}, false
 	}
-	if !s.allowModel(r.Context(), w, fastBinding.BusinessLine, fastBinding.EndUser) {
+	if !s.allowTenant(r.Context(), w, fastBinding.BusinessLine, fastBinding.EndUser) {
 		return nil, nil, auth.StepTokenBinding{}, false
 	}
 	_, binding, lifetime, err := s.Service.AuthorizeExecutionStep(r.Context(), token)

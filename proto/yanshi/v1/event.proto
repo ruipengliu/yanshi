@@ -155,6 +155,7 @@ message ProposalAccepted {
   repeated string wait_effect_ids = 12;
   google.protobuf.Timestamp resume_at = 13;
   string failure_code = 14;
+  bool has_output = 15;
 }
 
 message ExecutionSuspended {

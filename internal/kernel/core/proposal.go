@@ -145,7 +145,7 @@ func CloneFact(e *v1.Event) *v1.Event {
 	out := &v1.ProposalAccepted{
 		ExecId: p.ExecId, ProposalId: p.ProposalId, ExecEpoch: p.ExecEpoch, StateRev: p.StateRev, ConsumedSeq: p.ConsumedSeq,
 		EffectIds: slices.Clone(p.EffectIds), ProposalSha256: p.ProposalSha256, ControlKind: p.ControlKind,
-		WaitEffectIds: slices.Clone(p.WaitEffectIds), ResumeAt: proto.CloneOf(p.ResumeAt), FailureCode: p.FailureCode,
+		WaitEffectIds: slices.Clone(p.WaitEffectIds), ResumeAt: proto.CloneOf(p.ResumeAt), FailureCode: p.FailureCode, HasOutput: p.HasOutput,
 	}
 	out.ProtoReflect().SetUnknown(slices.Clone(p.ProtoReflect().GetUnknown()))
 	fact.Payload = &v1.Event_ProposalAccepted{ProposalAccepted: out}

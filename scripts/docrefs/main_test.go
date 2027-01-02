@@ -81,3 +81,30 @@ func TestSkipResultsDirs(t *testing.T) {
 		t.Fatalf("buildIndex 应跳过 eval-results 但索引正常源码: %v", ix.pkgs)
 	}
 }
+
+func TestTLAHeaderRefsAndBraceExpansion(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFixture(t, "spi/storage/tx.go", "package storage\ntype SessionTx interface{}\n")
+	writeFixture(t, "internal/kernel/janitor/janitor.go", "package janitor\n")
+	writeFixture(t, "internal/kernel/janitor/sweep.go", "package janitor\n")
+	writeFixture(t, "docs/specs/Good.tla", "---- MODULE Good ----\n(*\n  对应实现：spi/storage.SessionTx、internal/kernel/janitor/{janitor,sweep}.go。\n*)\n")
+	writeFixture(t, "docs/specs/Bad.tla", "---- MODULE Bad ----\n(*\n  对应实现：spi/storage.MissingType、internal/kernel/janitor/{janitor,missing}.go。\n*)\n")
+
+	ix, err := buildIndex(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := tlaFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(files, []string{"docs/specs/Bad.tla", "docs/specs/Good.tla"}) {
+		t.Fatalf("tlaFiles = %v", files)
+	}
+	if issues, err := checkTLAHeader(ix, "docs/specs/Good.tla"); err != nil || len(issues) != 0 {
+		t.Fatalf("Good.tla issues = (%v, %v), want none", issues, err)
+	}
+	if issues, err := checkTLAHeader(ix, "docs/specs/Bad.tla"); err != nil || len(issues) != 2 {
+		t.Fatalf("Bad.tla issues = (%v, %v), want 2 issues", issues, err)
+	}
+}

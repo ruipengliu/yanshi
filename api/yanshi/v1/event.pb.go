@@ -1388,6 +1388,7 @@ type ProposalAccepted struct {
 	WaitEffectIds            []string               `protobuf:"bytes,12,rep,name=wait_effect_ids,json=waitEffectIds,proto3" json:"wait_effect_ids,omitempty"`
 	ResumeAt                 *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=resume_at,json=resumeAt,proto3" json:"resume_at,omitempty"`
 	FailureCode              string                 `protobuf:"bytes,14,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
+	HasOutput                bool                   `protobuf:"varint,15,opt,name=has_output,json=hasOutput,proto3" json:"has_output,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -1518,6 +1519,13 @@ func (x *ProposalAccepted) GetFailureCode() string {
 		return x.FailureCode
 	}
 	return ""
+}
+
+func (x *ProposalAccepted) GetHasOutput() bool {
+	if x != nil {
+		return x.HasOutput
+	}
+	return false
 }
 
 type ExecutionSuspended struct {
@@ -2998,7 +3006,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"rootExecId\x12$\n" +
 	"\x0eparent_exec_id\x18\x05 \x01(\tR\fparentExecId\x12\x1b\n" +
 	"\tstart_seq\x18\x06 \x01(\x04R\bstartSeq\x12\x1b\n" +
-	"\tworker_id\x18\b \x01(\tR\bworkerIdJ\x04\b\a\x10\bR\vcall_budget\"\xcd\x04\n" +
+	"\tworker_id\x18\b \x01(\tR\bworkerIdJ\x04\b\a\x10\bR\vcall_budget\"\xec\x04\n" +
 	"\x10ProposalAccepted\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x1f\n" +
 	"\vproposal_id\x18\x02 \x01(\tR\n" +
@@ -3017,7 +3025,9 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\fcontrol_kind\x18\v \x01(\x0e2\x1f.yanshi.v1.ExecutionControlKindR\vcontrolKind\x12&\n" +
 	"\x0fwait_effect_ids\x18\f \x03(\tR\rwaitEffectIds\x127\n" +
 	"\tresume_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\bresumeAt\x12!\n" +
-	"\ffailure_code\x18\x0e \x01(\tR\vfailureCode\"\x96\x01\n" +
+	"\ffailure_code\x18\x0e \x01(\tR\vfailureCode\x12\x1d\n" +
+	"\n" +
+	"has_output\x18\x0f \x01(\bR\thasOutput\"\x96\x01\n" +
 	"\x12ExecutionSuspended\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x1d\n" +
 	"\n" +

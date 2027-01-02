@@ -104,30 +104,51 @@ func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
 	return st, nil
 }
 
+func resolveOwnerScope(st *State, fallback lifecycle.Scope) lifecycle.Scope {
+	if owner := LifecycleScope(st); owner.EndUser != "" {
+		return owner
+	}
+	return fallback
+}
+
+func (s *Store) checkVisible(ctx context.Context, st *State, fallback lifecycle.Scope, visibility eventlog.Visibility, deletions lifecycle.TombstoneReader) error {
+	if visibility.Deleted {
+		return ErrGone
+	}
+	if deletions == nil {
+		return nil
+	}
+	owner := resolveOwnerScope(st, fallback)
+	var gone bool
+	var err error
+	switch {
+	case visibility.Live.SessionID != st.SessionID || !s.DeletionsIntegrated(deletions):
+		gone, err = lifecycle.Blocked(ctx, deletions, owner)
+	case owner.EndUser != "" && visibility.Live != owner:
+		gone, err = lifecycle.EndUserDeleted(ctx, deletions, owner.BusinessLine, owner.EndUser)
+	}
+	if err == nil && gone {
+		return ErrGone
+	}
+	return err
+}
+
+func (s *Store) loadCheckedReadOnly(ctx context.Context, fallback lifecycle.Scope, deletions lifecycle.TombstoneReader) (*State, uint64, error) {
+	st, baseSeq, visibility, err := s.loadReadOnly(ctx, fallback.SessionID, true, deletions)
+	if err == nil {
+		err = s.checkVisible(ctx, st, fallback, visibility, deletions)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return st, baseSeq, nil
+}
+
 // LoadLive 在发布投影或写回快照前核对权威删除记录。
 func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecycle.TombstoneReader) (*State, error) {
-	st, baseSeq, visibility, err := s.loadReadOnly(ctx, sessionID, true, deletions)
+	st, baseSeq, err := s.loadCheckedReadOnly(ctx, lifecycle.Scope{SessionID: sessionID}, deletions)
 	if err != nil {
 		return nil, err
-	}
-	if visibility.Deleted {
-		return nil, ErrGone
-	}
-	if deletions != nil {
-		scope := LifecycleScope(st)
-		var gone bool
-		switch {
-		case visibility.Live.SessionID != sessionID || !s.DeletionsIntegrated(deletions):
-			gone, err = lifecycle.Blocked(ctx, deletions, scope)
-		case visibility.Live != scope:
-			gone, err = lifecycle.EndUserDeleted(ctx, deletions, scope.BusinessLine, scope.EndUser)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if gone {
-			return nil, ErrGone
-		}
 	}
 	if ctx.Err() == nil {
 		_ = s.snapshotIfDueWith(ctx, st, baseSeq, deletions)
@@ -135,25 +156,9 @@ func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecy
 	return st, nil
 }
 
-// LoadReadOnly 与 Load 共用锚点校验和重放，但不写快照或复查删除记录。
+// LoadReadOnly 与 Load 共用锚点校验和重放并核对双墓碑，但不写快照。
 func (s *Store) LoadReadOnly(ctx context.Context, sessionID string) (*State, uint64, error) {
-	st, baseSeq, visibility, err := s.loadReadOnly(ctx, sessionID, true, s.Deletions)
-	if visibility.Deleted {
-		return nil, 0, ErrGone
-	}
-	return st, baseSeq, err
-}
-
-func (s *Store) checkEndUserDeleted(ctx context.Context, scope, live lifecycle.Scope) error {
-	if scope.EndUser == "" || (live == scope && s.DeletionsIntegrated(s.Deletions)) {
-		return nil
-	}
-	if gone, err := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser); err != nil {
-		return err
-	} else if gone {
-		return ErrGone
-	}
-	return nil
+	return s.loadCheckedReadOnly(ctx, lifecycle.Scope{SessionID: sessionID}, s.Deletions)
 }
 
 func applySyncDelta(known *State, events []*v1.Event, snapSeq uint64) (*State, uint64, error) {
@@ -169,10 +174,10 @@ func applySyncDelta(known *State, events []*v1.Event, snapSeq uint64) (*State, u
 	return st, snapSeq, nil
 }
 
-// LoadOrSyncReadOnly 在 known 有效且日志支持 SyncProjection 时用单次查询增量重放，否则退回 LoadReadOnly。
+// LoadOrSyncReadOnly 在 known 有效且日志支持 SyncProjection 时用单次查询增量重放，否则退回完整加载并核对双墓碑。
 func (s *Store) LoadOrSyncReadOnly(ctx context.Context, scope lifecycle.Scope, known *State) (*State, uint64, error) {
 	if loader, ok := s.Log.(eventlog.ProjectionLoader); ok && s.integratedSnapshots() && s.DeletionsIntegrated(s.Deletions) && known != nil && known.SessionID == scope.SessionID && known.Created != nil && known.Seq > 0 {
-		delta, err := loader.SyncProjection(ctx, scope, known.Seq)
+		delta, err := loader.SyncProjection(ctx, resolveOwnerScope(known, scope), known.Seq)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -183,14 +188,7 @@ func (s *Store) LoadOrSyncReadOnly(ctx context.Context, scope lifecycle.Scope, k
 			return applySyncDelta(known, delta.Events, delta.SnapshotSeq)
 		}
 	}
-	st, base, visibility, err := s.loadReadOnly(ctx, scope.SessionID, true, s.Deletions)
-	if err != nil {
-		return nil, 0, err
-	}
-	if visibility.Deleted {
-		return nil, 0, ErrGone
-	}
-	return st, base, s.checkEndUserDeleted(ctx, scope, visibility.Live)
+	return s.loadCheckedReadOnly(ctx, scope, s.Deletions)
 }
 
 func (s *Store) loadReadOnly(ctx context.Context, sessionID string, skipIfDeleted bool, deletions lifecycle.TombstoneReader) (*State, uint64, eventlog.Visibility, error) {
@@ -521,7 +519,7 @@ func (s *Store) LoadOrSyncInTx(ctx context.Context, scope lifecycle.Scope, view 
 			return nil, 0, ErrGone
 		}
 		if delta.AnchorOK {
-			if blocked, err := view.Blocked(ctx, scope); err != nil {
+			if blocked, err := view.Blocked(ctx, resolveOwnerScope(known, scope)); err != nil {
 				return nil, 0, err
 			} else if blocked {
 				return nil, 0, ErrGone
@@ -585,8 +583,8 @@ func (s *Store) LoadOrSyncInTx(ctx context.Context, scope lifecycle.Scope, view 
 		return nil, 0, err
 	}
 	metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(p.Events)))
-	if p.Live != scope {
-		if blocked, err := view.Blocked(ctx, scope); err != nil {
+	if checkScope := resolveOwnerScope(st, scope); p.Live != checkScope {
+		if blocked, err := view.Blocked(ctx, checkScope); err != nil {
 			return nil, 0, err
 		} else if blocked {
 			return nil, 0, ErrGone

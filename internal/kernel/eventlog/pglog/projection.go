@@ -33,7 +33,8 @@ func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnaps
 	}
 	rows, err := query(ctx, `WITH meta AS MATERIALIZED (
 		SELECT
-			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1) AS deleted,
+			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
+				OR ($3::boolean AND EXISTS (SELECT 1 FROM sessions s JOIN end_user_tombstones t ON t.business_line = s.business_line AND t.end_user = s.end_user WHERE s.session_id = $1)) AS deleted,
 			snap.seq AS snap_seq,
 			snap.data AS snap_data, owner.business_line, owner.end_user
 		FROM (SELECT 1) _
@@ -108,7 +109,7 @@ func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnaps
 	if deleted && skipIfDeleted {
 		return eventlog.Projection{Visibility: eventlog.Visibility{Deleted: true}}, nil
 	}
-	if !deleted && joined {
+	if !deleted && joined && live.BusinessLine != "" && live.EndUser != "" {
 		l.markLive(ctx, sessionID)
 	}
 	visibility := eventlog.Visibility{Deleted: deleted, Live: live}
@@ -176,7 +177,14 @@ func (l *Log) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSe
 	if err := rows.Err(); err != nil {
 		return eventlog.ProjectionDelta{}, err
 	}
-	if joined && delta.AnchorOK && !delta.Deleted {
+	if !delta.Deleted && (scope.BusinessLine == "" || scope.EndUser == "") {
+		if del, err := l.SessionDeleted(ctx, sessionID); err != nil {
+			return eventlog.ProjectionDelta{}, err
+		} else if del {
+			return eventlog.ProjectionDelta{Deleted: true}, nil
+		}
+	}
+	if joined && delta.AnchorOK && !delta.Deleted && scope.BusinessLine != "" && scope.EndUser != "" {
 		l.markLive(ctx, sessionID)
 	}
 	return delta, nil
@@ -210,6 +218,11 @@ func (l *Log) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected
 	var deleted, atHead bool
 	if err := query(ctx, pglifecycle.LiveHeadSQL, args...).Scan(&deleted, &atHead); err != nil {
 		return false, err
+	}
+	if !deleted && (scope.BusinessLine == "" || scope.EndUser == "") {
+		if deleted, err = l.SessionDeleted(ctx, scope.SessionID); err != nil {
+			return false, err
+		}
 	}
 	if !deleted && !atHead {
 		return false, eventlog.ErrConflict

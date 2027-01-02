@@ -17,7 +17,7 @@ import (
 func TestExecutionFactsProjection(t *testing.T) {
 	p := &v1.ProposalAccepted{ExecId: "exec", ProposalId: "id", ExecEpoch: 1, StateRev: 2, ConsumedSeq: 3,
 		ExactSnapshot: []byte("private"), ExactSnapshotArtifactRef: "ref", BizStateVersion: "v",
-		EffectIds: []string{"e"}, ProposalSha256: "hash", ControlKind: 1, WaitEffectIds: []string{"w"}, ResumeAt: &timestamppb.Timestamp{Seconds: 1}, FailureCode: "code"}
+		EffectIds: []string{"e"}, ProposalSha256: "hash", ControlKind: 1, WaitEffectIds: []string{"w"}, ResumeAt: &timestamppb.Timestamp{Seconds: 1}, FailureCode: "code", HasOutput: true}
 	h := factHistory{events: []*v1.Event{
 		{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: p}},
 		{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}},

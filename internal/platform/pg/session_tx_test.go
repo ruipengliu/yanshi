@@ -10,7 +10,55 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/spi/storage"
 )
+
+func TestBeginSessionTxRejectsInvalidOrNestedContext(t *testing.T) {
+	ctx := t.Context()
+	if _, _, err := pg.BeginLockedSessionTx(ctx, nil, ""); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("BeginLockedSessionTx(empty sid) = %v, want ErrInvalid", err)
+	}
+	if err := pg.BeginSessionTx(ctx, nil, "", func(context.Context, pgx.Tx) error { return nil }); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("BeginSessionTx(empty sid) = %v, want ErrInvalid", err)
+	}
+	nested, err := storage.EnterSessionTxContext(ctx, "ses_outer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pg.BeginLockedSessionTx(nested, nil, "ses_inner"); err == nil {
+		t.Fatal("BeginLockedSessionTx(nested) succeeded, want error")
+	}
+	if err := pg.BeginSessionTx(nested, nil, "ses_inner", func(context.Context, pgx.Tx) error { return nil }); err == nil {
+		t.Fatal("BeginSessionTx(nested) succeeded, want error")
+	}
+}
+
+func TestSessionDeletedFailClosedOnUnresolvableOwner(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := pgtest.Fresh(t)
+	noopDecode := func([]byte, string, uint64) (string, string) { return "", "" }
+
+	// 真正空会话（无 sessions 行且无任何底层数据）返回 (false, nil)。
+	if del, err := pg.SessionDeleted(ctx, pool, "ses_empty", noopDecode); err != nil || del {
+		t.Fatalf("SessionDeleted(empty) = (%v, %v), want (false, nil)", del, err)
+	}
+
+	// 无 sessions 行但存在损坏快照：无法解析所有者，必须 Fail-Closed 返回错误。
+	if _, err := pool.Exec(ctx, `INSERT INTO session_snapshots (session_id, seq, data) VALUES ($1, 1, $2)`, "ses_bad_snap", []byte("corrupt")); err != nil {
+		t.Fatal(err)
+	}
+	if del, err := pg.SessionDeleted(ctx, pool, "ses_bad_snap", noopDecode); err == nil || del {
+		t.Fatalf("SessionDeleted(corrupt snapshot) = (%v, %v), want error", del, err)
+	}
+
+	// 无 sessions 行但 seq=1 事件 schema_version 异常：无法解析所有者，必须 Fail-Closed 返回错误。
+	if _, err := pool.Exec(ctx, `INSERT INTO events (session_id, seq, data, schema_version) VALUES ($1, 1, $2, 99)`, "ses_bad_schema", []byte("opaque")); err != nil {
+		t.Fatal(err)
+	}
+	if del, err := pg.SessionDeleted(ctx, pool, "ses_bad_schema", noopDecode); err == nil || del {
+		t.Fatalf("SessionDeleted(bad schema_version) = (%v, %v), want error", del, err)
+	}
+}
 
 func TestBeginSessionTxSharesSessionLock(t *testing.T) {
 	ctx := t.Context()

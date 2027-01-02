@@ -966,6 +966,9 @@ export class Client {
         throw new Error("kernel credentials unavailable");
       }
     }
+    if (cfg.token !== undefined && cfg.token !== "" && cfg.token.trim() === "") {
+      throw new Error("kernel credentials unavailable");
+    }
     return cfg.token ?? "";
   }
 

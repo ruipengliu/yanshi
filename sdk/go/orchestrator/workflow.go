@@ -41,7 +41,10 @@ type StepFunc func(*StepContext) error
 type Workflow struct {
 	BizVersion      string
 	BizStateVersion string
-	steps           []step
+	// GuaranteeTier optionally overrides the negotiated guarantee tier served by Handler
+	// (defaults to kernel.TierL0Mediated when empty).
+	GuaranteeTier string
+	steps         []step
 }
 
 type step struct {
@@ -91,10 +94,15 @@ func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow 
 	})
 }
 
-// Handler returns an http.Handler serving POST /negotiate (TIER_STEP_CHECKPOINT) and POST /decide for this workflow.
+// Handler returns an http.Handler serving POST /negotiate (defaulting to TIER_L0_MEDIATED unless
+// GuaranteeTier is set) and POST /decide for this workflow.
 func (w *Workflow) Handler() http.Handler {
+	tier := TierL0Mediated
+	if w != nil && w.GuaranteeTier != "" {
+		tier = w.GuaranteeTier
+	}
 	return kernel.DeciderHandler{
-		GuaranteeTier: TierStepCheckpoint,
+		GuaranteeTier: tier,
 		Decide:        Runner{Workflow: w}.HandleDecideStream,
 	}.Handler()
 }

@@ -218,6 +218,7 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 	}
 
 	// 3. Gateway secrets & outbox signing key ring.
+	secretsFrom := mgr.len()
 	secretsStore, secretsErr := openSecretsStore(probeCtx, a.reg, cfg, roles, logger)
 	if secretsErr != nil {
 		report.add(DoctorCheck{
@@ -227,7 +228,13 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 		})
 	} else {
 		mgr.Register("secrets", secretsStore)
-		if _, _, err := loadGatewaySecrets(probeCtx, secretsStore, roles, authenticated, prod); err != nil {
+		if err := mgr.probeRange(probeCtx, secretsFrom, opts.Offline); err != nil {
+			report.add(DoctorCheck{
+				Name:    "security.secrets",
+				Status:  spistorage.DiagnosticFail,
+				Summary: err.Error(),
+			})
+		} else if _, _, err := loadGatewaySecrets(probeCtx, secretsStore, roles, authenticated, prod); err != nil {
 			report.add(DoctorCheck{
 				Name:    "security.secrets",
 				Status:  spistorage.DiagnosticFail,
@@ -285,6 +292,7 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 	}
 
 	// 6. External policy evaluator construction.
+	policyFrom := mgr.len()
 	if eval, err := buildPolicyEvaluator(probeCtx, a.reg, cfg.Strategies.Policy, roles, prod, clk, secretsStore, logger); err != nil {
 		report.add(DoctorCheck{
 			Name:    "policy.evaluator",
@@ -293,15 +301,23 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 		})
 	} else {
 		mgr.Register("policy", eval)
-		prov := cfg.Strategies.Policy.Provider
-		if prov == "" {
-			prov = "none"
+		if err := mgr.probeRange(probeCtx, policyFrom, opts.Offline); err != nil {
+			report.add(DoctorCheck{
+				Name:    "policy.evaluator",
+				Status:  spistorage.DiagnosticFail,
+				Summary: err.Error(),
+			})
+		} else {
+			prov := cfg.Strategies.Policy.Provider
+			if prov == "" {
+				prov = "none"
+			}
+			report.add(DoctorCheck{
+				Name:    "policy.evaluator",
+				Status:  spistorage.DiagnosticPass,
+				Summary: fmt.Sprintf("provider=%s ready", prov),
+			})
 		}
-		report.add(DoctorCheck{
-			Name:    "policy.evaluator",
-			Status:  spistorage.DiagnosticPass,
-			Summary: fmt.Sprintf("provider=%s ready", prov),
-		})
 	}
 
 	// 7. Observability strategies (logging, tracing, metrics).
@@ -312,8 +328,15 @@ func (a *App) DoctorConfig(ctx context.Context, cfg *Config, opts DoctorOptions)
 			Summary: err.Error(),
 		})
 	} else {
+		obsFrom := mgr.len()
 		obsOpts := wiring.Options{}
 		if _, err := prepareObservabilityStrategies(probeCtx, a.reg, cfg, roles, prod, secretsStore, &obsOpts, mgr, logger); err != nil {
+			report.add(DoctorCheck{
+				Name:    "observability.strategies",
+				Status:  spistorage.DiagnosticFail,
+				Summary: err.Error(),
+			})
+		} else if err := mgr.probeRange(probeCtx, obsFrom, opts.Offline); err != nil {
 			report.add(DoctorCheck{
 				Name:    "observability.strategies",
 				Status:  spistorage.DiagnosticFail,
@@ -385,7 +408,11 @@ func (a *App) diagnoseAuth(
 	offline bool,
 ) DoctorCheck {
 	prov := cfg.Strategies.Auth.Provider
+	from := mgr.len()
 	if _, _, _, _, err := prepareAuthStrategy(ctx, a.reg, cfg, prod, authenticated, clk, blSource, lines, mgr, logger, offline); err != nil {
+		return DoctorCheck{Name: "security.auth", Status: spistorage.DiagnosticFail, Summary: err.Error()}
+	}
+	if err := mgr.probeRange(ctx, from, offline); err != nil {
 		return DoctorCheck{Name: "security.auth", Status: spistorage.DiagnosticFail, Summary: err.Error()}
 	}
 	summary := fmt.Sprintf("provider=%s verified", prov)
@@ -400,6 +427,7 @@ func (a *App) diagnoseAuth(
 }
 
 func (a *App) diagnoseBlob(ctx context.Context, cfg *Config, secretsStore spisecrets.SecretStore, mgr *LifecycleManager, logger *slog.Logger, offline bool) DoctorCheck {
+	from := mgr.len()
 	blobs, err := openArtifacts(ctx, a.reg, cfg, secretsStore, logger)
 	if err != nil {
 		return DoctorCheck{
@@ -409,6 +437,13 @@ func (a *App) diagnoseBlob(ctx context.Context, cfg *Config, secretsStore spisec
 		}
 	}
 	mgr.Register("blob", blobs)
+	if err := mgr.probeRange(ctx, from, offline); err != nil {
+		return DoctorCheck{
+			Name:    "blob.store",
+			Status:  spistorage.DiagnosticFail,
+			Summary: err.Error(),
+		}
+	}
 	prov := cfg.Strategies.Blob.Provider
 	if offline {
 		return DoctorCheck{

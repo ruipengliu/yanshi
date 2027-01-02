@@ -366,27 +366,44 @@ func TestPublicProjectsOutputEvents(t *testing.T) {
 }
 
 func TestPublicTerminalProposal(t *testing.T) {
-	for _, kind := range []v1.ExecutionControlKind{
-		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
-		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
-		v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
+	for _, tc := range []struct {
+		name            string
+		kind            v1.ExecutionControlKind
+		hasOutput       bool
+		failureCode     string
+		wantExposed     bool
+		wantFailureCode string
+	}{
+		{name: "done_no_output", kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, failureCode: "private", wantExposed: true},
+		{name: "done_with_output", kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, hasOutput: true, failureCode: "budget_exceeded", wantExposed: true},
+		{name: "fail_private_code", kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, failureCode: "private", wantExposed: true, wantFailureCode: "custom_redacted"},
+		{name: "fail_known_code", kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, hasOutput: true, failureCode: "budget_exceeded", wantExposed: true, wantFailureCode: "budget_exceeded"},
+		{name: "fail_empty_code", kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, wantExposed: true},
+		{name: "continue", kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE, failureCode: "private"},
+		{name: "wait_effects", kind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, failureCode: "private"},
 	} {
-		m := &v1.ProposalAccepted{ExecId: "run", ControlKind: kind, EffectIds: []string{"secret"}, FailureCode: "private", ExactSnapshot: []byte("secret")}
-		m.ProtoReflect().SetUnknown(protowire.AppendString(protowire.AppendTag(nil, 101, protowire.BytesType), "secret"))
-		event := &v1.Event{Seq: 7, SessionId: "session", Envelope: &v1.EventEnvelope{Subject: "private"}, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: m}}
-		for _, aud := range []Audience{AudienceEndUser, AudienceEndUserInteractionsV1} {
-			got, ok := Project(event, aud)
-			if kind != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE && kind != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
-				if ok || got != nil {
-					t.Errorf("nonterminal proposal exposed for %s", aud)
+		t.Run(tc.name, func(t *testing.T) {
+			m := &v1.ProposalAccepted{
+				ExecId: "run", ControlKind: tc.kind, HasOutput: tc.hasOutput,
+				EffectIds: []string{"secret"}, FailureCode: tc.failureCode, ExactSnapshot: []byte("secret"),
+			}
+			m.ProtoReflect().SetUnknown(protowire.AppendString(protowire.AppendTag(nil, 101, protowire.BytesType), "secret"))
+			event := &v1.Event{Seq: 7, SessionId: "session", Envelope: &v1.EventEnvelope{Subject: "private"}, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: m}}
+			for _, aud := range []Audience{AudienceEndUser, AudienceEndUserInteractionsV1} {
+				got, ok := Project(event, aud)
+				if !tc.wantExposed {
+					if ok || got != nil {
+						t.Errorf("nonterminal proposal exposed for %s", aud)
+					}
+					continue
 				}
-				continue
+				want := &v1.Event{Seq: 7, SessionId: "session", Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+					ExecId: "run", ControlKind: tc.kind, HasOutput: tc.hasOutput, FailureCode: tc.wantFailureCode,
+				}}}
+				if !ok || !proto.Equal(got, want) || len(m.GetExactSnapshot()) == 0 {
+					t.Errorf("unexpected terminal projection for %s: got=%v want=%v", aud, got, want)
+				}
 			}
-			want := &v1.Event{Seq: 7, SessionId: "session", Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: "run", ControlKind: kind}}}
-			if !ok || !proto.Equal(got, want) || len(m.GetExactSnapshot()) == 0 {
-				t.Errorf("unexpected terminal projection for %s", aud)
-			}
-		}
+		})
 	}
 }

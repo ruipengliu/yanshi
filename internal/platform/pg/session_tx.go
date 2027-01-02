@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -111,6 +112,10 @@ func BeginLockedSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string) (
 	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, nil, err
 	}
+	enteredCtx, err := storage.EnterSessionTxContext(txscope.Bind(ctx, sid), sid)
+	if err != nil {
+		return nil, nil, err
+	}
 	begin := "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT yanshi_lock_session('" + sessionLockKey(sid) + "')"
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
 	if err != nil {
@@ -121,13 +126,7 @@ func BeginLockedSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string) (
 		LockedSessions:        map[string]bool{sid: true},
 	}
 	wrapped := lockedSessionTx{Tx: tx, state: state}
-	baseCtx := txscope.Bind(ctx, sid)
-	if !storage.InSessionTx(baseCtx) {
-		if entered, enterErr := storage.EnterSessionTxContext(baseCtx, sid); enterErr == nil {
-			baseCtx = entered
-		}
-	}
-	txCtx := context.WithValue(baseCtx, transactionKey{}, transactionScope{pool: pool, tx: wrapped, state: state})
+	txCtx := context.WithValue(enteredCtx, transactionKey{}, transactionScope{pool: pool, tx: wrapped, state: state})
 	return txCtx, wrapped, nil
 }
 
@@ -137,20 +136,18 @@ func BeginSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string, fn func
 	if err := txscope.RequireOutside(ctx); err != nil {
 		return err
 	}
+	enteredCtx, err := storage.EnterSessionTxContext(txscope.Bind(ctx, sid), sid)
+	if err != nil {
+		return err
+	}
 	state := &SessionTxState{
 		ReadCommittedVerified: true,
 		LockedSessions:        map[string]bool{sid: true},
 	}
 	begin := "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT yanshi_lock_session('" + sessionLockKey(sid) + "')"
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{BeginQuery: begin}, func(tx pgx.Tx) error {
 		defer state.closed.Store(true)
-		baseCtx := txscope.Bind(ctx, sid)
-		if !storage.InSessionTx(baseCtx) {
-			if entered, enterErr := storage.EnterSessionTxContext(baseCtx, sid); enterErr == nil {
-				baseCtx = entered
-			}
-		}
-		txCtx := context.WithValue(baseCtx, transactionKey{}, transactionScope{pool: pool, tx: tx, state: state})
+		txCtx := context.WithValue(enteredCtx, transactionKey{}, transactionScope{pool: pool, tx: tx, state: state})
 		return fn(txCtx, tx)
 	})
 	if err == nil {
@@ -162,7 +159,8 @@ func BeginSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string, fn func
 }
 
 // SessionDeleted 检查 session_tombstones 与 end_user_tombstones（纯存在性，无墙钟放行）。
-// 当 sessions 索引行缺失时，在单次 SQL 往返中按需取回热快照与 seq=1 首事件解析所有者并复核用户墓碑。
+// 当 sessions 索引行缺失时，在单次 SQL 往返中按需取回热快照与 seq=1 首事件解析所有者并复核用户墓碑；
+// 若存在底层数据但无法解析有效所有者则安全失败（Fail-Closed）。
 func SessionDeleted(
 	ctx context.Context,
 	q interface {
@@ -171,7 +169,7 @@ func SessionDeleted(
 	sessionID string,
 	decodeSnapshot func(data []byte, sessionID string, seq uint64) (bl, eu string),
 ) (bool, error) {
-	var deleted bool
+	var deleted, hasSession, hasData bool
 	var snapSeq pgtype.Int8
 	var snapData []byte
 	var evData []byte
@@ -190,16 +188,25 @@ func SessionDeleted(
 		)
 		SELECT
 			st.deleted,
+			st.has_session,
+			CASE WHEN NOT st.deleted AND NOT st.has_session THEN
+				EXISTS (SELECT 1 FROM events WHERE session_id = $1)
+				OR EXISTS (SELECT 1 FROM session_snapshots WHERE session_id = $1)
+				OR EXISTS (SELECT 1 FROM session_archives WHERE session_id = $1)
+			ELSE false END,
 			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT seq FROM session_snapshots WHERE session_id = $1) END,
 			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT data FROM session_snapshots WHERE session_id = $1) END,
 			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT data FROM events WHERE session_id = $1 AND seq = 1) END,
 			CASE WHEN NOT st.deleted AND NOT st.has_session THEN (SELECT schema_version FROM events WHERE session_id = $1 AND seq = 1) END
-		FROM status st`, sessionID).Scan(&deleted, &snapSeq, &snapData, &evData, &evSchema)
+		FROM status st`, sessionID).Scan(&deleted, &hasSession, &hasData, &snapSeq, &snapData, &evData, &evSchema)
 	if err != nil {
 		return false, err
 	}
 	if deleted {
 		return true, nil
+	}
+	if hasSession || !hasData {
+		return false, nil
 	}
 	var bl, eu string
 	if decodeSnapshot != nil && snapSeq.Valid && snapSeq.Int64 > 0 && len(snapData) > 0 {
@@ -215,7 +222,7 @@ func SessionDeleted(
 		}
 	}
 	if bl == "" || eu == "" {
-		return false, nil
+		return false, errors.New("pg: cannot resolve session owner for tombstone verification")
 	}
 	err = q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM end_user_tombstones WHERE business_line = $1 AND end_user = $2)`, bl, eu).Scan(&deleted)
 	return deleted, err

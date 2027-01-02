@@ -3,13 +3,42 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
 	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
+
+func sseEventFrame(t *testing.T, ev *v1.Event) string {
+	t.Helper()
+	raw, err := protojson.Marshal(ev)
+	if err != nil {
+		t.Fatalf("marshal event: %v", err)
+	}
+	return fmt.Sprintf("id: %d\nevent: event\ndata: %s\n\n", ev.GetSeq(), raw)
+}
+
+func publicOutputEvent(sessionID string, seq uint64, execID, proposalID, effectID, text string) *v1.Event {
+	params, _ := json.Marshal(map[string]string{"text": text})
+	return &v1.Event{
+		SessionId: sessionID,
+		Seq:       seq,
+		Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+			EffectId: effectID,
+			Kind:     v1.EffectKind_EFFECT_KIND_OUTPUT,
+			Disclosure: &v1.EffectDispatched_Output{Output: &v1.OutputDisclosure{
+				ExecId:     execID,
+				ProposalId: proposalID,
+				ParamsJson: params,
+			}},
+		}},
+	}
+}
 
 func TestSimpleAgentAsk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +55,16 @@ func TestSimpleAgentAsk(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("event: delta\ndata: {\"sessionId\":\"s-simple\",\"execId\":\"e-1\",\"text\":\"hi \"}\n\n"))
-			_, _ = w.Write([]byte("id: 2\nevent: event\ndata: {\"sessionId\":\"s-simple\",\"seq\":\"2\",\"effectDispatched\":{\"effectId\":\"eff-1\",\"kind\":\"EFFECT_KIND_OUTPUT\",\"output\":{\"execId\":\"e-1\",\"safetyProjection\":{\"texts\":[\"hi world\"]}}}}\n\n"))
+			_, _ = w.Write([]byte(sseEventFrame(t, &v1.Event{
+				SessionId: "s-simple",
+				Seq:       1,
+				Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+					ExecId:      "e-1",
+					ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+					HasOutput:   true,
+				}},
+			})))
+			_, _ = w.Write([]byte(sseEventFrame(t, publicOutputEvent("s-simple", 2, "e-1", "p-1", "eff-1", "hi world"))))
 		default:
 			http.NotFound(w, r)
 		}
@@ -94,44 +132,137 @@ func TestSimpleDecider(t *testing.T) {
 func TestAgentClientWaitReplyTerminalStates(t *testing.T) {
 	cases := []struct {
 		name      string
-		frames    []string
+		events    []*v1.Event
 		wantReply string
 		wantErr   string
 	}{
 		{
-			name: "done_without_effects_returns_empty_without_hanging",
-			frames: []string{
-				`id: 1` + "\n" + `event: event` + "\n" + `data: {"sessionId":"s1","seq":"1","proposalAccepted":{"execId":"e1","proposalId":"p1","execEpoch":"1","stateRev":"1","controlKind":"EXECUTION_CONTROL_KIND_DONE"}}` + "\n\n",
-			},
-			wantReply: "",
-		},
-		{
-			name: "done_with_effects_waits_for_effect_dispatched",
-			frames: []string{
-				`id: 1` + "\n" + `event: event` + "\n" + `data: {"sessionId":"s1","seq":"1","proposalAccepted":{"execId":"e1","proposalId":"p1","execEpoch":"1","stateRev":"1","effectIds":["eff-1"],"controlKind":"EXECUTION_CONTROL_KIND_DONE"}}` + "\n\n",
-				`id: 2` + "\n" + `event: event` + "\n" + `data: {"sessionId":"s1","seq":"2","effectDispatched":{"effectId":"eff-1","kind":"EFFECT_KIND_OUTPUT","output":{"execId":"e1","safetyProjection":{"texts":["final answer"]}}}}` + "\n\n",
+			name: "done_with_output_waits_for_effect_dispatched",
+			events: []*v1.Event{
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+						ExecId:      "e1",
+						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+						HasOutput:   true,
+					}},
+				},
+				publicOutputEvent("s1", 2, "e1", "p1", "eff-1", "final answer"),
 			},
 			wantReply: "final answer",
 		},
 		{
+			name: "done_with_output_blocked_by_policy",
+			events: []*v1.Event{
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+						ExecId:      "e1",
+						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+						HasOutput:   true,
+					}},
+				},
+				{
+					SessionId: "s1",
+					Seq:       2,
+					Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{
+						EffectId:   "eff-1",
+						Reason:     "policy_denied",
+						Kind:       v1.EffectKind_EFFECT_KIND_OUTPUT,
+						ExecId:     "e1",
+						ExecEpoch:  1,
+						ProposalId: "p1",
+					}},
+				},
+			},
+			wantErr: "output blocked by policy",
+		},
+		{
+			name: "done_without_effects_returns_empty_without_hanging",
+			events: []*v1.Event{
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+						ExecId:      "e1",
+						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+						HasOutput:   false,
+					}},
+				},
+			},
+			wantReply: "",
+		},
+		{
+			name: "done_with_non_output_effects_only_returns_empty_without_hanging",
+			events: []*v1.Event{
+				// Schedule-only DONE proposals project HasOutput=false on the end-user public stream.
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+						ExecId:      "e1",
+						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+						HasOutput:   false,
+					}},
+				},
+			},
+			wantReply: "",
+		},
+		{
 			name: "proposal_accepted_fail_returns_failure_code",
-			frames: []string{
-				`id: 1` + "\n" + `event: event` + "\n" + `data: {"sessionId":"s1","seq":"1","proposalAccepted":{"execId":"e1","proposalId":"p1","execEpoch":"1","stateRev":"1","controlKind":"EXECUTION_CONTROL_KIND_FAIL","failureCode":"budget_exceeded"}}` + "\n\n",
+			events: []*v1.Event{
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+						ExecId:      "e1",
+						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
+						FailureCode: "budget_exceeded",
+					}},
+				},
 			},
 			wantErr: "budget_exceeded",
 		},
 		{
+			name: "proposal_accepted_fail_without_code_returns_unspecified",
+			events: []*v1.Event{
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+						ExecId:      "e1",
+						ControlKind: v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
+					}},
+				},
+			},
+			wantErr: "unspecified",
+		},
+		{
 			name: "execution_interrupted_returns_error",
-			frames: []string{
-				`id: 1` + "\n" + `event: event` + "\n" + `data: {"sessionId":"s1","seq":"1","executionInterrupted":{"execId":"e-other"}}` + "\n\n",
-				`id: 2` + "\n" + `event: event` + "\n" + `data: {"sessionId":"s1","seq":"2","executionInterrupted":{"execId":"e1"}}` + "\n\n",
+			events: []*v1.Event{
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload:   &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "e-other"}},
+				},
+				{
+					SessionId: "s1",
+					Seq:       2,
+					Payload:   &v1.Event_ExecutionInterrupted{ExecutionInterrupted: &v1.ExecutionInterrupted{ExecId: "e1"}},
+				},
 			},
 			wantErr: "execution interrupted",
 		},
 		{
 			name: "session_closed_returns_error",
-			frames: []string{
-				`id: 1` + "\n" + `event: event` + "\n" + `data: {"sessionId":"s1","seq":"1","sessionClosed":{"reason":"user_closed"}}` + "\n\n",
+			events: []*v1.Event{
+				{
+					SessionId: "s1",
+					Seq:       1,
+					Payload:   &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{Reason: "user_closed"}},
+				},
 			},
 			wantErr: "session closed",
 		},
@@ -146,8 +277,8 @@ func TestAgentClientWaitReplyTerminalStates(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(http.StatusOK)
-				for _, frame := range tc.frames {
-					_, _ = w.Write([]byte(frame))
+				for _, ev := range tc.events {
+					_, _ = w.Write([]byte(sseEventFrame(t, ev)))
 				}
 			}))
 			defer srv.Close()

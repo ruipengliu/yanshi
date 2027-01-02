@@ -345,7 +345,7 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	connected := make(chan struct{}, 1)
 	c := nodesdk.NewClient(nodesdk.Config{
-		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/nodes/connect", NodeID: "node-1",
+		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/connect", NodeID: "node-1",
 		TokenSource: userToken, Label: "MacBook", Kind: "desktop", Executor: exec, Controlled: e.controlledNode("node-1"),
 		OnConnected: func(string) { connected <- struct{}{} },
 	})
@@ -655,7 +655,7 @@ func TestNodeReconnectsWhenTokenExpires(t *testing.T) {
 	connected := make(chan struct{}, 4)
 	exec := nodesdk.NewExecutor(nodesdk.NewMemLedger())
 	c := nodesdk.NewClient(nodesdk.Config{
-		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/nodes/connect", NodeID: "node-exp",
+		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/connect", NodeID: "node-exp",
 		TokenSource: short, Label: "phone", Kind: "mobile", Executor: exec,
 		OnConnected: func(string) { connected <- struct{}{} },
 	})
@@ -675,7 +675,7 @@ func TestNodeReconnectsWhenTokenExpires(t *testing.T) {
 
 	other, _ := blKey.Sign("yanshi", "someone-else", time.Hour, time.Now())
 	bad := nodesdk.NewClient(nodesdk.Config{
-		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/nodes/connect", NodeID: "node-bad",
+		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v1/connect", NodeID: "node-bad",
 		Token: other, EndUser: "u", Label: "x", Executor: exec,
 		OnConnected: func(string) { t.Error("node with mismatched identity was accepted") },
 	})

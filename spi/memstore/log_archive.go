@@ -181,7 +181,11 @@ func (e *Engine) loadProjectionLocked(sessionID string, includeSnapshot, skipIfD
 	bl, eu := e.resolveOwnerLocked(sessionID)
 	live := storage.Scope{SessionID: sessionID}
 	if !sesDeleted && bl != "" && eu != "" {
-		if _, euDel := e.euTombstones[[2]string{bl, eu}]; !euDel {
+		if _, euDel := e.euTombstones[[2]string{bl, eu}]; euDel {
+			if skipIfDeleted {
+				return storage.LogProjection{Visibility: storage.Visibility{Deleted: true}}, nil
+			}
+		} else {
 			live.BusinessLine, live.EndUser = bl, eu
 		}
 	}

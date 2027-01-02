@@ -308,6 +308,35 @@ test("Client rejects redirects, invalid baseUrl, oversized responses, and failed
   });
   await assert.rejects(cCred.getSession("s1"), /kernel credentials unavailable/);
   assert.equal(fetchCalled, false);
+
+  // Non-empty whitespace-only static token must fail closed before calling fetch.
+  let staticBlankFetchCalled = false;
+  const cBlankToken = new Client({
+    baseUrl: "http://gw.example",
+    token: "   \t\n",
+    fetch: async () => {
+      staticBlankFetchCalled = true;
+      return Response.json({});
+    },
+  });
+  await assert.rejects(cBlankToken.getSession("s1"), /kernel credentials unavailable/);
+  assert.equal(staticBlankFetchCalled, false);
+
+  // Empty string or undefined static token remains allowed in no-token dev mode.
+  for (const token of ["", undefined]) {
+    let authHeader: string | null = "unset";
+    const cDev = new Client({
+      baseUrl: "http://gw.example",
+      token,
+      fetch: async (_url, init) => {
+        authHeader = new Headers(init?.headers).get("Authorization");
+        return Response.json({ sessionId: "s1" });
+      },
+    });
+    const session = await cDev.getSession("s1");
+    assert.equal(session.sessionId, "s1");
+    assert.equal(authHeader, null);
+  }
 });
 
 test("streamSession parses Event, snake_case LiveDelta with numbers, StreamCancelled, comments, and chunk boundaries", async () => {

@@ -225,3 +225,18 @@ func TestSessionGatewayCredentialErrorsArePrivate(t *testing.T) {
 		t.Fatal("credential error must preserve cause without exposing source details")
 	}
 }
+
+func TestClientRejectsWhitespaceStaticToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected HTTP request %s %s with whitespace static token", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := kernel.Client{BaseURL: srv.URL, Token: "   \t\n", HTTP: srv.Client()}
+	_, err := c.SubmitInput(t.Context(), "s", kernel.SubmitInputRequest{Text: "hello"})
+	var credErr *kernel.CredentialError
+	if !errors.As(err, &credErr) {
+		t.Fatalf("SubmitInput err = %v, want *CredentialError", err)
+	}
+}

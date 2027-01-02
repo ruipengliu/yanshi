@@ -511,7 +511,7 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"\x1fCONTROL_ROUTE_AUTH_BUSINESS_JWT\x10\x01\x12!\n" +
 	"\x1dCONTROL_ROUTE_AUTH_STEP_TOKEN\x10\x02\x12\x1d\n" +
 	"\x19CONTROL_ROUTE_AUTH_PUBLIC\x10\x03:d\n" +
-	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\xd9C\x8a\xb5\x18\xfc\x01\n" +
+	"\x0econtrol_routes\x12\x1c.google.protobuf.FileOptions\x18ц\x03 \x03(\v2\x1d.yanshi.v1.ControlRouteOptionR\rcontrolRoutesB\xc2D\x8a\xb5\x18\xfc\x01\n" +
 	"\x04POST\x12\f/v1/sessions\x1a\rcreateSession\"\bSessions*BCreate a new session (idempotent when idempotency_key is provided)0\x01:\x0fsessions.createR\x14CreateSessionRequestb\x03201j\x15CreateSessionResponse\x82\x01C\n" +
 	"\x03200\x12%Idempotent replay of existing session\x1a\x15CreateSessionResponse\x8a\xb5\x18\x9a\x03\n" +
 	"\x03GET\x12\f/v1/sessions\x1a\flistSessions\"\bSessions*)List sessions for the authenticated scope0\x01:\rsessions.readJJ\n" +
@@ -589,9 +589,10 @@ const file_yanshi_v1_control_routes_proto_rawDesc = "" +
 	"\x04name\x12\x05query\"\x06string*\x11Artifact filenameZ\x18application/octet-streamb\x03201j\x10ArtifactMetaView\x8a\xb5\x18\xae\x01\n" +
 	"\x03GET\x12\x1b/v1/sessions/{id}/artifacts\x1a\rlistArtifacts\"\tArtifacts*%List artifacts belonging to a session0\x01:\tartifactsJ \n" +
 	"\x02id\x12\x04path\x18\x01\"\x06string*\n" +
-	"Session IDb\x03200j\x15ListArtifactsResponse\x8a\xb5\x18\xee\x02\n" +
+	"Session IDb\x03200j\x15ListArtifactsResponse\x8a\xb5\x18\xd7\x03\n" +
 	"\x03GET\x12\x12/v1/artifacts/{id}\x1a\x10downloadArtifact\"\tArtifacts* Download artifact binary content0\x01:\tartifactsJ!\n" +
-	"\x02id\x12\x04path\x18\x01\"\x06string*\vArtifact IDb\x03200r\x18application/octet-streamz-\n" +
+	"\x02id\x12\x04path\x18\x01\"\x06string*\vArtifact IDJg\n" +
+	"\x10X-Yanshi-Session\x12\x06header\"\x06string*COptional owning session ID assertion; rejected with 404 on mismatchb\x03200r\x18application/octet-streamz-\n" +
 	"\x10X-Yanshi-Session\x12\x11Owning session ID\x1a\x06stringzK\n" +
 	"\x18X-Yanshi-Artifact-SHA256\x12'Lowercase hex SHA-256 of artifact bytes\x1a\x06stringzI\n" +
 	"\x16X-Yanshi-Artifact-Name\x12'URL-escaped untrusted artifact filename\x1a\x06string\x8a\xb5\x18\xb4\x01\n" +

@@ -77,23 +77,21 @@ func (a *AgentClient) AskInSession(ctx context.Context, sessionID, text string) 
 var errReplyComplete = errors.New("reply complete")
 
 func extractOutputText(out *v1.OutputDisclosure) string {
-	if texts := out.GetSafetyProjection().GetTexts(); len(texts) > 0 {
-		return strings.Join(texts, "")
+	if len(out.GetParamsJson()) == 0 {
+		return ""
 	}
-	if len(out.GetParamsJson()) > 0 {
-		var body struct {
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(out.GetParamsJson(), &body) == nil && body.Text != "" {
-			return body.Text
-		}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(out.GetParamsJson(), &body) == nil {
+		return body.Text
 	}
 	return ""
 }
 
 // WaitReply streams session events starting after cursor until execID emits an
 // EffectDispatched(OutputDisclosure), output EffectCancelRequested, terminal ProposalAccepted
-// (DONE without effects or FAIL), ExecutionInterrupted, SessionClosed, or terminal ExecutionSuspended event.
+// (DONE without output or FAIL), ExecutionInterrupted, SessionClosed, or terminal ExecutionSuspended event.
 // Optional onDelta receives ephemeral live draft chunks while streaming.
 func (a *AgentClient) WaitReply(ctx context.Context, sessionID, execID string, after uint64, onDelta func(string)) (string, error) {
 	if a == nil || a.Client == nil || sessionID == "" {
@@ -121,8 +119,8 @@ func (a *AgentClient) WaitReply(ctx context.Context, sessionID, execID string, a
 				switch pa.GetControlKind() {
 				case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
 					// The kernel records ProposalAccepted before dispatching output effects asynchronously;
-					// completion without output occurs only when the proposal has no pending effects.
-					if len(pa.GetEffectIds()) == 0 {
+					// wait for output delivery/cancellation only when the proposal actually emits output.
+					if !pa.GetHasOutput() {
 						return errReplyComplete
 					}
 				case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:

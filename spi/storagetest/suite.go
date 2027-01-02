@@ -73,6 +73,7 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("JanitorQueueLeases", func(t *testing.T) { testJanitorQueue(t, factory) })
 	t.Run("ArchiveStoreManifestAndPrune", func(t *testing.T) { testArchiveStore(t, factory) })
 	t.Run("EndUserTombstoneBlocksAfterArchivePruneAndIndexDelete", func(t *testing.T) { testEndUserTombstoneAfterArchivePruneAndIndexDelete(t, factory) })
+	t.Run("EndUserTombstoneSessionOnlyTxNoCachePoison", func(t *testing.T) { testEndUserTombstoneSessionOnlyTx(t, factory) })
 	t.Run("OptionalFastPathEquivalence", func(t *testing.T) { testOptionalFastPaths(t, factory) })
 }
 

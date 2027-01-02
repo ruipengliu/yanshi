@@ -70,7 +70,8 @@ export function strictFromJsonString<T extends DescMessage>(schema: T, raw: stri
 
 /** Parses a JSON gateway frame using standard ProtoJSON camelCase field names. */
 export function gatewayFromJSON(value: JsonValue): GatewayMessage {
-  return fromJson(GatewayMessageSchema, value, { ignoreUnknownFields: true });
+  assertStrictProtoJSONObject(GatewayMessageSchema, value);
+  return fromJson(GatewayMessageSchema, value, { ignoreUnknownFields: false });
 }
 
 /** Serializes a client/node frame to standard ProtoJSON camelCase field names. */

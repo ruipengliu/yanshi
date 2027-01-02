@@ -42,16 +42,8 @@ func (l *Log) querier(ctx context.Context) (pgQuerier, error) {
 	return l.pool, nil
 }
 
-func decodeSnapshotOwner(data []byte, sessionID string, seq uint64) (string, string) {
-	snap, err := snapshotcodec.Decode(data, sessionID, seq)
-	if err != nil || snap.GetCreated() == nil {
-		return "", ""
-	}
-	return snap.GetCreated().GetBusinessLine(), snap.GetCreated().GetEndUser()
-}
-
 func sessionDeletedTx(ctx context.Context, tx pgx.Tx, sessionID string) (bool, error) {
-	return pg.SessionDeleted(ctx, tx, sessionID, decodeSnapshotOwner)
+	return pg.SessionDeleted(ctx, tx, sessionID, snapshotcodec.DecodeOwner)
 }
 
 // SessionDeleted 检查会话是否命中会话级或用户级墓碑；sessions 索引行缺失时兜底回查快照与首事件。
@@ -60,7 +52,7 @@ func (l *Log) SessionDeleted(ctx context.Context, sessionID string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	return pg.SessionDeleted(ctx, q, sessionID, decodeSnapshotOwner)
+	return pg.SessionDeleted(ctx, q, sessionID, snapshotcodec.DecodeOwner)
 }
 
 func safeArchiveThroughSeq(ctx context.Context, q pgQuerier, sessionID string) (uint64, error) {

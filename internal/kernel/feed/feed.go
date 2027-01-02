@@ -304,13 +304,17 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 	}
 	switch p := payload.(type) {
 	case *v1.Event_ProposalAccepted:
-		m := p.ProposalAccepted
-		if m.GetExecId() == "" || (m.GetControlKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE &&
-			m.GetControlKind() != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
+		m, kind := p.ProposalAccepted, p.ProposalAccepted.GetControlKind()
+		if m.GetExecId() == "" || (kind != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE &&
+			kind != v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
 			return nil, false
 		}
+		out := &v1.ProposalAccepted{ExecId: m.GetExecId(), ControlKind: kind, HasOutput: m.GetHasOutput()}
+		if kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
+			out.FailureCode = AuditCode(m.GetFailureCode())
+		}
 		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
-			Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{ExecId: m.GetExecId(), ControlKind: m.GetControlKind()}}}, true
+			Payload: &v1.Event_ProposalAccepted{ProposalAccepted: out}}, true
 	case *v1.Event_EffectDispatched:
 		m := p.EffectDispatched
 		if m == nil || m.GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT || m.GetOutput() == nil {

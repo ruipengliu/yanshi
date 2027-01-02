@@ -204,7 +204,7 @@ export async function bindIntent(intent: EffectIntentJSON, target: EffectTarget)
     throw new Error("intent recipient and resource are required");
   }
   const rawBytes = intent.paramsJson ? base64ToBytes(intent.paramsJson) : textEncoder.encode("{}");
-  const parsed: unknown = JSON.parse(textDecoder.decode(rawBytes));
+  const parsed: unknown = parseJsonRejectingDuplicateKeys(textDecoder.decode(rawBytes));
   if (!isPlainObject(parsed)) {
     throw new Error("Yanshi effect parameters must be a JSON object");
   }

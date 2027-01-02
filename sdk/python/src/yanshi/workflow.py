@@ -487,7 +487,7 @@ class StepContext:
             "EFFECT_KIND_CANCEL",
             target,
             b"{}",
-            extra={"targetEffectId": effect_id},
+            extra={"capabilityId": "cancel", "capabilityVersion": "v1", "targetEffectId": effect_id},
         )
 
     def compensate(self, key: str, effect_id: str, intent: dict[str, Any]) -> str:

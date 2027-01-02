@@ -89,6 +89,16 @@ type openAPISchemaNode struct {
 func TestOpenAPIHasNoUntypedObjectBlackholes(t *testing.T) {
 	var doc struct {
 		Paths map[string]map[string]struct {
+			Parameters []struct {
+				Name   string             `yaml:"name"`
+				In     string             `yaml:"in"`
+				Schema *openAPISchemaNode `yaml:"schema"`
+			} `yaml:"parameters"`
+			RequestBody *struct {
+				Content map[string]struct {
+					Schema *openAPISchemaNode `yaml:"schema"`
+				} `yaml:"content"`
+			} `yaml:"requestBody"`
 			Responses map[string]struct {
 				Content map[string]struct {
 					Schema *openAPISchemaNode `yaml:"schema"`
@@ -101,6 +111,10 @@ func TestOpenAPIHasNoUntypedObjectBlackholes(t *testing.T) {
 	}
 	if err := yaml.Unmarshal(generate(), &doc); err != nil {
 		t.Fatalf("unmarshal generated OpenAPI: %v", err)
+	}
+
+	isUntypedBareObject := func(s *openAPISchemaNode) bool {
+		return s.Type == "object" && s.Ref == "" && len(s.Properties) == 0 && len(s.OneOf) == 0 && len(s.AnyOf) == 0 && len(s.AllOf) == 0 && s.AdditionalProperties == nil
 	}
 
 	for _, name := range []string{
@@ -125,19 +139,61 @@ func TestOpenAPIHasNoUntypedObjectBlackholes(t *testing.T) {
 
 	for path, methods := range doc.Paths {
 		for method, op := range methods {
-			for code, resp := range op.Responses {
-				for mime, media := range resp.Content {
+			verb := strings.ToUpper(method)
+			for i, param := range op.Parameters {
+				if param.Name == "" || param.In == "" {
+					t.Errorf("%s %s parameter[%d] missing name or in (name=%q in=%q)", verb, path, i, param.Name, param.In)
+				}
+				if param.Schema == nil {
+					t.Errorf("%s %s parameter %q has nil schema", verb, path, param.Name)
+					continue
+				}
+				s := param.Schema
+				if s.Type == "" && s.Ref == "" && len(s.OneOf) == 0 {
+					t.Errorf("%s %s parameter %q has untyped schema", verb, path, param.Name)
+				}
+				if isUntypedBareObject(s) {
+					t.Errorf("%s %s parameter %q has untyped bare object schema blackhole", verb, path, param.Name)
+				}
+			}
+			if op.RequestBody != nil {
+				for mime, media := range op.RequestBody.Content {
 					if media.Schema == nil {
-						t.Errorf("%s %s response %s %s has nil schema", strings.ToUpper(method), path, code, mime)
+						t.Errorf("%s %s requestBody %s has nil schema", verb, path, mime)
 						continue
 					}
 					s := media.Schema
-					if s.Type == "object" && s.Ref == "" && len(s.Properties) == 0 && len(s.OneOf) == 0 && len(s.AnyOf) == 0 && len(s.AllOf) == 0 && s.AdditionalProperties == nil {
-						t.Errorf("%s %s response %s %s has untyped bare object schema blackhole", strings.ToUpper(method), path, code, mime)
+					if s.Type == "" && s.Ref == "" && len(s.OneOf) == 0 && len(s.AnyOf) == 0 && len(s.AllOf) == 0 {
+						t.Errorf("%s %s requestBody %s has untyped schema", verb, path, mime)
+					}
+					if isUntypedBareObject(s) {
+						t.Errorf("%s %s requestBody %s has untyped bare object schema blackhole", verb, path, mime)
+					}
+				}
+			}
+			for code, resp := range op.Responses {
+				for mime, media := range resp.Content {
+					if media.Schema == nil {
+						t.Errorf("%s %s response %s %s has nil schema", verb, path, code, mime)
+						continue
+					}
+					if isUntypedBareObject(media.Schema) {
+						t.Errorf("%s %s response %s %s has untyped bare object schema blackhole", verb, path, code, mime)
 					}
 				}
 			}
 		}
+	}
+
+	foundArtifactSessionHeader := false
+	for _, param := range doc.Paths["/v1/artifacts/{id}"]["get"].Parameters {
+		if param.Name == "X-Yanshi-Session" && param.In == "header" && param.Schema != nil && param.Schema.Type == "string" {
+			foundArtifactSessionHeader = true
+			break
+		}
+	}
+	if !foundArtifactSessionHeader {
+		t.Error("GET /v1/artifacts/{id} missing header parameter X-Yanshi-Session (type: string)")
 	}
 
 	assertResponseRef := func(path, method, code, mime, wantRef string) {

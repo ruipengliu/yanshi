@@ -74,12 +74,7 @@ func (s Store) Put(ctx context.Context, snap *v1.SessionSnapshot) error {
 		AND NOT EXISTS (SELECT 1 FROM sessions s JOIN end_user_tombstones t ON t.business_line = s.business_line AND t.end_user = s.end_user WHERE s.session_id = $1)`
 	return s.write(ctx, id, func(tx pgx.Tx) error {
 		if bl == "" || eu == "" {
-			if gone, err := pg.SessionDeleted(ctx, tx, id, func(data []byte, sid string, seq uint64) (string, string) {
-				if prev, err := snapshotcodec.Decode(data, sid, seq); err == nil && prev.GetCreated() != nil {
-					return prev.GetCreated().GetBusinessLine(), prev.GetCreated().GetEndUser()
-				}
-				return "", ""
-			}); err != nil || gone {
+			if gone, err := pg.SessionDeleted(ctx, tx, id, snapshotcodec.DecodeOwner); err != nil || gone {
 				return err
 			}
 		}

@@ -14,20 +14,15 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 	if s.RateLimiter == nil {
 		return next
 	}
-	// GET /v1/sessions/{id}/events 立即返回 JSON 快照，仅持久 SSE 流占用并发流槽位。
+	// GET /v1/sessions/{id}/events 立即返回 JSON 快照，仅持久 SSE 流同时占用建连 RPS 配额与并发流槽位。
 	isStream := pattern == streamPattern
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := auth.FromContext(r.Context())
 		tenant := spi.TenantContext{BusinessLine: p.BusinessLine, EndUser: p.EndUser}
-		var (
-			release func()
-			ok      bool
-			err     error
-		)
-		if isStream {
+		ok, err := s.RateLimiter.AllowRequest(r.Context(), tenant)
+		var release func()
+		if isStream && err == nil && ok {
 			release, ok, err = s.RateLimiter.AcquireStream(r.Context(), tenant)
-		} else {
-			ok, err = s.RateLimiter.AllowRequest(r.Context(), tenant)
 		}
 		if err != nil || !ok {
 			w.Header().Set("Retry-After", "1")
@@ -41,7 +36,7 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 	}
 }
 
-func (s *Server) allowModelPrincipal(ctx context.Context, businessLine, endUser string) bool {
+func (s *Server) allowPrincipal(ctx context.Context, businessLine, endUser string) bool {
 	if s.RateLimiter == nil {
 		return true
 	}
@@ -49,8 +44,8 @@ func (s *Server) allowModelPrincipal(ctx context.Context, businessLine, endUser 
 	return err == nil && ok
 }
 
-func (s *Server) allowModel(ctx context.Context, w http.ResponseWriter, businessLine, endUser string) bool {
-	if s.allowModelPrincipal(ctx, businessLine, endUser) {
+func (s *Server) allowTenant(ctx context.Context, w http.ResponseWriter, businessLine, endUser string) bool {
+	if s.allowPrincipal(ctx, businessLine, endUser) {
 		return true
 	}
 	w.Header().Set("Retry-After", "1")

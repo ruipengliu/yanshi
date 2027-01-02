@@ -345,6 +345,7 @@ option (control_routes) = {
   auth: CONTROL_ROUTE_AUTH_BUSINESS_JWT
   client_route_group: "artifacts"
   params: {name: "id" in: "path" required: true schema_type: "string" description: "Artifact ID"}
+  params: {name: "X-Yanshi-Session" in: "header" schema_type: "string" description: "Optional owning session ID assertion; rejected with 404 on mismatch"}
   response_code: "200"
   response_mime: "application/octet-stream"
   response_headers: {name: "X-Yanshi-Session" schema_type: "string" description: "Owning session ID"}

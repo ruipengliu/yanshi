@@ -443,6 +443,9 @@ func prepareRuntime(ctx context.Context, reg *Registry, cfg *Config, roles map[s
 		return nil, err
 	}
 	mgr.Register("secrets", secretsStore)
+	if err := mgr.probeRange(ctx, 0, true); err != nil {
+		return nil, err
+	}
 
 	authenticated := caps.For(DomainAuth).Authenticated
 	sessionKeySecret, outboxTokens, err := loadGatewaySecrets(ctx, secretsStore, roles, authenticated, prod)

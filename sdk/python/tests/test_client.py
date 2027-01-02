@@ -35,6 +35,11 @@ class _Handler(BaseHTTPRequestHandler):
     artifact_upload_override: dict[str, Any] | None = None
     artifact_download_tamper: bool = False
     nodes_override: dict[str, Any] | None = None
+    sessions_override: Any = None
+    session_deletion_override: Any = None
+    respond_interaction_override: Any = None
+    delete_end_user_override: Any = None
+    deletion_override: Any = None
 
     def log_message(self, format: str, *args: object) -> None:
         return
@@ -111,7 +116,10 @@ class _Handler(BaseHTTPRequestHandler):
             if stall is not None:
                 stall.wait(timeout=5.0)
         elif self.path.startswith("/v1/sessions/s1/deletion"):
-            self._send_json(200, {"reason": "erasure", "requestedAt": "2026-12-28T00:00:00Z"})
+            if self.__class__.session_deletion_override is not None:
+                self._send_json(200, self.__class__.session_deletion_override)
+            else:
+                self._send_json(200, {"reason": "erasure", "requestedAt": "2026-12-28T00:00:00Z"})
         elif self.path.startswith("/v1/sessions/s1/artifacts"):
             data = b"artifact-bytes"
             sha = hashlib.sha256(data).hexdigest()
@@ -161,18 +169,24 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(wire)
         elif self.path.startswith("/v1/sessions"):
-            self._send_json(200, {"sessions": [{"sessionId": "s1"}], "nextCursor": "c2"})
+            if self.__class__.sessions_override is not None:
+                self._send_json(200, self.__class__.sessions_override)
+            else:
+                self._send_json(200, {"sessions": [{"sessionId": "s1"}], "nextCursor": "c2"})
         elif self.path.startswith("/v1/deletions/del1"):
-            self._send_json(
-                200,
-                {
-                    "requestId": "del1",
-                    "createdAt": "2026-12-28T00:00:00Z",
-                    "sessions": 1,
-                    "completed": 1,
-                    "done": True,
-                },
-            )
+            if self.__class__.deletion_override is not None:
+                self._send_json(200, self.__class__.deletion_override)
+            else:
+                self._send_json(
+                    200,
+                    {
+                        "requestId": "del1",
+                        "createdAt": "2026-12-28T00:00:00Z",
+                        "sessions": 1,
+                        "completed": 1,
+                        "done": True,
+                    },
+                )
         else:
             self._send_json(404, {"error": "not found", "code": "not_found"})
 
@@ -211,7 +225,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(204)
             self.end_headers()
         elif self.path == "/v1/sessions/s1/interactions/i1/responses":
-            self._send_json(200, {"interactionId": "i1", "responseId": "r1", "responseSha256": "abc"})
+            if self.__class__.respond_interaction_override is not None:
+                self._send_json(200, self.__class__.respond_interaction_override)
+            else:
+                self._send_json(200, {"interactionId": "i1", "responseId": "r1", "responseSha256": "abc"})
         else:
             self._send_json(404, {"error": "not found", "code": "not_found"})
 
@@ -222,7 +239,10 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(202)
             self.end_headers()
         elif self.path.startswith("/v1/end_users/u1"):
-            self._send_json(202, {"requestId": "del1"})
+            if self.__class__.delete_end_user_override is not None:
+                self._send_json(202, self.__class__.delete_end_user_override)
+            else:
+                self._send_json(202, {"requestId": "del1"})
         else:
             self._send_json(404, {"error": "not found", "code": "not_found"})
 
@@ -241,6 +261,11 @@ class KernelClientTest(unittest.TestCase):
         _Handler.artifact_upload_override = None
         _Handler.artifact_download_tamper = False
         _Handler.nodes_override = None
+        _Handler.sessions_override = None
+        _Handler.session_deletion_override = None
+        _Handler.respond_interaction_override = None
+        _Handler.delete_end_user_override = None
+        _Handler.deletion_override = None
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -343,6 +368,96 @@ class KernelClientTest(unittest.TestCase):
         with self.assertRaises(KernelTransportError):
             self.client.list_nodes()
 
+    def test_strict_response_decoding_fail_closed(self) -> None:
+        c = self.client
+
+        # list_sessions: empty object defaults sessions to [].
+        _Handler.sessions_override = {}
+        self.assertEqual(c.list_sessions(), {"sessions": []})
+        # list_sessions: rejects unknown top-level/element fields and bad types.
+        for bad in [
+            {"sessions": [], "bogus": 1},
+            {"sessions": [{"sessionId": "s1", "bogus": 1}]},
+            {"sessions": [{"sessionId": 123}]},
+            {"sessions": "not-a-list"},
+            {"sessions": None},
+            {"sessions": [], "nextCursor": 42},
+            ["not-a-dict"],
+        ]:
+            _Handler.sessions_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"list_sessions should reject {bad!r}"):
+                c.list_sessions()
+
+        # get_session_deletion: rejects unknown fields, bad types/timestamps, missing requestedAt.
+        for bad in [
+            {"reason": "erasure", "requestedAt": "2026-12-28T00:00:00Z", "bogus": 1},
+            {"reason": 123, "requestedAt": "2026-12-28T00:00:00Z"},
+            {"reason": "erasure", "requestedAt": "not-a-timestamp"},
+            {"reason": "erasure"},
+            ["not-a-dict"],
+        ]:
+            _Handler.session_deletion_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"get_session_deletion should reject {bad!r}"):
+                c.get_session_deletion("s1")
+
+        # respond_interaction: rejects unknown fields, bad types, missing interactionId.
+        for bad in [
+            {"interactionId": "i1", "responseId": "r1", "bogus": 1},
+            {"interactionId": "i1", "responseId": 123},
+            {"responseId": "r1"},
+            ["not-a-dict"],
+        ]:
+            _Handler.respond_interaction_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"respond_interaction should reject {bad!r}"):
+                c.respond_interaction("s1", "i1", version=1, response_id="r1")
+
+        # delete_end_user: rejects unknown fields, bad types, blank requestId.
+        for bad in [
+            {"requestId": "del1", "bogus": 1},
+            {"requestId": 123},
+            {"requestId": "   "},
+            {},
+            ["not-a-dict"],
+        ]:
+            _Handler.delete_end_user_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"delete_end_user should reject {bad!r}"):
+                c.delete_end_user("acme", "u1")
+
+        # get_deletion: rejects unknown fields, bad types/timestamps, broken invariants.
+        valid_del = {
+            "requestId": "del1",
+            "createdAt": "2026-12-28T00:00:00Z",
+            "sessions": 2,
+            "completed": 1,
+            "done": False,
+        }
+        _Handler.deletion_override = valid_del
+        self.assertEqual(c.get_deletion("acme", "del1"), valid_del)
+        for bad in [
+            {**valid_del, "bogus": 1},
+            {**valid_del, "createdAt": "not-a-timestamp"},
+            {**valid_del, "sessions": "bad"},
+            {**valid_del, "done": "false"},
+            {**valid_del, "requestId": "del2"},
+            {**valid_del, "completed": 3},
+            {**valid_del, "done": True},
+            {"requestId": "del1", "createdAt": "2026-12-28T00:00:00Z", "sessions": 1, "completed": 1},
+            ["not-a-dict"],
+        ]:
+            _Handler.deletion_override = bad
+            with self.assertRaises(KernelTransportError, msg=f"get_deletion should reject {bad!r}"):
+                c.get_deletion("acme", "del1")
+
+    def test_whitespace_static_token_fails_closed(self) -> None:
+        ws_client = KernelClient(self.client.base_url, token="   \t")
+        with self.assertRaises(KernelTransportError) as ctx:
+            ws_client.list_targets()
+        self.assertEqual(str(ctx.exception), "kernel credentials unavailable")
+
+        # Empty string token remains allowed for unauthenticated dev mode.
+        dev_client = KernelClient(self.client.base_url, token="")
+        self.assertEqual(dev_client._auth_token(), "")
+
     def test_kernel_client_artifacts_and_fail_closed_errors(self) -> None:
         c = self.client
         data = b"artifact-bytes"
@@ -415,17 +530,18 @@ class KernelClientTest(unittest.TestCase):
             b'id: 2\nevent: event\ndata: {"id":"e2","sessionId":"s1","seq":"2","sessionCreated":{"businessLine":"acme"}}\n\n'
             b'event: delta\ndata: {"sessionId":"s1","execId":"ex1","text":"hi"}\n\n'
             b'event: stream_cancelled\ndata: {"streamId":"st1","cancelId":"c1","reason":"interrupted"}\n\n'
-            b'event: token_expired\ndata: {"reason":"expired"}\n\n'
+            b'event: token_expired\ndata: {}\n\n'
         )
         frames = asyncio.run(collect(after=1))
         self.assertEqual([f["event"] for f in frames], ["event", "delta", "stream_cancelled", "token_expired"])
         self.assertEqual(frames[0]["data"]["seq"], 2)
         self.assertEqual(frames[1]["data"]["text"], "hi")
         self.assertEqual(frames[2]["data"]["cancelId"], "c1")
+        self.assertEqual(frames[3]["data"], {})
 
-        # session_deleted also terminates cleanly.
-        _Handler.sse_payload = b'event: session_deleted\ndata: {"reason":"erased"}\n\n'
-        self.assertEqual([f["event"] for f in asyncio.run(collect())], ["session_deleted"])
+        # session_deleted with empty object also terminates cleanly.
+        _Handler.sse_payload = b'event: session_deleted\ndata: {}\n\n'
+        self.assertEqual(asyncio.run(collect()), [{"id": "", "event": "session_deleted", "data": {}}])
 
         # All negative Fail-Closed SSE cases must raise KernelTransportError.
         bad_payloads = [
@@ -450,9 +566,11 @@ class KernelClientTest(unittest.TestCase):
             b'id:\nevent: delta\ndata: {"sessionId":"s1","execId":"ex1","text":"hi"}\n\n',
             # stream_cancelled carrying id.
             b'id: 1\nevent: stream_cancelled\ndata: {"streamId":"st1","cancelId":"c1"}\n\n',
-            # token_expired / session_deleted carrying id.
+            # token_expired / session_deleted carrying id or non-empty payload.
             b'id: 1\nevent: token_expired\ndata: {}\n\n',
             b'id: 1\nevent: session_deleted\ndata: {}\n\n',
+            b'event: token_expired\ndata: {"unexpected":1}\n\n',
+            b'event: session_deleted\ndata: {"unexpected":1}\n\n',
             # Unknown event type & missing event type (default "message").
             b'event: mystery\ndata: {}\n\n',
             b'id: 1\ndata: {"sessionId":"s1","seq":"1","sessionCreated":{}}\n\n',

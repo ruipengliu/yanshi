@@ -92,3 +92,11 @@ func Decode(data []byte, sessionID string, seq uint64) (*v1.SessionSnapshot, err
 	}
 	return snap, nil
 }
+
+// DecodeOwner 解码快照所有者 (business_line, end_user)；损坏或缺失创建事实时返回空串。
+func DecodeOwner(data []byte, sessionID string, seq uint64) (string, string) {
+	if snap, err := Decode(data, sessionID, seq); err == nil && snap.GetCreated() != nil {
+		return snap.GetCreated().GetBusinessLine(), snap.GetCreated().GetEndUser()
+	}
+	return "", ""
+}

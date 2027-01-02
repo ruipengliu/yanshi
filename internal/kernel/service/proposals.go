@@ -284,6 +284,7 @@ func (s *Service) acceptProposal(ctx context.Context, view storage.SessionView, 
 		ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: p.GetProposalId(), StateRev: exec.StateRev + 1,
 		ConsumedSeq: p.GetConsumedSeq(), ExactSnapshot: p.GetNewExactSnapshot(), ExactSnapshotArtifactRef: p.GetNewExactSnapshotArtifactRef(),
 		BizStateVersion: p.GetBizStateVersion(), EffectIds: effectIDs, ProposalSha256: c.digest,
+		HasOutput: slices.ContainsFunc(p.GetIntents(), func(in *v1.EffectIntent) bool { return in.GetKind() == v1.EffectKind_EFFECT_KIND_OUTPUT }),
 	}
 	if err := core.ApplyProposalControl(accepted, p.GetControl(), mapping, st.EffectStates); err != nil {
 		return txPlan{}, out, err

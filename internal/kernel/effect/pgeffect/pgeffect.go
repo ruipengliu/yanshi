@@ -78,14 +78,6 @@ func (b *Backend) reader(ctx context.Context) (rowReader, error) {
 	return b.pool, nil
 }
 
-func decodeSnapshotOwner(data []byte, sid string, seq uint64) (string, string) {
-	snap, err := snapshotcodec.Decode(data, sid, seq)
-	if err != nil || snap.GetCreated() == nil {
-		return "", ""
-	}
-	return snap.GetCreated().GetBusinessLine(), snap.GetCreated().GetEndUser()
-}
-
 // 创建与清扫使用统一会话锁；外部事务中的插入尚未提交时，Janitor 也必须等到它可见后再清扫。
 // 先标墓碑再清扫，所以先拿到锁的清扫者结束后，创建者会读到会话或用户双墓碑并拒绝插入。
 func (b *Backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
@@ -96,7 +88,7 @@ func (b *Backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) er
 	if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
 		return err
 	}
-	gone, err := pg.SessionDeleted(ctx, tx, sid, decodeSnapshotOwner)
+	gone, err := pg.SessionDeleted(ctx, tx, sid, snapshotcodec.DecodeOwner)
 	if err != nil {
 		return err
 	}

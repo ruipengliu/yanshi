@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { DecideContext, Workflow, WorkflowRunner } from "../src/index.js";
+import { DecideContext, Workflow, WorkflowRunner, bindIntent } from "../src/index.js";
 
 function decidePayload(opts?: {
   stateRev?: string;
@@ -327,6 +327,34 @@ describe("L2 Workflow and EffectOutcome", () => {
       .map((l) => JSON.parse(l) as Record<string, unknown>);
     assert.deepEqual(lines[0], { delta: { text: "Working..." } });
     assert.equal((lines[1]?.proposal as ProposalJSON)?.control?.kind, "EXECUTION_CONTROL_KIND_DONE");
+  });
+
+  it("bindIntent rejects top-level and nested duplicate JSON keys fail-closed", async () => {
+    const target = { recipient: "bank", resource: "acct-dst" };
+    for (const raw of ['{"a":1,"a":2}', '{"nested":{"x":1,"x":2}}']) {
+      await assert.rejects(
+        bindIntent(
+          {
+            intentId: "in_dup",
+            kind: "EFFECT_KIND_CAPABILITY",
+            paramsJson: Buffer.from(raw, "utf8").toString("base64"),
+          },
+          target,
+        ),
+        /duplicate json object key/,
+      );
+    }
+
+    const bound = await bindIntent(
+      {
+        intentId: "in_ok",
+        kind: "EFFECT_KIND_CAPABILITY",
+        paramsJson: Buffer.from('{"nested":{"x":1,"y":2}}', "utf8").toString("base64"),
+      },
+      target,
+    );
+    assert.equal(bound.safetyProjection?.recipient, "bank");
+    assert.match(bound.safetyProjection?.payloadSha256 ?? "", /^[0-9a-f]{64}$/);
   });
 });
 

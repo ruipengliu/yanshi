@@ -291,13 +291,29 @@ func TestBuiltInEffectsReplyAndWorkflowHandler(t *testing.T) {
 		h := wf.Handler()
 
 		neg := httptest.NewRecorder()
-		h.ServeHTTP(neg, httptest.NewRequest(http.MethodPost, "/negotiate", strings.NewReader(`{"protocolMajor":1,"guaranteeTier":"TIER_STEP_CHECKPOINT"}`)))
+		h.ServeHTTP(neg, httptest.NewRequest(http.MethodPost, "/negotiate", strings.NewReader(`{"protocolMajor":1,"guaranteeTier":"TIER_L0_MEDIATED"}`)))
 		if neg.Code != http.StatusOK {
-			t.Fatalf("negotiate status=%d body=%s", neg.Code, neg.Body.String())
+			t.Fatalf("negotiate default tier status=%d body=%s", neg.Code, neg.Body.String())
 		}
 		var negResp v1.NegotiateResponse
-		if err := protojson.Unmarshal(neg.Body.Bytes(), &negResp); err != nil || negResp.GetGuaranteeTier() != orchestrator.TierStepCheckpoint {
-			t.Fatalf("negotiate resp = %+v err=%v", &negResp, err)
+		if err := protojson.Unmarshal(neg.Body.Bytes(), &negResp); err != nil || negResp.GetGuaranteeTier() != orchestrator.TierL0Mediated {
+			t.Fatalf("negotiate default resp = %+v err=%v", &negResp, err)
+		}
+
+		// Explicit GuaranteeTier override must be honored by Workflow.Handler.
+		cpWF := (&orchestrator.Workflow{
+			BizVersion:      "v1",
+			BizStateVersion: "s1",
+			GuaranteeTier:   orchestrator.TierStepCheckpoint,
+		}).Step("done", func(s *orchestrator.StepContext) error { return s.Done() })
+		cpNeg := httptest.NewRecorder()
+		cpWF.Handler().ServeHTTP(cpNeg, httptest.NewRequest(http.MethodPost, "/negotiate", strings.NewReader(`{"protocolMajor":1,"guaranteeTier":"TIER_STEP_CHECKPOINT"}`)))
+		if cpNeg.Code != http.StatusOK {
+			t.Fatalf("negotiate override tier status=%d body=%s", cpNeg.Code, cpNeg.Body.String())
+		}
+		var cpNegResp v1.NegotiateResponse
+		if err := protojson.Unmarshal(cpNeg.Body.Bytes(), &cpNegResp); err != nil || cpNegResp.GetGuaranteeTier() != orchestrator.TierStepCheckpoint {
+			t.Fatalf("negotiate override resp = %+v err=%v", &cpNegResp, err)
 		}
 
 		decBody, _ := protojson.Marshal(&v1.DecideRequest{

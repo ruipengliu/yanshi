@@ -185,6 +185,7 @@ var (
 	typeRef = regexp.MustCompile(`^([A-Z]\w*)\.([A-Z]\w*)(?:\(\))?$`)
 	// 仓库路径，可带 ":行号" 或 ":起-止"；跳过 Git 子模块发布标签（如 api/v0.2.0）。
 	pathRef     = regexp.MustCompile(`^((?:api|spi|server|internal|cmd|sdk|proto|docs|deploy|scripts|examples)/[\w./-]*?)/?(?::\d+(?:-\d+)?)?$`)
+	tlaRef      = regexp.MustCompile(`(?:api|spi|server|internal|cmd|sdk|proto|docs|deploy|scripts|examples)/(?:[\w./-]|\{[\w.,-]+\})+`)
 	moduleTagRe = regexp.MustCompile(`/v\d+\.\d+\.\d+(?:[-+][\w.-]+)?$`)
 	mdLink      = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 	fenceTag    = "```"
@@ -293,6 +294,76 @@ func docFiles() ([]string, error) {
 	return files, nil
 }
 
+func tlaFiles() ([]string, error) {
+	matches, err := filepath.Glob("docs/specs/*.tla")
+	if err != nil {
+		return nil, err
+	}
+	for i := range matches {
+		matches[i] = filepath.ToSlash(matches[i])
+	}
+	sort.Strings(matches)
+	return matches, nil
+}
+
+func expandBraceRef(ref string) []string {
+	open := strings.IndexByte(ref, '{')
+	if open < 0 {
+		return []string{ref}
+	}
+	closeIdx := strings.IndexByte(ref[open:], '}')
+	if closeIdx < 0 {
+		return []string{ref}
+	}
+	prefix := ref[:open]
+	body := ref[open+1 : open+closeIdx]
+	suffix := ref[open+closeIdx+1:]
+	parts := strings.Split(body, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, prefix+p+suffix)
+		}
+	}
+	return out
+}
+
+func checkTLAHeader(ix *index, path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<20)
+	inComment := false
+	var issues []string
+	for n := 1; sc.Scan(); n++ {
+		line := sc.Text()
+		if !inComment {
+			_, after, ok := strings.Cut(line, "(*")
+			if !ok {
+				continue
+			}
+			inComment = true
+			line = after
+		}
+		seg, _, done := strings.Cut(line, "*)")
+		for _, raw := range tlaRef.FindAllString(seg, -1) {
+			raw = strings.TrimRight(raw, ".")
+			for _, ref := range expandBraceRef(raw) {
+				if msg := ix.checkSpan(ref); msg != "" {
+					issues = append(issues, fmt.Sprintf("%s:%d: %s", path, n, msg))
+				}
+			}
+		}
+		if done {
+			break
+		}
+	}
+	return issues, sc.Err()
+}
+
 func main() {
 	ix, err := buildIndex(".")
 	if err != nil {
@@ -343,6 +414,22 @@ func main() {
 			os.Exit(2)
 		}
 		_ = f.Close()
+	}
+	tlas, err := tlaFiles()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "docrefs:", err)
+		os.Exit(2)
+	}
+	for _, path := range tlas {
+		issues, err := checkTLAHeader(ix, path)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "docrefs: read %s: %v\n", path, err)
+			os.Exit(2)
+		}
+		for _, issue := range issues {
+			fmt.Println(issue)
+			bad++
+		}
 	}
 	if bad > 0 {
 		fmt.Printf("docrefs: %d 处文档引用与代码不符：改正文档，或在代码改名时一并更新\n", bad)

@@ -70,6 +70,11 @@ paths:
           description: Artifact ID
           schema:
             type: string
+        - name: X-Yanshi-Session
+          in: header
+          description: Optional owning session ID assertion; rejected with 404 on mismatch
+          schema:
+            type: string
       responses:
         '200':
           description: Success
@@ -1910,6 +1915,8 @@ components:
           format: date-time
         failureCode:
           type: string
+        hasOutput:
+          type: boolean
     ReadOutboxResponse:
       type: object
       properties:

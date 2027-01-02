@@ -823,3 +823,96 @@ func testEndUserTombstoneAfterArchivePruneAndIndexDelete(t *testing.T, factory F
 		t.Fatalf("Deletions.Blocked(session-only) = (%v, %v), want (true, nil)", blocked, err)
 	}
 }
+
+func testEndUserTombstoneSessionOnlyTx(t *testing.T, factory Factory) {
+	for _, tc := range []struct {
+		name        string
+		deleteIndex bool
+	}{
+		{name: "with_index_row", deleteIndex: false},
+		{name: "without_index_row", deleteIndex: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, core := openHarness(t, factory)
+			if core.Index == nil || core.Effects == nil {
+				t.Skip("backend does not provide SessionIndex and Effects")
+			}
+			ctx := t.Context()
+			now := h.now().UTC().Truncate(time.Microsecond)
+			sid := h.sessionID("eu_tx_" + tc.name)
+			const bl = "acme"
+			eu := "alice_" + tc.name
+			fullScope := storage.Scope{SessionID: sid, BusinessLine: bl, EndUser: eu}
+			sessionOnly := storage.Scope{SessionID: sid}
+
+			if _, err := core.Index.Put(ctx, &storage.SessionRecord{
+				ID: sid, BusinessLine: bl, EndUser: eu, TargetID: "assistant", CreatedAt: now, LastInputAt: now,
+			}); err != nil {
+				t.Fatalf("Index.Put: %v", err)
+			}
+			if _, err := appendEvents(ctx, core.SessionTx, fullScope, 0, nil, nil, sessionCreatedEvent(bl, eu)); err != nil {
+				t.Fatalf("seed log: %v", err)
+			}
+			effID := h.childID("eff", sid, "ready")
+			key := storage.Key{SessionID: sid, EffectID: effID}
+			if err := core.Effects.Insert(ctx, storage.Effect{
+				Key: key, ExecID: "exec_1", AdapterID: "output", CapabilityID: "output", CapabilityVersion: "1",
+				Recipient: eu, Resource: "reply", DispatchStage: storage.EffectReady,
+				OutcomeKnowledge: storage.EffectPending, CancelDisposition: storage.EffectCancelNone,
+				ParamsSHA256: strings.Repeat("a", 64), ProjectionSHA256: strings.Repeat("b", 64),
+				AuthorizationEpoch: 1, ReconcileUntil: now.Add(time.Hour),
+				CreatedAt: now, UpdatedAt: now, ParamsJSON: `{}`, SafetyProjectionProto: "projection",
+			}); err != nil {
+				t.Fatalf("Effects.Insert: %v", err)
+			}
+			if tc.deleteIndex {
+				if err := core.Index.Delete(ctx, eu, sid); err != nil {
+					t.Fatalf("Index.Delete: %v", err)
+				}
+			}
+			if _, err := core.Deletions.MarkEndUser(ctx, &storage.EndUserTombstone{
+				BusinessLine: bl, EndUser: eu, RequestID: "req-" + tc.name, RequestedAt: now,
+			}); err != nil {
+				t.Fatalf("MarkEndUser: %v", err)
+			}
+
+			// 1. Empty commit after LoadProjection in session-only Transact must still detect EndUser tombstone.
+			if _, err := core.SessionTx.Transact(ctx, sessionOnly, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+				if _, err := view.LoadProjection(txCtx, true, true); err != nil {
+					return storage.SessionCommit{}, err
+				}
+				if blocked, err := view.Blocked(txCtx, storage.Scope{}); err != nil || !blocked {
+					t.Errorf("view.Blocked(zero) after LoadProjection = (%v, %v), want (true, nil)", blocked, err)
+				}
+				return storage.SessionCommit{}, nil
+			}); !errors.Is(err, storage.ErrGone) {
+				t.Fatalf("empty Transact after LoadProjection = %v, want ErrGone", err)
+			}
+
+			// 2. Effect mutation commit after LoadProjection in session-only Transact must fail closed with ErrGone.
+			if _, err := core.SessionTx.Transact(ctx, sessionOnly, func(txCtx context.Context, view storage.SessionView) (storage.SessionCommit, error) {
+				if _, err := view.LoadProjection(txCtx, true, true); err != nil {
+					return storage.SessionCommit{}, err
+				}
+				return storage.SessionCommit{
+					Effects: []storage.EffectMutation{{
+						EffectID: effID,
+						Apply: func(e *storage.Effect, _ storage.PutEffectReceipt) error {
+							e.DispatchStage = storage.EffectDispatchStarted
+							e.DeliveryNo = 1
+							e.DispatchEpoch = 1
+							e.DispatchedAt = now
+							return nil
+						},
+					}},
+				}, nil
+			}); !errors.Is(err, storage.ErrGone) {
+				t.Fatalf("effect update Transact after LoadProjection = %v, want ErrGone", err)
+			}
+			gotEff, err := core.Effects.Get(ctx, key)
+			if err != nil || gotEff.DispatchStage != storage.EffectReady {
+				t.Fatalf("effect mutated under EndUser tombstone: got=(%+v, %v), want Ready", gotEff, err)
+			}
+		})
+	}
+}

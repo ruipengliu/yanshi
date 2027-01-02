@@ -2,9 +2,12 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +16,9 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/server"
+	"github.com/ruipengliu/yanshi/spi"
+	spipolicy "github.com/ruipengliu/yanshi/spi/policy"
+	spisecrets "github.com/ruipengliu/yanshi/spi/secrets"
 	spistorage "github.com/ruipengliu/yanshi/spi/storage"
 )
 
@@ -192,5 +198,123 @@ strategies:
 	}
 	if !foundWarn {
 		t.Fatalf("expected storage.postgres.archive_objects warn check, got %+v", rep3.Checks)
+	}
+}
+
+type starterSecrets struct {
+	events *[]string
+	key    []byte
+}
+
+func (s *starterSecrets) Start(context.Context) error {
+	*s.events = append(*s.events, "secrets:start")
+	s.key = bytes.Repeat([]byte("k"), 32)
+	return nil
+}
+
+func (s *starterSecrets) Ready(context.Context) error {
+	if len(s.key) == 0 {
+		return errors.New("secrets not started")
+	}
+	*s.events = append(*s.events, "secrets:ready")
+	return nil
+}
+
+func (s *starterSecrets) Close(context.Context) error {
+	*s.events = append(*s.events, "secrets:close")
+	return nil
+}
+
+func (s *starterSecrets) Resolve(context.Context, string) ([]byte, error) {
+	if len(s.key) == 0 {
+		return nil, errors.New("secrets not started")
+	}
+	return s.key, nil
+}
+
+func (s *starterSecrets) SessionKeySecret(context.Context) ([]byte, error) {
+	if len(s.key) == 0 {
+		return nil, errors.New("secrets not started")
+	}
+	return s.key, nil
+}
+
+func (s *starterSecrets) OutboxKeys(context.Context) (spisecrets.OutboxKeyRing, error) {
+	return spisecrets.OutboxKeyRing{}, nil
+}
+
+type starterPolicy struct {
+	events  *[]string
+	started bool
+}
+
+func (p *starterPolicy) Start(context.Context) error {
+	*p.events = append(*p.events, "policy:start")
+	p.started = true
+	return nil
+}
+
+func (p *starterPolicy) Ready(context.Context) error {
+	if !p.started {
+		return errors.New("policy not started")
+	}
+	*p.events = append(*p.events, "policy:ready")
+	return nil
+}
+
+func (p *starterPolicy) Close(context.Context) error {
+	*p.events = append(*p.events, "policy:close")
+	return nil
+}
+
+func (p *starterPolicy) Evaluate(_ context.Context, _ spipolicy.Request, base spipolicy.Decision) (spipolicy.Decision, error) {
+	return base, nil
+}
+
+func TestDoctorStartsProvidersBeforeUseAndClosesInReverseOrder(t *testing.T) {
+	reg := newDefaultServerRegistry()
+	var events []string
+	server.Secrets.MustRegister(reg, "starter_secrets", server.StrategyMeta{}, func(context.Context, spi.RawConfig, spisecrets.BuildOptions) (spisecrets.SecretStore, error) {
+		return &starterSecrets{events: &events}, nil
+	})
+	server.Policy.MustRegister(reg, "starter_policy", server.StrategyMeta{}, func(context.Context, spi.RawConfig, spipolicy.BuildOptions) (spipolicy.Evaluator, error) {
+		return &starterPolicy{events: &events}, nil
+	})
+
+	app := server.NewApp(reg)
+	tmpDir := t.TempDir()
+	cfgYAML := []byte(`
+version: 1
+profile: local
+strategies:
+  secrets:
+    provider: starter_secrets
+  policy:
+    provider: starter_policy
+  blob:
+    provider: fs
+    config:
+      dir: "` + filepath.ToSlash(filepath.Join(tmpDir, "blobs")) + `"
+`)
+	cfg, err := server.LoadConfigBytes(cfgYAML, "", nil, reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := app.DoctorConfig(t.Context(), cfg, server.DoctorOptions{Timeout: 5 * time.Second})
+	if !rep.OK || rep.Failed != 0 {
+		t.Fatalf("expected doctor PASS, got %+v", rep)
+	}
+	var secretsPass bool
+	for _, c := range rep.Checks {
+		if c.Name == "security.secrets" && c.Status == spistorage.DiagnosticPass {
+			secretsPass = true
+		}
+	}
+	if !secretsPass {
+		t.Fatalf("expected security.secrets PASS, got %+v", rep.Checks)
+	}
+	want := []string{"secrets:start", "secrets:ready", "policy:start", "policy:ready", "policy:close", "secrets:close"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("lifecycle order = %v, want %v", events, want)
 	}
 }

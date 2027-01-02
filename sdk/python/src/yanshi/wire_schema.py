@@ -638,6 +638,7 @@ MESSAGES = {
         "waitEffectIds": ("[]string", ""),
         "resumeAt": ("Timestamp", ""),
         "failureCode": ("string", ""),
+        "hasOutput": ("bool", ""),
     },
     "ReadOutboxResponse": {
         "events": ("[]OutboxEnvelope", ""),
@@ -1302,6 +1303,7 @@ WIRE_FIELDS = {
         12: ("waitEffectIds", "string", True, False),
         13: ("resumeAt", "Timestamp", False, True),
         14: ("failureCode", "string", False, False),
+        15: ("hasOutput", "bool", False, False),
     },
     "ReadOutboxResponse": {
         1: ("events", "OutboxEnvelope", True, False),

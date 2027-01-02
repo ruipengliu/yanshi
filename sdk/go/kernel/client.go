@@ -122,6 +122,8 @@ func (c *Client) request(ctx context.Context, method, path string, body io.Reade
 		if err != nil || strings.TrimSpace(token) == "" {
 			return nil, &CredentialError{cause: err}
 		}
+	} else if token != "" && strings.TrimSpace(token) == "" {
+		return nil, &CredentialError{}
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)

@@ -385,3 +385,27 @@ def test_workflow_asgi_streaming_integration() -> None:
     lines = [json.loads(line) for line in resp.text.strip().splitlines()]
     assert lines[0] == {"delta": {"text": "Thinking..."}}
     assert lines[1]["proposal"]["control"]["kind"] == "EXECUTION_CONTROL_KIND_DONE"
+
+
+def test_workflow_cancel_intent_includes_capability_identity() -> None:
+    wf = Workflow(biz_version="v1", biz_state_version="s1")
+
+    @wf.step("cancel_step")
+    def cancel_step(ctx: StepContext) -> None:
+        ctx.cancel(
+            "stop_debit",
+            "eff_target_1",
+            EffectTarget(recipient="cancel", resource="eff_target_1"),
+        )
+        ctx.done()
+
+    prop = asyncio.run(wf.runner().handle_decide(_decide_ctx()))
+    assert len(prop["intents"]) == 1
+    intent = prop["intents"][0]
+    assert intent["kind"] == "EFFECT_KIND_CANCEL"
+    assert intent["capabilityId"] == "cancel"
+    assert intent["capabilityVersion"] == "v1"
+    assert intent["targetEffectId"] == "eff_target_1"
+    assert intent["recipient"] == "cancel"
+    assert intent["resource"] == "eff_target_1"
+    assert len(intent["safetyProjection"]["payloadSha256"]) == 64

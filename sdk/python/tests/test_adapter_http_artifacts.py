@@ -24,13 +24,13 @@ from yanshi import (
 from test_adapter_outbox import _b64u, _ed25519_keypair, _make_jwt
 
 
-async def _call_asgi(
+async def _call_asgi_full(
     app: AdapterApp,
     method: str,
     path: str,
     body: bytes = b"",
     headers: list[tuple[bytes, bytes]] | None = None,
-) -> tuple[int, bytes]:
+) -> tuple[int, dict[bytes, bytes], bytes]:
     sent = False
 
     async def receive() -> dict[str, Any]:
@@ -41,12 +41,15 @@ async def _call_asgi(
         return {"type": "http.request", "body": body, "more_body": False}
 
     status = 0
+    resp_headers: dict[bytes, bytes] = {}
     chunks: list[bytes] = []
 
     async def send(event: dict[str, Any]) -> None:
         nonlocal status
         if event["type"] == "http.response.start":
             status = int(event["status"])
+            for k, v in event.get("headers", []):
+                resp_headers[bytes(k).lower()] = bytes(v)
         elif event["type"] == "http.response.body":
             chunks.append(bytes(event.get("body", b"")))
 
@@ -57,7 +60,18 @@ async def _call_asgi(
         "headers": headers or [],
     }
     await app(scope, receive, send)
-    return status, b"".join(chunks)
+    return status, resp_headers, b"".join(chunks)
+
+
+async def _call_asgi(
+    app: AdapterApp,
+    method: str,
+    path: str,
+    body: bytes = b"",
+    headers: list[tuple[bytes, bytes]] | None = None,
+) -> tuple[int, bytes]:
+    status, _, raw = await _call_asgi_full(app, method, path, body, headers)
+    return status, raw
 
 
 def test_http_jwks_verifier_refreshes_on_unknown_kid() -> None:
@@ -278,6 +292,26 @@ def test_adapter_app_endpoints_and_415_protojson_negotiation() -> None:
         on_reconcile=lambda req: {"evidence": {"receiverReceiptId": "rcpt-1", "outcomeKnowledge": "OUTCOME_KNOWLEDGE_SUCCEEDED"}},
         token="secret-tok",
     )
+
+    # Readyz returns 200; unknown non-/v1/adapter/* paths return 404.
+    status, _, raw = asyncio.run(_call_asgi_full(app, "GET", "/readyz"))
+    assert status == 200
+    assert json.loads(raw) == {"status": "ok"}
+
+    for method, path in [("GET", "/unknown"), ("POST", "/readyz"), ("POST", "/v1/other")]:
+        status, _, raw = asyncio.run(_call_asgi_full(app, method, path))
+        assert status == 404
+        assert json.loads(raw) == {"error": "not_found"}
+
+    # Non-POST requests to /v1/adapter/* return 405 with Allow: POST header.
+    for method, path in [
+        ("GET", "/v1/adapter/descriptors"),
+        ("PUT", "/v1/adapter/controlled-dispatch"),
+    ]:
+        status, resp_headers, raw = asyncio.run(_call_asgi_full(app, method, path))
+        assert status == 405
+        assert resp_headers.get(b"allow") == b"POST"
+        assert json.loads(raw) == {"error": "method_not_allowed"}
 
     # Missing/wrong adapter token -> 401.
     status, _ = asyncio.run(_call_asgi(app, "POST", "/v1/adapter/descriptors", b"{}", [(b"content-type", b"application/json")]))

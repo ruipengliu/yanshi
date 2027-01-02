@@ -87,8 +87,16 @@ class AdapterApp:
         if method == "GET" and path == "/readyz":
             await _send_json(send, 200, {"status": "ok"})
             return
-        if method != "POST" or not path.startswith("/v1/adapter/"):
-            await _send_json(send, 404, {"error": "not found"})
+        if not path.startswith("/v1/adapter/"):
+            await _send_json(send, 404, {"error": "not_found"})
+            return
+        if method != "POST":
+            await _send_json(
+                send,
+                405,
+                {"error": "method_not_allowed"},
+                extra_headers=[(b"allow", b"POST")],
+            )
             return
         if self._token:
             got = headers.get(ADAPTER_TOKEN_HEADER, b"")
@@ -204,17 +212,22 @@ async def _send_json(
     send: Callable[[dict[str, Any]], Awaitable[None]],
     status: int,
     payload: Any,
+    *,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
 ) -> None:
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    headers = [
+        (b"content-type", b"application/json"),
+        (b"cache-control", b"no-store"),
+        (b"content-length", str(len(raw)).encode("ascii")),
+    ]
+    if extra_headers:
+        headers.extend(extra_headers)
     await send(
         {
             "type": "http.response.start",
             "status": status,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"cache-control", b"no-store"),
-                (b"content-length", str(len(raw)).encode("ascii")),
-            ],
+            "headers": headers,
         }
     )
     await send({"type": "http.response.body", "body": raw, "more_body": False})
